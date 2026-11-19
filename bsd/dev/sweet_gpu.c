@@ -2210,6 +2210,10 @@ SYSCTL_INT(_kern, OID_AUTO, sweet_present_layers, CTLFLAG_RW | CTLFLAG_LOCKED, &
 extern uint32_t sweet_fb_sleep_blank;
 SYSCTL_UINT(_kern, OID_AUTO, sweet_fb_sleep_blank, CTLFLAG_RW | CTLFLAG_LOCKED, &sweet_fb_sleep_blank, 0,
     "SWEET FB 1186: 1 = display off blanks the panel (DCS 0x28, backlight 0), wake restores; 0 = as before");
+extern uint32_t sweet_wakefix;              /* 1264 (SweetFramebuffer.cpp) */
+SYSCTL_UINT(_kern, OID_AUTO, sweet_wakefix, CTLFLAG_RW | CTLFLAG_LOCKED, &sweet_wakefix, 0,
+    "SWEET FB 1264: bit 0 = p disp on while iOS's own display is off presses the power key (1.5 s later, unless iOS woke); "
+    "bit 1 = klog watch (panel on with iOS off, swaps without frames); 0 = as before");
 SYSCTL_QUAD(_kern, OID_AUTO, sweet_fb_frames, CTLFLAG_RD | CTLFLAG_LOCKED, &sweet_fb_frames,
     "SWEET FB: frames that reached the panel (panel-buffer shown + direct-scanout latched)");
 SYSCTL_INT(_kern, OID_AUTO, sweet_fb_hz, CTLFLAG_RD | CTLFLAG_LOCKED, &sweet_fb_hz, 0, "SWEET FB: panel refresh, Hz");
