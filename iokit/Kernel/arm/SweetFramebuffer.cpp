@@ -59,6 +59,8 @@ struct sweet_gpu_layer {
 	uint32_t  blend;
 };
 int sweet_gpu_present_layers(const struct sweet_gpu_layer *ly, uint32_t nl, uint32_t fb_pitch, uint32_t corner_radius);
+void sweet_gpu_layers_stats(uint32_t *landed, uint32_t *gpu_us, uint32_t *land_us, uint32_t *flipwait, uint32_t *slotbusy,
+    uint32_t *buf3);
 void sweet_gpu_flip_poll(void);         /* 0905: sweetfbflip=1 */
 void sweet_gpu_scanout_front(void);
 bool sweet_gpu_present_poll(void);      /* 0943: a present's blit still out (polls its fence) */
@@ -1933,7 +1935,7 @@ sweet_swap_mask(const uint8_t *rec, bool count = false)
  * to its destination rectangle). 1 is the default (2026-11-19); 0 = one layer only, as before 1262. The layer state is kept either way.
  */
 extern "C" uint32_t sweet_present_layers;
-uint32_t sweet_present_layers = 1;	/* default 1 since 2026-11-19 (owner-tested); 0 = off */
+uint32_t sweet_present_layers = 7;	/* 1263: default 7 since 2026-11-19 (owner): bit 0 composite, bit 1 premultiplied, bit 2 third panel buffer; 3 = two buffers; 1 = 1262's blend; 0 = off */
 static struct {
 	uint32_t id[SWEET_FB_LAYERS];
 	uint8_t  src[SWEET_FB_LAYERS][16], dst[SWEET_FB_LAYERS][16];
@@ -2214,8 +2216,11 @@ AppleCLCD::statLine(uint64_t now)
 		bzero(sweet_lay_st, sizeof(sweet_lay_st));
 		IOLockUnlock(fLock);
 		if (sweet_present_layers || ls[0] + ls[1] + ls[3] + ls[4] != 0) {
-			IOLog("SWEET FB: 5s layers (1262): completed %u | composited %u (layers %u) failed %u busy %u | layers %u\n",
-			    ls[0], ls[1], ls[2], ls[3], ls[4], sweet_present_layers);
+			uint32_t gl, gus, lus, fw, sb, b3;
+			sweet_gpu_layers_stats(&gl, &gus, &lus, &fw, &sb, &b3);       /* 1263 */
+			IOLog("SWEET FB: 5s layers (1262): completed %u | composited %u (layers %u) failed %u busy %u | layers %#x | "
+			    "1263: landed %u gpu %u us fence %u us | busy flip %u slot %u | buf3 %u\n",
+			    ls[0], ls[1], ls[2], ls[3], ls[4], sweet_present_layers, gl, gus, lus, fw, sb, b3);
 		}
 	}
 	if (sweet_fb_early_retire || erAcc || erBusy || erKick) {

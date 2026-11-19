@@ -189,6 +189,7 @@ struct a6_blit {
 	uint32_t dx, dy, dw, dh;		/* destination rectangle */
 	bool filter;				/* bilinear */
 	bool blend;				/* source-over alpha blend */
+	bool premul;				/* 1263: with blend, the source is premultiplied: ONE, ONE_MINUS_SRC_ALPHA */
 	bool clip;				/* write only inside the scissor: */
 	uint32_t cx0, cy0, cx1, cy1;		/* destination, inclusive */
 };
