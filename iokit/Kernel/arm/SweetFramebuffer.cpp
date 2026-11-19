@@ -49,6 +49,16 @@ int sweet_gpu_present(int slot, uintptr_t kva, uint32_t offset, uint32_t w, uint
 	uint32_t fb_pitch, uint32_t corner_radius, uint32_t *out_dx, uint32_t *out_dy,
 	uint32_t *out_dw, uint32_t *out_dh);
 void sweet_gpu_panel_stride(uint32_t stride);
+/* 1262: one layer of a composited swap (sweet_gpu_present_layers; the same struct in sweet_gpu.c) */
+struct sweet_gpu_layer {
+	int       slot;
+	uintptr_t kva;
+	uint32_t  offset, w, h, pitch;
+	uint32_t  sx, sy, sw, sh;
+	uint32_t  dx, dy, dw, dh;
+	uint32_t  blend;
+};
+int sweet_gpu_present_layers(const struct sweet_gpu_layer *ly, uint32_t nl, uint32_t fb_pitch, uint32_t corner_radius);
 void sweet_gpu_flip_poll(void);         /* 0905: sweetfbflip=1 */
 void sweet_gpu_scanout_front(void);
 bool sweet_gpu_present_poll(void);      /* 0943: a present's blit still out (polls its fence) */
@@ -452,6 +462,7 @@ public:
 	void swap(const uint8_t *rec);
 	void present(const uint8_t *rec);
 	void presentInner(const uint8_t *rec);       /* 1260 */
+	bool presentGPULayers(const uint8_t *rec, uint32_t mask);    /* 1262 */
 	void presentLayoutLog(const uint8_t *rec);   /* 1260 */
 	uint32_t fPresentOut;   /* 1260: SWEET_PO_* of the last present */
 	bool presentShown(void) { return fPresentOut == SWEET_PO_DRAWN || !sweet_present_honest; }   /* 1260 */
@@ -1908,6 +1919,64 @@ sweet_swap_mask(const uint8_t *rec, bool count = false)
 	return mask;
 }
 
+/*
+ * 1262: a swap's layers as Apple's display driver takes them. The SwapEnd record is IOMFB's swap record (the layout
+ * the Asahi DCP driver documents as struct dcp_swap): swap id 0x50, per layer l < 4 the surface id 0x54 + 4l, the
+ * source rectangle 0x64 + 16l (x, y, w, h, surface pixels), surface flags 0xa4 + 4l, 0xb4 + 4l, the destination
+ * rectangle 0xc4 + 16l (x, y, w, h, display points 1125x2436), the layers this swap sets 0x104. A layer the mask sets
+ * takes its new surface (id 0: off, 1261); a layer the mask does not name keeps what it had. Photos' All Photos: l0 =
+ * the photo grid (Photos' own surfaces), l1 = backboardd's frame with transparent holes over it; CA sends 0x7 when
+ * both change and 0x2 while only l1 does, so every frame has two live layers.
+ * kern.sweet_present_layers 1: every SwapEnd is completed with the layers it keeps (its record then names every live
+ * layer, so the direct scanout leaves a frame of 2+ layers to the present path) and presentGPU composites 2-4 live
+ * layers (sweet_gpu_present_layers: layer 0 copied, the ones above blended source-over, each scaled from its source
+ * to its destination rectangle). 1 is the default (2026-11-19); 0 = one layer only, as before 1262. The layer state is kept either way.
+ */
+extern "C" uint32_t sweet_present_layers;
+uint32_t sweet_present_layers = 1;	/* default 1 since 2026-11-19 (owner-tested); 0 = off */
+static struct {
+	uint32_t id[SWEET_FB_LAYERS];
+	uint8_t  src[SWEET_FB_LAYERS][16], dst[SWEET_FB_LAYERS][16];
+	uint32_t flags[SWEET_FB_LAYERS], unk[SWEET_FB_LAYERS];
+} sweet_lay;
+static uint32_t sweet_lay_st[5];        /* 1262, this 5 s: swaps completed, composites, layers in them, failed, busy */
+
+static void
+put32(uint8_t *p, uint32_t off, uint32_t v)
+{
+	memcpy(p + off, &v, 4);
+}
+
+/* 1262: with the framebuffer's lock, at SwapEnd, before anything reads the record. */
+static void
+sweet_swap_layers_fill(uint8_t *rec)
+{
+	uint32_t raw = get32(rec, 0x104), set = raw & ((1u << SWEET_FB_LAYERS) - 1), add = 0;
+	if (set == 0) {
+		return;         /* changes no layer */
+	}
+	for (uint32_t l = 0; l < SWEET_FB_LAYERS; l++) {
+		if (set & (1u << l)) {
+			sweet_lay.id[l] = get32(rec, 0x54 + 4 * l);
+			memcpy(sweet_lay.src[l], rec + 0x64 + 16 * l, 16);
+			memcpy(sweet_lay.dst[l], rec + 0xc4 + 16 * l, 16);
+			sweet_lay.flags[l] = get32(rec, 0xa4 + 4 * l);
+			sweet_lay.unk[l] = get32(rec, 0xb4 + 4 * l);
+		} else if (sweet_present_layers && sweet_lay.id[l] != 0) {
+			put32(rec, 0x54 + 4 * l, sweet_lay.id[l]);
+			memcpy(rec + 0x64 + 16 * l, sweet_lay.src[l], 16);
+			memcpy(rec + 0xc4 + 16 * l, sweet_lay.dst[l], 16);
+			put32(rec, 0xa4 + 4 * l, sweet_lay.flags[l]);
+			put32(rec, 0xb4 + 4 * l, sweet_lay.unk[l]);
+			add |= 1u << l;
+		}
+	}
+	if (add != 0) {
+		put32(rec, 0x104, raw | add);
+		sweet_lay_st[0]++;
+	}
+}
+
 static uint32_t sweet_fb_swaps_logged;
 
 /* Copy each enabled layer's surface into the panel memory (no scaling). */
@@ -2137,6 +2206,16 @@ AppleCLCD::statLine(uint64_t now)
 			    po[SWEET_PO_NOTFIT], po[SWEET_PO_UBWC], po[SWEET_PO_MDPBUSY], pm[0], pm[1], pm[2], pm[3], pm[4],
 			    po[0] + po[1] + po[2] + po[3] + po[4] - pm[0] - pm[1] - pm[2] - pm[3] - pm[4], sweet_present_honest,
 			    nl, sweet_present_nolayer);
+		}
+		/* 1262 */
+		uint32_t ls[5];
+		IOLockLock(fLock);
+		memcpy(ls, sweet_lay_st, sizeof(ls));
+		bzero(sweet_lay_st, sizeof(sweet_lay_st));
+		IOLockUnlock(fLock);
+		if (sweet_present_layers || ls[0] + ls[1] + ls[3] + ls[4] != 0) {
+			IOLog("SWEET FB: 5s layers (1262): completed %u | composited %u (layers %u) failed %u busy %u | layers %u\n",
+			    ls[0], ls[1], ls[2], ls[3], ls[4], sweet_present_layers);
 		}
 	}
 	if (sweet_fb_early_retire || erAcc || erBusy || erKick) {
@@ -7024,6 +7103,9 @@ bool
 AppleCLCD::presentGPU(const uint8_t *rec)
 {
 	uint32_t mask = sweet_swap_mask(rec), layer = 0;
+	if (sweet_present_layers && mask != 0 && (mask & (mask - 1))) {
+		return presentGPULayers(rec, mask);    /* 1262 */
+	}
 	if (mask == 0 || (mask & (mask - 1))) {
 		return gpu_fallback(0, "not exactly one layer");
 	}
@@ -7103,6 +7185,181 @@ AppleCLCD::presentGPU(const uint8_t *rec)
 	return true;
 }
 
+/*
+ * 1262: a swap of 2-4 live layers (kern.sweet_present_layers 1): each layer's surface mapped for the GPU as in
+ * presentGPU, its rectangles taken from the record, then one composite (sweet_gpu_present_layers). A layer whose
+ * surface is gone or is the panel's own is left out; any other layer the GPU cannot take fails the frame (the last one
+ * stays: "not fitted"), never a frame with a layer missing.
+ */
+bool
+AppleCLCD::presentGPULayers(const uint8_t *rec, uint32_t mask)
+{
+	struct sweet_gpu_layer ly[SWEET_FB_LAYERS];
+	SweetSurface *held[SWEET_FB_LAYERS];
+	uint32_t nl = 0, why = 0;
+	const char *what = NULL;
+	uint32_t lw = fLogicalW ? fLogicalW : SWEET_FB_LOGICAL_W, lh = fLogicalH ? fLogicalH : SWEET_FB_LOGICAL_H;
+	for (uint32_t l = 0; l < SWEET_FB_LAYERS && why == 0; l++) {
+		if (!(mask & (1u << l))) {
+			continue;
+		}
+		uint32_t id = get32(rec, 0x54 + 4 * l);
+		SweetSurface *s = id != 0 ? sweet_surface_copy(id) : NULL;
+		if (s == NULL || s == fSurface || s->memory == NULL) {
+			OSSafeReleaseNULL(s);
+			continue;
+		}
+		held[nl] = s;
+		struct sweet_gpu_layer *g = &ly[nl++];
+		bzero(g, sizeof(*g));
+		if (s->pixelFormat != SWEET_FB_FORMAT_BGRA || s->elementWidth != 1 || s->elementHeight != 1 ||
+		    (s->bytesPerRow & 63) || s->width == 0 || s->height == 0 ||
+		    (uint64_t)s->offset + (uint64_t)s->bytesPerRow * s->height > s->memory->getLength()) {
+			why = 11;
+			what = "layers: a surface's format/size/pitch";
+			break;
+		}
+		const uint8_t *a = rec + 0x64 + 16 * l, *b = rec + 0xc4 + 16 * l;
+		uint32_t sx = get32(a, 0), sy = get32(a, 4), sw = get32(a, 8), sh = get32(a, 12);
+		int32_t dx = (int32_t)get32(b, 0), dy = (int32_t)get32(b, 4);
+		uint32_t dw = get32(b, 8), dh = get32(b, 12);
+		if (sw == 0 || sh == 0) {
+			sx = sy = 0;
+			sw = s->width;
+			sh = s->height;
+		}
+		if (dw == 0 || dh == 0) {
+			dx = dy = 0;
+			dw = lw;
+			dh = lh;
+		}
+		if ((uint64_t)sx + sw > s->width || (uint64_t)sy + sh > s->height || dx < 0 || dy < 0 ||
+		    (uint64_t)dx + dw > lw || (uint64_t)dy + dh > lh) {
+			why = 12;
+			what = "layers: a rectangle outside its surface or the display";
+			break;
+		}
+		g->sx = sx;
+		g->sy = sy;
+		g->sw = sw;
+		g->sh = sh;
+		/* display points -> panel pixels (1125x2436 -> 1080x2340: the whole panel, as presentGPU's fit) */
+		g->dx = (uint32_t)((uint64_t)dx * fWidth / lw);
+		g->dy = (uint32_t)((uint64_t)dy * fHeight / lh);
+		g->dw = (uint32_t)(((uint64_t)dx + dw) * fWidth / lw) - g->dx;
+		g->dh = (uint32_t)(((uint64_t)dy + dh) * fHeight / lh) - g->dy;
+		/* within 3 px of a panel edge: to the edge (Photos' grid comes as 1125x2435: row 2339 would never be drawn,
+		 * as 0947 found for the single-layer fit) */
+		if (g->dx <= 3) {
+			g->dw += g->dx;
+			g->dx = 0;
+		}
+		if (g->dy <= 3) {
+			g->dh += g->dy;
+			g->dy = 0;
+		}
+		if (g->dx + g->dw < fWidth && fWidth - (g->dx + g->dw) <= 3) {
+			g->dw = fWidth - g->dx;
+		}
+		if (g->dy + g->dh < fHeight && fHeight - (g->dy + g->dh) <= 3) {
+			g->dh = fHeight - g->dy;
+		}
+		if (g->dw == 0 || g->dh == 0) {
+			s->release();
+			nl--;
+			continue;
+		}
+		g->offset = s->offset;
+		g->w = s->width;
+		g->h = s->height;
+		g->pitch = s->bytesPerRow;
+		g->blend = nl > 1;      /* layer 0 (the lowest live one) is copied, the ones above blended over it */
+		g->kva = (sweet_fbx & SWEET_FBX_NOCLEAN) && !cpuWrote(s) ? 0 : s->kernelAddress();
+		uint64_t key = ((uint64_t)id << 48) ^ (uint64_t)(uintptr_t)s->memory;
+		int slot = sweet_gpu_surface_slot(key);
+		if (slot < 0) {
+			if (s->memory->prepare() != kIOReturnSuccess) {
+				why = 13;
+				what = "layers: prepare() failed";
+				break;
+			}
+			static uint64_t pages[1024];
+			uint64_t len = s->memory->getLength();
+			uint32_t n = 0;
+			bool ok = len <= sizeof(pages) / sizeof(pages[0]) * PAGE_SIZE;
+			for (uint64_t off = 0; ok && off < len; off += PAGE_SIZE) {
+				IOByteCount seg = 0;
+				addr64_t pa = s->memory->getPhysicalSegment(off, &seg, kIOMemoryMapperNone);
+				ok = pa != 0 && (pa & PAGE_MASK) == 0;
+				pages[n++] = pa;
+			}
+			slot = ok ? sweet_gpu_map_surface(key, pages, n, PAGE_SIZE) : -1;
+		}
+		if (slot < 0) {
+			why = 14;
+			what = "layers: GPU mapping failed";
+			break;
+		}
+		g->slot = slot;
+	}
+	/* 1262: every layer's slot is looked up again just before the composite: a later layer's mapping may not evict
+	 * an earlier one's (LRU), checked here rather than assumed */
+	for (uint32_t i = 0; why == 0 && i < nl; i++) {
+		uint64_t key = ((uint64_t)held[i]->id << 48) ^ (uint64_t)(uintptr_t)held[i]->memory;
+		if (sweet_gpu_surface_slot(key) != ly[i].slot) {
+			why = 15;
+			what = "layers: a surface's GPU slot was reused within the frame";
+		}
+	}
+	if (why == 0 && nl == 0) {
+		why = 16;
+		what = "layers: no live layer with a surface";
+	}
+	int rc = -1;
+	if (why == 0) {
+		if (!fGPU) {
+			IOLockLock(fLock);
+			sweet_gpu_panel_stride(SWEET_FB_GPU_ROWBYTES);
+			fRowBytes = SWEET_FB_GPU_ROWBYTES;
+			bzero((void *)fPixels, (size_t)fRowBytes * fHeight);
+			fGPU = true;
+			IOLockUnlock(fLock);
+			IOLog("SWEET FB: frames now scaled to fit by the GPU (panel stride %u)\n", fRowBytes);
+		}
+		sweet_gpu_present_tag(fPresentingAbs);
+		rc = sweet_gpu_present_layers(ly, nl, fRowBytes, fCornerRadius);
+		if (rc < 0) {
+			why = 17;
+			what = "layers: the GPU composite refused (no flip, layer 0 not the whole panel, or a bad rectangle)";
+		}
+	}
+	for (uint32_t i = 0; i < nl; i++) {
+		held[i]->release();
+	}
+	IOLockLock(fLock);
+	if (why != 0) {
+		sweet_lay_st[3]++;
+	} else if (rc == 1) {
+		sweet_lay_st[4]++;
+	} else {
+		sweet_lay_st[1]++;
+		sweet_lay_st[2] += nl;
+	}
+	IOLockUnlock(fLock);
+	if (why != 0) {
+		return gpu_fallback(why, what);
+	}
+	if (rc == 1) {
+		fPresentBusy = true;    /* the GPU still has the present before last: next tick (as presentGPU) */
+		return true;
+	}
+	sweet_display_fit_x = 0;
+	sweet_display_fit_y = 0;
+	sweet_display_fit_w = (int)fWidth;
+	sweet_display_fit_h = (int)fHeight;
+	return true;
+}
+
 void
 AppleCLCD::present(const uint8_t *rec)
 {
@@ -7140,10 +7397,11 @@ AppleCLCD::presentLayoutLog(const uint8_t *rec)
 		sig = sig * 1000003ULL ^ k;
 		if (n < (int)sizeof(buf) - 80) {
 			const uint8_t *a = rec + 0x64 + 16 * l, *b = rec + 0xc4 + 16 * l;
-			n += snprintf(buf + n, sizeof(buf) - n, " | l%u id %u %ux%u fmt %#x slot %u%s%s a %ux%u b %d,%d %ux%u", l, id,
-			    s ? s->width : 0, s ? s->height : 0, s ? s->pixelFormat : 0, s ? s->scanSlot : 0,
+			n += snprintf(buf + n, sizeof(buf) - n, " | l%u id %u %ux%u fmt %#x slot %u%s%s a %ux%u b %d,%d %ux%u f %x/%x", l,
+			    id, s ? s->width : 0, s ? s->height : 0, s ? s->pixelFormat : 0, s ? s->scanSlot : 0,
 			    s && s->ubwcLive ? " ubwc" : "", s && s == fSurface ? " panel" : "", get32(a, 8), get32(a, 12),
-			    (int32_t)get32(b, 0), (int32_t)get32(b, 4), get32(b, 8), get32(b, 12));
+			    (int32_t)get32(b, 0), (int32_t)get32(b, 4), get32(b, 8), get32(b, 12), get32(rec, 0xa4 + 4 * l),
+			    get32(rec, 0xb4 + 4 * l));
 		}
 		OSSafeReleaseNULL(s);
 	}
@@ -7441,6 +7699,9 @@ IOMobileFramebufferUserClient::externalMethod(uint32_t selector, IOExternalMetho
 			break;
 		}
 		memcpy(rec, args->structureInput, sizeof(rec));
+		IOLockLock(fFB->fLock);
+		sweet_swap_layers_fill(rec);    /* 1262 */
+		IOLockUnlock(fFB->fLock);
 		sweet_swaptrace('E', get32(rec, 0x50));  /* 0987 */
 		traceSwap = get32(rec, 0x50);   /* 0994 */
 		fFB->swap(rec);

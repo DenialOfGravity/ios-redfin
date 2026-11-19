@@ -1385,7 +1385,11 @@ SYSCTL_PROC(_kern, OID_AUTO, sweet_surfalign_limits, CTLTYPE_INT | CTLFLAG_RW | 
 
 static int present_wait_locked(uint32_t k, const char *why);
 
-#define SLOTS           4
+/* 1262: 8 surface slots; with kern.sweet_present_layers 0 only the first 4 are used (as before), with 1 all 8 (two
+ * composited rings of 3 surfaces each would otherwise remap every frame) */
+#define SLOTS           8
+extern uint32_t sweet_present_layers;
+#define SLOTS_LIVE      (sweet_present_layers ? SLOTS : 4)
 #define SLOT_IOVA(n)    (0x100000000ULL + 0x1000000ULL * (n))
 #define SLOT_MAX        0x1000000ULL
 #define SLOT_PAGES      1024
@@ -1417,7 +1421,7 @@ sweet_gpu_map_surface(uint64_t key, const uint64_t *pages, uint32_t npages, uint
 		return -1;
 	}
 	int s = 0;
-	for (int i = 1; i < SLOTS; i++) {
+	for (int i = 1; i < SLOTS_LIVE; i++) {
 		if (slot[i].used < slot[s].used) {
 			s = i;
 		}
@@ -1608,6 +1612,89 @@ display_mask_build(uint32_t r, uint32_t ext)
 }
 
 /*
+ * 1262: the end of a present, shared by sweet_gpu_present and sweet_gpu_present_layers: with the GPU lock held, puts
+ * the IB (n dwords) on the ring, unlocks, keeps the present statistics. 0 queued, 1 busy (the IB slot two presents
+ * back still queued, or put off), -1 failed.
+ */
+static int
+present_submit_unlock(uint32_t *ib, uint32_t n, uint64_t t0, uint64_t t1)
+{
+	/*
+	 * Not waited for: the vsync timer must not block behind the Metal clients' work queued ahead of it
+	 * (a waited present took 15-30 ms with metal2vulkan's frames in the ring, and the vsync notifications
+	 * CA paces on came late). Two IB slots: only the one two presents back must have landed.
+	 */
+	uint32_t k = present_next & 1;
+	/*
+	 * 0158: never block the vsync tick behind client render jobs. The present of this IB slot (two frames
+	 * back) still queued: 1, "busy" — the framebuffer keeps the frame and tries again on the next tick
+	 * (sweetpresentwait=1: the old blocking wait).
+	 */
+	static int block = -1;
+	if (block < 0 && !PE_parse_boot_argn("sweetpresentwait", &block, sizeof(block)))
+		block = 0;
+	if (!block && present_fence[k] && !a6_fence_done(&gpu, present_fence[k])) {
+		if (gpu_hung_locked(500)) {
+			gpu_recover_locked("present");
+			lck_mtx_unlock(&sweet_gpu_lock);
+			return -1;
+		}
+		stat_busy++;
+		lck_mtx_unlock(&sweet_gpu_lock);
+		return 1;
+	}
+	int rc = present_wait_locked(k, "present");
+	if (rc == 0) {
+		a6_write(a6_pool_pa(&gpu, PRESENT_IB(k)), ib, 4ULL * n);
+		gpu_note_submit_locked();
+		present_fence[k] = a6_submit_ib_async(&gpu, a6_pool_va(PRESENT_IB(k)), n, 100);
+		gpu_owner_locked(present_fence[k], 0);
+		present_queued_abs[k] = present_fence[k] ? mach_absolute_time() : 0;	/* 0943 */
+		present_swap_abs[k] = present_fence[k] ? present_tag : 0;	/* 0946 */
+		rc = present_fence[k] ? 0 : -1;
+		present_next++;
+		if (fb_flip > 0 && present_fence[k]) {
+			back_fence = present_fence[k];	/* 0905: flipped to once it lands (flip_poll_locked) */
+		}
+	}
+	lck_mtx_unlock(&sweet_gpu_lock);
+	uint64_t t2 = mach_absolute_time();
+	stat_clean_abs += t1 - t0;
+	stat_gpu_abs += t2 - t1;
+	/*
+	 * 0942: the present line per window of 300 frames, readable on its own: how long the window took and the
+	 * presents a second in it, the mean cache clean and blit queueing per frame, and what happened in that window
+	 * only (presents put off because the previous blit was still queued, flips, flips taken as latched by time),
+	 * with the mode (single buffer / flip) and the GPU clock step. The totals since boot follow in brackets.
+	 */
+	static uint64_t win_abs;
+	static uint32_t win_busy, win_late;
+	static uint64_t win_flips;
+	if (win_abs == 0) {
+		win_abs = t0;
+	}
+	if ((++stat_frames % 300) == 0) {
+		uint64_t c, g, span;
+		absolutetime_to_nanoseconds(stat_clean_abs, &c);
+		absolutetime_to_nanoseconds(stat_gpu_abs, &g);
+		absolutetime_to_nanoseconds(t2 - win_abs, &span);
+		uint32_t freq = 0;
+		PE_parse_boot_argn("sweetgpufreq", &freq, sizeof(freq));
+		a6_log("present: 300 frames in %llu ms = %llu.%llu/s (%s, gpufreq %u); per frame clean %llu us, blit %llu us; "
+		    "put off %u, flips %llu, late %u [total %llu frames, put off %u, flips %llu, late %u]\n",
+		    span / 1000000, span ? 300000000000ULL / span : 0, span ? (3000000000000ULL / span) % 10 : 0,
+		    fb_flip > 0 ? "flip" : "single buffer", freq, c / 1000 / 300, g / 1000 / 300, stat_busy - win_busy,
+		    stat_flips - win_flips, stat_flip_late - win_late, stat_frames, stat_busy, stat_flips, stat_flip_late);
+		stat_clean_abs = stat_gpu_abs = 0;
+		win_abs = t2;
+		win_busy = stat_busy;
+		win_flips = stat_flips;
+		win_late = stat_flip_late;
+	}
+	return rc;
+}
+
+/*
  * Blit a mapped surface, scaled to fit and centred, into the panel memory
  * (rows of fb_pitch bytes). With corner_radius, the image gets continuous
  * corners: the rows they cover go to a staging image in the pool first (same
@@ -1721,83 +1808,103 @@ sweet_gpu_present(int s, uintptr_t kva, uint32_t offset, uint32_t w, uint32_t h,
 	} else {
 		n = a6_blit_ib(&gpu, &frame, ib);
 	}
-	/*
-	 * Not waited for: the vsync timer must not block behind the Metal clients' work queued ahead of it
-	 * (a waited present took 15-30 ms with metal2vulkan's frames in the ring, and the vsync notifications
-	 * CA paces on came late). Two IB slots: only the one two presents back must have landed.
-	 */
-	uint32_t k = present_next & 1;
-	/*
-	 * 0158: never block the vsync tick behind client render jobs. The present of this IB slot (two frames
-	 * back) still queued: 1, "busy" — the framebuffer keeps the frame and tries again on the next tick
-	 * (sweetpresentwait=1: the old blocking wait).
-	 */
-	static int block = -1;
-	if (block < 0 && !PE_parse_boot_argn("sweetpresentwait", &block, sizeof(block)))
-		block = 0;
-	if (!block && present_fence[k] && !a6_fence_done(&gpu, present_fence[k])) {
-		if (gpu_hung_locked(500)) {
-			gpu_recover_locked("present");
-			lck_mtx_unlock(&sweet_gpu_lock);
-			return -1;
-		}
-		stat_busy++;
-		lck_mtx_unlock(&sweet_gpu_lock);
+	int rc = present_submit_unlock(ib, n, t0, t1);
+	if (rc == 1) {
 		return 1;
-	}
-	int rc = present_wait_locked(k, "present");
-	if (rc == 0) {
-		a6_write(a6_pool_pa(&gpu, PRESENT_IB(k)), ib, 4ULL * n);
-		gpu_note_submit_locked();
-		present_fence[k] = a6_submit_ib_async(&gpu, a6_pool_va(PRESENT_IB(k)), n, 100);
-		gpu_owner_locked(present_fence[k], 0);
-		present_queued_abs[k] = present_fence[k] ? mach_absolute_time() : 0;	/* 0943 */
-		present_swap_abs[k] = present_fence[k] ? present_tag : 0;	/* 0946 */
-		rc = present_fence[k] ? 0 : -1;
-		present_next++;
-		if (fb_flip > 0 && present_fence[k]) {
-			back_fence = present_fence[k];	/* 0905: flipped to once it lands (flip_poll_locked) */
-		}
-	}
-	lck_mtx_unlock(&sweet_gpu_lock);
-	uint64_t t2 = mach_absolute_time();
-	stat_clean_abs += t1 - t0;
-	stat_gpu_abs += t2 - t1;
-	/*
-	 * 0942: the present line per window of 300 frames, readable on its own: how long the window took and the
-	 * presents a second in it, the mean cache clean and blit queueing per frame, and what happened in that window
-	 * only (presents put off because the previous blit was still queued, flips, flips taken as latched by time),
-	 * with the mode (single buffer / flip) and the GPU clock step. The totals since boot follow in brackets.
-	 */
-	static uint64_t win_abs;
-	static uint32_t win_busy, win_late;
-	static uint64_t win_flips;
-	if (win_abs == 0) {
-		win_abs = t0;
-	}
-	if ((++stat_frames % 300) == 0) {
-		uint64_t c, g, span;
-		absolutetime_to_nanoseconds(stat_clean_abs, &c);
-		absolutetime_to_nanoseconds(stat_gpu_abs, &g);
-		absolutetime_to_nanoseconds(t2 - win_abs, &span);
-		uint32_t freq = 0;
-		PE_parse_boot_argn("sweetgpufreq", &freq, sizeof(freq));
-		a6_log("present: 300 frames in %llu ms = %llu.%llu/s (%s, gpufreq %u); per frame clean %llu us, blit %llu us; "
-		    "put off %u, flips %llu, late %u [total %llu frames, put off %u, flips %llu, late %u]\n",
-		    span / 1000000, span ? 300000000000ULL / span : 0, span ? (3000000000000ULL / span) % 10 : 0,
-		    fb_flip > 0 ? "flip" : "single buffer", freq, c / 1000 / 300, g / 1000 / 300, stat_busy - win_busy,
-		    stat_flips - win_flips, stat_flip_late - win_late, stat_frames, stat_busy, stat_flips, stat_flip_late);
-		stat_clean_abs = stat_gpu_abs = 0;
-		win_abs = t2;
-		win_busy = stat_busy;
-		win_flips = stat_flips;
-		win_late = stat_flip_late;
 	}
 	*out_dx = frame.dx;
 	*out_dy = frame.dy;
 	*out_dw = frame.dw;
 	*out_dh = frame.dh;
 	return rc;
+}
+
+/*
+ * 1262: one swap of several layers (kern.sweet_present_layers, SweetFramebuffer.cpp), composited by the 2D engine into
+ * the panel buffer that is not on screen, as Apple's display driver composites a swap's layers in hardware: layer 0
+ * first (copied), each layer above blended over it (source-over), every layer scaled from its source rectangle to its
+ * panel rectangle; then the corner mattes over the panel's corners. Needs 0905's flip (the back buffer is never
+ * scanned out while it is drawn); layer 0 must cover the panel (there is no fill). Same IB slots, fences and statistics
+ * as sweet_gpu_present. 0 queued, 1 busy (try again on the next tick), -1 not possible (the caller says why).
+ */
+struct sweet_gpu_layer {
+	int       slot;
+	uintptr_t kva;          /* clean through it first (0: no clean) */
+	uint32_t  offset, w, h, pitch;
+	uint32_t  sx, sy, sw, sh;       /* source rectangle, surface pixels */
+	uint32_t  dx, dy, dw, dh;       /* destination rectangle, panel pixels */
+	uint32_t  blend;                /* 0 copy, 1 source-over */
+};
+int sweet_gpu_present_layers(const struct sweet_gpu_layer *ly, uint32_t nl, uint32_t fb_pitch, uint32_t corner_radius);
+int
+sweet_gpu_present_layers(const struct sweet_gpu_layer *ly, uint32_t nl, uint32_t fb_pitch, uint32_t corner_radius)
+{
+	if (!gpu_ready || nl == 0 || nl > 4 || (fb_pitch & 63) || fb_pitch < PANEL_W * 4 || !fb_flip_on()) {
+		return -1;
+	}
+	for (uint32_t i = 0; i < nl; i++) {
+		const struct sweet_gpu_layer *l = &ly[i];
+		if (l->slot < 0 || l->slot >= SLOTS || !slot[l->slot].npages || l->w == 0 || l->h == 0 || (l->pitch & 63) ||
+		    l->sw == 0 || l->sh == 0 || l->sx + l->sw > l->w || l->sy + l->sh > l->h ||
+		    l->dw == 0 || l->dh == 0 || l->dx + l->dw > PANEL_W || l->dy + l->dh > PANEL_H) {
+			return -1;
+		}
+	}
+	if (ly[0].dx != 0 || ly[0].dy != 0 || ly[0].dw != PANEL_W || ly[0].dh != PANEL_H) {
+		return -1;
+	}
+	uint64_t t0 = mach_absolute_time();
+	for (uint32_t i = 0; i < nl; i++) {
+		if (ly[i].kva) {
+			clean_dcache64((addr64_t)ly[i].kva, (unsigned)((uint64_t)ly[i].pitch * ly[i].h + ly[i].offset), FALSE);
+		}
+	}
+	uint64_t t1 = mach_absolute_time();
+	uint32_t ext = corner_radius ? sweet_display_corner_extent(corner_radius) : 0;
+	if (ext > DISPLAY_MASK_SIDE || 2 * ext >= PANEL_W) {
+		ext = 0;
+	}
+	static uint32_t ib[(4 + 4) * A6_BLIT_MAX_DW];
+	lck_mtx_lock(&sweet_gpu_lock);
+	present_landed_locked(mach_absolute_time());
+	flip_poll_locked();
+	if (!flip_latched_locked()) {
+		stat_busy++;
+		lck_mtx_unlock(&sweet_gpu_lock);
+		return 1;
+	}
+	uint64_t fb_gva = A6_GVA_FB + (scan_buf ^ 1) * A6_FB_BUF_OFF;
+	uint32_t n = 0;
+	for (uint32_t i = 0; i < nl; i++) {
+		const struct sweet_gpu_layer *l = &ly[i];
+		struct a6_blit b = {
+			.src_iova = SLOT_IOVA(l->slot) + l->offset, .src_w = l->w, .src_h = l->h, .src_pitch = l->pitch,
+			.sx = l->sx, .sy = l->sy, .sw = l->sw, .sh = l->sh,
+			.dst_iova = fb_gva, .dst_pitch = fb_pitch,
+			.dx = l->dx, .dy = l->dy, .dw = l->dw, .dh = l->dh,
+			.filter = true, .blend = l->blend != 0,
+		};
+		n += a6_blit_ib(&gpu, &b, ib + n);
+	}
+	if (ext) {
+		if (display_mask_radius != corner_radius) {
+			display_mask_build(corner_radius, ext);
+			display_mask_radius = corner_radius;
+		}
+		for (uint32_t corner = 0; corner < 4; corner++) {
+			struct a6_blit matte = {
+				.src_iova = A6_GVA_POOL + DISPLAY_MASK_OFF,
+				.src_w = DISPLAY_MASK_DIM, .src_h = DISPLAY_MASK_DIM, .src_pitch = DISPLAY_MASK_PITCH,
+				.sx = (corner & 1) * DISPLAY_MASK_SIDE, .sy = (corner >> 1) * DISPLAY_MASK_SIDE,
+				.sw = ext, .sh = ext,
+				.dst_iova = fb_gva, .dst_pitch = fb_pitch,
+				.dx = (corner & 1) ? PANEL_W - ext : 0, .dy = (corner & 2) ? PANEL_H - ext : 0,
+				.dw = ext, .dh = ext, .blend = true,
+			};
+			n += a6_blit_ib(&gpu, &matte, ib + n);
+		}
+	}
+	return present_submit_unlock(ib, n, t0, t1);
 }
 
 /*
@@ -1956,6 +2063,9 @@ SYSCTL_INT(_kern, OID_AUTO, sweet_present_honest, CTLFLAG_RW | CTLFLAG_LOCKED, &
 extern uint32_t sweet_present_nolayer;     /* 1261 */
 SYSCTL_INT(_kern, OID_AUTO, sweet_present_nolayer, CTLFLAG_RW | CTLFLAG_LOCKED, &sweet_present_nolayer, 0,
     "SWEET FB 1261: 1 = a swap's layer naming no surface is off (not a layer), bits above 3 ignored; 0 = raw mask");
+extern uint32_t sweet_present_layers;      /* 1262 */
+SYSCTL_INT(_kern, OID_AUTO, sweet_present_layers, CTLFLAG_RW | CTLFLAG_LOCKED, &sweet_present_layers, 0,
+    "SWEET FB 1262: 1 = a swap keeps the layers it does not set and its 2-4 live layers are composited by the GPU; 0 = one layer only");
 /* 1186: display off blanks the panel (DCS 0x28 + 0x51 0), display on restores it (SweetFramebuffer.cpp) */
 extern uint32_t sweet_fb_sleep_blank;
 SYSCTL_UINT(_kern, OID_AUTO, sweet_fb_sleep_blank, CTLFLAG_RW | CTLFLAG_LOCKED, &sweet_fb_sleep_blank, 0,
