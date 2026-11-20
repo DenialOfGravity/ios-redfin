@@ -296,7 +296,11 @@ static int core_ok(void)
 		fake_hit = 1;
 		return 0;
 	}
-	int ok = ahb_on() && !(rd32(GCC_VIDEO_AXI) & CLK_OFF) && (vrd(GDSC_MVSC) & PWR_ON) && (vrd(GDSC_MVS0) & PWR_ON);
+	/* venus-hw VENUSCTL_LINUX: gcc_video_axi stays off (as under stock Linux) and mvs0 may be in HW control (collapsed
+	 * by the firmware between frames, powered on demand) */
+	int lx = getenv("VENUSCTL_LINUX") != NULL;
+	int ok = ahb_on() && (lx || !(rd32(GCC_VIDEO_AXI) & CLK_OFF)) && (vrd(GDSC_MVSC) & PWR_ON) &&
+		 ((vrd(GDSC_MVS0) & PWR_ON) || (lx && (vrd(GDSC_MVS0) & HW_CONTROL)));
 	for (unsigned i = 0; i < NBR && ok; i++)
 		if (!branches[i].cvp || cvp)
 			ok = !(vrd(branches[i].pa) & CLK_OFF);
@@ -365,6 +369,8 @@ static int intclr_on;	/* P0d: VENUSCTL_INTCLR=1 (watch): the interrupt clear reg
 static int allowed(uint32_t pa)
 {
 	if (pa == GCC_VIDEO_AHB || pa == GCC_VIDEO_AXI)
+		return 1;
+	if (pa == CORE + 0xe0010)	/* venus-hw: WRAPPER_INTR_MASK (intmask, VENUSCTL_LINUX) */
 		return 1;
 	/* stage 2 steps 4-6, each from its downstream line (defines above) */
 	if (pa == WRAP_CPU_CGCDIS || pa == WRAP_CPU_CLKCFG)	/* boot: clock_config_on_enable_vpu5 */
@@ -818,6 +824,12 @@ static void ahb_hwctl_restore(void)
 
 int power_on(void)
 {
+	/* venus-hw VENUSCTL_LINUX=1: the stock msm_vidc order seen in TWRP (logs/video-1120/twrp/coreinit-seq.txt):
+	 * cvp (mvs1) powered with its clocks, gcc_video_axi left off, WRAPPER_INTR_MASK unmasked before the PIL load;
+	 * boot hands mvs0 + mvs1 to HW after auth + mem protect */
+	int lx = getenv("VENUSCTL_LINUX") != NULL;
+	if (lx)
+		cvp = 1;
 	/* Linux order (msm_vidc venus_power_on: __vote_buses, then regulators, then clocks whose prepare votes the
 	 * videocc vdd_cx level): the BCMs first, then P0c (venus_rails.c, default off): VENUSCTL_RAILS raises cx.lvl
 	 * (redfin DT: the only video rail; raise only) before anything is clocked, VENUSCTL_TBUVOTE holds
@@ -832,7 +844,7 @@ int power_on(void)
 	ahb_hwctl_clear();
 	if (gcc_on(GCC_VIDEO_AHB, "gcc_video_ahb", 1))	/* BRANCH_HALT-style poll, as gcc_video_axi */
 		return power_off(), 1;
-	int axi_late = gcc_on(GCC_VIDEO_AXI, "gcc_video_axi", 0);	/* may need the video GDSCs to report on */
+	int axi_late = lx ? 0 : gcc_on(GCC_VIDEO_AXI, "gcc_video_axi", 0);	/* may need the video GDSCs to report on */
 
 	/* videocc-lito.c video_multipipe_fixup writes L 0x14 into the config for either efuse bit, but the RCG then sets
 	 * the PLL's rate itself (CLK_SET_RATE_PARENT): with VP fmax off the table still starts at 240 MHz = PLL 480 / 2,
@@ -871,6 +883,11 @@ int power_on(void)
 		return power_off(), 1;
 	}
 	printf("venus: WRAPPER_HW_VERSION %#x = %#010x\n", WRAP_HW_VERSION, rd32(WRAP_HW_VERSION));
+	if (lx) {
+		uint32_t m = rd32(CORE + 0xe0010);
+		wr(CORE + 0xe0010, m & ~0x14u, "WRAPPER_INTR_MASK unmask A2HWD|A2H (Linux, before the PIL load)");
+		printf("venus: linux: WRAPPER_INTR_MASK %#x -> %#x, cvp on, gcc_video_axi left off\n", m, rd32(CORE + 0xe0010));
+	}
 	return 0;
 }
 
@@ -958,6 +975,30 @@ static uint8_t *slurp(const char *path, size_t *len)
 	return b;
 }
 
+
+/*
+ * venus-hw: where the PAS metadata (mdt header + hash segment) lives for init_image. It was a PMEM_ALLOC page of XNU's
+ * own RAM, freed right after init_image (and in any case when venusctl exits). TZ keeps that buffer for the subsystem
+ * (upstream qcom_scm_pas_init_image: "the metadata must be kept until auth_and_reset", and it is XPU-locked while
+ * held): XNU reusing the page = a secure access violation = the silent warm reset seen at random times after
+ * init_image (2026-11-20, logs/research/venus-hw-video-2026-11-20.md). wland never frees its modem/IPA metadata and
+ * never saw it. Default now: a fixed page at the top of the Venus window (0xa2600000-0xaca00000, never XNU's RAM:
+ * xram 3/13 keep it out), not freed. VENUSCTL_META_PMEM=1: the old PMEM_ALLOC + free behaviour (A/B).
+ */
+#define META_WIN_PA	0xac9f0000ull	/* 64 KB under the window's end; the metadata is ~7 KB */
+static uint64_t meta_place(const void *meta, size_t len, int *pmem)
+{
+	*pmem = getenv("VENUSCTL_META_PMEM") != NULL;
+	uint64_t pa = *pmem ? pm_alloc(len, 0x1000) : META_WIN_PA;
+	if (!pa || len > 0x10000)
+		return 0;
+	if (pm_wr(pa, meta, (len + 3) & ~(size_t)3))
+		return 0;
+	printf("venus: metadata %zu bytes at %#llx (%s)\n", len, (unsigned long long)pa,
+	       *pmem ? "PMEM_ALLOC, freed after init_image: VENUSCTL_META_PMEM" : "Venus window, kept");
+	pm_step("metadata at %#llx (%s)", (unsigned long long)pa, *pmem ? "pmem" : "window");
+	return pa;
+}
 /* venus.mdt and its metadata (ELF header + phdrs + hash segment), shared by pas-check and boot */
 struct fwimg {
 	uint8_t *mdt, *meta;
@@ -1034,14 +1075,15 @@ int pas_check(const char *fw, int no_shutdown)
 	int64_t rc = scm(7, 1, PAS_VENUS, 0, 0, &r1);
 	printf("venus: pas supported(%d) -> %lld/%llx\n", PAS_VENUS, (long long)rc, (unsigned long long)r1);
 
-	uint64_t meta_pa = pm_alloc(meta_len, 0x1000);
+	int meta_pmem;
+	uint64_t meta_pa = meta_place(meta, meta_len, &meta_pmem);
 	if (!meta_pa)
 		return 1;
-	pm_wr(meta_pa, meta, (meta_len + 3) & ~(size_t)3);
 	printf("venus: pas init_image(%d, %llx)...\n", PAS_VENUS, (unsigned long long)meta_pa);
 	rc = scm(1, 2 | (2u << 6), PAS_VENUS, meta_pa, 0, &r1);
 	printf("venus: pas init_image -> %lld/%llx\n", (long long)rc, (unsigned long long)r1);
-	pm_free(meta_pa);
+	if (meta_pmem)
+		pm_free(meta_pa);
 	int init_ok = !rc && !r1;
 	if (no_shutdown && init_ok) {	/* review 8.5.8: record it, so shutdown can undo it */
 		FILE *sf = fopen(STATE, "w");
@@ -1468,14 +1510,15 @@ int boot(const char *fw, int keep)
 	uint64_t r1 = 0;
 	int64_t rc = scm(7, 1, PAS_VENUS, 0, 0, &r1);
 	printf("venus: pas supported(%d) -> %lld/%llx\n", PAS_VENUS, (long long)rc, (unsigned long long)r1);
-	uint64_t meta_pa = pm_alloc(f.meta_len, 0x1000);
+	int meta_pmem;
+	uint64_t meta_pa = meta_place(f.meta, f.meta_len, &meta_pmem);
 	if (!meta_pa)
 		return boot_fail(&v);
-	pm_wr(meta_pa, f.meta, (f.meta_len + 3) & ~(size_t)3);
 	printf("venus: pas init_image(%d, %llx)...\n", PAS_VENUS, (unsigned long long)meta_pa);
 	rc = scm(1, 2 | (2u << 6), PAS_VENUS, meta_pa, 0, &r1);
 	printf("venus: pas init_image -> %lld/%llx\n", (long long)rc, (unsigned long long)r1);
-	pm_free(meta_pa);
+	if (meta_pmem)
+		pm_free(meta_pa);
 	if (rc || r1)
 		return boot_fail(&v);	/* nothing in TZ: no shutdown (adspboot adsp3) */
 	v.pas = 1;
@@ -1532,6 +1575,11 @@ int boot(const char *fw, int keep)
 			return boot_fail(&v);
 	}
 	smmu_snapshot("after mem protect");
+	if (getenv("VENUSCTL_LINUX")) {	/* __hand_off_regulators: vcodec and cvp to HW control */
+		upd(GDSC_MVS0, HW_CONTROL, HW_CONTROL, "mvs0 HW_CONTROL (hand off)");
+		upd(GDSC_MVS1, HW_CONTROL, HW_CONTROL, "mvs1 HW_CONTROL (hand off)");
+		printf("venus: linux: hand off mvs0 %#010x mvs1 %#010x to HW\n", vrd(GDSC_MVS0), vrd(GDSC_MVS1));
+	}
 	core_status("after auth");
 	if (keep) {
 		printf("venus: boot ok, kept (state %s): next venusctl init, or venusctl shutdown\n", STATE);
@@ -2114,14 +2162,20 @@ int watch(unsigned secs, int sysinit, uint32_t debug)
 	else if (pcm && core_ok() && pc_prep(intclr_on) < 0)
 		printf("venus: watch: pc: queue failure or firmware error during PC_PREP, watching on\n");
 	uint64_t s = 0x15000000ull;
-	uint32_t last[16] = { 0 };
+	uint32_t last[18] = { 0 };
+	/* venus-hw: VENUSCTL_WATCH_MS (default 200): the poll period; the window bank's FSR/FAR are part of the change test */
+	unsigned watch_ms = getenv("VENUSCTL_WATCH_MS") ? (unsigned)atoi(getenv("VENUSCTL_WATCH_MS")) : 200;
+	if (watch_ms < 1 || watch_ms > 10000)
+		watch_ms = 200;
 	double t0 = mono_ms(), tl = -1e9, tp = mono_ms();
 	unsigned n = 0;
 	for (;;) {
 		double t = mono_ms();
 		if (t - t0 > secs * 1e3)
 			break;
-		uint32_t cur[16] = { 0 };
+		uint32_t cur[18] = { 0 };
+		if (win_cbp)
+			cur[16] = rd32(win_cbp + 0x58), cur[17] = rd32(win_cbp + 0x60);
 		int on = core_ok();
 		cur[0] = (uint32_t)on;
 		cur[1] = vrd(GDSC_MVSC), cur[2] = vrd(GDSC_MVS0), cur[3] = vrd(PLL_MODE), cur[4] = rd32(GCC_VIDEO_AXI);
@@ -2138,15 +2192,15 @@ int watch(unsigned secs, int sysinit, uint32_t debug)
 		int changed = memcmp(cur, last, sizeof(cur)) != 0;
 		if (changed || t - tl >= 1000) {	/* P0b: a line a second (uptime + rails), so a reset shows how long it lived */
 			tl = t;
-			char line[480];
+			char line[600];
 			snprintf(line, sizeof(line), "watch %.1f s: %s CTRL_STATUS %#010x (init %u idle %u pc_ready %u err %#x)"
 				 " CPU_STATUS %#x INTR_STATUS %#x%s | NoC ERRVLD %#x LOG0 %#x LOG1 %#x LOG2 %#x | sGFSR %#x"
 				 " sGFSYNR0 %#x SYNR1 %#x SYNR2 %#x | gdsc mvsc %#x mvs0 %#x pll %#x axi %#x | tbu_sf0 vote %#x"
-				 " status %#x %#x%s",
+				 " status %#x %#x | win FSR %#x FAR %#x%s",
 				 (t - t0) / 1e3, on ? "on" : "CLOCK/GDSC OFF", cur[9], cur[9] & 1, (cur[9] >> 30) & 1,
 				 (cur[9] >> 8) & 1, cur[9] & 0xfe, cur[10], cur[11], (cur[11] & 0x10) ? " (WATCHDOG)" : "",
 				 cur[12], cur[13], cur[14], cur[15], cur[5], cur[6], cur[7], cur[8], cur[1], cur[2], cur[3], cur[4],
-				 tbu, tbs0, tbs1, changed ? "" : " (same)");
+				 tbu, tbs0, tbs1, cur[16], cur[17], changed ? "" : " (same)");
 			char rl[200];
 			rails_line(rl, sizeof(rl));
 			if (pcm || intclr_on) {	/* P0d: the PC result and the ack count on every line */
@@ -2168,9 +2222,9 @@ int watch(unsigned secs, int sysinit, uint32_t debug)
 			sys_ping("watch");
 			tp = mono_ms();
 		}
-		if (on && n++ % 25 == 0)
+		if (on && n++ % (5000 / watch_ms + 1) == 0)
 			win_faults("watch");
-		delay_ms(200);
+		delay_ms(watch_ms);
 	}
 	printf("venus: watch: %u s done, phone alive\n", secs);
 	return 0;
@@ -3540,5 +3594,39 @@ int fwdump(uint64_t a)
 	} else {
 		printf("venus: fwdump: core not read (gcc_video_ahb %#010x: clocks/GDSCs off or gated)\n", rd32(GCC_VIDEO_AHB));
 	}
+	return 0;
+}
+
+/*
+ * venus-hw (Stage 1, experiment 3): Linux-faithful pieces venusctl never did.
+ * hwctl: msm_vidc hands the vcodec GDSC (mvs0, qcom,support-hw-trigger in the redfin DT) to the hardware once the
+ * firmware is up (regulator mode FAST -> gdsc HW_CONTROL, GDSCR bit 1), so the firmware can collapse/restore vcodec
+ * itself; mvsc (iris-ctl) stays SW. off puts it back to SW (as before a power off).
+ * intmask: __interrupt_init (hfi_iris1): WRAPPER_INTR_MASK &= ~(A2HWD | A2H). The SPI stays disabled in the GIC; the
+ * status is acked by watch with VENUSCTL_INTCLR=1.
+ */
+#define WRAP_INTR_MASK	(CORE + 0xe0010)
+int hwctl_cmd(int on)
+{
+	if (!core_ok()) {
+		printf("venus: refused: power is off\n");
+		return 1;
+	}
+	uint32_t v = vrd(GDSC_MVS0);
+	upd(GDSC_MVS0, HW_CONTROL, on ? HW_CONTROL : 0, on ? "mvs0 HW_CONTROL on" : "mvs0 HW_CONTROL off");
+	printf("venus: gdsc mvs0 %#010x -> %#010x (HW_CONTROL %s)\n", v, vrd(GDSC_MVS0), on ? "on" : "off");
+	pm_step("hwctl %d: mvs0 %#x -> %#x", on, v, vrd(GDSC_MVS0));
+	return 0;
+}
+
+int intmask_cmd(void)
+{
+	if (!core_ok()) {
+		printf("venus: refused: power is off\n");
+		return 1;
+	}
+	uint32_t v = rd32(WRAP_INTR_MASK);
+	wr(WRAP_INTR_MASK, v & ~0x14u, "WRAPPER_INTR_MASK unmask A2HWD|A2H");
+	printf("venus: WRAPPER_INTR_MASK %#010x -> %#010x\n", v, rd32(WRAP_INTR_MASK));
 	return 0;
 }
