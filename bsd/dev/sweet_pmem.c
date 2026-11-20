@@ -91,6 +91,18 @@ struct pmem_rpmh {
 };
 #define PMEM_RPMH       _IOW('P', 5, struct pmem_rpmh)
 extern int sweet_rpmh_write(const char *res, unsigned n, const uint32_t *offsets, const uint32_t *values);
+/*
+ * 1269: PMEM_RPMH_CL = PMEM_RPMH as one named client (id 0..8; venus = 1): with kern.sweet_rpmh_agg its BCM votes
+ * are aggregated with the other clients' (sweet_rpmh.c) and its 0 drops only its own share. PMEM_RPMH stays one
+ * shared client (2).
+ */
+struct pmem_rpmh_cl {
+	uint32_t client;        /* 0..8 */
+	struct pmem_rpmh r;
+};
+#define PMEM_RPMH_CL    _IOW('P', 9, struct pmem_rpmh_cl)
+#define PMEM_RPMH_CL_N  9u
+extern int sweet_rpmh_vote(unsigned client, const char *res, unsigned n, const uint32_t *offsets, const uint32_t *values);
 
 #define PMEM_MAPS       16              /* 2 MB device windows, round robin */
 #define PMEM_WIN        0x200000ULL
@@ -420,8 +432,21 @@ pm_ioctl(__unused dev_t dev, u_long cmd, caddr_t data, __unused int flag, __unus
 		struct pmem_rpmh *r = (struct pmem_rpmh *)data;
 		r->res[sizeof(r->res) - 1] = 0;
 		lck_mtx_unlock(&sweet_pmem_lock);       /* waits up to 100 ms; not under our lock */
-		err = sweet_rpmh_write(r->res, r->n, r->offset, r->value);
+		err = sweet_rpmh_vote(2, r->res, r->n, r->offset, r->value);
 		printf("SWEET PMEM: rpmh %s %u cmds (%#x=%u ...) -> %d\n", r->res, r->n, r->offset[0], r->value[0], err);
+		return err;
+	}
+	case PMEM_RPMH_CL: {                    /* 1269 */
+		struct pmem_rpmh_cl *rc = (struct pmem_rpmh_cl *)data;
+		struct pmem_rpmh *r = &rc->r;
+		r->res[sizeof(r->res) - 1] = 0;
+		lck_mtx_unlock(&sweet_pmem_lock);
+		if (rc->client >= PMEM_RPMH_CL_N) {
+			return EINVAL;
+		}
+		err = sweet_rpmh_vote(3 + rc->client, r->res, r->n, r->offset, r->value);
+		printf("SWEET PMEM: rpmh client %u %s %u cmds (%#x=%#x ...) -> %d\n", rc->client, r->res, r->n, r->offset[0],
+		    r->value[0], err);
 		return err;
 	}
 	default:

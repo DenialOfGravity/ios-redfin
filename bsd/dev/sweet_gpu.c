@@ -267,6 +267,7 @@ a6_firmware(const char *name, uint32_t *len)
 /* ---- bring-up ---- */
 
 int sweet_rpmh_write(const char *res, unsigned n, const uint32_t *offsets, const uint32_t *values);
+int sweet_rpmh_vote(unsigned client, const char *res, unsigned n, const uint32_t *offsets, const uint32_t *values);
 
 /*
  * DDR (BCM MC0) and the memory NoC (SH0) at their top levels: nothing else votes them for the GPU (mainline
@@ -285,7 +286,7 @@ gpu_bus_vote(void)
 	static const char *const bcm[] = { "MC0", "SH0" };
 	for (unsigned i = 0; i < sizeof(bcm) / sizeof(bcm[0]); i++) {
 		uint32_t off = 0, val = 1u << 30 | 1u << 29 | 0x3fffu << 14 | 0x3fffu;
-		int rc = sweet_rpmh_write(bcm[i], 1, &off, &val);
+		int rc = sweet_rpmh_vote(1, bcm[i], 1, &off, &val);   /* 1269: client 1 (GPU), see sweet_rpmh.c */
 		a6_log("bus vote %s top -> %d\n", bcm[i], rc);
 	}
 }

@@ -528,16 +528,232 @@ rh_blocked(void)
 }
 
 /*
+ * 1269: per-client BCM votes (kern.sweet_rpmh_agg; default 0 = unchanged: the apps DRV holds one vote per BCM and the
+ * last write of any XNU user wins). The driver keeps every client's own share of every BCM address it voted (always,
+ * also at 0, so the sysctl can be flipped at any time): x (avg) and y (peak) in BCM units, 0/0 when the command is not
+ * VALID. Clients: 0 kernel (sweet_rpmh_write: adsp, ufs, touch rails, ...), 1 GPU (gpu_bus_vote MC0/SH0), 2 /dev/pmem
+ * PMEM_RPMH (wland IP0, old venusctl), 3..11 /dev/pmem PMEM_RPMH_CL ids 0..8 (venus = 1, see sweet_pmem.c).
+ *   bit 0 (1): a BCM command is replaced by the aggregate of all clients' shares, as bcm-voter/msm_bus_arb_rpmh do
+ *              (sum of x saturated at 14 bits, max of y; ACV: OR of the enable masks), commit bit from the request,
+ *              VALID iff x or y != 0. MC0, SH0, CN0, MM0, SN0 are keepalive (mainline sm8250 bcm_*.keepalive): an
+ *              aggregate of 0 is sent as x = y = 1, never 0. So a client's 0 drops only its own share; the GPU alone
+ *              gives exactly its own command (0x6fffffff on MC0/SH0) as before.
+ *   bit 1 (2): with bit 0, a request whose every command equals the value last completed at that address is not
+ *              sent (no TCS, no RPMh round trip, answers 0): e.g. Venus's SH0/MC0 share under the GPU's top vote.
+ * Active (AMC) set only, like every vote of this driver; no sleep/wake sets. VRM/ARC commands are never touched.
+ * kern.sweet_rpmh_agg_state (RD string): per BCM "NAME@ADDR=SENT [flags] client:x/y ...".
+ */
+#define RH_CL_N         12u
+#define RH_CL_GPU       1u
+#define RH_CL_PMEM      2u
+#define RH_CL_USER      3u
+#define RH_AGG_N        24u
+#define RH_AGG_KEEP     1u
+#define RH_AGG_MASK     2u
+static unsigned rh_agg;
+SYSCTL_UINT(_kern, OID_AUTO, sweet_rpmh_agg, CTLFLAG_RW | CTLFLAG_LOCKED, &rh_agg, 0,
+    "1269: BCM votes: 0 last write wins | 1 per-client aggregate (sum x, max y) | 3 also skip unchanged sends");
+static struct {
+	uint32_t addr, sent;
+	bool sent_ok;
+	uint8_t flags;
+	char name[9];
+	uint16_t x[RH_CL_N], y[RH_CL_N];
+} rh_bcm[RH_AGG_N];
+static unsigned rh_bcm_n, rh_agg_skips, rh_agg_full, rh_agg_seq;
+
+static int
+rh_bcm_slot(uint32_t addr, const char *name)     /* under rh_lock; -1 when the table is full */
+{
+	for (unsigned i = 0; i < rh_bcm_n; i++) {
+		if (rh_bcm[i].addr == addr) {
+			return (int)i;
+		}
+	}
+	if (rh_bcm_n == RH_AGG_N) {
+		if (!rh_agg_full++) {
+			printf("SWEET RPMH: 1269: BCM table full (%u): %#x stays last-write-wins\n", RH_AGG_N, addr);
+		}
+		return -1;
+	}
+	unsigned i = rh_bcm_n++;
+	bzero(&rh_bcm[i], sizeof(rh_bcm[i]));
+	rh_bcm[i].addr = addr;
+	if (name) {
+		snprintf(rh_bcm[i].name, sizeof(rh_bcm[i].name), "%s", name);
+		static const char *const keep[] = { "MC0", "SH0", "CN0", "MM0", "SN0" };
+		for (unsigned k = 0; k < sizeof(keep) / sizeof(keep[0]); k++) {
+			if (!strcmp(name, keep[k])) {
+				rh_bcm[i].flags |= RH_AGG_KEEP;
+			}
+		}
+		if (!strcmp(name, "ACV")) {
+			rh_bcm[i].flags |= RH_AGG_MASK;
+		}
+	}
+	return (int)i;
+}
+
+static uint32_t
+rh_bcm_aggregate(unsigned s, uint32_t commit)   /* under rh_lock */
+{
+	uint32_t x = 0, y = 0;
+	for (unsigned c = 0; c < RH_CL_N; c++) {
+		if (rh_bcm[s].flags & RH_AGG_MASK) {
+			x |= rh_bcm[s].x[c];
+			y |= rh_bcm[s].y[c];
+		} else {
+			x += rh_bcm[s].x[c];
+			y = MAX(y, (uint32_t)rh_bcm[s].y[c]);
+		}
+	}
+	x = MIN(x, 0x3fffu);
+	if (!x && !y && (rh_bcm[s].flags & RH_AGG_KEEP)) {
+		x = y = 1;
+	}
+	return commit | ((x || y) ? 1u << 29 : 0) | x << 14 | y;
+}
+
+static int
+sysctl_sweet_rpmh_agg_state SYSCTL_HANDLER_ARGS
+{
+#pragma unused(oidp, arg1, arg2)
+	char buf[2048];
+	static const char *const cl[RH_CL_N] = { "k", "gpu", "pmem", "u0", "venus", "u2", "u3", "u4", "u5", "u6", "u7", "u8" };
+	bool ok = false;
+	for (unsigned tries = 0; tries < 64; tries++) {
+		unsigned s = __atomic_load_n(&rh_agg_seq, __ATOMIC_ACQUIRE);
+		if (s & 1u) {
+			delay(1);
+			continue;
+		}
+		int w = snprintf(buf, sizeof(buf), "agg=%u skips=%u",
+		    __atomic_load_n(&rh_agg, __ATOMIC_RELAXED), rh_agg_skips);
+		size_t o = w < 0 ? 0 : ((size_t)w < sizeof(buf) ? (size_t)w : sizeof(buf));
+		unsigned n = rh_bcm_n;
+		if (n > RH_AGG_N) {
+			n = RH_AGG_N;
+		}
+		for (unsigned i = 0; i < n && o < sizeof(buf); i++) {
+			char nm[9];
+			memcpy(nm, rh_bcm[i].name, sizeof(nm));
+			nm[sizeof(nm) - 1] = 0;
+			w = snprintf(buf + o, sizeof(buf) - o, "\n%s@%x=%x%s%s%s", nm, rh_bcm[i].addr,
+			    rh_bcm[i].sent, rh_bcm[i].sent_ok ? "" : "?", (rh_bcm[i].flags & RH_AGG_KEEP) ? " keep" : "",
+			    (rh_bcm[i].flags & RH_AGG_MASK) ? " mask" : "");
+			if (w < 0) {
+				break;
+			}
+			o = (size_t)w < sizeof(buf) - o ? o + (size_t)w : sizeof(buf);
+			for (unsigned c = 0; c < RH_CL_N && o < sizeof(buf); c++) {
+				if (rh_bcm[i].x[c] || rh_bcm[i].y[c]) {
+					w = snprintf(buf + o, sizeof(buf) - o, " %s:%x/%x", cl[c], rh_bcm[i].x[c], rh_bcm[i].y[c]);
+					if (w < 0) {
+						break;
+					}
+					o = (size_t)w < sizeof(buf) - o ? o + (size_t)w : sizeof(buf);
+				}
+			}
+		}
+		__atomic_thread_fence(__ATOMIC_ACQUIRE);
+		if (__atomic_load_n(&rh_agg_seq, __ATOMIC_RELAXED) == s) {
+			ok = true;
+			break;
+		}
+	}
+	if (!ok) {
+		return EBUSY;
+	}
+	return SYSCTL_OUT(req, buf, strlen(buf) + 1);
+}
+SYSCTL_PROC(_kern, OID_AUTO, sweet_rpmh_agg_state, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, NULL, 0,
+    sysctl_sweet_rpmh_agg_state, "A", "1269: per-client BCM shares and the last value sent per BCM");
+
+/* rh_send_cmds with the 1269 bookkeeping/aggregation of BCM commands. Under rh_lock, after rh_lookup. */
+static int
+rh_vote_cmds(unsigned client, const char *res, uint32_t address, unsigned n, const uint32_t *offsets,
+    const uint32_t *values)
+{
+	int slot[4];
+	uint16_t ox[4], oy[4];
+	uint32_t out[4];
+	bool same = true;
+	unsigned agg = __atomic_load_n(&rh_agg, __ATOMIC_RELAXED);
+	rh_seq_begin(&rh_agg_seq);
+	for (unsigned c = 0; c < n; c++) {
+		uint32_t a = address + offsets[c], v = values[c];
+		slot[c] = (a >> 16) == RH_BCM && client < RH_CL_N ? rh_bcm_slot(a, offsets[c] == 0 ? res : NULL) : -1;
+		out[c] = v;
+		if (slot[c] < 0) {
+			same = false;
+			continue;
+		}
+		unsigned s = (unsigned)slot[c];
+		bool valid = (v >> 29) & 1u;
+		ox[c] = rh_bcm[s].x[client];
+		oy[c] = rh_bcm[s].y[client];
+		rh_bcm[s].x[client] = valid ? (uint16_t)((v >> 14) & 0x3fffu) : 0;
+		rh_bcm[s].y[client] = valid ? (uint16_t)(v & 0x3fffu) : 0;
+		if (agg & 1u) {
+			out[c] = rh_bcm_aggregate(s, v & (1u << 30));
+		}
+		same &= rh_bcm[s].sent_ok && rh_bcm[s].sent == out[c];
+	}
+	bool skipped = (agg & 3u) == 3u && same;
+	if (skipped) {
+		rh_agg_skips++;
+	}
+	rh_seq_end(&rh_agg_seq);
+	if ((agg & 1u)) {
+		for (unsigned c = 0; c < n; c++) {
+			if (slot[c] >= 0 && out[c] != values[c]) {
+				printf("SWEET RPMH: 1269: %s+%#x client %u %#x -> aggregate %#x\n", res, offsets[c], client, values[c], out[c]);
+			}
+		}
+	}
+	if (skipped) {
+		printf("SWEET RPMH: 1269: %s client %u: aggregate unchanged (%#x), not sent\n", res, client, out[0]);
+		return 0;
+	}
+	int error = rh_send_cmds(address, n, offsets, out);
+	rh_seq_begin(&rh_agg_seq);
+	for (unsigned c = 0; c < n; c++) {
+		if (slot[c] < 0) {
+			continue;
+		}
+		unsigned s = (unsigned)slot[c];
+		if (error) {            /* the client's vote failed: its old share stands (a timed-out TCS stays unknown) */
+			rh_bcm[s].x[client] = ox[c];
+			rh_bcm[s].y[client] = oy[c];
+			rh_bcm[s].sent_ok = false;
+		} else {
+			rh_bcm[s].sent = out[c];
+			rh_bcm[s].sent_ok = true;
+		}
+	}
+	rh_seq_end(&rh_agg_seq);
+	return error;
+}
+
+/*
  * Any VRM, ARC or BCM resource, 1-4 commands (offset from the resource address,
  * value): for /dev/pmem's PMEM_RPMH (userland bring-up of the modem and
  * WLAN: ARC levels of cx/mss, WLAN rails). No policy: a debugging path.
  */
 int sweet_rpmh_write(const char *res, unsigned n, const uint32_t *offsets, const uint32_t *values);
+int sweet_rpmh_vote(unsigned client, const char *res, unsigned n, const uint32_t *offsets, const uint32_t *values);
 
 int
 sweet_rpmh_write(const char *res, unsigned n, const uint32_t *offsets, const uint32_t *values)
 {
-	if (!res || n == 0 || n > 4) {
+	return sweet_rpmh_vote(0, res, n, offsets, values);
+}
+
+/* 1269: the same for one client (0 kernel, 1 GPU, 2 PMEM_RPMH, 3.. PMEM_RPMH_CL); see rh_vote_cmds */
+int
+sweet_rpmh_vote(unsigned client, const char *res, unsigned n, const uint32_t *offsets, const uint32_t *values)
+{
+	if (!res || n == 0 || n > 4 || client >= RH_CL_N) {
 		return EINVAL;
 	}
 	if (__atomic_exchange_n(&rh_lock, 1, __ATOMIC_ACQUIRE)) {
@@ -551,7 +767,7 @@ sweet_rpmh_write(const char *res, unsigned n, const uint32_t *offsets, const uin
 			error = rh_lookup(res, &address);
 		}
 		if (!error) {
-			error = rh_send_cmds(address, n, offsets, values);
+			error = rh_vote_cmds(client, res, address, n, offsets, values);   /* 1269 */
 		}
 	}
 	__atomic_store_n(&rh_lock, 0, __ATOMIC_RELEASE);
