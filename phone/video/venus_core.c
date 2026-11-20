@@ -49,6 +49,7 @@
 #include "venus_core.h"
 #include "venus_rails.h"	/* P0c */
 #include "venus_hevc.h"
+#include "venus_vmmu.h"	/* venus-iommu: VENUSCTL_VMMU=1 */
 
 #define GCC		0x00100000u
 #define GCC_VIDEO_AHB	(GCC + 0xb004)	/* gcc_video_ahb_clk, GDSC parent (notes table "GDSC parent clock") */
@@ -483,6 +484,34 @@ static int cmddb_aux(const char *id, uint64_t *aux, uint32_t *len)
 #define BCM_OFF		(1u << 30)	/* commit, not valid: x = y = 0 (Linux tcs_cmd_gen) */
 static const char *const bcms[] = { "MM3", "MM2" };	/* vote order (notes table "RPMh BCMs") */
 
+/* rpmh-agg (xnu 1269): kern.sweet_rpmh_agg bit 0 = the kernel keeps one share per client and BCM and sends the
+ * aggregate (sum of x, max of y, as bcm-voter/msm_bus_arb_rpmh): venus then votes as its own client (PMEM_RPMH_CL id
+ * VENUSCTL_BUS_CLIENT, default 1 = venus) and the whole stock venus-ddr path with stock's values (bus_vote_kbps), so its
+ * SH0/MC0 share can no longer lower the GPU's DDR vote and its 0 at collapse drops only its own share. VENUSCTL_AGG=0|1
+ * overrides the sysctl. bus_client -1 = the shared PMEM_RPMH as before. */
+static int bus_client = -1;
+
+static int agg_on(void)
+{
+	if (getenv("VENUSCTL_AGG"))
+		return atoi(getenv("VENUSCTL_AGG")) > 0;
+	unsigned v = 0;
+	size_t l = sizeof v;
+	return sysctlbyname("kern.sweet_rpmh_agg", &v, &l, NULL, 0) == 0 && (v & 1);
+}
+
+static int bcm_send(const char *res, const uint32_t *off, const uint32_t *val)
+{
+	if (bus_client >= 0) {
+		int rc = pm_rpmh_cl((unsigned)bus_client, res, 1, off, val);
+		if (rc != ENOTTY)
+			return rc;
+		printf("venus: bcm %s: kernel without PMEM_RPMH_CL (ENOTTY): the shared PMEM_RPMH vote\n", res);
+		bus_client = -1;
+	}
+	return pm_rpmh(res, 1, off, val);
+}
+
 /* vdbcm (the 15-min Safari soak, video.md 2026-11-03: "bcm MM3 vote failed" -> 16, venusd power on failed): the
  * kernel's PMEM_RPMH answers EBUSY while another /dev/pmem user's vote holds its lock or an ACTIVE TCS (up to its
  * 100 ms timeout; bsd/dev/sweet_rpmh.c): retried, 5 ms doubling, VENUS_BCM_TRIES (6, ~155 ms in all; 1: one try as
@@ -499,11 +528,11 @@ static int bcm(const char *res, uint32_t v)
 		printf("venus: bcm %s = %#010x: not voted: RPMh votes halted (%s)\n", res, v, rails_rpmh_halt_why());
 		return 5;
 	}
-	int rc = pm_rpmh(res, 1, off, val);
-	printf("venus: bcm %s = %#010x -> %d\n", res, v, rc);
+	int rc = bcm_send(res, off, val);
+	printf("venus: bcm %s = %#010x -> %d%s\n", res, v, rc, bus_client >= 0 ? " (client)" : "");
 	for (int i = 1, wait = 5, eio = 0; rc && i < tries && (rc == EBUSY || (rc == EIO && !eio++)); i++, wait *= 2) {
 		delay_ms((unsigned)wait);
-		rc = pm_rpmh(res, 1, off, val);
+		rc = bcm_send(res, off, val);
 		printf("venus: bcm %s = %#010x -> %d (try %d of %d, after %d ms)\n", res, v, rc, i + 1, tries, wait);
 	}
 	rails_rpmh_note(res, rc);	/* p0c2 */
@@ -525,7 +554,38 @@ static int bcm(const char *res, uint32_t v)
  * the whole system. Those need a per-client aggregating vote in the kernel (see the research log). */
 static int bus_real(void)
 {
+	if (agg_on()) {	/* rpmh-agg: real votes on the whole path by default (VENUSCTL_BUS=0: the minimal MM3/MM2 vote) */
+		bus_client = getenv("VENUSCTL_BUS_CLIENT") ? atoi(getenv("VENUSCTL_BUS_CLIENT")) : (int)PMEM_RPMH_CL_VENUS;
+		return !getenv("VENUSCTL_BUS") || atoi(getenv("VENUSCTL_BUS")) > 0;
+	}
+	bus_client = -1;
 	return getenv("VENUSCTL_BUS") && atoi(getenv("VENUSCTL_BUS")) > 0;
+}
+
+/* rpmh-agg: ab -> x over buswidth * ports, ib -> y over buswidth (msm_bus_arb_rpmh bcm_update_bus_req) */
+static uint32_t bcm_cmd_abib(const char *res, uint64_t kbps, unsigned buswidth, unsigned ports)
+{
+	uint64_t aux;
+	uint32_t len;
+	if (!kbps)
+		return BCM_OFF;
+	if (cmddb_aux(res, &aux, &len) || len < 6) {
+		printf("venus: bus: %s: no cmd-db aux data: the minimal vote\n", res);
+		return BCM_ON;
+	}
+	uint32_t unit = rd32(aux), width = rd32(aux + 4) & 0xffff;
+	if (!unit || !width) {
+		printf("venus: bus: %s: aux unit %u width %u: the minimal vote\n", res, unit, width);
+		return BCM_ON;
+	}
+	uint64_t x = kbps * 1000ull * width / ((uint64_t)buswidth * ports) / unit;
+	uint64_t y = kbps * 1000ull * width / buswidth / unit;
+	x = x ? (x > 0x3fff ? 0x3fff : x) : 1;
+	y = y ? (y > 0x3fff ? 0x3fff : y) : 1;
+	uint32_t v = 1u << 30 | 1u << 29 | (uint32_t)x << 14 | (uint32_t)y;
+	printf("venus: bus: %s %llu kBps (unit %u width %u, buswidth %u x %u) -> x %llu y %llu (%#010x)\n", res,
+	       (unsigned long long)kbps, unit, width, buswidth, ports, (unsigned long long)x, (unsigned long long)y, v);
+	return v;
 }
 
 static uint32_t bcm_cmd_kbps(const char *res, uint64_t kbps, unsigned buswidth, unsigned ports)
@@ -556,7 +616,25 @@ static int bus_vote_kbps(uint64_t kbps, const char *why)
 {
 	static const struct { const char *res; unsigned bw, ports; } path[] = { { "MM3", 32, 1 }, { "MM2", 32, 1 } };
 	int rc = 0;
-	printf("venus: bus: venus-ddr %llu kBps (%s)\n", (unsigned long long)kbps, why);
+	printf("venus: bus: venus-ddr %llu kBps (%s)%s\n", (unsigned long long)kbps, why, bus_client >= 0 ? ", whole path as a client" : "");
+	if (bus_client >= 0) {
+		/* rpmh-agg: stock's venus-ddr path qxm_venus0 (MM3) -> qns_mem_noc_sf (MM2) -> qns_llcc (SH0, buswidth 16
+		 * x 2) -> ebi (MC0, 4 x 2, + ACV apps mask 0x8: msm_bus_arb_rpmh BCM_TCS_CMD_ACV_APPS) and the cfg port
+		 * slv_qhs_venus_cfg (CN0, 4 x 1) at 1 MB/s (lito-bus.dtsi; CN0/SH0/MC0 are keepalive in the kernel: at 0
+		 * the aggregate never goes below x = y = 1). Down the path when voting, back up it at 0. */
+		static const struct { const char *res; unsigned bw, ports, kind; } full[] = {
+			{ "MM3", 32, 1, 0 }, { "MM2", 32, 1, 0 }, { "SH0", 16, 2, 0 }, { "MC0", 4, 2, 0 }, { "ACV", 0, 0, 1 },
+			{ "CN0", 4, 1, 2 },
+		};
+		unsigned nf = sizeof full / sizeof full[0];
+		for (unsigned k = 0; k < nf; k++) {
+			unsigned i = kbps ? k : nf - 1 - k;
+			uint32_t v = full[i].kind == 1 ? (kbps ? 1u << 30 | 1u << 29 | 0x8u : BCM_OFF) :
+				bcm_cmd_abib(full[i].res, full[i].kind == 2 ? (kbps ? 1000 : 0) : kbps, full[i].bw, full[i].ports);
+			rc |= bcm(full[i].res, v);
+		}
+		return rc;
+	}
 	for (unsigned i = 0; i < 2; i++)
 		rc |= bcm(path[i].res, bcm_cmd_kbps(path[i].res, kbps, path[i].bw, path[i].ports));
 	return rc;
@@ -1070,9 +1148,23 @@ int power_off(void)
 	int rc = 0;
 	rc |= tbu_vote_off();	/* P0c: only what power on changed */
 	rc |= rails_restore();	/* Linux order back: clocks (cx), then buses */
-	for (unsigned i = 2; i-- > 0;)
-		rc |= bcm(bcms[i], BCM_OFF);
+	if (bus_real() && bus_client >= 0)	/* rpmh-agg: venus's share of the whole path to 0 */
+		rc |= bus_vote_kbps(0, "power off");
+	else
+		for (unsigned i = 2; i-- > 0;)
+			rc |= bcm(bcms[i], BCM_OFF);
 	return rc ? 1 : 0;
+}
+
+/* rpmh-agg test: venusctl bus KBPS votes the venus path now (env VENUSCTL_BUS_CLIENT=N: as client N, e.g. 8 = a
+ * stand-in for another user to see the sums); nothing else is touched */
+int bus_cmd(uint64_t kbps)
+{
+	if (!bus_real()) {
+		printf("venus: bus: kern.sweet_rpmh_agg is 0 and VENUSCTL_BUS unset: nothing voted\n");
+		return 1;
+	}
+	return bus_vote_kbps(kbps, "venusctl bus") ? 1 : 0;
 }
 
 /* ---- PAS check (adspboot.c boot(): metadata = ELF header + phdrs + hash segment) ---- */
@@ -2718,6 +2810,9 @@ static uint32_t align_up(uint32_t v, uint32_t a)
 /* /dev/pmem on the fixed region: 32-bit aligned, 64 KB per call as init's zeroing */
 static int big_io(uint64_t pa, void *buf, size_t len, int write)
 {
+	int vr = vmmu_io(pa, buf, len, write);	/* venus-iommu: a /dev/vmmu buffer: memcpy + cache maintenance */
+	if (vr)
+		return vr < 0 ? -1 : 0;
 	for (size_t o = 0; o < len; o += 0x10000) {
 		size_t n = len - o < 0x10000 ? len - o : 0x10000;
 		if (write ? pm_wr(pa + o, (uint8_t *)buf + o, n) : pm_rd(pa + o, (uint8_t *)buf + o, n))
@@ -2730,6 +2825,13 @@ static int big_io(uint64_t pa, void *buf, size_t len, int write)
 static uint32_t balloc(uint32_t size, const char *what)
 {
 	static uint8_t zeros[0x10000];
+	if (vmmu_active()) {	/* venus-iommu: ordinary memory mapped into the Venus bank, no window limit */
+		uint32_t v = vmmu_alloc(size, what);
+		if (!v)
+			printf("venus: STOP: %s: %#x bytes: no vmmu buffer\n", what, size);
+		pm_step("vmmu alloc %s %#x size %#x", what, v, size);
+		return v;
+	}
 	uint64_t a = (dc.top + 0xfff) & ~0xfffull;
 	size = align_up(size, 0x1000);
 	if (!size || a + size > dc.lim) {
@@ -2868,6 +2970,17 @@ static int place_io(uint64_t pa, const struct vdec_dest *d)
 	int whole = !dc.cx && d->ybpr == st && d->cbpr == st;
 	if (whole)
 		return big_io(y0, d->y, (size_t)dc.ch * st, 0) || big_io(c0, d->c, crows * st, 0) ? -1 : 0;
+	size_t span = (size_t)(c0 - pa) + crows * st;
+	const uint8_t *cpu = vmmu_cpu(pa, span);	/* venus-iommu: one invalidate, then rows from cached memory */
+	if (cpu) {
+		if (vmmu_sync(pa, span, 2))
+			return -1;
+		for (size_t r = 0; r < (size_t)dc.ch; r++)
+			memcpy(d->y + r * d->ybpr, cpu + (y0 - pa) + r * st, w);
+		for (size_t r = 0; r < crows; r++)
+			memcpy(d->c + r * d->cbpr, cpu + (c0 - pa) + r * st, w);
+		return 0;
+	}
 	for (size_t r = 0; r < (size_t)dc.ch; r++)
 		if (pm_rd(y0 + r * st, d->y + r * d->ybpr, w))
 			return -1;
@@ -3101,8 +3214,20 @@ static int alloc_outputs(int count)
 	if (set_prop(P_BUF_COUNT, dc.split ? B_OUTPUT2 : B_OUTPUT, (uint32_t)n, (uint32_t)n, 3, "output count"))
 		return -1;
 	dc.nopb = 0;
+	/* venus-iommu: VENUSCTL_DEC_SURF=1 (with VENUSCTL_VMMU=1): every picture buffer is an NV12 IOSurface in the
+	 * firmware's layout (stride, CbCr at stride * scanlines) mapped by id: decoded pictures land in surfaces
+	 * CoreVideo/CoreAnimation can take as they are (zero-copy output) */
+	int dsurf = vmmu_active() && getenv("VENUSCTL_DEC_SURF") && atoi(getenv("VENUSCTL_DEC_SURF"));
 	for (int i = 0; i < n; i++) {
-		uint32_t pa = balloc(sz, "output");
+		uint32_t pa, sid = 0;
+		void *sref = NULL;
+		if (dsurf) {
+			pa = vmmu_new_surface((uint32_t)dc.w, (uint32_t)dc.h, dc.ystride, dc.yscan, sz, &sid, &sref);
+			if (pa && i == 0)
+				printf("venus: output buffers = IOSurfaces (%d, first id %u at IOVA %#x, %ux%u stride %u scanlines %u)"
+				       "\n", n, sid, pa, dc.w, dc.h, dc.ystride, dc.yscan);
+		} else
+			pa = balloc(sz, "output");
 		if (!pa)
 			return -1;
 		dc.opb[dc.nopb++] = (struct vbuf){ pa, sz, 0 };
@@ -3257,6 +3382,18 @@ static int dec_close(int started)
 	return bad;
 }
 
+/* venus-iommu CVP test (VENUSCTL_NP_SMR=1): the extra non-pixel SMR, released when this process exits */
+static struct smmu_saved np_saved;
+static int np_on;
+static void np_release(void)
+{
+	if (!np_on)
+		return;
+	smmu_last = np_saved;
+	smmu_release("venus non-pixel");
+	np_on = 0;
+}
+
 /* 4a: decode's session in steps. prepare: SYS_INIT/debug config (sys_up), buffer window, layout from the SPS */
 int vdec_prepare(uint32_t debug, uint64_t bufphys, uint64_t mb, int want, const struct h264_sps *sps, int hevc)
 {
@@ -3275,6 +3412,30 @@ int vdec_prepare(uint32_t debug, uint64_t bufphys, uint64_t mb, int want, const 
 	struct vstate v;
 	if (sys_up(&v, debug, "before decode"))
 		return 1;
+	vmmu_reset("new session");	/* venus-iommu: the last session's buffers (the bump allocator restarts too) */
+	if (vmmu_want() && !vmmu_active()) {
+		int k = 0;
+		for (int i = 0; i < v.nsmr; i++)
+			if (v.sid[i] == 0x1360)
+				k = i;
+		if (!v.nsmr || vmmu_attach(v.smr[k].cb, SMMU_TBL)) {
+			printf("venus: refused: VENUSCTL_VMMU=1 but /dev/vmmu could not attach to the window bank\n");
+			return 1;
+		}
+	}
+	if (vmmu_active() && getenv("VENUSCTL_NP_SMR") && atoi(getenv("VENUSCTL_NP_SMR")) && !np_on) {
+		/* venus-iommu CVP test: stock's venus_sec_non_pixel streams (0x1304/0xe0) into the same bank */
+		int k = 0;
+		for (int i = 0; i < v.nsmr; i++)
+			if (v.sid[i] == 0x1360)
+				k = i;
+		if (smmu_add_smr("venus non-pixel", 0x1304, 0xe0, v.smr[k].cb, &v.smr[k], &np_saved)) {
+			printf("venus: refused: VENUSCTL_NP_SMR=1: no SMR for 0x1304/0xe0\n");
+			return 1;
+		}
+		np_on = 1;
+		atexit(np_release);
+	}
 	/* the buffer window: right after the queue block, 1 MB aligned, inside the free gap (range_ok) */
 	uint64_t base = bufphys ? bufphys : (v.qkind == 2 ? (v.q + QSHARED + SFR_SIZE + 0xfffff) & ~0xfffffull : 0);
 	if (!base) {
@@ -3444,7 +3605,7 @@ int vdec_etb(const uint8_t *au, uint32_t len, uint64_t ts, int eos, int n)
 			uint32_t k = len - o < sizeof(tmp) ? len - o : sizeof(tmp);
 			memset(tmp, 0, sizeof(tmp));
 			memcpy(tmp, au + o, k);
-			if (pm_wr(b->pa + o, tmp, align_up(k, 4)))
+			if (big_io(b->pa + o, tmp, align_up(k, 4), 1))
 				return -1;
 		}
 		fill = len;
@@ -3606,6 +3767,8 @@ int decode(uint32_t debug, const char *in, const char *outp, int want, uint64_t 
 	step_status(1);
 	printf("venus: decoded %d of %d frames%s%s in %.2f s\n", dc.frames, want, dc.eos ? ", EOS" : "",
 	       dc.err ? ", session error" : "", now_s() - t0);
+	if (vmmu_active())
+		vmmu_status("after decode");
 	if (dc.frames > 0)	/* v4a0: copy cost vs the decode itself (first to last frame) */
 		printf("venus: copy-out %d frames: mean %.2f ms, max %.2f ms (%zu bytes each); frame 0 -> %d: %.2f s = %.1f fps\n",
 		       dc.frames, 1e3 * dc.cp_sum / dc.frames, 1e3 * dc.cp_max,

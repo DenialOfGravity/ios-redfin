@@ -122,6 +122,21 @@
 #include "pmem.h"
 #include "venus_core.h"
 #include "venus_rails.h"
+#include <sys/resource.h>
+
+/* venus-iommu: CPU cost of a run (VENUSCTL_RUSAGE=1): user + system seconds against wall time */
+static double ru_t0;
+static void ru_report(void)
+{
+	struct rusage r;
+	struct timeval tv;
+	getrusage(RUSAGE_SELF, &r);
+	gettimeofday(&tv, NULL);
+	double wall = tv.tv_sec + tv.tv_usec / 1e6 - ru_t0;
+	double u = r.ru_utime.tv_sec + r.ru_utime.tv_usec / 1e6, sy = r.ru_stime.tv_sec + r.ru_stime.tv_usec / 1e6;
+	printf("venusctl: rusage user %.3f s sys %.3f s wall %.3f s = %.0f%% of one core\n", u, sy, wall,
+	       wall > 0 ? 100.0 * (u + sy) / wall : 0.0);
+}
 
 /* VENUSCTL_TS=1: every output line gets "[seconds since start] " (a pipe + reader thread), to place stalls in time; the
  * host can't, since ssh delivers the output in bursts (the 13 s first-use stall, video.md v4a1/vdboot) */
@@ -160,6 +175,12 @@ static void ts_start(void)
 
 int main(int argc, char **argv)
 {
+	if (getenv("VENUSCTL_RUSAGE") && atoi(getenv("VENUSCTL_RUSAGE"))) {
+		struct timeval tv;
+		gettimeofday(&tv, NULL);
+		ru_t0 = tv.tv_sec + tv.tv_usec / 1e6;
+		atexit(ru_report);
+	}
 	const char *fw = NULL, *cmd = NULL, *arg = NULL, *arg2 = NULL, *arg3 = NULL;
 	int sysinit = 0;	/* redfin: watch --sysinit */
 	int no_shutdown = 0, keep = 0, frames = 5, hevc = -1;	/* 4e: -1 = from the stream */
@@ -307,6 +328,8 @@ int main(int argc, char **argv)
 		return suspend_cmd();
 	if (!strcmp(cmd, "resume") && !arg)
 		return resume_cmd();
+	if (!strcmp(cmd, "bus") && arg)	/* rpmh-agg */
+		return bus_cmd(strtoull(arg, NULL, 0));
 usage:
 	fprintf(stderr, "usage: venusctl [-v] probe | rails (read-only) | power on|off [--cvp] [--force] | pas-check [--fw DIR] [--no-shutdown]\n"
 		"       | boot [--fw DIR] [--keep] | init [--phys ADDR] | ping [--debug MASK]\n"
@@ -323,6 +346,7 @@ usage:
 		"         [--profile P] [--level L] [--bufphys A] [--stop-at sessinit|props|alloc|load|start|ftb]\n"
 		"         (after boot --keep + init: NV12 frames -> Annex B; env VENUSCTL_ENC_SKIP=prop,prop ...)\n"
 		"       | memtest ADDR SIZE write|check\n"
+		"       | bus KBPS (rpmh-agg: vote the venus path now; env VENUSCTL_BUS_CLIENT=N, VENUSCTL_AGG=0|1)\n"
 		"       | fwdump [ADDR] (read-only, after a reset: SFR, debug ring, queues of the HFI block, default 0xa2600000)\n"
 		"       P0d watch env (default off): VENUSCTL_PC=1 [VENUSCTL_PC_DELAY_MS=1500] VENUSCTL_INTCLR=1\n"
 		"       ws-video-dec: decode --clip env VENUSCTL_PING_MS (idle keepalive ms, default 1000) VENUSCTL_NOCOPY;\n"
