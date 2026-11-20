@@ -127,6 +127,7 @@ bsd/dev/sweet_poke.c			standard
 bsd/dev/sweet_files.c			standard
 bsd/dev/sweet_passcode.c		standard
 bsd/dev/sweet_pmem.c			standard
+bsd/dev/sweet_vmmu.c			standard
 bsd/dev/sweet_a6xx.c			standard
 bsd/dev/sweet_gpu.c			standard
 bsd/dev/sweet_rpmh.c			standard
