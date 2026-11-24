@@ -37,6 +37,7 @@
 #include "SweetSurface.h"
 #include "SweetDisplayMask.h"
 #include "SweetTrace.h"     /* 0994 */
+#include "hid/SweetMotion.h"
 
 extern "C" int sweet_console_muted;     /* osfmk/console/serial_console.c */
 
@@ -587,10 +588,13 @@ OSDefineMetaClassAndStructors(IOMobileFramebufferUserClient, IOUserClient);
  *          backlight service is published, the value it has after a backboardd restart.
  *   bit 2  the ALS sends a neutral 100 lux sample at its client's ReportInterval until sensd's first sample
  *          (SweetHID.cpp), so CoreBrightness starts with ALS samples flowing, as after a backboardd restart.
+ *   bit 3  publish backlight-calibration-parameters (500/155/2 nits).
+ *   bit 4  fast wake & initial ALS delivery (<250 ms FirstALSSampleTimeout) in SweetHIDALS.
+ *   bit 5  True Tone color ALS (crgb, ALSSensorType=8, XYZHIDEvent) + AppleARMBacklight truetone-* props.
  */
 extern "C" {
 uint32_t sweet_bl_trace = 3;
-uint32_t sweet_bl_fix = 11;     /* 1102: 1 + 2 + 8 (calibration proven on rk1f); 4 (ALS keep-alive) off: pointless once the panel range is right */
+uint32_t sweet_bl_fix = 59;     /* 1 + 2 + 8 + 16 (wake cached ALS) + 32 (True Tone); bit 4 keep-alive off */
 }
 static IOSimpleLock *sweet_blt_lock;
 static uint64_t sweet_blt_refill;
@@ -1171,6 +1175,7 @@ public:
 	void publish(uint32_t level);
 	void publishNits(uint32_t level);
 	void publishCalibration(void);  /* 1100 */
+	void publishTrueTone(void);     /* 1298 */
 	IOReturn setProperties(OSObject *properties) APPLE_KEXT_OVERRIDE;
 	using IOService::copyProperty;
 	OSPtr<OSObject> copyProperty(const char *aKey) const APPLE_KEXT_OVERRIDE;      /* 1099: kern.sweet_bl_trace */
@@ -1305,8 +1310,36 @@ AppleARMBacklight::publishNits(uint32_t level)
 static AppleARMBacklight *sweet_bl_service;    /* 1101: for the kern.sweet_bl_fix handler; never released */
 
 void
+AppleARMBacklight::publishTrueTone(void)
+{
+	if (!(sweet_bl_fix & 32)) {
+		if (getProperty("default-whitepoint-type") != NULL) {
+			removeProperty("default-whitepoint-type");
+		}
+		if (getProperty("truetone-strength") != NULL) {
+			removeProperty("truetone-strength");
+		}
+		return;
+	}
+	uint32_t wp = 1;
+	static const uint32_t tt[3] = { 0x010e0000u, 0x00c8010eu, 0x00c800c8u };
+	OSData *wpd = OSData::withBytes(&wp, sizeof(wp));
+	OSData *ttd = OSData::withBytes(tt, sizeof(tt));
+	if (wpd != NULL) {
+		setProperty("default-whitepoint-type", wpd);
+		wpd->release();
+	}
+	if (ttd != NULL) {
+		setProperty("truetone-strength", ttd);
+		ttd->release();
+	}
+	IOLog("SWEET BL: 1298 True Tone properties published (kern.sweet_bl_fix & 32)\n");
+}
+
+void
 AppleARMBacklight::publishCalibration(void)
 {
+	publishTrueTone();
 	if (!(sweet_bl_fix & 8)) {
 		if (getProperty("backlight-calibration-parameters") != NULL) {
 			removeProperty("backlight-calibration-parameters");
@@ -1353,6 +1386,7 @@ sweet_bl_fix_changed(void)
 	if (sweet_bl_service != NULL) {
 		sweet_bl_service->publishCalibration();
 	}
+	sweet_hid_als_fix_changed();
 }
 
 IOReturn

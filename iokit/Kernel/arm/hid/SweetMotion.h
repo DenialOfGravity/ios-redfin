@@ -20,6 +20,7 @@ struct sweet_motion_sample {
 	uint32_t v[4];
 };
 #define SWEET_MOTION_SYNTHETIC	0x80000000u
+#define SWEET_MOTION_ALS_RGB	0x00010000u	/* ALS v[1..3] are TCS3701 R, G, B counts */
 
 enum { SWEET_SENSOR_ACCEL, SWEET_SENSOR_GYRO, SWEET_SENSOR_ALS, SWEET_SENSOR_PROX, SWEET_SENSOR_COMPASS,
 	SWEET_SENSOR_PRESSURE, SWEET_SENSOR_ORIENT, SWEET_SENSOR_COUNT };
@@ -45,6 +46,7 @@ void sweet_hid_sensor_want(struct sweet_motion_want *w);
 int sweet_hid_sensor_knob(const char *name, int64_t value);
 void sweet_hid_sensor_knobs_print(void);
 void sweet_hid_sensor_relog(void);	/* forget which setProperties keys were logged */
+void sweet_hid_als_fix_changed(void);	/* re-publish ALS True Tone properties on kern.sweet_bl_fix change */
 /* Service index of a motion type, or -1. */
 int sweet_motion_index(uint32_t type);
 

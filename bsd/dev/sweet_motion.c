@@ -458,7 +458,7 @@ sweet_motion_cmd(const char *s, const char *end)
 	} else if (!strcmp(w, "knob")) {
 		s = sm_word(s, end, name, sizeof(name));
 		if (!sm_num(&s, end, &a[0]) || sweet_hid_sensor_knob(name, a[0] / 1000)) {
-			printf("SWEET MOTION: m knob NAME VALUE: accsign gyrodeg proxmask orientbase orientauto logmax every\n");
+			printf("SWEET MOTION: m knob NAME VALUE: accsign gyrodeg proxmask orientbase orientauto alswr alswg alswb logmax every\n");
 			return;
 		}
 		sweet_hid_sensor_knobs_print();
