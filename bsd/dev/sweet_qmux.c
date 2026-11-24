@@ -5944,6 +5944,15 @@ sweet_qmux_start(void)
 		printf("SWEET QMUX: no memory for the router (%lu bytes): off\n", (unsigned long)sizeof(*B));
 		return;
 	}
+	if (sweet_bb & SBB_BOOT) {
+		/* Phase 1: CommCenter starts before sweet-sysctl.sh (~95s); arm mode-4 PLMN withhold before early BSP. */
+		if (repub_mode == 0) {
+			repub_mode = 4;
+		}
+		if (repub_ms == 20) {
+			repub_ms = 3000;
+		}
+	}
 	vauto_tc = thread_call_allocate_with_options(vauto_call, NULL, THREAD_CALL_PRIORITY_KERNEL, 0);  /* 1074 */
 	if (sweet_bb & SBB_DATA) {      /* 1080: the data section's state (active only with kern.sweet_qmi_rules 1) */
 		D = kalloc_data(sizeof(*D), Z_WAITOK | Z_ZERO);

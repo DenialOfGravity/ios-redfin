@@ -1614,6 +1614,9 @@ mq_ioctl(__unused dev_t d, u_long cmd, caddr_t data, __unused int flag, __unused
 	if (cmd != MQRTR_IOC_UP) {
 		return ENOTTY;
 	}
+	if ((sweet_bb & SBB_BOOT) && gl.state == 2) {
+		return 0;               /* Phase 1: kernel owns boot/link; do not tear down a live IPCRTR session */
+	}
 	uint32_t ms = *(uint32_t *)(void *)data;
 	return link_reinit(ms > 30000 ? 30000 : ms, "MQRTR_IOC_UP");
 }
@@ -2385,6 +2388,47 @@ sbb_efs_reply(uint32_t src_port, uint32_t dst_node, uint32_t dst_port, const voi
 	return sbb_qrtr_send(SBB_QRTR_DATA, src_port, dst_node, dst_port, data, len);
 }
 
+int
+sbb_smem_alloc(unsigned item, uint32_t size, vm_offset_t *va)
+{
+	lck_mtx_lock(&ml_lock);
+	bool mapped = regs_map();
+	lck_mtx_unlock(&ml_lock);
+	if (!mapped) {
+		return -1;
+	}
+	return smem_alloc(item, size, va);
+}
+
+int
+sbb_smem_get_va(unsigned item, vm_offset_t *va, uint32_t *size)
+{
+	lck_mtx_lock(&ml_lock);
+	bool mapped = regs_map();
+	lck_mtx_unlock(&ml_lock);
+	if (!mapped) {
+		return -1;
+	}
+	return smem_get(item, va, size);
+}
+
+void
+sbb_ipcc_send(uint32_t id)
+{
+	lck_mtx_lock(&ml_lock);
+	bool mapped = regs_map();
+	lck_mtx_unlock(&ml_lock);
+	if (mapped) {
+		wr32(ipcc_va + IPCC_SEND_ID, id);
+	}
+}
+
+int
+sbb_link_up_now(uint32_t timeout_ms, const char *why)
+{
+	return link_reinit(timeout_ms, why);
+}
+
 void
 sbb_efs_resume_tx(uint32_t dst_port, uint32_t peer_node, uint32_t peer_port)
 {
@@ -2405,15 +2449,15 @@ sweet_bb_init(void)
 	thread_t th;
 	sweet_ssr_init();                       /* 1070: modem crash reason + SSCTL notices (own boot-args, own thread) */
 	PE_parse_boot_argn("sweetbb", &v, sizeof(v));
-	if (v & (SBB_QMUX | SBB_SVC | SBB_DATA)) { /* 1076/Phase3: kernel router, services and IPA need the kernel link */
+	if (v & (SBB_QMUX | SBB_SVC | SBB_BOOT | SBB_DATA)) { /* Phase 1/3/1076: kernel router, services, boot and IPA need the kernel link */
 		v |= SBB_LINK;
 	}
 	sweet_bb = v;
 	if (!v) {
 		return;
 	}
-	SAY("sweetbb=0x%x: modem link=%s qmux=%s svc=%s%s\n", v, (v & SBB_LINK) ? "kernel" : "wland",
-	    (v & SBB_QMUX) ? "kernel" : "wland", (v & SBB_SVC) ? "kernel" : "wland",
+	SAY("sweetbb=0x%x: modem link=%s qmux=%s svc=%s boot=%s%s\n", v, (v & SBB_LINK) ? "kernel" : "wland",
+	    (v & SBB_QMUX) ? "kernel" : "wland", (v & SBB_SVC) ? "kernel" : "wland", (v & SBB_BOOT) ? "kernel" : "wland",
 	    (v & ~SBB_BITS) ? " (later-phase bits ignored by this kernel)" : "");
 	int major = cdevsw_add(-1, &mq_cdevsw);
 	void *node = major < 0 ? NULL : devfs_make_node(makedev(major, 0), DEVFS_CHAR, UID_ROOT, GID_WHEEL, 0600, "sweet-mqrtr");
@@ -2441,7 +2485,10 @@ sweet_bb_init(void)
 			sweet_efs_init();       /* Phase 3: pd-mapper, rmtfs and tftp services on sweetefs thread */
 		}
 		if (v & SBB_DATA) {
-			sweet_ipa_init();       /* 1076: kernel IPA data path (its own thread; nothing mapped until wland's handoff) */
+			sweet_ipa_init();       /* 1076: kernel IPA data path (its own thread) */
+		}
+		if (v & SBB_BOOT) {
+			sweet_mpss_init();      /* Phase 1: kernel MPSS PAS boot, SMP2P, GLINK auto-up, autonomous IPA bring-up */
 		}
 	} else {
 		SAY("no thread: nothing will move\n");

@@ -13,9 +13,10 @@
 #define SBB_DATA                0x10u   /* 1075 pdp_ip0..7 + 1076 kernel IPA data path (sweet_ipa.c; implies SBB_LINK) */
 #define SBB_QMUX                0x02u   /* kernel QMI router behind qmux1/qmux2 (needs SBB_LINK and sweetabp & 1) */
 #define SBB_SVC                 0x04u   /* Phase 3: kernel pd-mapper, rmtfs and tftp services (implies SBB_LINK) */
+#define SBB_BOOT                0x08u   /* Phase 1: kernel MPSS PAS boot, SMP2P, GLINK auto-up, autonomous IPA bring-up */
 #define SBB_REALBOOT            0x40u   /* 1071 (P4 phase 2b): ABM's real baseband boot against an emulated Mav17 BHI/Sahara
 					 * target (pipes pbl/sahara, images discarded); the shouldBoot=0 page patch is off */
-#define SBB_BITS                0x57u   /* bits this kernel implements (others are later phases: accepted, ignored) */
+#define SBB_BITS                0x5fu   /* bits this kernel implements */
 
 #define SBB_NODE_MODEM          0u
 #define SBB_NODE_APPS           1u
@@ -100,6 +101,15 @@ uint32_t sbb_link_ups(void);
 void sbb_srv_register_local(uint32_t svc, uint32_t inst, uint32_t port);
 int sbb_efs_reply(uint32_t src_port, uint32_t dst_node, uint32_t dst_port, const void *data, uint32_t len);
 void sbb_efs_resume_tx(uint32_t dst_port, uint32_t peer_node, uint32_t peer_port);
+
+/* sweet_bb.c helpers for sweet_mpss.c */
+int sbb_smem_alloc(unsigned item, uint32_t size, vm_offset_t *va);
+int sbb_smem_get_va(unsigned item, vm_offset_t *va, uint32_t *size);
+void sbb_ipcc_send(uint32_t id);
+int sbb_link_up_now(uint32_t timeout_ms, const char *why);
+
+/* sweet_mpss.c */
+void sweet_mpss_init(void);
 
 /* sweet_efs.c */
 void sweet_efs_init(void);

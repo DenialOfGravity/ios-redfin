@@ -444,6 +444,10 @@ sweet_abp_init(void)
 {
 	uint32_t on = 0, fake = 0;
 	sweet_bb_init();        /* 1067: boot-arg sweetbb (kernel modem link / QMI router), before the bridge is made */
+	if ((sweet_bb & SBB_BOOT) && sweet_abp_readyms == 0) {
+		/* Phase 1: MPSS & ABP start before sweet-sysctl.sh (~95s); arm ABM reset settle early for first CommCenter. */
+		sweet_abp_readyms = 2000;
+	}
 	PE_parse_boot_argn("sweetabp", &on, sizeof(on));
 	PE_parse_boot_argn("sweetabmfake", &fake, sizeof(fake));
 	PE_parse_boot_argn("sweetabpstage", &sweet_abp_bootstage, sizeof(sweet_abp_bootstage));

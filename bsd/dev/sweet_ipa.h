@@ -28,5 +28,7 @@ int sweet_ipa_ready(void);
  * 0 = unknown) for the keep-alive. Arms the RX join like the first packet does; up 0 forgets the mux's gateway (1080).
  * Called by the QMI router (sweet_qmux.c, 1080) when CommCenter's calls come and go. */
 void sweet_ipa_call(uint32_t mux, int up, uint32_t gw);
+int sweet_ipa_boot(int phase);          /* Phase 1: in-kernel trigger identical to sysctl kern.sweet_ipa_up */
+void sweet_ipa_status(int *state_out, int *drv_out);
 __END_DECLS
 #endif

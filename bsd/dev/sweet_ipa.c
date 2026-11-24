@@ -1837,22 +1837,13 @@ sweet_ipa_init(void)
 
 /* ---- sysctls ---- */
 
-static int
-sysctl_ipa_up SYSCTL_HANDLER_ARGS
+int
+sweet_ipa_boot(int phase)
 {
-#pragma unused(oidp, arg1, arg2)
-	int v = ipa_state, changed = 0;
-	int e = sysctl_io_number(req, v, sizeof(v), &v, &changed);
-	if (e || !changed) {
-		return e;
-	}
-	if (proc_suser(req->p) != 0) {
-		return EPERM;
-	}
 	if (!started) {
 		return ENXIO;
 	}
-	if (v == 1) {
+	if (phase == 1) {
 		if (ipa_state != 0) {
 			return EALREADY;
 		}
@@ -1871,7 +1862,7 @@ sysctl_ipa_up SYSCTL_HANDLER_ARGS
 		lck_mtx_unlock(&ipa_lock);
 		return r == 0 ? 0 : EIO;
 	}
-	if (v == 2) {
+	if (phase == 2) {
 		if (ipa_state != 1) {
 			return EINVAL;
 		}
@@ -1883,6 +1874,32 @@ sysctl_ipa_up SYSCTL_HANDLER_ARGS
 		return 0;
 	}
 	return EINVAL;
+}
+
+void
+sweet_ipa_status(int *state_out, int *drv_out)
+{
+	if (state_out != NULL) {
+		*state_out = ipa_state;
+	}
+	if (drv_out != NULL) {
+		*drv_out = ipa_drv;
+	}
+}
+
+static int
+sysctl_ipa_up SYSCTL_HANDLER_ARGS
+{
+#pragma unused(oidp, arg1, arg2)
+	int v = ipa_state, changed = 0;
+	int e = sysctl_io_number(req, v, sizeof(v), &v, &changed);
+	if (e || !changed) {
+		return e;
+	}
+	if (proc_suser(req->p) != 0) {
+		return EPERM;
+	}
+	return sweet_ipa_boot(v);
 }
 SYSCTL_PROC(_kern, OID_AUTO, sweet_ipa_up, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0, sysctl_ipa_up, "I",
     "redfin 1076: wland's IPA handoff: write 1 after IP0/PAS/SMMU (kernel meminit), 2 after SMP2P ipa=3 (kernel QMI); reads the state");
