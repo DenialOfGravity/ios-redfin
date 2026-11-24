@@ -135,6 +135,7 @@ scratch = "/var/local/scratch"
 "kern.sweet_voice_gain_rx" = 6
 "kern.sweet_voice_gain_tx" = 4
 "kern.sweet_clpc" = 15
+"kern.sweet_cm" = 1
 
 # Runtime values diff checks but that are NOT written to the conf (kernel defaults, boot-args); apply sets them with sctl.
 [sysctl_expect]
@@ -153,6 +154,9 @@ scratch = "/var/local/scratch"
 "kern.sweet_passcode_bio_buzz" = 8323084
 "kern.sweet_mesa_fwd_wait_ms" = 15000
 "kern.sweet_mesa_reload" = 1
+"kern.sweet_mesa_unlock_delay_ms" = 0
+"kern.sweet_mesa_wake" = 12
+"kern.sweet_mesa_wake_ms" = 200
 "kern.sweet_abm_upwait_ms" = 60000
 "kern.sweet_abp" = 15
 "kern.sweet_abp_publish" = 1
@@ -163,7 +167,6 @@ scratch = "/var/local/scratch"
 "kern.sweet_chg" = 1
 "kern.sweet_chg_dump" = 0
 "kern.sweet_chg_sdp_ma" = 900
-"kern.sweet_cm" = 0
 "kern.sweet_cm_trace" = 0
 "kern.sweet_crumb" = 0
 "kern.sweet_data_opts" = 4
@@ -201,6 +204,7 @@ scratch = "/var/local/scratch"
 "kern.sweet_nfc_ntf_delay_ms" = 100
 "kern.sweet_nfc_p1" = 1
 "kern.sweet_pace" = 0
+"kern.sweet_present_layers" = 7
 "kern.sweet_pace_dump" = 0
 "kern.sweet_pace_min" = 2000
 "kern.sweet_pace_trace" = 0
@@ -405,6 +409,14 @@ sha = "3b82505fcd"
 restart = "btd-bridge"
 
 [[file]]
+path = "/var/local/bin/cam_nv12"
+source = "private/camera/tools/cam_nv12"
+sha256 = "0011f263afc418010a4ec057033d5d1c612d054d34367fd95fe681646d4bce0c"
+mode = "755"
+owner = "0:0"
+note = "1257 camera NV12 test tool (private)"
+
+[[file]]
 path = "/var/local/bin/dash"
 source = "agent/stage/dash"
 sha256 = "3054c79b25c5dabf7a4ee24a1a09a8f76e576125dadf070866e7d6f6985790c1"
@@ -466,6 +478,13 @@ owner = "0:0"
 path = "/var/local/bin/imgdump"
 source = "agent/stage/imgdump4"
 sha256 = "33c21acaa35940652ff5fdbbbc72fad7516174397db2ab84343f744004eba540"
+mode = "755"
+owner = "0:0"
+
+[[file]]
+path = "/var/local/bin/lockwatch"
+source = "builds/userland/ws-u-lockwatch-8a63ef9d56-tools/lockwatch"
+sha256 = "a30f53e37f47f18b021bf93e92c4f7a7a1d3fdfcd730d4162082dcea72e076c1"
 mode = "755"
 owner = "0:0"
 
@@ -602,6 +621,13 @@ mode = "755"
 owner = "0:0"
 restart = "reboot"
 note = "2026-11-24: synced with phone copy (includes sweet-sysctl.sh boot hook until sweetearly job is in launchd.plist)"
+
+[[file]]
+path = "/var/local/bin/simalert-check"
+source = "builds/userland/ws-u-lockwatch-8a63ef9d56-tools/simalert-check.sh"
+sha256 = "29d7507d84fd695678014442829f47f65005a34d249a814c53cc551ca9486b37"
+mode = "755"
+owner = "0:0"
 
 [[file]]
 path = "/var/local/bin/simpin"
