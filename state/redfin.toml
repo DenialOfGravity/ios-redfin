@@ -20,16 +20,26 @@ note_1116 = "Re-baselined from claude/redfin-handover-2026-11-16.md sections 1 a
 
 # What runs: image/kernel/cmdline. Never applied by state.py (no reboots): `cycle` / `boot` do that; diff checks kern.uuid and kern.bootargs.
 [boot]
+# 2026-11-24 (audit1): DEFAULT = private kernel privr-audit1 e3fd432055 (local only, bundle agent/stage/audit1.bundle) = privr-rpmhtcs + Actions 1/3/5 kernel fixes (1258, 1270, 1131/1269/1277, 1257, 1293 USB SMMU fault-bit gate); image raud2 (base rsms1, cmdline.raud2 adds keepsyms=1 by omitting default sweetscanout=2). Previous default: privr-rpmhtcs / rtcs1.
+# 2026-11-21 (owner: new baseline): DEFAULT = private kernel privr-rpmhtcs 3956250bf4 (local only, bundle agent/stage/privr-rpmhtcs.bundle) = privr-iommu 3bbf559 + public 1277 RPMh TCS completion race fix (redfin-int cefcd91c); image rtcs1 (base r5tid17, cmdline ...-xr15-tid2); kern.sweet_rpmh_tcs=3 + rpmh_recover=3 via boot.conf. Previous default: privr-iommu / rvm3.
+# 2026-11-20 (owner): DEFAULT = private kernel privr-iommu 3bbf559b90 (local only, bundle agent/stage/privr-iommu-3bbf559.bundle) = privr-rpmh e040998 + public 1270 Venus video IOMMU (/dev/vmmu, redfin-int 42013d7); image rvm3 (base r5tid17, cmdline ...-xr15-tid2); kern.sweet_vmmu=1 via boot.conf. Previous default: privr-rpmh / rra1.
+# 2026-11-20 (owner): DEFAULT = private kernel privr-rpmh e040998308 (local only, bundle agent/stage/privr-rpmh.bundle) = privv-venus 9d6c9e1 + public 1269 per-client RPMh bus votes (redfin-int 6349b18); image rra1 (base r5tid17, cmdline ...-xr15-tid2, same as rvv2); kern.sweet_rpmh_agg=3 via boot.conf. Previous default: privv-venus / rvv2.
+# 2026-11-20 (owner decision): DEFAULT = private kernel privv-venus 9d6c9e1b08 (local branch privv-venus = priv-ife 4b20304 + public ws-venus-hw: 1267 PMIC reason bytes in kern.sweet_pon, 1268 xram=15/16 = xram 13/14 + 2 MB guard next to the Venus firmware region pil_video, the fix for the Venus firmware resetting the phone), image rvv2 = base r5tid17 + that kernel, cmdline ...-xr15-tid2 (only xram 13 -> 15). Built from agent/stage/privv-venus.bundle; never pushed. Previous default: priv-simhold-4b20304d13 / rsim5 (xram=13).
+# 2026-11-19 (owner decision): DEFAULT = private kernel priv-simhold-4b20304d13 (local branch priv-ife 4b20304 = camera private line + redfin-int 60097d6: 1265 SIM PIN hold, 1266 bind slots), image rsim5 = base r5tid17 + that kernel, cmdline unchanged (tid2). Local only, never pushed; bundle private/camera/build/priv-simhold3.bundle. Public equivalent: builds/xnu/60097d6e2f7c9e8d4a65f544fde1cd05365e4354-60097d6e2f (no private camera code). Previous default: ws-tid-k ec02376b5c / r5tid17.
 # 2026-11-17: promoted ws-int-k27-perf = ws-int-k27 (dbd0752e6f, cell data) + 1159 gpustats, 1160 perf counters, 1161 hang dump, 1162 p disp on|off (all off by default). Branch head 29b7f4c is NOTES only.
 # 2026-11-17 (night): promoted the native two-cluster kernel ws-amp-p3 83548e279b = ws-int-k27-uirebal (k27-perf + 1163 ui_rebal + 1164 appmain, both off) + 1180 AMP topology/Edge + 1181 kern.sweet_edge_pref (1) + 1182 SweetCLPC (kern.sweet_clpc 15 below). Image rclpc2. Fallback: the SMP kernel builds/xnu/ws-int-k27-perf-9b6aa022d6 (image rk27p). Docs: claude/redfin-status-2026-11-17-amp-promoted.md.
-image = "rclpc2"
-base = "r5p3a"
-kernel_dir = "builds/xnu/83548e279b42f052d6983b43e4c1db539a11b73b-83548e279b"
-kernel_branch = "ws-amp-p3"
-kernel_sha = "83548e279b"
-kernel_uuid = "69CFBE12-A17E-3D94-AC49-BF31DF18973F"
-cmdline_file = "agent/stage/cmdline.bb19u15-ubwc2-xr13"
-bootargs = "debug=0xc serial=3 cpus=8 keepsyms=1 rd=ufsroot0 ufsrw=1 rootrw=1 unentitled_ios_sim_launch=1 ignition_level=1 launchd_unsecure_cache=1 wdt=-1 sweetfb_noconsole=1 sweetfb_hz=90 sweetusb=2 sweetgpufreq=4 sweetbattery=1 sweetgpu=1 sweetmtl=2 sectouch=1 sweethaptic=2 sweetbl=1 sweetnull=backboardd sweettorch=2 sweetcam=2 sweetcamdev=1 flamecpufreq=2 sweetbig=2 adsp=2 adsp_sleep=1 sndgpio=1 sound=4 mic=1 micgain=51 sweetbtnub=7 btbridge=1 sweetfbx=0x107 sectouchx=0xd sweetfbflip=1 sweetgov=4060 sweetscanout=2 sweetrtcoff=1792779327 xram=13 sweetabp=15 sweetbb=19 sweetufs=15 sweetubwc=2"
+image = "raud2"
+base = "rsms1"
+kernel_dir = "builds/xnu/privr-audit1-e3fd432055"
+kernel_branch = "privr-audit1"
+kernel_sha = "e3fd432055"
+kernel_uuid = "B41E56B8-7431-3757-B2C6-2C0D75AC8D7B"
+cmdline_file = "agent/stage/cmdline.raud2"
+# 2026-11-19 (simfix): TEMP boot = builds/xnu/priv-simhold-4b20304d13 (image rsim5) = priv-ife 1e19e5b + redfin-int ws-k-simhold (1265 kern.sweet_uim_pin_hold_ms default 45000: CommCenter cached-PIN unlock held 45 s after modem READY, fixes the modem ps_rm crash / cellular "Searching"; 1266 bind retry slots 8->32: cellular data). Local only, never pushed. Public equivalent: redfin-int 60097d6 (not built/booted). Every [boot] kernel without 1265 crashes the modem when the PIN cache is valid.
+# 2026-11-19 (final): TEMP boot = private camera kernel builds/xnu/priv-ife-1e19e5b16d (image r75all; priv-ife 1e19e5b = redfin-int 3f95250 + private 1257 r5 per-mode IFE clocks; local only, never pushed); temp sysctls kern.sweet_ife=1, kern.sweet_surf_inuse=1.
+# 2026-11-19: the phone runs a private camera kernel (priv-ife-<sha>, local only, not in git) as a TEMP boot for camera/display work: same public patches (1258 surf_inuse, 1260/1261 present fix) + the private camera patch. Its kern.sweet_ife* / kern.sweet_surf_inuse are temp sysctls, not kept here. This [boot] entry stays the baseline to return to.
+# 2026-11-18 (owner-confirmed Touch ID baseline): kernel ws-tid-k ec02376 (Touch ID line + sweettouchid=1), image r5tid17 = base mesa-a1 + cmdline ...-tid2 (keepsyms=1 dropped, sweetfbx=263)
+bootargs = "debug=0xc serial=3 cpus=8 keepsyms=1 rd=ufsroot0 ufsrw=1 rootrw=1 unentitled_ios_sim_launch=1 ignition_level=1 launchd_unsecure_cache=1 wdt=-1 sweetfb_noconsole=1 sweetfb_hz=90 sweetusb=2 sweetgpufreq=4 sweetbattery=1 sweetgpu=1 sweetmtl=2 sectouch=1 sweethaptic=2 sweetbl=1 sweetnull=backboardd sweettorch=2 sweetcam=2 sweetcamdev=1 flamecpufreq=2 sweetbig=2 adsp=2 adsp_sleep=1 sndgpio=1 sound=4 mic=1 micgain=51 sweetbtnub=7 btbridge=1 sweetfbx=263 sectouchx=0xd sweetfbflip=1 sweetgov=4060 sweetrtcoff=1792779327 xram=15 sweetabp=15 sweetbb=19 sweetufs=15 sweetubwc=2 sweettouchid=1"
 
 # Paths state.py may write (roots) and how the dump is read. Outside roots or under firmware: apply refuses.
 [managed]
@@ -40,6 +50,9 @@ roots = [
   "/System/Library/xpc",
   "/Applications/SweetControl.app",
   "/private/var/containers/Shared/SystemGroup/systemgroup.com.apple.mobilegestaltcache/Library/Caches",
+  # 2026-11-18 Touch ID test: relinked iPhone 8 libBKDM1 + mesa biometrickitd plist (single files)
+  "/usr/lib/libBKDM1.dylib",
+  "/System/Library/LaunchDaemons/com.apple.biometrickitd.mesa.plist",
 ]
 ignore = [
   "/var/local/scratch/*",
@@ -122,6 +135,21 @@ scratch = "/var/local/scratch"
 
 # Runtime values diff checks but that are NOT written to the conf (kernel defaults, boot-args); apply sets them with sctl.
 [sysctl_expect]
+# 2026-11-18 baseline: set at boot by sweettouchid=1 (xnu ws-tid-k), checked only (kern.sweet_touchid_boot lists each errno)
+"kern.sweet_fpc" = 3
+"kern.sweet_passcode" = 1
+"kern.sweet_fb_sleep_blank" = 1
+"kern.sweet_rpmb" = 1
+"kern.sweet_mesa" = 3
+"kern.sweet_mesa_match" = 2
+"kern.sweet_mesa_catacomb" = 7
+"kern.sweet_mesa_offline" = 1
+"kern.sweet_passcode_biostate" = 1
+"kern.sweet_mesa_fix" = 23
+"kern.sweet_mesa_lockout" = 15
+"kern.sweet_passcode_bio_buzz" = 8323084
+"kern.sweet_mesa_fwd_wait_ms" = 15000
+"kern.sweet_mesa_reload" = 1
 "kern.sweet_abm_upwait_ms" = 60000
 "kern.sweet_abp" = 15
 "kern.sweet_abp_publish" = 1
@@ -155,7 +183,11 @@ scratch = "/var/local/scratch"
 "kern.sweet_ipa_ee1" = 0
 "kern.sweet_ipa_join_s" = 40
 "kern.sweet_mlink_idle_us" = 4000
-"kern.sweet_mqrtr_aux" = 0
+"kern.sweet_mqrtr_aux" = 1
+"kern.sweet_wifi_sig" = 35
+# 2026-11-20 (owner): camera switches of the private camera kernel ([boot] priv-simhold), set every boot via boot.conf: IFE pixel path for preview + stills, IOSurface in-use (1258). Were temp overrides lost on every reboot (stills fell back to 3088x2320 CPU path).
+"kern.sweet_ife" = 1
+"kern.sweet_surf_inuse" = 1
 "kern.sweet_mtl" = 2
 "kern.sweet_nfc_fwif" = 21
 "kern.sweet_nfc_fwif_fmt" = 23878928
@@ -190,10 +222,17 @@ scratch = "/var/local/scratch"
 "kern.sweet_qmux_holddly" = 500
 "kern.sweet_qmux_holdnas" = 1
 "kern.sweet_qmux_kick" = 1
-"kern.sweet_qmux_pds" = 0
+"kern.sweet_qmux_pds" = 1
 "kern.sweet_qmux_pds_ms" = 400
 "kern.sweet_qmux_reuse" = 1
-"kern.sweet_rpmh_recover" = 0
+"kern.sweet_rpmh_recover" = 3
+# 2026-11-20 (owner): 1269 per-client RPMh bus votes on, 3 = aggregate + skip unchanged sends
+"kern.sweet_rpmh_agg" = 3
+# 2026-11-20 (owner): 1270 Venus IOMMU on (zero-copy buffers; venusctl/venusd use it with VENUSCTL_VMMU=1)
+"kern.sweet_vmmu" = 1
+# 2026-11-21 (owner): 1277 TCS completion: 3 = trigger + first polls with IRQs off, resend an ambiguous vote (rpmh_recover 3: a quarantined TCS is reclaimed at the next vote)
+"kern.sweet_rpmh_tcs" = 3
+# 2026-11-20 (owner): rpmh_recover 2 (was 0): a single RPMh vote timeout (seen twice with Venus power collapse/resume) no longer locks out all bus/power votes until a reboot; also set in boot.conf
 "kern.sweet_scangate_flag" = 1
 "kern.sweet_scangate_mode" = 1
 "kern.sweet_scangate_queue" = 1
@@ -299,13 +338,13 @@ note = "vmd disabled 2026-10-29 (user decision; revisit with telephony)"
 
 [[file]]
 path = "/System/Library/xpc/launchd.plist"
-source = "state/files/launchd.plist-395dba3a6a"
-sha256 = "395dba3a6a2a9853fb019875609cbf48d5f4af04bf745f207db1386096eef1ed"
+source = "state/files/venusd/launchd.plist-3a2bcd31c8"
+sha256 = "3a2bcd31c86fd428e3326c3f9d5b479ea5ee66b2838c96bb8898b585ea3a1303"
 mode = "644"
 owner = "0:0"
 restart = "reboot"
-hold = "next boot window: adds org.iosonpixel.sweetearly (phone/boot); the phone has ae563fa8 = this minus that job"
-note = "Apple's launchd.plist (binary) + the org.iosonpixel jobs (dropbear, wland, btd, fastrpcd, fstypeovr, sensdprobe, sweetearly), vmd moved out; made by tools/launchd-add-job.py from the phone copy; never in git"
+hold = "Touch ID image only (with the ws-tid-i kernel + sweettouchid=1): the phone's 1bca5063 (org.iosonpixel jobs + com.apple.biometrickitd.mesa) + com.redfin.sweetfpcd. sweetearly (395dba3a's hold) is NOT in it: add it with tools/launchd-add-job.py when both are wanted"
+note = "Apple's launchd.plist (binary) + the org.iosonpixel jobs, com.apple.biometrickitd.mesa (Touch ID, 2026-11-18) and com.redfin.sweetfpcd (phone/fpc, ws-fpcd-d), vmd moved out; made by tools/launchd-add-job.py from the phone copy (state/files/tid-i/launchd.plist-phone-1bca506365); 2026-11-19 + org.iosonpixel.sweetlocd (ws-gnss-k phone/locd job: runs while /var/local/loc.on exists; previous bfc34f770e); never in git; 2026-11-20 + org.iosonpixel.venusd (phone/video/org.iosonpixel.venusd.plist via tools/launchd-add-job.py; only change vs 0dd2e571e8 = that one LaunchDaemons key; runs while /var/local/venus.on exists)"
 
 [[file]]
 path = "/var/local/bin/a2s"
@@ -501,6 +540,17 @@ ref = "a93b1bb86943466b57716125a619cf948a86e50e"
 sha = "a93b1bb869"
 
 [[file]]
+path = "/var/local/bin/pmemsnap"
+source = "builds/userland/3f952500334dfaaed21e3a24a55f28c265457dcd-3f95250033/pmemsnap"
+sha256 = "0f4a224584644ba2cd3c81501e5dd55c5f77db3472a8b7834927d0c332820847"
+mode = "755"
+owner = "0:0"
+target = "userland"
+ref = "3f952500334dfaaed21e3a24a55f28c265457dcd"
+sha = "3f95250033"
+note = "2026-11-19 final (ws-cam-lines): scanout screenshots without the slow /dev/pmem read's own black lines; pa shot uses it"
+
+[[file]]
 path = "/var/local/bin/prefs"
 source = "ci:origin/builds-userland-ws-d-fastrpc@5a2e980a73:prefs"
 sha256 = "10a99f3039aa7c79cdcc9b0de8bcf00f6205447231757659a56975b429090e82"
@@ -544,11 +594,11 @@ restart = "sensd"
 [[file]]
 path = "/var/local/bin/sensd-probe.sh"
 source = "repo:phone/boot/sensd-probe.sh"
-sha256 = "2b5f4b08cb406911e8b176592e41c7021142563f8b37165c5062435b1e8c5a03"
+sha256 = "b7bf21a182d33de9eff79664134ed3b049cab360ab6ff3c32ef0eb61f1e784de"
 mode = "755"
 owner = "0:0"
 restart = "reboot"
-hold = "with launchd.plist (next boot window): drops the sweet-sysctl hook line (phone copy b7bf21a1 = this + that line)"
+note = "2026-11-24: synced with phone copy (includes sweet-sysctl.sh boot hook until sweetearly job is in launchd.plist)"
 
 [[file]]
 path = "/var/local/bin/simpin"
@@ -569,13 +619,14 @@ note = "started by the sensd-probe.sh hook until the sweetearly job is live; ret
 
 [[file]]
 path = "/var/local/bin/sweetctl"
-source = "builds/userland/2e899aa8d64685d43bd2ae9f2cf0a9713104bfdf-2e899aa8d6/sweetctl"
-sha256 = "2c038cc77860f13dbb3615b5b6799920b8203f35708fbe645f74aacafc60c179"
+source = "builds/userland/3f952500334dfaaed21e3a24a55f28c265457dcd-3f95250033/sweetctl"
+sha256 = "c13ab15f0368955ef210a27cdbd0fbab2f278f20e264778ce4a6e72ade72620e"
 mode = "4755"
 owner = "0:0"
 target = "userland"
-ref = "2e899aa8d64685d43bd2ae9f2cf0a9713104bfdf"
-sha = "2e899aa8d6"
+ref = "3f952500334dfaaed21e3a24a55f28c265457dcd"
+sha = "3f95250033"
+note = "2026-11-19 final: redfin-int 3f95250 (ws-hm-fallback: kills note their intent in /var/local/hmetal/intent so the dispatcher does not count them)"
 
 [[file]]
 path = "/var/local/bin/sweetmon"
@@ -617,23 +668,26 @@ sha = "f0602dcaad"
 
 [[file]]
 path = "/var/local/bin/venusctl"
-source = "builds/userland/ws-video-dec-2c5f672d34/venusctl"
-sha256 = "0ea612bb1fb52b1f6de9573de669124989d1b950bb63552c949515cef79b6e31"
+source = "builds/userland/privr-audit1-e3fd432055/venusctl"
+sha256 = "56eb7d3e96ead4fcc082a2aa6400eaaaba86772b2e080378a7484f88965f79b6"
 mode = "755"
 owner = "0:0"
 target = "userland"
-ref = ""
-sha = ""
+ref = "privr-audit1"
+sha = "264c086f1b"
+note = "2026-11-24 (audit1): VMMU_UNMAP rollback on add() failure in venus_vmmu.c. Previous c334a1a3."
 
 [[file]]
 path = "/var/local/bin/venusd"
-source = "builds/userland/ws-int-k12v-699fb28b94/venusd"
-sha256 = "d042feb6bb423551ba1fd6df60bba2dc48badaeff455d04abd4c0725d6795193"
+source = "builds/userland/privr-audit1-e3fd432055/venusd"
+sha256 = "69dddd3a9768c76b49a6836c4b00e73a6c3139f386f22c222210ac4a04491053"
 mode = "755"
 owner = "0:0"
 target = "userland"
-ref = "ws-int-k12v"
-sha = "699fb28b94"
+ref = "privr-audit1"
+sha = "17020eca"
+restart = "venusd"
+note = "2026-11-24 (audit1): call down() on stat(STATE) failure in bring_up(). Previous 4b2fcf4a."
 
 [[file]]
 path = "/var/local/bin/vtdecode"
@@ -654,14 +708,15 @@ owner = "0:0"
 
 [[file]]
 path = "/var/local/bin/wland"
-source = "builds/userland/ws-n-wland-int5-f0602dcaad/wland"
-sha256 = "291a65b8f3b5ffca3e3ea4894c6334ac66e6d9fe6ccabc4470ab28f997498cd7"
+source = "builds/userland/privr-audit1-e3fd432055/wland"
+sha256 = "99bf53c7398489d70154c1496fd5e8cee1efc5412aa3b6fefff658c17ab3b39c"
 mode = "755"
 owner = "0:0"
 target = "userland"
-ref = "ws-n-wland-int5"
-sha = "f0602dcaad"
+ref = "privr-audit1"
+sha = "17020eca"
 restart = "wland"
+note = "2026-11-24 (audit1): bound ipagsi tx_send qmap_frame to TX_CAP + wr_len <= TX_CAP guard; replaces external venus-iommu build. Previous 14df8169."
 
 [[file]]
 path = "/var/local/lib/FPAPFS.dylib"
@@ -672,14 +727,15 @@ owner = "0:0"
 
 [[file]]
 path = "/var/local/lib/SweetFPS.dylib"
-source = "builds/userland/27efaa0b29ea0e12a4959630fdec03dcde98d01f-27efaa0b29/SweetFPS.dylib"
-sha256 = "75766529f848e8713954cd23a53a01c0c0e8fa676c7aaf86dbf904d7472e5c8d"
+source = "builds/userland/ws-u-tidui-4f9fe4b631/SweetFPS.dylib"
+sha256 = "44dea91e9b3f61298fe649667393c3834e79f4618bb7717894fc6f65d1e0cc9e"
 mode = "644"
 owner = "0:0"
 restart = "SpringBoard"
 target = "userland"
-ref = "27efaa0b29ea0e12a4959630fdec03dcde98d01f"
-sha = "27efaa0b29"
+ref = "ws-u-tidui"
+sha = "4f9fe4b"
+note = "2026-11-18 Touch ID baseline: ws-u-tidui 4f9fe4b (padlock)"
 
 [[file]]
 path = "/var/local/lib/SweetHaptics.dylib"
@@ -734,13 +790,13 @@ note = "boot sysctls + scratch wipe; run by the launchd job org.iosonpixel.sweet
 
 [[file]]
 path = "/var/local/bin/sweetlocd"
-source = "builds/userland/ws-gnss-k-f4c893e815/sweetlocd"
-sha256 = "c7cc3b349bd6d4b77e07b95ea08aa65ad094758aff6aaa89954aab06389e9347"
+source = "builds/userland/ws-gnss-fix-1348045ebb/sweetlocd"
+sha256 = "9664381bc60ec3180f0aa993dca6c5ab65be71fe0ea4a103171b51a42a37f152"
 mode = "755"
 owner = "0:0"
 target = "userland (sweetlocd only)"
-ref = "ws-gnss-k"
-sha = "f4c893e815"
+ref = "ws-gnss-fix"
+sha = "1348045ebb"
 
 [[file]]
 path = "/var/local/bin/sweetlocd.i"
@@ -754,8 +810,8 @@ sha = "0efcd47c3c"
 
 [[file]]
 path = "/var/local/bin/qseeprobe"
-source = "builds/userland/ws-qsee-a-d84238f71e/qseeprobe"
-sha256 = "a1fb8a8ab46892c81cc5bf7a8cb5445bc8cd17296924bfa8e69344d73be6ecf2"
+source = "builds/userland/ws-fpcd-a-54a263b99d/qseeprobe"
+sha256 = "faa162159b68d7e375e2903fa388d91d561d1099dd045dd7a8268e0e93608c62"
 mode = "755"
 owner = "0:0"
 target = "userland (phone/qsee only: qseeprobe)"
@@ -797,6 +853,46 @@ ref = "ws-video-p0d"
 sha = "c33c8f6912"
 
 [[file]]
+path = "/var/local/lib/vtvenc.dylib"
+source = "builds/userland/redfin-int-bc3f7e0255/vtvenc.dylib"
+sha256 = "8e4a614c79f07b5641f461fdec4151213eb8ff9f4a023d7f2424fe07608e9ec0"
+mode = "644"
+owner = "0:0"
+target = "userland"
+ref = "redfin-int"
+sha = "bc3f7e0255"
+restart = "mediaserverd"
+note = "2026-11-21: redfin-int bc3f7e0 (ws-vtvenc-rc): firmware rate control by default (flag /var/local/venusd-hwrc); no host QP loop under firmware RC; CBR for ConstantBitRate / DataRateLimits == AverageBitRate, else VBR at AverageBitRate; rate properties mid-session -> ENC_RATE. Previous 8239e84b. 2026-11-20: Venus hardware VideoToolbox encoder (ws-vt-venc), loaded into mediaserverd by RedwoodAudio (inject_media.c). Registers avc1 (rating 1000, hardware); hvc1 with VTVENC_HEVC=1 in /var/local/vtvenc-env (code default 0 since d0e0946; the manifest file sets 1 since HEIC was verified 2026-11-20). Off: /var/local/vtvenc-off or no /var/local/venus.on"
+
+[[file]]
+path = "/var/local/vtvenc-env"
+source = "state/files/venusd/vtvenc-env-hevc1"
+sha256 = "b4eff87984307351807f3f2a35d907c1dd901a0505af4aaacd03b095c413d946"
+mode = "644"
+owner = "0:0"
+restart = "mediaserverd"
+note = "2026-11-20 (HEIC verified): VTVENC_HEVC=1: vtvenc registers hvc1 too (Camera High Efficiency video through Venus: HEVC Main 1080p30). HEIC photos with hvc1 registered: VT creates our hvc1 instance twice per photo and drops it before StartSession (tiles), HEIC from Apple's encoder, 4032x3024 grid of 512x512 tiles, decodes, opens in Photos. Remove the file (or VTVENC_HEVC=0) = avc1 only"
+
+[[file]]
+path = "/var/local/bin/vtenc_test"
+source = "builds/userland/redfin-int-8008c6a77b/vtenc_test"
+sha256 = "16073deb4611f4e10c5bb9aab32848f1c4df7182abeec9d076a8cc865a0aecff"
+mode = "755"
+owner = "0:0"
+target = "userland"
+ref = "redfin-int"
+sha = "8008c6a77b"
+note = "VTCompressionSession test tool for vtvenc (-R = remote session through mediaserverd)"
+
+[[file]]
+path = "/var/local/venus.on"
+source = "state/files/venusd/venus.on"
+sha256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+mode = "644"
+owner = "0:0"
+note = "2026-11-20: Venus video on: venusd runs (launchd org.iosonpixel.venusd PathState), vtvenc registers its encoders. Remove = video hardware off (software paths)"
+
+[[file]]
 path = "/var/local/testclip.h264"
 source = "builds/userland/ws-video-dec-2c5f672d34/testclip.h264"
 sha256 = "c5a131333fcad2825e2f1bd93fdcee06996c139e59123a391e958d5717266029"
@@ -809,10 +905,10 @@ sha = ""
 [[file]]
 path = "/var/local/xtra/xtra3.bin"
 source = "phone-only"
-sha256 = "0ae2d7cbaac7318bc9ada86771ca119c5255abdcce60a69f8144b928f8a3e618"
+sha256 = "a8f501f30df176ae4060b36efdb58acd6d61f2a36216170bc4d08efc0e72a83f"
 mode = "644"
 owner = "0:0"
-note = "Google XTRA assistance data (not in git); ~7-day validity from 2026-11-16"
+note = "Google XTRA assistance data (not in git; copy Stock/xtra/xtra3Mgrbeji-20261119T1614Z.bin); 168 h validity from 2026-11-19 15:38Z; the modem refused the 3-day-old 11-16 file (INJECT_XTRA_DATA status 3): refresh about daily"
 
 [[file]]
 path = "/var/local/hmetal/env.default"
@@ -867,28 +963,28 @@ files = { "AppIcon60x60@2x.png" = "bafb34036ef3e903128e7e839af6f71074a1befc211a4
 
 [[bundle]]
 path = "/System/Library/Audio/Plug-Ins/HAL/RedwoodAudio.driver"
-source = "builds/userland/a93b1bb86943466b57716125a619cf948a86e50e-a93b1bb869/RedwoodAudio.driver"
+source = "builds/userland/redfin-int-8008c6a77b/RedwoodAudio.driver"
 target = "userland"
-ref = "a93b1bb86943466b57716125a619cf948a86e50e"
-sha = "a93b1bb869"
-note = "all 3 bundle files match a93b1bb; the 4th file on the phone, RedwoodAudio.pre-s4, is a backup copy kept INSIDE the bundle (retired)"
+ref = "redfin-int"
+sha = "8008c6a77b"
+note = "2026-11-20 promote: redfin-int 8008c6a (ws-vt-venc): inject_media dlopens /var/local/lib/vtvenc.dylib in mediaserverd and registers the Venus encoder; while venusd answers: avc1 kept (no hvc1 rewrite), no drop gate, no bit-rate cap (camera-vid-gate / camera-vid-bitrate files bring them back); without venusd the old behaviour below. Before: ws-cam-video fd1dd9a (merged into redfin-int 27c20b7; plug-in sources identical): video recording no longer stalls/traps mediaserverd: compressor on its own serial queue, drops frames while the software encoder is busy (camera-vid-nogate = old), bitrate cap 3 Mbit/s (camera-vid-bitrate), camera-vid-binned (back camera video from binned IFE mode 8, on), MaxIntegrationTime read as ms (camera-maxint-old = old). Interim until the Venus hardware encoder; remove the gate/binned if they get in the way of it (owner). Before: 2026-11-19 final: redfin-int 3f95250 (+ ws-cam-lines camera-dumpprev flag, off without /var/local/camera-dumpprev). Before: 2026-11-19 camera wrap-up: redfin-int c8d9295 (ws-cam-af tip: IFE preview/stills, ExposureBias 8.8, antiband, minfps, aesettle, AF timeout + afdone; flags in /var/local/camera-*). Info.plist and CodeResources unchanged since a93b1bb; the 4th file on the phone, RedwoodAudio.pre-s4, is a backup copy kept INSIDE the bundle (retired)"
 restart = "mediaserverd"
 CFBundleIdentifier = "com.redwood.audio"
 CFBundleVersion = "1"
-files = { "Info.plist" = "8737f502b722742a6a37bce8c512220fabc18add88717f4eb8fae5524a08d6fd", RedwoodAudio = "3638a0ca4d83a999f51776f66bbc49d18ef5c170707fa0bfedeab527c896f821", "_CodeSignature/CodeResources" = "d2e2111153b1577826830721700db06230437bdd60d4373f633f81f227ab3155" }
+files = { "Info.plist" = "8737f502b722742a6a37bce8c512220fabc18add88717f4eb8fae5524a08d6fd", RedwoodAudio = "f6765a945f3644194d554bfc48d1fd287711bb8e759d23627ea0acfb0a590bcb", "_CodeSignature/CodeResources" = "d2e2111153b1577826830721700db06230437bdd60d4373f633f81f227ab3155" }
 
 [[bundle]]
 path = "/System/Library/Extensions/SweetMetal2.bundle"
-source = "builds/hmetal/ws-hm-int5-deepfb-4f1104b7df/SweetMetal2-shim.bundle"
-target = "hmetal"
-ref = ""
-sha = ""
-note = "1 of 3 files match builds/hmetal/ws-hm-int5-deepfb-4f1104b7df/SweetMetal2-shim.bundle"
+source = "builds/hmetal-mesa/ws-hm-tripfilter-00b6839c11/bench/SweetMetal2-shim.bundle"
+target = "hmetal-mesa"
+ref = "00b6839c110de727b44c50e442c41fd6ac0218b0"
+sha = "00b6839c11"
+note = "2026-11-20: dispatcher from redfin-int 00b6839 (= ws-hm-tripfilter): a crash counts toward the crash trip only if Metal/GPU code (incl. QuartzCore, owner OK) is on the crashing thread or in lastExceptionBacktrace; others get a 'crash not counted' line in fallback.log; /var/local/hmetal/trip-any = old rule. Cause: 11-19 23:10Z mediaserverd tripped on Camera video-recording crashes (CMCapture, not Metal). All 3 files match the source build. Before: 2026-11-19 final: the Metal dispatcher (m2shim) from redfin-int 3f95250 = ws-hm-fallback: every fallback explains itself (trips/NAME.why, fallback.log), restarts on purpose (sweetctl intent) do not trip; pa snap metal line / pa fallback. All 3 files match the source build."
 restart = "backboardd"
 CFBundleIdentifier = "org.iosonpixel.SweetMetal2"
 CFBundleShortVersionString = "0.3-hm-int3"
 CFBundleVersion = "1"
-files = { "Info.plist" = "03dce88dc98d5e133f52951cb2dbd7b155ce477a882e843ea37495ac650c1d38", SweetMetal2 = "9b6ad510d4603bd409bf94ebd70b2b4cc8153f08055dcafda20be53fdc05b2c2", "_CodeSignature/CodeResources" = "efa8cd96459403d0668f19c92786050e7e93fd568e09e27d2af4d70984696205" }
+files = { "Info.plist" = "03dce88dc98d5e133f52951cb2dbd7b155ce477a882e843ea37495ac650c1d38", SweetMetal2 = "10acb17386d64c9f7a409f1f7a8cefc37ab67187df40585fba987c9ca81598ce", "_CodeSignature/CodeResources" = "0069cb81b167747c1e5b0b162bf1a670ecba22a273ca3aa98097465ae8d10ed3" }
 
 [[bundle]]
 path = "/var/local/disabled/SyncBundles/AirFair.syncBundle"
@@ -898,15 +994,15 @@ note = "AirFair moved aside (FairPlay off; KNOWN-GOOD rk3a notes)"
 
 [[bundle]]
 path = "/var/local/hmetal/lib/HakiosMetal.bundle"
-source = "builds/hmetal-mesa/9ef02b6fe8c04228eaebd8f135a5afca2fc42e16-9ef02b6fe8/bench/HakiosMetal.bundle"
+source = "builds/hmetal-mesa/c8d929506bc99c7159d599f18c278be68e2d9550-c8d929506b/bench/HakiosMetal.bundle"
 target = "hmetal-mesa"
-ref = "ws-hm-xrreuse"
-sha = "9ef02b6fe8"
-note = "2026-11-17 (night): ws-hm-xrreuse 9ef02b6 = ws-hm-perf ad4e7af (hm-int14 3a027e8 + HM_PERF) + HM_XR_REUSE (env HM_XR_REUSE=1: App Library GPU 28 -> 10 ms/frame). MESA=1 build; plain hmetal builds have no compiler, never install them. Previous: builds/hmetal-mesa/ws-hm-perf-ad4e7af535"
+ref = "redfin-int"
+sha = "c8d929506b"
+note = "2026-11-19 camera wrap-up: redfin-int c8d9295 = hm camfix + ws-hm-planes (HM_PLANE_NATIVE/HM_PLANE_SHADOW default 1, HM_540_SWIZZLE default 2) + ws-k-inuse-hm (HM_SUBMIT_BOLIST default 1, falls back when the kernel refuses the list). MESA=1 build, host tests 369/369/14/195 ok. Info.plist not reinstalled (phone copy kept)"
 restart = "backboardd"
 CFBundleIdentifier = "org.redfin.hakios-metal-bench"
 CFBundleVersion = "1"
-files = { HakiosMetal = "072b74b54680d5c96e323fa89d0ba5ce1c918f6b1d517c079ce17b48d6539abe", "Info.plist" = "4e5e31dbeee1dddbe8cee3b74cbe495dd24ffeb0849aeca21fc9b0405417aebe", "_CodeSignature/CodeResources" = "7f09154ddf752ad03d11008b8dd69739c95f6da3d85949de5c08fefe8cfa90ae" }
+files = { HakiosMetal = "100b61c51adbaab626884dc3558570f5c4a35415ec38d75d6d298425adb3b376", "Info.plist" = "4e5e31dbeee1dddbe8cee3b74cbe495dd24ffeb0849aeca21fc9b0405417aebe", "_CodeSignature/CodeResources" = "a7d2b326dabc216392c3390d07dabd8dab565783a203a5f4b000de1a9cdcc767" }
 
 [[bundle]]
 path = "/var/local/hmetal/lib/SweetMetal2.bundle"
@@ -1152,7 +1248,7 @@ restart = "wland"
 [[flag]]
 path = "/var/local/cell.on"
 content = """
-slots=1 pin=1 online=1 wds=1 datatest=1 apn=sl2sfr ipa=1 x1hold=1 ipadata=1 gsistart=p2late p2irq=1 p2irqm=63 p2join=40 p2noaggr=1 p2route=16 ipatbl=1 ipanotif=1 p2early=1 qmapv5=1 x1keep=1 cellroute=1 wdaps=1 p2keep=3 p2keepidle=120 pdmapadsp=1
+slots=1 pin=1 online=1 wds=1 datatest=1 apn=sl2sfr ipa=1 x1hold=1 ipadata=1 gsistart=p2late p2irq=1 p2irqm=63 p2join=40 p2noaggr=1 p2route=16 ipatbl=1 ipanotif=1 p2early=1 qmapv5=1 x1keep=1 cellroute=1 wdaps=1 p2keep=3 p2keepidle=120 pdmapadsp=1 ipaqtime=1
 
 
 
@@ -1160,7 +1256,7 @@ slots=1 pin=1 online=1 wds=1 datatest=1 apn=sl2sfr ipa=1 x1hold=1 ipadata=1 gsis
 """
 mode = "644"
 restart = "wland"
-note = "pin=1 turns on wland's SIM PIN socket (cell.c) for /var/local/bin/simpin; the PIN itself is never in a file"
+note = "2026-11-19 ipaqtime=1 (wland ws-mpss-lpm 4189d6e): IPA qtime/timer init as Android ipa_cfg_qtime(); without it the modem cannot tear down a data call that moved traffic -> WDS 0x21 unanswered -> npaschedule/AOSS RSC modem crash on airplane mode, cellular data off or baseband reset. pin=1 turns on wland's SIM PIN socket (cell.c) for /var/local/bin/simpin; the PIN itself is never in a file"
 
 [[flag]]
 path = "/var/local/hmetal/ca/env"
@@ -1408,6 +1504,15 @@ kern.sweet_chg_sdp_ma=900
 kern.sweet_swapdone=1
 kern.sweet_pace=0
 kern.sweet_pace_min=2000
+kern.sweet_mqrtr_aux=1
+kern.sweet_qmux_pds=1
+kern.sweet_wifi_sig=35
+kern.sweet_ife=1
+kern.sweet_surf_inuse=1
+kern.sweet_rpmh_recover=3
+kern.sweet_rpmh_agg=3
+kern.sweet_vmmu=1
+kern.sweet_rpmh_tcs=3
 """
 mode = "644"
 
@@ -3753,3 +3858,178 @@ reason = "old sensd variant (1970 date, 106800 B): no source found on any branch
 path = "/System/Library/Audio/Plug-Ins/HAL/RedwoodAudio.driver/RedwoodAudio.pre-s4"
 reason = "backup binary (dcc81fd) kept inside the plug-in bundle: the build has it in builds/userland"
 
+# ---- 2026-11-18 Touch ID native start (BASELINE, owner-confirmed; touchid-integration-2026-11-18.md) ----
+# Kernel: ws-tid-k ec02376 (Touch ID line incl. boot-arg sweettouchid). The switch set comes from
+# the boot-arg sweettouchid=1 in the image cmdline (agent/stage/cmdline.bb19u15-ubwc2-xr13-tid2), NOT from [sysctl]:
+# the conf is applied by sensdprobe after launchd starts, too late for biometrickitd's IOKit launch event.
+
+[[flag]]
+path = "/usr/lib/libBKDM1.dylib"
+secret = true
+sha256 = "c94b5e50076667056786d07dd14ef876b8569b09fb4594ae66cdf8228a66b49f"
+mode = "755"
+restart = "reboot"
+source_note = "Apple file: never in git, kept in the project folder / PF only"
+note = "relinked iPhone 8 20H392 libBKDM1 (fingerprint-bkdm1-relink-2026-11-18.md); copy lives in ~/fpr2/bkdm1/out/libBKDM1.v3.dylib"
+
+[[flag]]
+path = "/System/Library/LaunchDaemons/com.apple.biometrickitd.mesa.plist"
+secret = true
+sha256 = "03e2c5efdf8c918f3d78b5fa7148eedd0dc373ecfdcf8934c5ef217676ffb191"
+mode = "644"
+restart = "reboot"
+source_note = "Apple file: never in git, kept in the project folder / PF only"
+note = "iPhone 8 biometrickitd.mesa plist; reference only, launchd reads the job from the merged launchd.plist"
+
+[[file]]
+path = "/var/local/bin/sweetfpcd"
+source = "builds/userland/privr-audit1-e3fd432055/sweetfpcd"
+sha256 = "a2e9e189305182ff137f8a64ebccc09a57de49f92c580416a1f51495634e83b3"
+mode = "755"
+owner = "0:0"
+target = "userland"
+ref = "privr-audit1"
+sha = "5e9e4d73"
+restart = "sweetfpcd"
+note = "2026-11-24 (audit1): pm_have/pm_up lock & interruptible storm wait; launchd job com.redfin.sweetfpcd (KeepAlive). Previous fbb371ae."
+
+[[bundle]]
+path = "/var/local/fpc/ta"
+source = "firmware-copy"
+firmware = true
+files = { "fpctzappfingerprint.b00" = "1a5c5eb4296244f1189b1589d175720c4307807d14056c38f9b498463bf26794", "fpctzappfingerprint.b01" = "33b17d9f350bce5d867a88b041a35cdd5e2b73371516b5f03dfcb7192ea8b66e", "fpctzappfingerprint.b02" = "ef048bfdb15ad7127b6a6ab5a21a96a8167ba895162148b56e2c67daea706ebb", "fpctzappfingerprint.b03" = "8553f23b2bf81fd81151f3d47a8c1b98f4f93a96d379c5fa62430c2d1691ae6d", "fpctzappfingerprint.b04" = "15ade50a4b2c566be83fc5a019cf27c333ba33c4af5de0c4754f5fee673a9219", "fpctzappfingerprint.b05" = "aaf07cff6555293e06be8338d00bc06a188289cd23d867d49e790beafe0db8ca", "fpctzappfingerprint.b06" = "9fbe711e824651d845255cf12c0463171675fce8c2b50b47d5acbe98943d1410", "fpctzappfingerprint.b07" = "d54b474b9cc570635ab791297620110ebc35ce6a50002f65a59869d6374a9586", "fpctzappfingerprint.mdt" = "af350df5dd0dfdda7ddfc1781641e8d858579ffb99d55f7bfbf7d80062542f40" }
+note = "the stock FPC fingerprint TA from the phone's own vendor partition: never in git, never written by state.py"
+
+[[flag]]
+path = "/var/local/fpc/gk-test.pw"
+secret = true
+sha256 = "<adopt from the phone: secret, never printed>"
+mode = "600"
+note = "STOP-GAP enrol credential (gk-test-file) until the kernel-derived GK password (audit 5.4); not needed for matching"
+
+[[flag]]
+path = "/private/var/containers/Shared/SystemGroup/systemgroup.com.apple.mobilegestaltcache/Library/Caches/com.apple.MobileGestalt.plist"
+secret = true
+sha256 = "99ffd4fcdd65c434cb822a8465707db2918c819b26ac9a2a5677765274e01bf1"
+source = "<PF copy of the phone's MG cache with the keys below>"
+restart = "reboot"
+note = "CacheExtra 8Shl+AdVKo09f1Sldkb0kA (touch-id) = true (isTouchIDPlatform, libBKDM1 init) and z5G/N9jcMdgPm8UegLwbKg = true (lock-screen padlock, touchid-lockui). MG rewrites this file: re-adopt after any MG rebuild"
+
+[[flag]]
+path = "/var/local/sweettidui"
+sha256 = "aaa9402664f1a41f40ebbc52c9993eb66aeb366602958fdfaa283b71e64db123"
+mode = "644"
+note = "1-byte switch file (\"h\") for the Touch ID lock-screen UI (SweetFPS padlock)"
+
+[[flag]]
+path = "/var/local/fpc/allow-match"
+sha256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+mode = "600"
+note = "empty marker file: sweetfpcd allows matching"
+
+[[process]]
+name = "sweetfpcd"
+
+[[process]]
+name = "biometrickitd"
+
+# 2026-11-19 camera wrap-up (redfin-int c8d9295): phone tools and camera plug-in flags (NOTES.md "Camera ..." lines).
+# camera-ife / camera-ife-still only act with a kernel that has the IFE sysctls (private camera kernel); otherwise the plug-in falls back to RAW10.
+[[file]]
+path = "/var/local/bin/pvm"
+source = "builds/userland/c8d929506bc99c7159d599f18c278be68e2d9550-c8d929506b/pvm"
+sha256 = "305b43c5dc4ab7785d16519d486da1fe1ae7fdee11766396c1cc240735134b3a"
+mode = "755"
+
+[[file]]
+path = "/var/local/bin/surfinuse"
+source = "builds/tools/surfinuse-1258"
+sha256 = "278079d94a5e28c9d215b528e372088200dc7de0a9cd91c31f9948042bba556f"
+mode = "755"
+
+[[file]]
+path = "/var/local/camera-tsfix"
+source = "agent/stage/flags/empty"
+sha256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+mode = "644"
+
+[[file]]
+path = "/var/local/camera-awb2"
+source = "agent/stage/flags/empty"
+sha256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+mode = "644"
+
+[[file]]
+path = "/var/local/camera-flashae2"
+source = "agent/stage/flags/empty"
+sha256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+mode = "644"
+
+[[file]]
+path = "/var/local/camera-ife"
+source = "agent/stage/flags/empty"
+sha256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+mode = "644"
+
+[[file]]
+path = "/var/local/camera-ife-still"
+source = "agent/stage/flags/empty"
+sha256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+mode = "644"
+
+[[file]]
+path = "/var/local/camera-antiband"
+source = "agent/stage/flags/antiband-50"
+sha256 = "1a6562590ef19d1045d06c4055742d38288e9e6dcd71ccde5cee80f1d5a774eb"
+mode = "644"
+
+[[file]]
+path = "/var/local/venus-rpmh-soft"
+source = "agent/stage/flags/empty"
+sha256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+mode = "644"
+
+[[file]]
+path = "/var/local/venusd-hwrc"
+source = "agent/stage/flags/empty"
+sha256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+mode = "644"
+note = "2026-11-21: venusd runs the Venus firmware's rate control (VBR, CBR when VT asks) for encoder sessions, read at each ENC_OPEN (no restart needed); vtvenc's host QP loop stays off then (redfin-int bc3f7e0). Remove to go back to constant QP + host loop."
+
+[[file]]
+path = "/var/local/camera-vid-binned"
+source = "agent/stage/flags/empty"
+sha256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+mode = "644"
+
+[[file]]
+path = "/var/local/camera-noml"
+source = "agent/stage/flags/one-nl"
+sha256 = "4355a46b19d348dc2f57c046f8ef63d4538ebb936000f3c9ee954a27460dd865"
+mode = "644"
+
+[[file]]
+path = "/var/local/camera-minfps"
+source = "agent/stage/flags/minfps-24"
+sha256 = "68ca3fba3b7e864770cb61aeb306d4bd4354b68ab4dd38450860c5d823e42a53"
+mode = "644"
+
+[[file]]
+path = "/var/local/camera-aesettle"
+source = "agent/stage/flags/aesettle-2"
+sha256 = "53c234e5e8472b6ac51c1ae1cab3fe06fad053beb8ebfd8977b010655bfdd3c3"
+mode = "644"
+
+[[file]]
+path = "/var/local/camera-afdone"
+source = "agent/stage/flags/one"
+sha256 = "6b86b273ff34fce19d6b804eff5a3f5747ada4eaa22f1d49c01e52ddb7875b4b"
+mode = "644"
+
+[[file]]
+path = "/var/local/loc.on"
+source = "state/files/locd/loc.on"
+sha256 = "6fa03144ff1b7bc9b2b30d140d0c083d74ab27d945c87bd5f3f50f0bc6a1dbed"
+mode = "644"
+owner = "0:0"
+note = "2026-11-19 locreset fix: pds=1 = sweetlocd (ws-gnss-pdsfix 653d3d4) answers locationd's PDS via the kernel relay (kern.sweet_qmux_pds 1, kern.sweet_mqrtr_aux 1). locationd's PDS ping needs reported (GPS_SERVICE_STATE_IND 0x0020) and queried (GET 0x0020 TLV1 byte1) tracking state == 2 while tracking; the canned policy answered 1 and sent no indication -> 'wrong state track' TIMEOUT -> CommCenter HardReset 'AP-triggered: locationd PDS - wrong tracking state' ~2-3 min after every boot. 2026-11-19 evening: + unlock=mi-keep (GNSS engine lock 0x3 -> 0x2, MI open, NI/E911 locked, kept in modem EFS; original in /var/local/locd.lock-kept; undo with the word unlock=restore), time=1, xtra=. sweetlocd ws-gnss-fix 1348045."
