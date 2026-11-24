@@ -7,6 +7,7 @@
 #define _SWEET_BB_H_
 #include <stdint.h>
 #include <stdbool.h>
+#include <sys/ioccom.h>
 
 #define SBB_LINK                0x01u   /* kernel GLINK/QRTR to the modem + /dev/sweet-mqrtr (wland's link backend) */
 #define SBB_DATA                0x10u   /* 1075 pdp_ip0..7 + 1076 kernel IPA data path (sweet_ipa.c; implies SBB_LINK) */
@@ -41,8 +42,27 @@
  */
 #define SBB_AUX_PORT0           0x4700u
 #define SBB_AUX_NPORTS          0x10u
+/*
+ * Phase 2: /dev/qrtr cloning multi-client QRTR character device.
+ * Each open() gets a dedicated slot (minor 0..SBB_QR_NPORTS-1) with default ephemeral
+ * port SBB_QR_PORT0 + minor and an isolated read queue. Explicit free ports can be
+ * bound via MQRTR_IOC_BIND; all ports are torn down with DEL_SERVER / DEL_CLIENT on close.
+ */
+#define SBB_QR_PORT0            0x4800u
+#define SBB_QR_NPORTS           64u
+#define SBB_QR_MAX_BINDS        16u
 #define SBB_DEV_WLAND           0u
 #define SBB_DEV_AUX             1u
+#define SBB_DEV_QR_BASE         2u
+
+struct sbb_qrtr_lookup {
+	uint32_t svc, inst, node, port;
+};
+
+#define MQRTR_IOC_PORT          _IOR('q', 0x22, uint32_t)
+#define MQRTR_IOC_BIND          _IOW('q', 0x23, uint32_t)
+#define MQRTR_IOC_UNBIND        _IOW('q', 0x24, uint32_t)
+#define MQRTR_IOC_LOOKUP        _IOWR('q', 0x25, struct sbb_qrtr_lookup)
 
 enum {
 	SBB_QRTR_DATA = 1, SBB_QRTR_HELLO, SBB_QRTR_BYE, SBB_QRTR_NEW_SERVER, SBB_QRTR_DEL_SERVER, SBB_QRTR_DEL_CLIENT,

@@ -4652,7 +4652,13 @@ static void handle(unsigned pipe, uint32_t sess, unsigned type, const uint8_t *d
 static const char *
 pdsr_who(unsigned which)
 {
-	return which == SBB_DEV_AUX ? "sweetlocd (aux)" : "wland";
+	if (which == SBB_DEV_AUX) {
+		return "sweetlocd (aux)";
+	}
+	if (which >= SBB_DEV_QR_BASE) {
+		return "qrtr";
+	}
+	return "wland";
 }
 
 /* 1124: to one client (dev, port) */
