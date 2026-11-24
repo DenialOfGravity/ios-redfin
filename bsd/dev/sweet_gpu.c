@@ -53,6 +53,7 @@ void sweet_gpu_init(void);
 bool sweet_gpu_ready(void);
 int sweet_gpu_surface_slot(uint64_t key);
 int sweet_gpu_map_surface(uint64_t key, const uint64_t *pages, uint32_t npages, uint32_t page_size);
+void sweet_gpu_drop_surface(uint64_t key);
 int sweet_gpu_present(int slot, uintptr_t kva, uint32_t offset, uint32_t w, uint32_t h, uint32_t pitch,
 	uint32_t fb_pitch, uint32_t corner_radius, uint32_t *out_dx, uint32_t *out_dy,
 	uint32_t *out_dw, uint32_t *out_dh);
@@ -1536,6 +1537,20 @@ sweet_gpu_map_surface(uint64_t key, const uint64_t *pages, uint32_t npages, uint
 	return s;
 }
 
+void
+sweet_gpu_drop_surface(uint64_t key)
+{
+	lck_mtx_lock(&sweet_gpu_lock);
+	for (int i = 0; i < SLOTS_LIVE; i++) {
+		if (slot[i].key == key) {
+			slot[i].npages = 0;
+			slot[i].key = 0;
+			slot[i].used = 0;
+		}
+	}
+	lck_mtx_unlock(&sweet_gpu_lock);
+}
+
 #define IB_OFF          A6_OFF_FREE     /* the present IBs in the pool (two, PRESENT_IB) */
 #define PRESENT_IB(k)   (IB_OFF + 0x4000ULL * (k))
 
@@ -1811,6 +1826,8 @@ present_submit_unlock(uint32_t *ib, uint32_t n, uint64_t t0, uint64_t t1, uint32
  * its cache: clean it through kva first (0: no clean). Waits for the GPU (a
  * few ms).
  */
+static uint32_t sweet_present_ib[10 * A6_BLIT_MAX_DW]; /* guarded by sweet_gpu_lock */
+
 int
 sweet_gpu_present(int s, uintptr_t kva, uint32_t offset, uint32_t w, uint32_t h, uint32_t pitch,
 	uint32_t fb_pitch, uint32_t corner_radius, uint32_t *out_dx, uint32_t *out_dy,
@@ -1849,8 +1866,8 @@ sweet_gpu_present(int s, uintptr_t kva, uint32_t offset, uint32_t w, uint32_t h,
 	if (ext > DISPLAY_MASK_SIDE || 2 * ext >= frame.dw || 2 * ext >= frame.dh) {
 		ext = 0;
 	}
-	static uint32_t ib[10 * A6_BLIT_MAX_DW];
 	lck_mtx_lock(&sweet_gpu_lock);
+	uint32_t *ib = sweet_present_ib;
 	present_landed_locked(mach_absolute_time());	/* 0943 */
 	uint64_t fb_gva = A6_GVA_FB;
 	if (fb_flip_on()) {
@@ -2001,8 +2018,8 @@ sweet_gpu_present_layers(const struct sweet_gpu_layer *ly, uint32_t nl, uint32_t
 	if (ext > DISPLAY_MASK_SIDE || 2 * ext >= PANEL_W) {
 		ext = 0;
 	}
-	static uint32_t ib[(4 + 4) * A6_BLIT_MAX_DW];
 	lck_mtx_lock(&sweet_gpu_lock);
+	uint32_t *ib = sweet_present_ib;
 	present_landed_locked(mach_absolute_time());
 	flip_poll_locked();
 	int bb = back_target_locked(true);      /* 1263: the third buffer with kern.sweet_present_layers 0x4 */
