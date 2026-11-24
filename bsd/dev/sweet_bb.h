@@ -12,9 +12,10 @@
 #define SBB_LINK                0x01u   /* kernel GLINK/QRTR to the modem + /dev/sweet-mqrtr (wland's link backend) */
 #define SBB_DATA                0x10u   /* 1075 pdp_ip0..7 + 1076 kernel IPA data path (sweet_ipa.c; implies SBB_LINK) */
 #define SBB_QMUX                0x02u   /* kernel QMI router behind qmux1/qmux2 (needs SBB_LINK and sweetabp & 1) */
+#define SBB_SVC                 0x04u   /* Phase 3: kernel pd-mapper, rmtfs and tftp services (implies SBB_LINK) */
 #define SBB_REALBOOT            0x40u   /* 1071 (P4 phase 2b): ABM's real baseband boot against an emulated Mav17 BHI/Sahara
 					 * target (pipes pbl/sahara, images discarded); the shouldBoot=0 page patch is off */
-#define SBB_BITS                0x53u   /* bits this kernel implements (others are later phases: accepted, ignored) */
+#define SBB_BITS                0x57u   /* bits this kernel implements (others are later phases: accepted, ignored) */
 
 #define SBB_NODE_MODEM          0u
 #define SBB_NODE_APPS           1u
@@ -55,6 +56,14 @@
 #define SBB_DEV_AUX             1u
 #define SBB_DEV_QR_BASE         2u
 
+/* Phase 3: kernel-owned modem AP service ports (gated by sweetbb & SBB_SVC) */
+#define SBB_RMTFS_PORT          0x10u
+#define SBB_PDMAP_PORT          0x11u
+#define SBB_TFTP_PORT           0x12u
+#define SBB_TFTP_XFER_PORT0     0x100u
+#define SBB_TFTP_XFERS          8u
+#define SBB_TFTP_MAX_BLKSIZE    1024u
+
 struct sbb_qrtr_lookup {
 	uint32_t svc, inst, node, port;
 };
@@ -87,6 +96,15 @@ int sbb_wland_data(uint32_t src_port, uint32_t dst_port, const void *data, uint3
 bool sbb_wland_open(void);                                                                      /* 1122 */
 int sbb_dev_data(unsigned dev, uint32_t src_port, uint32_t dst_port, const void *data, uint32_t len);  /* 1124: wland or aux */
 bool sbb_dev_open(unsigned dev);                                                                /* 1124 */
+uint32_t sbb_link_ups(void);
+void sbb_srv_register_local(uint32_t svc, uint32_t inst, uint32_t port);
+int sbb_efs_reply(uint32_t src_port, uint32_t dst_node, uint32_t dst_port, const void *data, uint32_t len);
+void sbb_efs_resume_tx(uint32_t dst_port, uint32_t peer_node, uint32_t peer_port);
+
+/* sweet_efs.c */
+void sweet_efs_init(void);
+void sweet_efs_wake(void);
+void sweet_efs_enqueue(const struct sbb_qrtr_hdr *h, const uint8_t *d, uint32_t n);
 
 /* sweet_qmux.c (all on the sweetbb thread, except sweet_qmux_c2w and the sysctls) */
 bool sweet_qmux_on(void);

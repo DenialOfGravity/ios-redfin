@@ -759,10 +759,17 @@ router_port(uint32_t port)
 }
 
 static bool
+efs_port(uint32_t port)
+{
+	return (sweet_bb & SBB_SVC) && (port == SBB_RMTFS_PORT || port == SBB_PDMAP_PORT || port == SBB_TFTP_PORT ||
+	    (port >= SBB_TFTP_XFER_PORT0 && port < SBB_TFTP_XFER_PORT0 + SBB_TFTP_XFERS));
+}
+
+static bool
 port_kernel_reserved(uint32_t port)
 {
 	return router_port(port) || port == SWEET_SSR_MDM_PORT || ((sweet_bb & SBB_DATA) && sweet_ipa_port(port)) ||
-	    aux_port(port) || qr_port(port);
+	    efs_port(port) || aux_port(port) || qr_port(port);
 }
 
 static void
@@ -812,6 +819,10 @@ qrtr_in(const uint8_t *d, uint32_t n)
 			sweet_ssr_qrtr_in(SWEET_SSR_MODEM, h.type, h.src_node, h.src_port, h.confirm_rx, p, pl);
 			return;
 		}
+		if (efs_port(h.dst_port)) {
+			sweet_efs_enqueue(&h, p, pl);
+			return;
+		}
 		if (aux_port(h.dst_port)) {                 /* 1124: sweetlocd's ports: only its device */
 			chan_deliver(&chan_aux, &h, p, pl);
 			return;
@@ -845,8 +856,8 @@ qrtr_in(const uint8_t *d, uint32_t n)
 		srv_gone(h.src_node, 0xffffffffu);
 		break;
 	case SBB_QRTR_RESUME_TX:
-		if (router_port(h.dst_port)) {
-			return;                         /* the router does not flow-control its sends */
+		if (router_port(h.dst_port) || efs_port(h.dst_port)) {
+			return;                         /* the router/efs do not flow-control their sends */
 		}
 		if (aux_port(h.dst_port)) {
 			chan_deliver(&chan_aux, &h, p, pl);
@@ -1161,6 +1172,9 @@ link_reinit(uint32_t timeout_ms, const char *why)
 		if (up) {
 			SAY("link: IPCRTR open (rcid %u, up #%u)\n", gl.rcid, gl.ups);
 			sbb_wake();
+			if (sweet_bb & SBB_SVC) {
+				sweet_efs_wake();
+			}
 			return 0;
 		}
 		sleep_us(2000);
@@ -1367,6 +1381,9 @@ sbb_thread(__unused void *param, __unused wait_result_t wr)
 			uint32_t pkt[5] = { SBB_QRTR_HELLO, 0, 0, 0, 0 };
 			int e = sbb_qrtr_send(SBB_QRTR_HELLO, SBB_PORT_CTRL, SBB_NODE_MODEM, SBB_PORT_CTRL, pkt, sizeof(pkt));
 			SAY("HELLO answered (%d)\n", e);
+			if (sweet_bb & SBB_SVC) {
+				sweet_efs_wake();
+			}
 		}
 		if (sweet_bb & SBB_QMUX) {
 			struct sbb_pkt *p;
@@ -1570,6 +1587,11 @@ mq_write(__unused dev_t d, struct uio *uio, __unused int ioflag)
 		if (dst >= 0) {
 			struct sbb_qrtr_hdr lh = { 1, h.type, SBB_NODE_APPS, h.src_port, h.confirm_rx, len, SBB_NODE_APPS, h.dst_port };
 			chan_deliver(&qr_slots[dst].chan, &lh, b, len);
+		} else if (efs_port(h.dst_port)) {
+			if (h.type == SBB_QRTR_DATA) {
+				struct sbb_qrtr_hdr lh = { 1, h.type, SBB_NODE_APPS, h.src_port, h.confirm_rx, len, SBB_NODE_APPS, h.dst_port };
+				sweet_efs_enqueue(&lh, b, len);
+			}
 		} else {
 			e = qrtr_send_hdr(&h, b, len);
 		}
@@ -2007,6 +2029,10 @@ qr_write(dev_t d, struct uio *uio, __unused int ioflag)
 					    SBB_NODE_APPS, h.src_port };
 					chan_deliver(&sl->chan, &rh, (const uint8_t *)rt, sizeof(rt));
 				}
+			} else if (efs_port(h.dst_port)) {
+				if (h.type == SBB_QRTR_DATA) {
+					sweet_efs_enqueue(&lh, b, len);
+				}
 			} else if (!port_kernel_reserved(h.dst_port)) {
 				lck_mtx_lock(&q_lock);
 				bool w_ok = chan_wland.open;
@@ -2299,6 +2325,77 @@ sysctl_bb_stats SYSCTL_HANDLER_ARGS
 SYSCTL_PROC(_kern, OID_AUTO, sweet_bb_stats, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, NULL, 0, sysctl_bb_stats, "A",
     "redfin 1068: kernel QMI router counters, per service fwd/local/denied, live clients");
 
+/* ---- Phase 3 helpers for sweet_efs.c ---- */
+
+uint32_t
+sbb_link_ups(void)
+{
+	lck_mtx_lock(&ml_lock);
+	uint32_t u = gl.ups;
+	lck_mtx_unlock(&ml_lock);
+	return u;
+}
+
+void
+sbb_srv_register_local(uint32_t svc, uint32_t inst, uint32_t port)
+{
+	lck_mtx_lock(&ml_lock);
+	srv_add(svc, inst, SBB_NODE_APPS, port);
+	bool up = (gl.state == 2);
+	lck_mtx_unlock(&ml_lock);
+	uint32_t w[5] = { SBB_QRTR_NEW_SERVER, svc, inst, SBB_NODE_APPS, port };
+	struct sbb_qrtr_hdr ch = { 1, SBB_QRTR_NEW_SERVER, SBB_NODE_APPS, SBB_PORT_CTRL, 0, sizeof(w), SBB_NODE_BCAST, SBB_PORT_CTRL };
+	chan_broadcast_ctrl(&ch, (const uint8_t *)w, sizeof(w), -1);
+	if (up) {
+		(void)sbb_qrtr_send(SBB_QRTR_NEW_SERVER, SBB_PORT_CTRL, SBB_NODE_MODEM, SBB_PORT_CTRL, w, sizeof(w));
+	}
+}
+
+static int
+sbb_deliver_local(uint32_t type, uint32_t src_port, uint32_t dst_port, const void *data, uint32_t len)
+{
+	struct sbb_qrtr_hdr lh = { 1, type, SBB_NODE_APPS, src_port, 0, len, SBB_NODE_APPS, dst_port };
+	if (aux_port(dst_port)) {
+		chan_deliver(&chan_aux, &lh, (const uint8_t *)data, len);
+		return 0;
+	}
+	int dst = qr_owner_port(dst_port);
+	if (dst >= 0) {
+		chan_deliver(&qr_slots[dst].chan, &lh, (const uint8_t *)data, len);
+		return 0;
+	}
+	if (!port_kernel_reserved(dst_port)) {
+		lck_mtx_lock(&q_lock);
+		bool w_ok = chan_wland.open;
+		lck_mtx_unlock(&q_lock);
+		if (w_ok) {
+			chan_deliver(&chan_wland, &lh, (const uint8_t *)data, len);
+			return 0;
+		}
+	}
+	return ECONNREFUSED;
+}
+
+int
+sbb_efs_reply(uint32_t src_port, uint32_t dst_node, uint32_t dst_port, const void *data, uint32_t len)
+{
+	if (dst_node == SBB_NODE_APPS) {
+		return sbb_deliver_local(SBB_QRTR_DATA, src_port, dst_port, data, len);
+	}
+	return sbb_qrtr_send(SBB_QRTR_DATA, src_port, dst_node, dst_port, data, len);
+}
+
+void
+sbb_efs_resume_tx(uint32_t dst_port, uint32_t peer_node, uint32_t peer_port)
+{
+	uint32_t rt[5] = { SBB_QRTR_RESUME_TX, SBB_NODE_APPS, dst_port, 0, 0 };
+	if (peer_node == SBB_NODE_APPS) {
+		(void)sbb_deliver_local(SBB_QRTR_RESUME_TX, dst_port, peer_port, rt, sizeof(rt));
+		return;
+	}
+	(void)sbb_qrtr_send(SBB_QRTR_RESUME_TX, dst_port, peer_node, peer_port, rt, sizeof(rt));
+}
+
 /* ---- start ---- */
 
 void
@@ -2308,14 +2405,15 @@ sweet_bb_init(void)
 	thread_t th;
 	sweet_ssr_init();                       /* 1070: modem crash reason + SSCTL notices (own boot-args, own thread) */
 	PE_parse_boot_argn("sweetbb", &v, sizeof(v));
-	if (v & (SBB_QMUX | SBB_DATA)) {       /* 1076: the kernel IPA data path needs the kernel link too */
+	if (v & (SBB_QMUX | SBB_SVC | SBB_DATA)) { /* 1076/Phase3: kernel router, services and IPA need the kernel link */
 		v |= SBB_LINK;
 	}
 	sweet_bb = v;
 	if (!v) {
 		return;
 	}
-	SAY("sweetbb=0x%x: modem link=%s qmux=%s%s\n", v, (v & SBB_LINK) ? "kernel" : "wland", (v & SBB_QMUX) ? "kernel" : "wland",
+	SAY("sweetbb=0x%x: modem link=%s qmux=%s svc=%s%s\n", v, (v & SBB_LINK) ? "kernel" : "wland",
+	    (v & SBB_QMUX) ? "kernel" : "wland", (v & SBB_SVC) ? "kernel" : "wland",
 	    (v & ~SBB_BITS) ? " (later-phase bits ignored by this kernel)" : "");
 	int major = cdevsw_add(-1, &mq_cdevsw);
 	void *node = major < 0 ? NULL : devfs_make_node(makedev(major, 0), DEVFS_CHAR, UID_ROOT, GID_WHEEL, 0600, "sweet-mqrtr");
@@ -2339,6 +2437,9 @@ sweet_bb_init(void)
 	}
 	if (kernel_thread_start(sbb_thread, NULL, &th) == KERN_SUCCESS) {
 		thread_deallocate(th);
+		if (v & SBB_SVC) {
+			sweet_efs_init();       /* Phase 3: pd-mapper, rmtfs and tftp services on sweetefs thread */
+		}
 		if (v & SBB_DATA) {
 			sweet_ipa_init();       /* 1076: kernel IPA data path (its own thread; nothing mapped until wland's handoff) */
 		}
