@@ -20,6 +20,7 @@ note_1116 = "Re-baselined from claude/redfin-handover-2026-11-16.md sections 1 a
 
 # What runs: image/kernel/cmdline. Never applied by state.py (no reboots): `cycle` / `boot` do that; diff checks kern.uuid and kern.bootargs.
 [boot]
+# 2026-11-24 (ab+truetone): DEFAULT = private kernel privr-audit1 2172618d2e (local only, bundle agent/stage/audit1.bundle) = ebd5ab6465 + 1298 kernel Auto-Brightness fast wake (sweet_bl_fix & 16, 15 ms cached ALS repost) and True Tone CIE XYZ (sweet_bl_fix & 32, default sweet_bl_fix=59, TCS3701 RGB via MOTION_ALS_RGB); image raud16 (base raud15 -> raud14/rsms1, cmdline.raud7). Previous default: privr-audit1 / raud14.
 # 2026-11-24 (phase1-mpss): DEFAULT = private kernel privr-audit1 ebd5ab6465 (local only, bundle agent/stage/audit1.bundle) = 94fcaac9b8 + 1297 kernel MPSS+IPA PAS boot, SMP2P, QMP, GLINK auto-up and early ABP/QMUX defaults (sweetbb=31, SBB_BOOT 0x08 + SBB_DATA 0x10); image raud14 (base rsms1, cmdline.raud7). Previous default: privr-audit1 / raud6.
 # 2026-11-24 (phase3-efs): DEFAULT = private kernel privr-audit1 94fcaac9b8 (local only, bundle agent/stage/audit1.bundle) = 2308aedbcc + 1296 kernel pdmapper/rmtfs/tftp (sweetbb=23, SBB_SVC 0x04); image raud6 (base rsms1, cmdline.raud6). Previous default: privr-audit1 / raud5.
 # 2026-11-24 (phase2-qrtr): DEFAULT = private kernel privr-audit1 2308aedbcc (local only, bundle agent/stage/audit1.bundle) = 156912b5d5 + 1295 multi-client /dev/qrtr cloning device (Phase 2 wland decoupling); image raud5 (base rsms1, cmdline.raud2). Previous default: privr-audit1 / raud3.
@@ -31,12 +32,12 @@ note_1116 = "Re-baselined from claude/redfin-handover-2026-11-16.md sections 1 a
 # 2026-11-19 (owner decision): DEFAULT = private kernel priv-simhold-4b20304d13 (local branch priv-ife 4b20304 = camera private line + redfin-int 60097d6: 1265 SIM PIN hold, 1266 bind slots), image rsim5 = base r5tid17 + that kernel, cmdline unchanged (tid2). Local only, never pushed; bundle private/camera/build/priv-simhold3.bundle. Public equivalent: builds/xnu/60097d6e2f7c9e8d4a65f544fde1cd05365e4354-60097d6e2f (no private camera code). Previous default: ws-tid-k ec02376b5c / r5tid17.
 # 2026-11-17: promoted ws-int-k27-perf = ws-int-k27 (dbd0752e6f, cell data) + 1159 gpustats, 1160 perf counters, 1161 hang dump, 1162 p disp on|off (all off by default). Branch head 29b7f4c is NOTES only.
 # 2026-11-17 (night): promoted the native two-cluster kernel ws-amp-p3 83548e279b = ws-int-k27-uirebal (k27-perf + 1163 ui_rebal + 1164 appmain, both off) + 1180 AMP topology/Edge + 1181 kern.sweet_edge_pref (1) + 1182 SweetCLPC (kern.sweet_clpc 15 below). Image rclpc2. Fallback: the SMP kernel builds/xnu/ws-int-k27-perf-9b6aa022d6 (image rk27p). Docs: claude/redfin-status-2026-11-17-amp-promoted.md.
-image = "raud14"
+image = "raud16"
 base = "rsms1"
-kernel_dir = "builds/xnu/privr-audit1-ebd5ab6465"
+kernel_dir = "builds/xnu/privr-audit1-2172618d2e"
 kernel_branch = "privr-audit1"
-kernel_sha = "ebd5ab6465"
-kernel_uuid = "64571960-00DA-3A3E-A734-562796731879"
+kernel_sha = "2172618d2e"
+kernel_uuid = "883FB2FE-6FA9-398C-91A5-6F326F2205E6"
 cmdline_file = "agent/stage/cmdline.raud7"
 # 2026-11-19 (simfix): TEMP boot = builds/xnu/priv-simhold-4b20304d13 (image rsim5) = priv-ife 1e19e5b + redfin-int ws-k-simhold (1265 kern.sweet_uim_pin_hold_ms default 45000: CommCenter cached-PIN unlock held 45 s after modem READY, fixes the modem ps_rm crash / cellular "Searching"; 1266 bind retry slots 8->32: cellular data). Local only, never pushed. Public equivalent: redfin-int 60097d6 (not built/booted). Every [boot] kernel without 1265 crashes the modem when the PIN cache is valid.
 # 2026-11-19 (final): TEMP boot = private camera kernel builds/xnu/priv-ife-1e19e5b16d (image r75all; priv-ife 1e19e5b = redfin-int 3f95250 + private 1257 r5 per-mode IFE clocks; local only, never pushed); temp sysctls kern.sweet_ife=1, kern.sweet_surf_inuse=1.
@@ -162,7 +163,7 @@ scratch = "/var/local/scratch"
 "kern.sweet_abp_publish" = 1
 "kern.sweet_bb" = 31
 "kern.sweet_bbv_service" = 0
-"kern.sweet_bl_fix" = 11
+"kern.sweet_bl_fix" = 59
 "kern.sweet_bl_trace" = 3
 "kern.sweet_chg" = 1
 "kern.sweet_chg_dump" = 0
@@ -603,13 +604,13 @@ owner = "0:0"
 
 [[file]]
 path = "/var/local/bin/sensd"
-source = "builds/userland/9ce81fa9db38e6e96744873d05631b942db7e3a4-9ce81fa9db/sensd"
-sha256 = "5f8a08bdb943fd2b1c5250bfdbc961199ba13d1e4af0b40576b60bc6f70e0978"
+source = "builds/userland/privr-audit1-af82151603/sensd"
+sha256 = "8411b321c1535b94321e47ebe26dbfa19a38ffa067c24559184522d2f8e36aa4"
 mode = "755"
 owner = "0:0"
 target = "userland"
-ref = "9ce81fa9db38e6e96744873d05631b942db7e3a4"
-sha = "9ce81fa9db"
+ref = "privr-audit1"
+sha = "af82151603"
 restart = "sensd"
 
 [[file]]
