@@ -992,15 +992,15 @@ files = { "AppIcon60x60@2x.png" = "bafb34036ef3e903128e7e839af6f71074a1befc211a4
 
 [[bundle]]
 path = "/System/Library/Audio/Plug-Ins/HAL/RedwoodAudio.driver"
-source = "builds/userland/redfin-int-audit1-31f3372311/RedwoodAudio.driver"
+source = "builds/userland/privr-audit1-5f8738eb29/RedwoodAudio.driver"
 target = "userland"
-ref = "redfin-int-audit1"
-sha = "31f3372311"
-note = "2026-11-24 (audit1): seqlock acquire/release barriers on audio_plugin.c spk[] ring (plus all redfin-int vtvenc/cam/video paths). Previous f6765a94 (8008c6a77b)."
+ref = "privr-audit1"
+sha = "5f8738eb29"
+note = "2026-11-24 (audit1): fix IMX363 video60 advertised dimensions 4224x2376 -> 4032x2268 in camera_device.c (plus 53ab91e1 spk[] ring barriers & all redfin-int vtvenc/cam/video paths). Previous 50891bcf (31f3372311)."
 restart = "mediaserverd"
 CFBundleIdentifier = "com.redwood.audio"
 CFBundleVersion = "1"
-files = { "Info.plist" = "8737f502b722742a6a37bce8c512220fabc18add88717f4eb8fae5524a08d6fd", RedwoodAudio = "50891bcff1468fd069c77bb0ab8b07a05697f3472774d89b68e0593526075208", "_CodeSignature/CodeResources" = "d2e2111153b1577826830721700db06230437bdd60d4373f633f81f227ab3155" }
+files = { "Info.plist" = "8737f502b722742a6a37bce8c512220fabc18add88717f4eb8fae5524a08d6fd", RedwoodAudio = "58b542aa51b174b8cc56364663055a5e03f9c4647b746298672fb4e65fe90caa", "_CodeSignature/CodeResources" = "d2e2111153b1577826830721700db06230437bdd60d4373f633f81f227ab3155" }
 
 [[bundle]]
 path = "/System/Library/Extensions/SweetMetal2.bundle"
