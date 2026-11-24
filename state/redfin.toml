@@ -20,6 +20,7 @@ note_1116 = "Re-baselined from claude/redfin-handover-2026-11-16.md sections 1 a
 
 # What runs: image/kernel/cmdline. Never applied by state.py (no reboots): `cycle` / `boot` do that; diff checks kern.uuid and kern.bootargs.
 [boot]
+# 2026-11-24 (phase3-efs): DEFAULT = private kernel privr-audit1 94fcaac9b8 (local only, bundle agent/stage/audit1.bundle) = 2308aedbcc + 1296 kernel pdmapper/rmtfs/tftp (sweetbb=23, SBB_SVC 0x04); image raud6 (base rsms1, cmdline.raud6). Previous default: privr-audit1 / raud5.
 # 2026-11-24 (phase2-qrtr): DEFAULT = private kernel privr-audit1 2308aedbcc (local only, bundle agent/stage/audit1.bundle) = 156912b5d5 + 1295 multi-client /dev/qrtr cloning device (Phase 2 wland decoupling); image raud5 (base rsms1, cmdline.raud2). Previous default: privr-audit1 / raud3.
 # 2026-11-24 (audit1): DEFAULT = private kernel privr-audit1 156912b5d5 (local only, bundle agent/stage/audit1.bundle) = privr-rpmhtcs + audit fixes (1258, 1270, 1131/1269/1277, 1257, 1293 USB SMMU fault-bit gate, 1294 1262/1264 display/wakefix); image raud3 (base rsms1, cmdline.raud2 adds keepsyms=1 by omitting default sweetscanout=2). Previous default: privr-rpmhtcs / rtcs1.
 # 2026-11-21 (owner: new baseline): DEFAULT = private kernel privr-rpmhtcs 3956250bf4 (local only, bundle agent/stage/privr-rpmhtcs.bundle) = privr-iommu 3bbf559 + public 1277 RPMh TCS completion race fix (redfin-int cefcd91c); image rtcs1 (base r5tid17, cmdline ...-xr15-tid2); kern.sweet_rpmh_tcs=3 + rpmh_recover=3 via boot.conf. Previous default: privr-iommu / rvm3.
@@ -29,18 +30,18 @@ note_1116 = "Re-baselined from claude/redfin-handover-2026-11-16.md sections 1 a
 # 2026-11-19 (owner decision): DEFAULT = private kernel priv-simhold-4b20304d13 (local branch priv-ife 4b20304 = camera private line + redfin-int 60097d6: 1265 SIM PIN hold, 1266 bind slots), image rsim5 = base r5tid17 + that kernel, cmdline unchanged (tid2). Local only, never pushed; bundle private/camera/build/priv-simhold3.bundle. Public equivalent: builds/xnu/60097d6e2f7c9e8d4a65f544fde1cd05365e4354-60097d6e2f (no private camera code). Previous default: ws-tid-k ec02376b5c / r5tid17.
 # 2026-11-17: promoted ws-int-k27-perf = ws-int-k27 (dbd0752e6f, cell data) + 1159 gpustats, 1160 perf counters, 1161 hang dump, 1162 p disp on|off (all off by default). Branch head 29b7f4c is NOTES only.
 # 2026-11-17 (night): promoted the native two-cluster kernel ws-amp-p3 83548e279b = ws-int-k27-uirebal (k27-perf + 1163 ui_rebal + 1164 appmain, both off) + 1180 AMP topology/Edge + 1181 kern.sweet_edge_pref (1) + 1182 SweetCLPC (kern.sweet_clpc 15 below). Image rclpc2. Fallback: the SMP kernel builds/xnu/ws-int-k27-perf-9b6aa022d6 (image rk27p). Docs: claude/redfin-status-2026-11-17-amp-promoted.md.
-image = "raud5"
+image = "raud6"
 base = "rsms1"
-kernel_dir = "builds/xnu/privr-audit1-2308aedbcc"
+kernel_dir = "builds/xnu/privr-audit1-94fcaac9b8"
 kernel_branch = "privr-audit1"
-kernel_sha = "2308aedbcc"
-kernel_uuid = "0A4F54C5-A579-32E5-82ED-471EB84AAB11"
-cmdline_file = "agent/stage/cmdline.raud2"
+kernel_sha = "94fcaac9b8"
+kernel_uuid = "FEE37479-778A-3E28-BB0E-23ED445B54C2"
+cmdline_file = "agent/stage/cmdline.raud6"
 # 2026-11-19 (simfix): TEMP boot = builds/xnu/priv-simhold-4b20304d13 (image rsim5) = priv-ife 1e19e5b + redfin-int ws-k-simhold (1265 kern.sweet_uim_pin_hold_ms default 45000: CommCenter cached-PIN unlock held 45 s after modem READY, fixes the modem ps_rm crash / cellular "Searching"; 1266 bind retry slots 8->32: cellular data). Local only, never pushed. Public equivalent: redfin-int 60097d6 (not built/booted). Every [boot] kernel without 1265 crashes the modem when the PIN cache is valid.
 # 2026-11-19 (final): TEMP boot = private camera kernel builds/xnu/priv-ife-1e19e5b16d (image r75all; priv-ife 1e19e5b = redfin-int 3f95250 + private 1257 r5 per-mode IFE clocks; local only, never pushed); temp sysctls kern.sweet_ife=1, kern.sweet_surf_inuse=1.
 # 2026-11-19: the phone runs a private camera kernel (priv-ife-<sha>, local only, not in git) as a TEMP boot for camera/display work: same public patches (1258 surf_inuse, 1260/1261 present fix) + the private camera patch. Its kern.sweet_ife* / kern.sweet_surf_inuse are temp sysctls, not kept here. This [boot] entry stays the baseline to return to.
 # 2026-11-18 (owner-confirmed Touch ID baseline): kernel ws-tid-k ec02376 (Touch ID line + sweettouchid=1), image r5tid17 = base mesa-a1 + cmdline ...-tid2 (keepsyms=1 dropped, sweetfbx=263)
-bootargs = "debug=0xc serial=3 cpus=8 keepsyms=1 rd=ufsroot0 ufsrw=1 rootrw=1 unentitled_ios_sim_launch=1 ignition_level=1 launchd_unsecure_cache=1 wdt=-1 sweetfb_noconsole=1 sweetfb_hz=90 sweetusb=2 sweetgpufreq=4 sweetbattery=1 sweetgpu=1 sweetmtl=2 sectouch=1 sweethaptic=2 sweetbl=1 sweetnull=backboardd sweettorch=2 sweetcam=2 sweetcamdev=1 flamecpufreq=2 sweetbig=2 adsp=2 adsp_sleep=1 sndgpio=1 sound=4 mic=1 micgain=51 sweetbtnub=7 btbridge=1 sweetfbx=263 sectouchx=0xd sweetfbflip=1 sweetgov=4060 sweetrtcoff=1792779327 xram=15 sweetabp=15 sweetbb=19 sweetufs=15 sweetubwc=2 sweettouchid=1"
+bootargs = "debug=0xc serial=3 cpus=8 keepsyms=1 rd=ufsroot0 ufsrw=1 rootrw=1 unentitled_ios_sim_launch=1 ignition_level=1 launchd_unsecure_cache=1 wdt=-1 sweetfb_noconsole=1 sweetfb_hz=90 sweetusb=2 sweetgpufreq=4 sweetbattery=1 sweetgpu=1 sweetmtl=2 sectouch=1 sweethaptic=2 sweetbl=1 sweetnull=backboardd sweettorch=2 sweetcam=2 sweetcamdev=1 flamecpufreq=2 sweetbig=2 adsp=2 adsp_sleep=1 sndgpio=1 sound=4 mic=1 micgain=51 sweetbtnub=7 btbridge=1 sweetfbx=263 sectouchx=0xd sweetfbflip=1 sweetgov=4060 sweetrtcoff=1792779327 xram=15 sweetabp=15 sweetbb=23 sweetufs=15 sweetubwc=2 sweettouchid=1"
 
 # Paths state.py may write (roots) and how the dump is read. Outside roots or under firmware: apply refuses.
 [managed]
@@ -154,7 +155,7 @@ scratch = "/var/local/scratch"
 "kern.sweet_abm_upwait_ms" = 60000
 "kern.sweet_abp" = 15
 "kern.sweet_abp_publish" = 1
-"kern.sweet_bb" = 19
+"kern.sweet_bb" = 23
 "kern.sweet_bbv_service" = 0
 "kern.sweet_bl_fix" = 11
 "kern.sweet_bl_trace" = 3
@@ -709,13 +710,13 @@ owner = "0:0"
 
 [[file]]
 path = "/var/local/bin/wland"
-source = "builds/userland/privr-audit1-e3fd432055/wland"
-sha256 = "99bf53c7398489d70154c1496fd5e8cee1efc5412aa3b6fefff658c17ab3b39c"
+source = "builds/userland/privr-audit1-94fcaac9b8/wland"
+sha256 = "736ad943a3fb88bef55c7483a2343ba1c1c61c215575e9ba1498ffe3cf95a0c9"
 mode = "755"
 owner = "0:0"
 target = "userland"
 ref = "privr-audit1"
-sha = "17020eca"
+sha = "94fcaac9b8"
 restart = "wland"
 note = "2026-11-24 (audit1): bound ipagsi tx_send qmap_frame to TX_CAP + wr_len <= TX_CAP guard; replaces external venus-iommu build. Previous 14df8169."
 
