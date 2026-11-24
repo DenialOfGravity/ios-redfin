@@ -337,17 +337,17 @@ source = "moved-aside"
 sha256 = "c9004005be6dda9c556f4ec037f5e0d335e604ad952c8f5e8260534149a7bac0"
 mode = "644"
 owner = "0:0"
-note = "vmd disabled 2026-10-29 (user decision; revisit with telephony)"
+note = "vmd disabled 2026-10-29; job restored into /System/Library/xpc/launchd.plist 2026-11-24"
 
 [[file]]
 path = "/System/Library/xpc/launchd.plist"
-source = "state/files/venusd/launchd.plist-3a2bcd31c8"
-sha256 = "3a2bcd31c86fd428e3326c3f9d5b479ea5ee66b2838c96bb8898b585ea3a1303"
+source = "state/files/vmd/launchd.plist-9a22e4d834"
+sha256 = "9a22e4d83435dd40916ae784f527f72f7f53415253ad41e7ed33b7fcdadd6c92"
 mode = "644"
 owner = "0:0"
 restart = "reboot"
 hold = "Touch ID image only (with the ws-tid-i kernel + sweettouchid=1): the phone's 1bca5063 (org.iosonpixel jobs + com.apple.biometrickitd.mesa) + com.redfin.sweetfpcd. sweetearly (395dba3a's hold) is NOT in it: add it with tools/launchd-add-job.py when both are wanted"
-note = "Apple's launchd.plist (binary) + the org.iosonpixel jobs, com.apple.biometrickitd.mesa (Touch ID, 2026-11-18) and com.redfin.sweetfpcd (phone/fpc, ws-fpcd-d), vmd moved out; made by tools/launchd-add-job.py from the phone copy (state/files/tid-i/launchd.plist-phone-1bca506365); 2026-11-19 + org.iosonpixel.sweetlocd (ws-gnss-k phone/locd job: runs while /var/local/loc.on exists; previous bfc34f770e); never in git; 2026-11-20 + org.iosonpixel.venusd (phone/video/org.iosonpixel.venusd.plist via tools/launchd-add-job.py; only change vs 0dd2e571e8 = that one LaunchDaemons key; runs while /var/local/venus.on exists)"
+note = "Apple's launchd.plist (binary) + the org.iosonpixel jobs, com.apple.biometrickitd.mesa (Touch ID, 2026-11-18) and com.redfin.sweetfpcd (phone/fpc, ws-fpcd-d), vmd moved out; made by tools/launchd-add-job.py from the phone copy (state/files/tid-i/launchd.plist-phone-1bca506365); 2026-11-19 + org.iosonpixel.sweetlocd (ws-gnss-k phone/locd job: runs while /var/local/loc.on exists; previous bfc34f770e); never in git; 2026-11-20 + org.iosonpixel.venusd (phone/video/org.iosonpixel.venusd.plist via tools/launchd-add-job.py; only change vs 0dd2e571e8 = that one LaunchDaemons key; runs while /var/local/venus.on exists); 2026-11-24 + com.apple.voicemail.vmd restored from com.apple.voicemail.vmd.job.plist.disabled after Phase 1 CommCenter/telephony brought up (previous 3a2bcd31c8)"
 
 [[file]]
 path = "/var/local/bin/a2s"
