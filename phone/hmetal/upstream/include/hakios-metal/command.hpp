@@ -671,6 +671,9 @@ public:
     static bool passStatic();
     static bool passMerge();
     static void setPassModesForTesting(int lazy, int carry, int merge);
+    // (redfin hm-perf) HM_DRAW_DIRECT (default 1): a draw into the open sysmem pass encoded onto the stream through a
+    // deduplicating filter instead of a scratch stream and appendDeduped (the same words). Tests: 1 / 0, -1 the environment's
+    static void setDrawDirectForTesting(int on);
     // (ws-hm-perf2) HM_PROF's sync line: the submitted stream's census (render::census, made at submit when profiling)
     // and the GPU's own time for it and for the decode buffers sent before it (CP_ALWAYS_ON_COUNTER stamps, ns; 0 none)
     const render::SyncCensus& syncCensus() const { return census_; }

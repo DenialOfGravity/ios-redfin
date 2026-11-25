@@ -61,6 +61,17 @@ struct Header {
 
 Header decode(uint32_t word);
 
+// (redfin hm-perf) HM_DRAW_DIRECT: a filter a stream's writes go through as they are made, so that a draw's state is
+// deduplicated while it is written instead of written whole into a scratch stream, read back and copied (the
+// CommandBuffer's appendDeduped). HOLD is asked for each register of a type-4 write, in order, a header's worth at a
+// time (kMaxType4Count, as registers() splits them), and the runs it does not hold are written; PACKET is told of each
+// type-7 packet before it is written. The words that reach the stream are the ones appendDeduped would have copied.
+struct RegFilter {
+    bool (*hold)(void* ctx, uint32_t reg, uint32_t value);   // true: REG holds VALUE already (the write is left out)
+    void (*packet)(void* ctx, uint32_t opcode);              // a type-7 packet of OPCODE is about to be written
+    void* ctx;
+};
+
 // A stream of packets being written. Addresses are the GPU's (the IOVA of a buffer plus an offset).
 class Stream {
 public:
@@ -84,9 +95,13 @@ public:
     // the stream does not grow from nothing by doubling, a copy of every word so far each time, frame after frame)
     static void recycle(Stream&& s);
     void adoptRecycled();
+    // (redfin hm-perf) HM_DRAW_DIRECT: the writes that follow go through FILTER (nullptr: none, as before)
+    void setFilter(const RegFilter* filter) { filter_ = filter; }
 
 private:
     void command(uint32_t opcode, uint32_t count);
+    void rawRegisters(uint32_t reg, const uint32_t* values, uint32_t count);
+    void filteredRegisters(uint32_t reg, const uint32_t* values, uint32_t count);
     // (ws-hm-int13) N more words at the end, uninitialised as far as the caller is concerned (it writes them all)
     uint32_t* grow(size_t n) {
         const size_t o = words_.size();
@@ -99,6 +114,7 @@ private:
         words_.push_back(uint32_t(a >> 32));
     }
     std::vector<uint32_t> words_;
+    const RegFilter* filter_ = nullptr;
 };
 
 }  // namespace hakios::metal::pm4

@@ -59,7 +59,7 @@ CORE      = src/pm4.cpp src/gpu.cpp src/command.cpp src/compute.cpp src/texture.
 HOST      = $(CORE) src/fake_gpu.cpp
 TESTS     = $(wildcard tests/*_test.cpp) tests/main.cpp
 
-.PHONY: test tsan asan check ios darwin clean sweep
+.PHONY: test tsan asan check ios darwin clean sweep drawbench
 
 # (and the front end's archive: a test binary linked before the front end changed passed or failed for the old one)
 $(HOSTOUT)/tests: $(HOST) $(TESTS) $(wildcard include/hakios-metal/*.hpp) $(wildcard tests/fixtures/*.hpp) tests/test.hpp \
@@ -74,6 +74,13 @@ $(HOSTOUT)/sweep: tools/sweep.cpp $(HOST) $(wildcard include/hakios-metal/*.hpp)
 	$(CXX) $(CXXFLAGS) -pthread -o $@ tools/sweep.cpp $(HOST) $(HOSTLIBS)
 
 sweep: $(HOSTOUT)/sweep
+
+# (redfin hm-perf) the draw path's CPU on a CoreAnimation-shaped frame (tools/drawbench.cpp; not a test)
+$(HOSTOUT)/drawbench: tools/drawbench.cpp $(HOST) $(wildcard include/hakios-metal/*.hpp)
+	@mkdir -p $(dir $@)
+	$(CXX) $(CXXFLAGS) -pthread -o $@ tools/drawbench.cpp $(HOST) $(HOSTLIBS)
+
+drawbench: $(HOSTOUT)/drawbench
 
 # (redfin hm-cache) the stage cache's host tool (tools/hm-seed.cpp): `make MESA=1 out/host-mesa/hm-seed`, with
 # CXXFLAGS='-O2 -g -DHAKIOS_METAL_MESA_ID=\"...\"' as phone/hmetal/build.sh makes it, so that its key is the phone's

@@ -3068,6 +3068,50 @@ static bool scratchOn() {
     return v;
 }
 
+// whether the registers' values are still known past a packet of OPCODE (appendDeduped; HM_DRAW_DIRECT's filter)
+static bool dedupKeeps(uint32_t opcode) {
+    using namespace a6xx;
+    switch (opcode) {
+    case pm4::kNop: case CP_WAIT_MEM_GTE: case CP_SKIP_IB2_ENABLE_GLOBAL: case CP_WAIT_FOR_IDLE: case CP_LOAD_STATE6_GEOM:
+    case CP_LOAD_STATE6_FRAG: case CP_LOAD_STATE6: case CP_DRAW_INDX_OFFSET: case CP_DRAW_INDIRECT_MULTI: case CP_WAIT_REG_MEM:
+    case CP_EVENT_WRITE: case CP_SET_MODE: case CP_SET_VISIBILITY_OVERRIDE: case CP_SET_MARKER: case CP_REG_TO_MEM:
+    case pm4::kMemcpy: case pm4::kWaitMemWrites: case pm4::kWaitForMe:
+        return true;
+    default:
+        return false;
+    }
+}
+
+// (redfin hm-perf) HM_DRAW_DIRECT (default 1): a draw that goes on in the open sysmem pass is encoded straight onto the
+// command buffer's stream through a filter that deduplicates as it writes (pm4::RegFilter): the same words as encoding
+// it into a scratch stream and appendDeduped, without the scratch's writes, the read-back and the copy. 0: as before.
+static std::atomic<int> gDrawDirectForce{-1};
+static bool drawDirectOn() {
+    static const bool env = [] {
+        const char* e = getenv("HM_DRAW_DIRECT");
+        return e == nullptr || e[0] == 0 || atoi(e) != 0;
+    }();
+    const int f = gDrawDirectForce.load(std::memory_order_relaxed);
+    return f < 0 ? env : f != 0;
+}
+namespace {
+struct DirectDedup {
+    CommandBuffer::RegShadow* regs;
+    bool forgot;
+    static bool hold(void* c, uint32_t reg, uint32_t value) {
+        DirectDedup* d = static_cast<DirectDedup*>(c);
+        return d->regs->hold(reg, value) && reg != a6xx::REG_A6XX_HLSQ_INVALIDATE_CMD;
+    }
+    static void packet(void* c, uint32_t opcode) {
+        DirectDedup* d = static_cast<DirectDedup*>(c);
+        if (!dedupKeeps(opcode)) {
+            d->regs->clear();
+            d->forgot = true;
+        }
+    }
+};
+}  // namespace
+
 bool appendDeduped(pm4::Stream& to, const pm4::Stream& from, CommandBuffer::RegShadow& regs) {
     bool forgot = false;
     using namespace a6xx;
@@ -3090,16 +3134,9 @@ bool appendDeduped(pm4::Stream& to, const pm4::Stream& from, CommandBuffer::RegS
             }
             if (runLen != 0) to.registers(h.reg + runStart, &w[i + 1 + runStart], runLen);
         } else {
-            switch (h.opcode) {
-            case pm4::kNop: case CP_WAIT_MEM_GTE: case CP_SKIP_IB2_ENABLE_GLOBAL: case CP_WAIT_FOR_IDLE: case CP_LOAD_STATE6_GEOM:
-            case CP_LOAD_STATE6_FRAG: case CP_LOAD_STATE6: case CP_DRAW_INDX_OFFSET: case CP_DRAW_INDIRECT_MULTI: case CP_WAIT_REG_MEM:
-            case CP_EVENT_WRITE: case CP_SET_MODE: case CP_SET_VISIBILITY_OVERRIDE: case CP_SET_MARKER: case CP_REG_TO_MEM:
-            case pm4::kMemcpy: case pm4::kWaitMemWrites: case pm4::kWaitForMe:
-                break;
-            default:
+            if (!dedupKeeps(h.opcode)) {
                 regs.clear();   // (CP_SET_DRAW_STATE and the like: what the registers hold is no longer known here)
                 forgot = true;
-                break;
             }
             to.packet(h.opcode, h.count ? &w[i + 1] : nullptr, h.count);
         }
@@ -4415,9 +4452,29 @@ bool CommandBuffer::draw(const Program& program, const RenderPass& passGiven, co
         gmemClears_ = 0;
         return fail(std::string("no memory for the draw's table: ") + why);
     }
-    if (!render::encodeInPass(body, program, pass, d, *vsb, *fsb, vsProgram, fsProgram, compact ? 0 : table.gpuAddress(), compact ? nullptr : table.contents(),
-                              &why, encodeOptions, gmem ? &plan : nullptr, joins && (open_->lastFetched || render::fetchOrderMode() >= 2), cache,
-                              compact ? &taker : nullptr)) {
+    // (redfin hm-perf) HM_DRAW_DIRECT: a draw going on in the open sysmem pass written straight onto the stream, deduplicated
+    // as it is written (not with the profiling stamps of HM_PROF=3 or HM_TRACE=2, which go between the two). The register
+    // table's journal is on from before its first write, so that a refusal (none comes after the first write) or HM_DEADFILL
+    // can take the writes back; a draw that is not armed for HM_DEADFILL turns it off again once written.
+    const bool direct = joins && !gmem && !dual && !open_->gmem && !open_->dual && options.dedupRegs && open_->options.dedupRegs &&
+                        !(profileDraws_ && drawsProfiled_.size() < kMaxProfiledDraws) && traceDrawMode_ < 2 && drawDirectOn();
+    const size_t directStart = stream_.size();
+    DirectDedup directDedup{direct ? &open_->regs : nullptr, false};
+    const pm4::RegFilter directFilter{&DirectDedup::hold, &DirectDedup::packet, &directDedup};
+    if (direct) {
+        open_->regs.mark();
+        stream_.packet(pm4::kNop, nullptr, 0);   // (appendDeduped's marker of where an encoder began)
+        stream_.setFilter(&directFilter);
+    }
+    const bool encoded = render::encodeInPass(direct ? stream_ : body, program, pass, d, *vsb, *fsb, vsProgram, fsProgram, compact ? 0 : table.gpuAddress(),
+                                              compact ? nullptr : table.contents(), &why, encodeOptions, gmem ? &plan : nullptr,
+                                              joins && (open_->lastFetched || render::fetchOrderMode() >= 2), cache, compact ? &taker : nullptr);
+    if (direct) stream_.setFilter(nullptr);
+    if (!encoded) {
+        if (direct) {
+            open_->regs.rollback();
+            stream_.truncate(directStart);
+        }
         gmemClears_ = 0;
         return refuseWork(why);
     }
@@ -4559,18 +4616,22 @@ bool CommandBuffer::draw(const Program& program, const RenderPass& passGiven, co
     }
     // (redfin hm-int4) HM_DEADFILL: this draw may be taken back by the next: the stream and dedup state from before it
     const bool dfArm = (dfRole != 0 || df2Victim) && !open_->gmem && !open_->dual && &into == &stream_ && !timed && !traceTs;   // (hm-trace: a stamped draw is not taken back)
-    const size_t cullStart = stream_.size();   // (ws-hm-cull)
+    const size_t cullStart = direct ? directStart : stream_.size();   // (ws-hm-cull)
     if (dfArm) {
         open_->dfVictim = df2Victim;   // (ws-hm-cull) HM_DEADFILL=2
         open_->dfWrites = df2Writes;
         open_->dfPx = df2Px;
-        open_->df.start = stream_.size();
-        open_->regs.mark();   // (ws-hm-int13: was open_->df.regs = open_->regs, the whole table copied every draw)
+        open_->df.start = cullStart;
+        if (!direct) open_->regs.mark();   // (ws-hm-int13: was open_->df.regs = open_->regs, the whole table copied every draw; HM_DRAW_DIRECT: marked before its writes)
         open_->df.staticKey = open_->staticKey;
         open_->df.cache = open_->cache;   // (ws-hm-drawcpu)
         open_->df.lastFetched = open_->lastFetched;
     }
-    if (options.dedupRegs && open_->options.dedupRegs) {
+    if (direct) {
+        if (!dfArm) open_->regs.unmark();
+        open_->staticKey = directDedup.forgot ? StaticKey() : staticKey;
+        open_->cache = (cache != nullptr && !directDedup.forgot) ? nextCache : render::DrawCache{};
+    } else if (options.dedupRegs && open_->options.dedupRegs) {
         bool forgot = appendDeduped(into, body, open_->gmem ? open_->bodyRegs : open_->regs);
         if (open_->dual) forgot = appendDeduped(open_->sysStream, bodySys, open_->regs) || forgot;
         open_->staticKey = forgot ? StaticKey() : staticKey;
@@ -5342,6 +5403,7 @@ bool CommandBuffer::passMerge() {
     const int f = gPassMergeForce.load(std::memory_order_relaxed);
     return f < 0 ? env : f != 0;
 }
+void CommandBuffer::setDrawDirectForTesting(int on) { gDrawDirectForce = on; }   // (redfin hm-perf)
 void CommandBuffer::setPassModesForTesting(int lazy, int carry, int merge) {
     gPassLazyForce = lazy;
     gPassStaticForce = carry;

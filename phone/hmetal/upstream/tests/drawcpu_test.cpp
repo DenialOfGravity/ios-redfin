@@ -485,3 +485,26 @@ TEST(drawcpu_skip_prog_keeps_the_immediates_after_the_invalidate) {
         CHECK_EQ(stale, strcmp(mode, "old") == 0 ? 3u : 0u);
     }
 }
+
+// (redfin hm-perf) HM_DRAW_DIRECT: the same words on and off, with HM_DRAW_SKIP, HM_DEADFILL=2 and HM_CULL=2 as backboardd
+TEST(drawcpu_direct_is_byte_identical) {
+    const char* old[2] = {getenv("HM_CULL"), getenv("HM_DEADFILL")};
+    const std::string keep[2] = {old[0] ? old[0] : "", old[1] ? old[1] : ""};
+    for (const char* skip : {"0", "all"}) {
+        for (const char* df : {"1", "2"}) {
+            SkipEnv e(skip);
+            setenv("HM_CULL", "2", 1);
+            setenv("HM_DEADFILL", df, 1);
+            CommandBuffer::setDrawDirectForTesting(0);
+            const std::vector<uint32_t> a = sceneWords(200), a2 = sceneWords(200, true);
+            CommandBuffer::setDrawDirectForTesting(1);
+            const std::vector<uint32_t> b = sceneWords(200), b2 = sceneWords(200, true);
+            CommandBuffer::setDrawDirectForTesting(-1);
+            CHECK(!a.empty());
+            CHECK(a == b);
+            CHECK(a2 == b2);
+        }
+    }
+    if (old[0]) setenv("HM_CULL", keep[0].c_str(), 1); else unsetenv("HM_CULL");
+    if (old[1]) setenv("HM_DEADFILL", keep[1].c_str(), 1); else unsetenv("HM_DEADFILL");
+}
