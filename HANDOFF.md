@@ -5,6 +5,12 @@ test loop, bootloader rules) and `docs/ios-sweet/NOTES.md` (history of every ker
 
 ## Start here (next session)
 
+### Deep PM & Sleep + XNU Hardware Bridges (2026-11-25) - privr-pm 6cf7951afc / raud28
+Default image promoted to **raud28** (`builds/xnu/privr-pm-6cf7951afc`, `cmdline.raud7`, `kern.uuid 1EDC41A0-F805-3CF7-A6B1-27645A588CB1`, KLOG PA `0x101e24000`) with userland `builds/userland/privr-pm-6cf7951afc/`.
+- **Deep PM & Sleep (`1299`..`1304`)**: vsync pause, OLED sleep-blank default, IRQ/idle backoff, Silver DVFS floor/sleep (`576000`/`300000`), rail-pc `kern.sweet_idle=2`, OLED/GICR/IPCC/GPU DCVS sleep gating, non-prox sensor quiesce while asleep.
+- **Userland bridges moved into XNU (`1305`..`1308`)**: Bluetooth WCN3998 (`1305`, `kern.sweet_bt_ready=1`), ADSP SEE sensors (`1306`, `kern.sweet_sensors_kernel=1`, `ready=6`), GNSS + PDS relay (`1307`, `kern.sweet_loc_kernel=1`), WCN3990 Wi-Fi (`1308`, `kern.sweet_wlan_kernel=1`, `wifi_sig=35` default). Remaining event-driven userland hardware daemons: `venusd`, `fastrpcd`, `sweetfpcd` (`6fe11097` idle wakeup fix).
+- **Full wrap-up report**: `/mnt/d/ClaudeProjects/iOS_Pixel5/claude-docs/redfin-wrapup-2026-11-25-xnu-bridges.md` (Windows: `D:\ClaudeProjects\iOS_Pixel5\claude-docs\redfin-wrapup-2026-11-25-xnu-bridges.md`).
+
 ### WiFi IN SETTINGS: wifid, en0, iOS's own DHCP (2026-10-22, 11:15) - kernels 0123/0124
 Settings -> Wi-Fi: switch on, the home network ticked, nearby networks listed (from a
 background scan while joined), Wi-Fi icon in the status bar; configd's DHCP on **en0** is the primary
