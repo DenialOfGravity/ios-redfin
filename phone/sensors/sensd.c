@@ -33,6 +33,7 @@
 #include <time.h>
 #include <unistd.h>
 #include <sys/stat.h>
+#include <sys/sysctl.h>
 #include <dlfcn.h>
 #include <pthread.h>
 #include "rqrtr.h"
@@ -441,6 +442,12 @@ static int cmd_daemon(void)
 	printf("sensd: daemon start (follow %d, orient %d)\n", opt.follow, opt.orient);
 	fflush(stdout);
 	while (!stop_flag) {
+		int sk = 0;
+		size_t skz = sizeof(sk);
+		if (sysctlbyname("kern.sweet_sensors_kernel", &sk, &skz, NULL, 0) == 0 && sk == 1) {
+			printf("sensd: kern.sweet_sensors_kernel=1: kernel owns SEE sensors, exiting\n");
+			return 0;
+		}
 		struct stat st;
 		if (stat("/var/local/sensd.off", &st) == 0) {
 			printf("sensd: /var/local/sensd.off: exiting\n");
