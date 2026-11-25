@@ -111,7 +111,7 @@
 #define FPCD_WAIT_SLICE_MS	250	/* gpio112 wait slice: Cancel / SIGTERM latency */
 #define FPCD_UP_MS		150	/* armed and quiet this long after a touch = finger up */
 #define FPCD_CAPTURE_WAIT_MS	0	/* max wait after g10/3; 0 = until the op deadline (as qseeprobe / the HAL) */
-#define FPCD_WAIT_REQ_MS	500	/* bridge WAIT timeout: signal latency of the main loop */
+#define FPCD_WAIT_REQ_MS	5000	/* bridge WAIT timeout: signal latency of the main loop */
 
 enum { OP_NONE, OP_ENROL, OP_MATCH, OP_DETECT };
 static const char *op_name[] = { "none", "enrol", "match", "detect" };
@@ -1993,6 +1993,9 @@ static long now_us(void)
 	return (t.tv_sec - t_start.tv_sec) * 1000000L + (t.tv_nsec - t_start.tv_nsec) / 1000;
 }
 
+static pthread_mutex_t wd_mx = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t wd_cv = PTHREAD_COND_INITIALIZER;
+
 static void *watchdog_thread(void *arg)
 {
 	(void)arg;
@@ -2000,23 +2003,44 @@ static void *watchdog_thread(void *arg)
 	sigfillset(&all);
 	pthread_sigmask(SIG_BLOCK, &all, NULL);
 	long warned = 0;
+	pthread_mutex_lock(&wd_mx);
 	while (!g_stop) {
-		usleep(20000);
 		long t0 = disp_t0_us;
-		if (t0 && t0 != warned && now_us() - t0 > FPCD_REPLY_WARN_MS * 1000L) {
-			warned = t0;
-			lg("WATCHDOG: reply to seq %u id %u %s still pending after %ld ms", disp_seq, disp_cmd,
-			   fpcd_cmd_name(disp_cmd), (now_us() - t0) / 1000);
+		if (!t0) {
+			pthread_cond_wait(&wd_cv, &wd_mx);
+			continue;
 		}
+		if (t0 != warned && now_us() - t0 > FPCD_REPLY_WARN_MS * 1000L) {
+			warned = t0;
+			uint32_t seq = disp_seq, cmd = disp_cmd;
+			pthread_mutex_unlock(&wd_mx);
+			lg("WATCHDOG: reply to seq %u id %u %s still pending after %ld ms", seq, cmd,
+			   fpcd_cmd_name(cmd), (now_us() - t0) / 1000);
+			pthread_mutex_lock(&wd_mx);
+			continue;
+		}
+		struct timespec ts;
+		clock_gettime(CLOCK_REALTIME, &ts);
+		ts.tv_nsec += 20000000L;
+		if (ts.tv_nsec >= 1000000000L) {
+			ts.tv_sec++;
+			ts.tv_nsec -= 1000000000L;
+		}
+		pthread_cond_timedwait(&wd_cv, &wd_mx, &ts);
 	}
+	pthread_mutex_unlock(&wd_mx);
 	return NULL;
 }
 
 static void dispatch(void)
 {
 	long t0u = now_us();
-	disp_seq = rq.seq, disp_cmd = rq.cmd;
+	pthread_mutex_lock(&wd_mx);
+	disp_seq = rq.seq;
+	disp_cmd = rq.cmd;
 	disp_t0_us = t0u ? t0u : 1;
+	pthread_cond_signal(&wd_cv);
+	pthread_mutex_unlock(&wd_mx);
 	memset(&rp, 0, offsetof(struct smb_reply, data) + 64);
 	rp.seq = rq.seq;
 	if (rq.len > SMB_DATA_MAX)
@@ -2038,7 +2062,10 @@ static void dispatch(void)
 	size_t rsz = bridge_small ? SMB_REQ_HDR + rp.len : sizeof(rp);	/* > 4096 only for replies we never build */
 	kern_return_t kr = IOConnectCallStructMethod(conn, SMB_SEL_REPLY, &rp, rsz, NULL, NULL);
 	long tr = now_us() - t0u;
+	pthread_mutex_lock(&wd_mx);
 	disp_t0_us = 0;
+	pthread_cond_signal(&wd_cv);
+	pthread_mutex_unlock(&wd_mx);
 	lg("cmd seq %u id %u %s len %u -> status %d len %u%s | handler %ld us, replied %ld us%s", rq.seq, rq.cmd,
 	   fpcd_cmd_name(rq.cmd), rq.len, rp.status, rp.len, mapped ? "" : " UNMAPPED", th, tr, kr ? " REPLY FAILED" : "");
 	if (tr > FPCD_REPLY_WARN_MS * 1000L)
@@ -2471,6 +2498,9 @@ int main(int argc, char **argv)
 	pthread_cond_broadcast(&st_cv);
 	pthread_cond_broadcast(&jq_cv);
 	pthread_mutex_unlock(&st_mx);
+	pthread_mutex_lock(&wd_mx);
+	pthread_cond_broadcast(&wd_cv);
+	pthread_mutex_unlock(&wd_mx);
 	pthread_join(th, NULL);
 	pthread_join(thw, NULL);
 	pthread_join(thd, NULL);

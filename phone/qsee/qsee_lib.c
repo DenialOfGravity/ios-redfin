@@ -904,8 +904,9 @@ static int hal_wait(const struct fpc_hal_cb *cb, const struct timespec *t0, long
 			return line_high() ? 1 : 0;
 		int sl = FPC_EDGE_SLICE_MS;
 		int hit;
-		if (cb && cb->edge_ms > 0 && armed && fpc_ms_since(&tw) >= FPC_EARLY_WAKE_MS &&
-		    (hit = fpc_wait_edge(left < cb->edge_ms ? (int)left : (int)cb->edge_ms)) >= 0) {
+		long edge_sl = (cb && cb->edge_ms > 0) ? cb->edge_ms : 250;
+		if (armed && fpc_ms_since(&tw) >= FPC_EARLY_WAKE_MS &&
+		    (hit = fpc_wait_edge(left < edge_sl ? (int)left : (int)edge_sl)) >= 0) {
 			if (hit == 1 || hit == 2) {	/* level high, or a gpio112 interrupt (pulses): wake */
 				if (hit == 2 && !say_quiet)
 					say("wait: gpio112 interrupt without a high level (edge wait): wake");
