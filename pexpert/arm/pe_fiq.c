@@ -128,6 +128,23 @@ sweet_spi_attach(uint32_t intid, bool edge, void (*fn)(void *arg), void *arg)
 	return true;
 }
 
+/*
+ * 1311 (stall-det, WDT bark): route an attached SPI to any participating CPU (GICD_IROUTER.Interrupt_Routing_Mode
+ * 1-of-N) instead of the attaching one, so a stuck CPU cannot swallow it. false (route unchanged) when the
+ * distributor has no 1-of-N support (GICD_TYPER.No1N).
+ */
+bool sweet_spi_route_any(uint32_t intid);
+bool
+sweet_spi_route_any(uint32_t intid)
+{
+	if (intid < 32 || intid >= SWEET_SPI_MAX || gicd_base == 0 || (gicd_read32(0x0004) & (1u << 25))) {
+		return false;
+	}
+	*(volatile uint64_t *)(gicd_base + GICD_IROUTER(intid)) = 1ULL << 31;
+	sweet_gicd_rwp();
+	return true;
+}
+
 /* Masked: the line stays quiet at the GIC (a driver giving up on a storming interrupt). */
 void
 sweet_spi_mask(uint32_t intid, bool masked)

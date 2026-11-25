@@ -3,7 +3,8 @@
  *   kern.sweet_stall        RW int, default 1 (boot-arg sweetstall): 1 detect + print "SWEET STALL:" dumps, 0 off
  *   kern.sweet_stall_test   WR int N (1-60): the test heartbeat stops for N s (overdue after 3 s: up to 4 test dumps)
  *   kern.sweet_stall_stats  RD string: timers, checks, episodes, dumps, pings, max overdue, watched heartbeat ages (ms)
- *   kern.sweet_stall_dump   WR int 1: one full dump (every watched heartbeat with its age) at the next 1 s check
+ *   kern.sweet_stall_dump   WR int 1: one full dump (every watched heartbeat with its age) at the next 1 s check;
+ *                           2: the same as a WDT bark dump (50 ms ping wait), a rehearsal of the bark path
  *   kern.sweet_stall_dbg    RW int mask, default 0xf: dump parts (1 per-CPU lines, 2 pings, 4 names, 8 UFS log kick)
  */
 #include <sys/param.h>
@@ -16,7 +17,7 @@ extern int sweet_stall_dbg;
 extern int sweet_stall_set(int on);
 extern int sweet_stall_test(int secs);
 extern int sweet_stall_stats(char *buf, size_t len);
-extern int sweet_stall_dump_req(void);
+extern int sweet_stall_dump_req(int how);
 
 static int
 sysctl_sweet_stall SYSCTL_HANDLER_ARGS
@@ -81,10 +82,10 @@ sysctl_sweet_stall_dump SYSCTL_HANDLER_ARGS
 	if (error || !changed) {
 		return error;
 	}
-	if (value != 1) {
+	if (value != 1 && value != 2) {
 		return EINVAL;
 	}
-	return sweet_stall_dump_req() == 0 ? 0 : ENXIO;
+	return sweet_stall_dump_req(value) == 0 ? 0 : ENXIO;
 }
 SYSCTL_PROC(_kern, OID_AUTO, sweet_stall_dump, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, 0, 0, sysctl_sweet_stall_dump,
-    "I", "redfin 1311: write 1 = one full SWEET STALL dump (every watched heartbeat) at the next check");
+    "I", "redfin 1311: write 1 = one full SWEET STALL dump (every watched heartbeat) at the next check, 2 = the same as a WDT bark dump");

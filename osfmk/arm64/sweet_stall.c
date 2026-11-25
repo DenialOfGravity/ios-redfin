@@ -27,6 +27,10 @@
  * kern.sweet_stall_test N (1-60): the test heartbeat stops beating for N s (4 test dumps per write, not counted in
  * the 8). kern.sweet_stall_dump 1: one full dump (every watched heartbeat, "age") at the next check, not counted.
  * kern.sweet_stall_dbg MASK (default 0xf): dump parts, 1 per-CPU lines, 2 pings, 4 names, 8 UFS log kick.
+ *
+ * 1312: the APSS watchdog bark (20 s without a pet; bite unchanged at 30 s) writes the same full dump from whichever
+ * CPU takes SPI 0 (see sweet_stall_wdt_setup); kern.sweet_stall_dump 2 rehearses it from the detector timer. The
+ * klog, dumps included, is also copied into a reset-surviving slot in alt_ramoops (bsd/dev/sweet_ufs.c, LASTLOG).
  * kern.sweet_stall_stats: counters.
  */
 #if defined(ARM64_BOARD_CONFIG_SWEET)
@@ -133,8 +137,9 @@ static bool ss_ep_active;
 static uint64_t ss_ep_start, ss_last_dump, ss_test_until;
 static uint32_t ss_dumps, ss_test_left, ss_episodes, ss_checks, ss_test_dumps;
 static uint64_t ss_max_overdue_ms;
-static volatile uint32_t ss_force;     /* kern.sweet_stall_dump: one full dump at the next check */
+static volatile uint32_t ss_force;     /* kern.sweet_stall_dump: 1 one full dump at the next check, 2 the same as a bark */
 static bool ss_force_all;
+static const char *ss_bark_why;         /* non-NULL: a WDT bark dump (or its kern.sweet_stall_dump 2 rehearsal) */
 
 /* pings */
 static volatile uint64_t ss_ping_sent[SS_NCPU], ss_ping_ans[SS_NCPU];
@@ -411,7 +416,8 @@ ss_dump(uint64_t now, int me, uint32_t mask, bool real)
 			ss_pings_busy++;
 		}
 	}
-	uint64_t until = mach_absolute_time() + ss_period_abs / 500;    /* 2 ms (big cores wake from power collapse in ~0.8 ms) */
+	/* 2 ms (big cores wake from power collapse in ~0.8 ms); a bark waits 50 ms: the last word before the bite */
+	uint64_t until = mach_absolute_time() + (ss_bark_why ? ss_period_abs / 20 : ss_period_abs / 500);
 	for (;;) {
 		bool open = false;
 		for (int i = 0; i <= maxc; i++) {
@@ -434,7 +440,10 @@ ss_dump(uint64_t now, int me, uint32_t mask, bool real)
 		tl += snprintf(tmr + tl, sizeof(tmr) - (size_t)(tl < (int)sizeof(tmr) ? tl : (int)sizeof(tmr) - 1), "%s cpu%d %llu ms", k ? "," : "", ss_tmr_cpu[k],
 		    l && l <= now ? ss_ms(now - l) : 0);
 	}
-	if (real) {
+	if (ss_bark_why) {
+		ss_emitf("SWEET STALL: WDT BARK dump (%s) at %llu.%03llu s: %u overdue (cpu %d; timers%s ago; slide %#lx)",
+		    ss_bark_why, ns / NSEC_PER_SEC, (ns / NSEC_PER_MSEC) % 1000, n, me, tmr, (unsigned long)vm_kernel_slide);
+	} else if (real) {
 		ss_emitf("SWEET STALL: dump %u/%u at %llu.%03llu s: %u overdue (detector cpu %d; timers%s ago; slide %#lx)",
 		    ss_dumps, SS_MAX_DUMPS, ns / NSEC_PER_SEC, (ns / NSEC_PER_MSEC) % 1000, n, me, tmr, (unsigned long)vm_kernel_slide);
 	} else if (ss_force_all) {
@@ -456,7 +465,7 @@ ss_dump(uint64_t now, int me, uint32_t mask, bool real)
 		ss_cpu_line(i, me, mach_absolute_time(), true);
 	}
 	__asm__ volatile ("dsb sy" ::: "memory");      /* the write-combining klog mirror (sweet_ufs.c) */
-	if (sweet_stall_dbg & 8) {
+	if ((sweet_stall_dbg & 8) && !ss_bark_why) {
 		sweet_log_kick();
 	}
 }
@@ -493,11 +502,13 @@ ss_check(uint64_t now, int me)
 		}
 	}
 	if (ss_force) {
+		ss_bark_why = ss_force == 2 ? "rehearsal: kern.sweet_stall_dump 2, no bark" : NULL;
 		ss_force = 0;
 		ss_force_all = true;
 		ss_test_dumps++;
 		ss_dump(now, me, mask, false);
 		ss_force_all = false;
+		ss_bark_why = NULL;
 		return;
 	}
 	if (mask == 0) {
@@ -631,16 +642,93 @@ sweet_stall_start(void)
 int sweet_stall_set(int on);
 int sweet_stall_test(int secs);
 int sweet_stall_stats(char *buf, size_t len);
-int sweet_stall_dump_req(void);
+int sweet_stall_dump_req(int how);
 
 int
-sweet_stall_dump_req(void)
+sweet_stall_dump_req(int how)
 {
 	if (!ss_inited || !sweet_stall_on) {
 		return -1;
 	}
-	ss_force = 1;
+	ss_force = (uint32_t)how;
 	return 0;
+}
+
+/*
+ * APSS watchdog bark (1311). The shim arms qcom,wdt@17c10000 with the bite at 30 s (bark 28 s, its interrupt off);
+ * SweetPlatformExpert's thread pets it every 5 s. Right after its first pet: BARK_TIME = 20 s, the bark interrupt
+ * enabled (WDT_EN bit 1; bit 0 and BITE_TIME untouched), bark SPI 0 (INTID 32, level, stock DT
+ * interrupts = <0 0 4>) attached and routed 1-of-N. No pet for 20 s: the CPU that takes it writes a full dump (every
+ * heartbeat, every CPU with breadcrumbs and a 50 ms ping) into the klog (and so into the lastlog slot), masks the
+ * SPI (a level interrupt that stays up until a pet) and returns; the bite still comes at 30 s as before.
+ */
+#define SS_WDT_HZ       32765u
+#define SS_WDT_INTID    32u
+extern bool sweet_spi_attach(uint32_t intid, bool edge, void (*fn)(void *arg), void *arg);
+extern void sweet_spi_mask(uint32_t intid, bool masked);
+extern bool sweet_spi_route_any(uint32_t intid);
+static volatile uint32_t *ss_wdt;
+static uint32_t ss_barks;
+
+static void
+ss_bark_irq(__unused void *arg)
+{
+	sweet_spi_mask(SS_WDT_INTID, true);
+	uint64_t now = mach_absolute_time();
+	int me = cpu_number();
+	ss_barks++;
+	ss_emitf("SWEET STALL: WDT BARK on cpu %d: no pet for %u s, bite at %u s (sts %#x)", me,
+	    ss_wdt ? ss_wdt[0x10 / 4] / SS_WDT_HZ : 0, ss_wdt ? ss_wdt[0x14 / 4] / SS_WDT_HZ : 0, ss_wdt ? ss_wdt[0x0c / 4] : 0);
+	/* the 1 s detector may be mid-dump on another CPU: wait up to 50 ms for it, then go anyway */
+	uint64_t until = now + ss_period_abs / 20;
+	while (!os_atomic_cmpxchg(&ss_dumping, 0u, 1u, acquire) && mach_absolute_time() < until) {
+	}
+	uint32_t mask = 0;
+	for (unsigned id = 0; id < SWEET_STALL_N; id++) {
+		struct sweet_stall_hb *h = &sweet_stall_hb[id];
+		uint64_t thr = h->period_ms * 5ull / 2;
+		if (h->name != NULL && h->last != 0 && h->last <= now && ss_ms(now - h->last) > (thr < 3000 ? 3000 : thr)) {
+			mask |= 1u << id;
+		}
+	}
+	ss_bark_why = "no WDT pet for 20 s";
+	ss_force_all = true;
+	ss_dump(now, me, mask, false);
+	ss_force_all = false;
+	ss_bark_why = NULL;
+	ss_emitf("SWEET STALL: WDT BARK dump done on cpu %d (SPI %u masked; bite unchanged)", me, SS_WDT_INTID);
+	__asm__ volatile ("dsb sy" ::: "memory");
+	os_atomic_store(&ss_dumping, 0u, release);
+}
+
+void
+sweet_stall_wdt_setup(volatile uint32_t *wdt)
+{
+	int v = 1;
+	if (wdt == NULL || ss_wdt != NULL || (PE_parse_boot_argn("sweetstallbark", &v, sizeof(v)) && v == 0)) {
+		return;
+	}
+	if (ss_period_abs == 0) {
+		nanoseconds_to_absolutetime(NSEC_PER_SEC, &ss_period_abs);
+	}
+	uint32_t en = wdt[0x08 / 4], bark = wdt[0x10 / 4], bite = wdt[0x14 / 4], nb = 20 * SS_WDT_HZ;
+	if (!(en & 1) || bite <= nb + 2 * SS_WDT_HZ) {
+		printf("SWEET STALL: WDT bark not set up (en %#x bark %#x bite %#x)\n", en, bark, bite);
+		return;
+	}
+	ss_wdt = wdt;
+	if (!sweet_spi_attach(SS_WDT_INTID, false, ss_bark_irq, NULL)) {
+		printf("SWEET STALL: WDT bark: SPI %u not attached\n", SS_WDT_INTID);
+		ss_wdt = NULL;
+		return;
+	}
+	bool any = sweet_spi_route_any(SS_WDT_INTID);
+	wdt[0x10 / 4] = nb;             /* BARK_TIME; BITE_TIME untouched */
+	wdt[0x08 / 4] = en | 2;         /* bark interrupt on; enable bit kept */
+	__asm__ volatile ("dsb sy" ::: "memory");
+	printf("SWEET STALL: WDT bark at %u s (was %u s, interrupt off), bite %u s unchanged; en %#x -> %#x; SPI %u %s\n",
+	    nb / SS_WDT_HZ, bark / SS_WDT_HZ, bite / SS_WDT_HZ, en, wdt[0x08 / 4], SS_WDT_INTID,
+	    any ? "routed 1-of-N" : "routed to the pet thread's CPU (no 1-of-N)");
 }
 
 int
@@ -687,8 +775,8 @@ sweet_stall_stats(char *buf, size_t len)
 		    ss_tmr_armed[k] ? "" : " (stopped)");
 	}
 	n += snprintf(buf + n, len - (size_t)n, " | checks %u episodes %u dumps %u/%u test dumps %u | pings %u busy %u | "
-	    "max overdue %llu ms | watched", ss_checks, ss_episodes, ss_dumps, SS_MAX_DUMPS, ss_test_dumps, ss_pings,
-	    ss_pings_busy, ss_max_overdue_ms);
+	    "max overdue %llu ms | wdt bark %s, barks %u | watched", ss_checks, ss_episodes, ss_dumps, SS_MAX_DUMPS, ss_test_dumps,
+	    ss_pings, ss_pings_busy, ss_max_overdue_ms, ss_wdt ? "20 s" : "off", ss_barks);
 	for (unsigned id = 0; id < SWEET_STALL_N && n < (int)len - 40; id++) {
 		struct sweet_stall_hb *h = &sweet_stall_hb[id];
 		if (h->name != NULL && h->last != 0 && h->last <= now) {

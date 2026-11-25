@@ -2387,6 +2387,59 @@ struct sweet_mirror_header {
 static volatile struct sweet_mirror_header *sweet_mirror_hdr;
 static volatile char *sweet_mirror_ring;
 
+/*
+ * 1311 (stall-det, LASTLOG): a reset-surviving copy of the klog in Pixel 5's alt_ramoops carve-out
+ * (reserved-memory alt_ramoops_region@b8241000, 4 MB; TWRP shows it as /dev/access-ramoops, TWRP's own pstore is at
+ * 0xb7e41000 and stays untouched). XNU never maps it as RAM: the low-bank extra-RAM ranges (1054 xram, 1268 guards)
+ * stop at 0xb7e00000 and restart at 0xb8654000 (after ramdumplog). Two 2 MB slots, each a 4 KB header + ring:
+ *   "SWEETLL1" | u32 version 1 | u32 slot | u64 boot | char uuid[40] | u64 wpos | u64 last_abs | u32 size
+ * wpos = bytes ever written (byte n at +4096 + n % size), last_abs = mach_absolute_time of the last write.
+ * Each boot takes the slot the previous boot (highest valid boot counter) did not use and leaves that one intact;
+ * every byte that goes into the klog ring (sweet_log_put, any context, interrupts off included) is copied with an
+ * atomic offset reserve, no lock. Write-combining (uncached) mapping: stores reach DDR without cache maintenance.
+ * kern.sweet_lastlog (RD string): the previous slot's PA, length, boot and uuid. Host: tools-claude/lastlog.sh.
+ */
+#define SWEET_LL_PA             0xb8241000ULL
+#define SWEET_LL_SLOT           (2u << 20)
+#define SWEET_LL_HDR            0x1000u
+#define SWEET_LL_DATA           (SWEET_LL_SLOT - SWEET_LL_HDR)
+struct sweet_ll_header {
+	char magic[8];
+	uint32_t version;
+	uint32_t slot;
+	uint64_t boot;
+	char uuid[40];
+	uint64_t wpos;
+	uint64_t last_abs;
+	uint32_t size;
+	uint32_t pad;
+};
+static volatile struct sweet_ll_header *sweet_ll_hdr;
+static volatile char *sweet_ll_ring;
+static uint64_t sweet_ll_pos;
+static char sweet_ll_prev[256] = "no previous boot in the lastlog region";
+SYSCTL_STRING(_kern, OID_AUTO, sweet_lastlog, CTLFLAG_RD | CTLFLAG_LOCKED, sweet_ll_prev, sizeof(sweet_ll_prev),
+    "1311: previous boot's klog copy in alt_ramoops (pa, len, wrapped, boot, uuid, end uptime)");
+
+static void
+sweet_ll_put(const char *c, int size)
+{
+	volatile char *r = sweet_ll_ring;
+	volatile struct sweet_ll_header *h = sweet_ll_hdr;
+	if (r == NULL || h == NULL) {
+		return;
+	}
+	uint64_t at = os_atomic_add_orig(&sweet_ll_pos, (uint64_t)size, relaxed);
+	for (int i = 0; i < size; i++) {
+		r[(at + (uint64_t)i) % SWEET_LL_DATA] = c[i];
+	}
+	uint64_t end = at + (uint64_t)size;
+	if (end > h->wpos) {
+		h->wpos = end;
+	}
+	h->last_abs = mach_absolute_time();
+}
+
 static void
 sweet_log_put(const char *c, int size)
 {
@@ -2394,6 +2447,7 @@ sweet_log_put(const char *c, int size)
 	for (int i = 0; i < size; i++) {
 		sweet_log_ring[(at + (uint64_t)i) % SWEET_LOG_SIZE] = c[i];
 	}
+	sweet_ll_put(c, size);  /* 1311 */
 	if (sweet_mirror_ring) {
 		for (int i = 0; i < size; i++) {
 			sweet_mirror_ring[(at + (uint64_t)i) % SWEET_LOG_SIZE] = c[i];
@@ -2407,9 +2461,95 @@ sweet_log_put(const char *c, int size)
 
 void sweet_log_mirror_start(void);
 
+/* 1311: pick and set up this boot's lastlog slot, describe the previous one (thread context, once) */
+static void
+sweet_lastlog_start(void)
+{
+	extern char kernel_uuid_string[];
+	extern vm_offset_t ml_io_map_wcomb(vm_offset_t, vm_size_t);
+	vm_offset_t m = ml_io_map_wcomb((vm_offset_t)SWEET_LL_PA, 2 * SWEET_LL_SLOT);
+	if (!m) {
+		printf("SWEET LASTLOG: map of 0x%llx failed\n", SWEET_LL_PA);
+		return;
+	}
+	volatile struct sweet_ll_header *hs[2];
+	bool ok[2];
+	for (int k = 0; k < 2; k++) {
+		hs[k] = (volatile struct sweet_ll_header *)(m + (vm_offset_t)k * SWEET_LL_SLOT);
+		const char *mg = "SWEETLL1";
+		ok[k] = hs[k]->version == 1 && hs[k]->size == SWEET_LL_DATA && hs[k]->slot == (uint32_t)k;
+		for (int i = 0; i < 8; i++) {
+			ok[k] = ok[k] && hs[k]->magic[i] == mg[i];
+		}
+	}
+	int prev = -1;
+	if (ok[0] && (!ok[1] || hs[0]->boot >= hs[1]->boot)) {
+		prev = 0;
+	} else if (ok[1]) {
+		prev = 1;
+	}
+	int cur = prev == 0 ? 1 : 0;
+	uint64_t boot = prev >= 0 ? hs[prev]->boot + 1 : 1;
+	if (prev >= 0) {
+		volatile struct sweet_ll_header *p = hs[prev];
+		char uuid[41];
+		for (int i = 0; i < 40; i++) {
+			uuid[i] = p->uuid[i];
+		}
+		uuid[40] = 0;
+		uint64_t wpos = p->wpos, ms = p->last_abs / 19200;   /* 19.2 MHz, as the klog's own stamps */
+		uint64_t len = wpos > SWEET_LL_DATA ? SWEET_LL_DATA : wpos;
+		snprintf(sweet_ll_prev, sizeof(sweet_ll_prev), "boot %llu slot %d pa 0x%llx len %llu wpos %llu size %u%s uuid %s "
+		    "ended at uptime %llu.%03llu s | this boot %llu slot %d", p->boot, prev,
+		    SWEET_LL_PA + (uint64_t)prev * SWEET_LL_SLOT + SWEET_LL_HDR, len, wpos, SWEET_LL_DATA,
+		    wpos > SWEET_LL_DATA ? " wrapped" : "", uuid, ms / 1000, ms % 1000, boot, cur);
+	}
+	volatile struct sweet_ll_header *h = hs[cur];
+	for (int i = 0; i < 8; i++) {
+		h->magic[i] = 0;
+	}
+	__asm__ volatile ("dsb sy" ::: "memory");
+	h->version = 1;
+	h->slot = (uint32_t)cur;
+	h->boot = boot;
+	for (int i = 0; i < 40; i++) {
+		h->uuid[i] = i < 36 ? kernel_uuid_string[i] : 0;
+	}
+	h->wpos = 0;
+	h->last_abs = mach_absolute_time();
+	h->size = SWEET_LL_DATA;
+	const char *mg = "SWEETLL1";
+	for (int i = 0; i < 8; i++) {
+		h->magic[i] = mg[i];
+	}
+	__asm__ volatile ("dsb sy" ::: "memory");
+	/* this boot's console so far, then every byte as it comes */
+	volatile char *r = (volatile char *)(m + (vm_offset_t)cur * SWEET_LL_SLOT + SWEET_LL_HDR);
+	uint64_t total = os_atomic_load(&sweet_log_total, relaxed);
+	uint64_t from = total > SWEET_LL_DATA ? total - SWEET_LL_DATA : 0;
+	for (uint64_t i = from; i < total; i++) {
+		r[(i - from) % SWEET_LL_DATA] = sweet_log_ring[i % SWEET_LOG_SIZE];
+	}
+	sweet_ll_pos = total - from;
+	h->wpos = sweet_ll_pos;
+	__asm__ volatile ("dsb sy" ::: "memory");
+	sweet_ll_ring = r;
+	sweet_ll_hdr = h;
+	if (prev >= 0) {
+		printf("SWEET LASTLOG: previous boot %llu, %llu bytes, ended at uptime %llu.%03llu s (kern.sweet_lastlog: %s)\n",
+		    hs[prev]->boot, hs[prev]->wpos > SWEET_LL_DATA ? (uint64_t)SWEET_LL_DATA : hs[prev]->wpos,
+		    (hs[prev]->last_abs / 19200) / 1000, (hs[prev]->last_abs / 19200) % 1000, sweet_ll_prev);
+	} else {
+		printf("SWEET LASTLOG: previous boot none (no valid slot at 0x%llx)\n", SWEET_LL_PA);
+	}
+	printf("SWEET LASTLOG: this boot %llu -> slot %d at 0x%llx (2 MB ring, alt_ramoops)\n", boot, cur,
+	    SWEET_LL_PA + (uint64_t)cur * SWEET_LL_SLOT);
+}
+
 void
 sweet_log_mirror_start(void)
 {
+	sweet_lastlog_start();  /* 1311 */
 	extern vm_offset_t ml_io_map_wcomb(vm_offset_t, vm_size_t);
 	vm_offset_t m = ml_io_map_wcomb((vm_offset_t)SWEET_MIRROR_PA, 0x1000 + SWEET_LOG_SIZE);
 	if (!m) {

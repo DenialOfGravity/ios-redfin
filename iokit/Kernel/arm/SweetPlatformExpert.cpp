@@ -33,6 +33,7 @@ OSDefineMetaClassAndStructors(SweetPlatformExpert, IODTPlatformExpert);
  */
 extern "C" vm_offset_t ml_io_map(vm_offset_t phys_addr, vm_size_t size);
 
+#include "../../../bsd/dev/sweet_stall.h"      /* 1311 */
 #define FLAME_WDT_PA    0x17c10000
 #define FLAME_WDT_RST   0x04
 #define FLAME_WDT_EN    0x08
@@ -46,6 +47,9 @@ flame_wdt_thread(void *arg)
 	PE_parse_boot_argn("flamereboot", &reboot_s, sizeof(reboot_s));
 	for (int t = 0; reboot_s <= 0 || t < reboot_s; t += FLAME_WDT_PET_S) {
 		wdt[FLAME_WDT_RST / 4] = 1;
+		if (t == 0) {
+			sweet_stall_wdt_setup(wdt);     /* 1311: bark at 20 s -> SWEET STALL dump (bite unchanged) */
+		}
 		IOSleep(FLAME_WDT_PET_S * 1000);
 	}
 	IOLog("FLAME WDT: flamereboot=%d reached, no more pets: reset follows\n", reboot_s);
