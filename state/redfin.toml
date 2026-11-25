@@ -1374,6 +1374,20 @@ backboardd:HM_RT_CACHE=48
 backboardd:HM_POOL_KEEP_MB=16
 HM_NOUC=1
 HM_XR_REUSE=1
+# 2026-11-26 (hm-perf switch stack, Gemini Phase 2 continued; each checked on the phone, see claude/redfin-status-2026-11-25-hm-switch-stack.md).
+# HM_FETCH_ORDER=2 caused the App Library / Control Center diagonal blur split (no barrier after a non-fetching draw): 1 only.
+*:HM_CACHE_VERIFY=0
+*:HM_BLEND_OPT=1
+backboardd:HM_RT_CACHE=96
+backboardd:HM_RT_CACHE_SLACK=100
+HM_DEFER=1
+*:HM_PASS_FLUSH=lazy
+*:HM_PASS_STATIC=1
+*:HM_PASS_MERGE=1
+*:HM_FETCH_ORDER=1
+HM_GMEM=auto
+HM_GATE_FLAG=1
+*:HM_SCRATCH_FOLD=1
 """
 mode = "755"
 
