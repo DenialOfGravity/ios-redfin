@@ -787,6 +787,8 @@ static const SweetSensorInfo gSweetSensorInfo[SWEET_SENSOR_COUNT] = {
 
 /* Runtime knobs (`poke m knob NAME VALUE`); the defaults are guesses the phone has to confirm. */
 extern "C" uint32_t sweet_bl_fix;
+extern "C" volatile int sweet_display_off;
+extern "C" uint32_t sweet_pm_idle_flags;
 static struct {
 	int accsign;            /* -1: iOS g = -(Android m/s²) / 9.80665 (CoreMotion: face up reads z = -1 g) */
 	int gyrodeg;            /* 1: gyro events in deg/s (HID sensor page units) instead of rad/s */
@@ -1707,7 +1709,7 @@ SweetHIDSensor::want(struct sweet_motion_want *w)
 {
 	int i = sensorIndex();
 	w->present |= 1u << i;
-	w->clients[i] = fClients;
+	w->clients[i] = ((sweet_pm_idle_flags & 2) && sweet_display_off && i == SWEET_SENSOR_ORIENT) ? 0 : fClients;
 	w->interval_us[i] = fInterval;
 	w->interval_set[i] = fIntervalSet;
 }

@@ -18,6 +18,8 @@
 
 extern vm_offset_t ml_io_map(vm_offset_t, vm_size_t);
 extern void sweet_hid_key(int key, int down);
+extern volatile int sweet_display_off;
+extern uint32_t sweet_pm_idle_flags;
 void sweet_keys_init(void);
 
 #define KEYS_CORE_PA     0x0c440000u
@@ -118,7 +120,8 @@ static void
 keys_wait(void)
 {
 	uint64_t deadline;
-	clock_interval_to_deadline(20, NSEC_PER_MSEC, &deadline);
+	unsigned ms = ((sweet_pm_idle_flags & 0x10u) && sweet_display_off) ? 50u : 20u;
+	clock_interval_to_deadline(ms, NSEC_PER_MSEC, &deadline);
 	(void)assert_wait_deadline(&keys_sleep_chan, THREAD_UNINT, deadline);
 	thread_block(THREAD_CONTINUE_NULL);
 }

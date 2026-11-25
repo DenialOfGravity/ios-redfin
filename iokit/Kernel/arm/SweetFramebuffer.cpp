@@ -40,6 +40,10 @@
 #include "hid/SweetMotion.h"
 
 extern "C" int sweet_console_muted;     /* osfmk/console/serial_console.c */
+extern "C" {
+volatile int sweet_display_off;
+uint32_t sweet_pm_idle_flags = 0xff;
+}
 
 /* bsd/dev/sweet_gpu.c: the Adreno 640's 2D engine scales each frame onto the panel (boot-arg sweetgpu=1). */
 extern "C" {
@@ -361,6 +365,7 @@ class AppleCLCD : public IOMobileFramebuffer {
 	uint16_t            fStHist[SWEET_FB_HIST];
 
 	static void vsyncFired(OSObject *owner, IOTimerEventSource *sender);
+	static IOReturn resumeVsyncAction(OSObject *target, void *arg0, void *arg1, void *arg2, void *arg3);
 
 public:
 	uint64_t      fPhys;
@@ -381,6 +386,8 @@ public:
 	bool          fDirty;
 	uint32_t      fFlushTicks;    /* vsync ticks between panel copies */
 	bool          fPowerOff;      /* RequestPowerChange(0) */
+	bool          fVsyncPaused;   /* 1299: paused after fade-out while fPowerOff */
+	void          resumeVsync(void);
 	bool          fGPU;           /* panel switched to the GPU's stride; frames scaled to fit */
 	uint32_t      fFadeStep;      /* fade-out steps done while off */
 	bool          fPresentReq;    /* 0149: vsync asked the present thread for the latest frame */
@@ -1625,11 +1632,54 @@ static bool sweet_er_presenting;
 static uint32_t sweet_er_presenting_id;
 static uint32_t sweet_er_acc, sweet_er_busy, sweet_er_done, sweet_er_stale, sweet_er_kick;
 
+IOReturn
+AppleCLCD::resumeVsyncAction(OSObject *target, void *arg0 __unused, void *arg1 __unused,
+    void *arg2 __unused, void *arg3 __unused)
+{
+	AppleCLCD *fb = (AppleCLCD *)target;
+	if (fb != NULL && fb->fVsync != NULL && !fb->fPowerOff) {
+		fb->fNextVsync = 0;
+		fb->fVsync->setTimeoutUS(fb->fHz == 90 ? 11111 : SWEET_FB_VSYNC_US);
+	}
+	return kIOReturnSuccess;
+}
+
+void
+AppleCLCD::resumeVsync(void)
+{
+	if (fWorkLoop != NULL) {
+		fWorkLoop->runAction(&AppleCLCD::resumeVsyncAction, this);
+	}
+}
+
 void
 AppleCLCD::vsyncFired(OSObject *owner, IOTimerEventSource *sender)
 {
 	AppleCLCD *fb = (AppleCLCD *)owner;
 	uint64_t now = mach_absolute_time();
+	IOLockLock(fb->fLock);
+	if (fb->fPowerOff && (sweet_pm_idle_flags & 1)) {
+		uint32_t step = fb->fFadeStep;
+		if (step <= 6) {
+			fb->fFadeStep = step + 1;
+		}
+		if (step < 6) {
+			sender->setTimeoutUS(fb->fHz == 90 ? 11111 : SWEET_FB_VSYNC_US);
+		} else {
+			fb->fVsyncPaused = true;
+		}
+		IOLockUnlock(fb->fLock);
+		if (step <= 6) {
+			for (uint32_t y = 0; y < fb->fHeight; y++) {
+				volatile uint32_t *row = (volatile uint32_t *)(fb->fPixels + (uint64_t)y * fb->fRowBytes);
+				for (uint32_t x = 0; x < fb->fWidth; x++) {
+					row[x] = step < 6 ? (row[x] >> 1) & 0x7f7f7f7f : 0;
+				}
+			}
+		}
+		return;
+	}
+	IOLockUnlock(fb->fLock);
 	uint64_t count = ++fb->fVsyncCount;
 	/*
 	 * Fixed-rate ticks: re-arm from the previous deadline before any work.
@@ -6629,16 +6679,26 @@ AppleCLCD::fbCmd(const char *s, const char *end)
 		}
 		if (want >= 0) {
 			bool off = want == 1;
+			bool needVsync = false;
+			sweet_display_off = off ? 1 : 0;
+			__asm__ volatile("dsb ishst" ::: "memory");
 			IOLockLock(fLock);
 			if (off != fPowerOff) {
 				fPowerOff = off;
 				fFadeStep = 0;
 				fDirty = true;          /* on: redraw the latest frame */
-				if (!off && sweet_cm_st.touched) {
-					sweet_cm_kick_locked(this);     /* 1116: PCC again, in case the display power lost it */
+				if (!off) {
+					needVsync = fVsyncPaused;
+					fVsyncPaused = false;
+					if (sweet_cm_st.touched) {
+						sweet_cm_kick_locked(this);     /* 1116: PCC again, in case the display power lost it */
+					}
 				}
 			}
 			IOLockUnlock(fLock);
+			if (needVsync) {
+				resumeVsync();
+			}
 			if (off && sweet_scan_live()) {
 				sweet_scan_leave(this, "display off");  /* 0989: the fade goes through the panel buffer */
 			}
@@ -8067,16 +8127,26 @@ IOMobileFramebufferUserClient::externalMethod(uint32_t selector, IOExternalMetho
 	case kSweetFBRequestPowerChange:
 		if (args->scalarInputCount >= 1) {
 			bool off = args->scalarInput[0] == 0;
+			bool resumeVsync = false;
+			sweet_display_off = off ? 1 : 0;
+			__asm__ volatile("dsb ishst" ::: "memory");
 			IOLockLock(fFB->fLock);
 			if (off != fFB->fPowerOff) {
 				fFB->fPowerOff = off;
 				fFB->fFadeStep = 0;
 				fFB->fDirty = true;     /* on: redraw the latest frame */
-				if (!off && sweet_cm_st.touched) {
-					sweet_cm_kick_locked(fFB);      /* 1116: PCC again, in case the display power lost it */
+				if (!off) {
+					resumeVsync = fFB->fVsyncPaused;
+					fFB->fVsyncPaused = false;
+					if (sweet_cm_st.touched) {
+						sweet_cm_kick_locked(fFB);      /* 1116: PCC again, in case the display power lost it */
+					}
 				}
 			}
 			IOLockUnlock(fFB->fLock);
+			if (resumeVsync) {
+				fFB->resumeVsync();
+			}
 			if (off && sweet_scan_live()) {
 				sweet_scan_leave(fFB, "display off");  /* 0989: the fade goes through the panel buffer */
 			}
