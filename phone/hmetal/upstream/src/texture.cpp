@@ -184,6 +184,8 @@ constexpr FormatInfo kFormats[] = {
     {PixelFormat::kBGR10A2Unorm, FMT6_10_10_10_2_UNORM, 4, WXYZ, true, false, kElemFloat, "BGR10A2Unorm", false, false, false, 1, 1, FMT6_10_10_10_2_UNORM_DEST},
     // (redfin hmv2) the extended-range formats as the TP can read their bytes, the codes as unorm (HM_XR=2; HM_XR=1 samples
     // a decoded RGBA16Float copy instead): BGR10_XR as B10G10R10A2's layout with no alpha, BGRA10_XR as BGRA16's
+    {PixelFormat::kRGB10A8_2P_XR10, FMT6_10_10_10_2_UNORM, 4, WXYZ, true, false, kElemFloat, "RGB10A8_2P_XR10", false, false, false, 1, 1, FMT6_NONE, 0, 5},
+    {PixelFormat::kRGB10A8_2P_XR10_sRGB, FMT6_10_10_10_2_UNORM, 4, WXYZ, true, false, kElemFloat, "RGB10A8_2P_XR10_sRGB", false, false, false, 1, 1, FMT6_NONE, 0, 6},
     {PixelFormat::kBGR10_XR, FMT6_10_10_10_2_UNORM, 4, WXYZ, false, false, kElemFloat, "BGR10_XR", false, false, false, 1, 1, FMT6_NONE, 0, 1},
     {PixelFormat::kBGR10_XR_sRGB, FMT6_10_10_10_2_UNORM, 4, WXYZ, false, false, kElemFloat, "BGR10_XR_sRGB", false, false, false, 1, 1, FMT6_NONE, 0, 2},
     {PixelFormat::kBGRA10_XR, FMT6_16_16_16_16_UNORM, 8, WXYZ, true, false, kElemFloat, "BGRA10_XR", false, false, false, 1, 1, FMT6_NONE, 0, 3},
@@ -421,14 +423,21 @@ int Texture::xrWriteBackMode() {
 }
 
 namespace {
-// the processor write-back's tables: the code of each of the 65536 halves, linear [0] and sRGB [1]
+// the processor write-back's tables: the code of each of the 65536 halves, linear [0] and sRGB [1], and A8 unorm [2]
 const std::vector<uint16_t>* xrCodeTables() {
-    static std::vector<uint16_t> codes[2];
+    static std::vector<uint16_t> codes[3];
     static std::once_flag once;
     std::call_once(once, [] {
         for (int s = 0; s < 2; s++) {
             codes[s].resize(65536);
             for (uint32_t h = 0; h < 65536; h++) codes[s][h] = uint16_t(xrCode(floatOfHalf(uint16_t(h)), s != 0));
+        }
+        codes[2].resize(65536);
+        for (uint32_t h = 0; h < 65536; h++) {
+            float v = floatOfHalf(uint16_t(h));
+            if (!(v == v)) v = 0;
+            const float c = v * 255.0f + 0.5f;
+            codes[2][h] = uint16_t(c <= 0 ? 0u : c >= 255.0f ? 255u : uint32_t(c));
         }
     });
     return codes;
@@ -438,8 +447,8 @@ const std::vector<uint16_t>* xrCodeTables() {
 const std::vector<uint32_t>& Texture::xrEncodeTable() {
     static const std::vector<uint32_t> t = [] {
         const std::vector<uint16_t>* c = xrCodeTables();
-        std::vector<uint32_t> v(131072);
-        for (uint32_t i = 0; i < 65536; i++) v[i] = c[0][i], v[65536 + i] = c[1][i];
+        std::vector<uint32_t> v(196608);
+        for (uint32_t i = 0; i < 65536; i++) v[i] = c[0][i], v[65536 + i] = c[1][i], v[131072 + i] = c[2][i];
         return v;
     }();
     return t;
@@ -478,7 +487,9 @@ void Texture::xrDecodeInto(uint8_t* out, uint64_t outPitch) const { xrDecodeRect
 void Texture::xrDecodeRect(uint8_t* out, uint64_t outPitch, uint32_t W, uint32_t H) const {
     const uint8_t xr = info_->xr;
     const uint8_t* rows = static_cast<const uint8_t*>(buffer_->contents()) + offset_;
-    const bool srgb = xr == 2 || xr == 4;
+    const uint8_t* alphaRows = (xr >= 5 && chroma_.rowBytes != 0) ? static_cast<const uint8_t*>(buffer_->contents()) + chroma_.offset : nullptr;
+    const uint32_t alphaPitch = chroma_.rowBytes;
+    const bool srgb = xr == 2 || xr == 4 || xr == 6;
     const uint16_t* lut = xrTable(srgb);
     const uint16_t* alut = xrTable(false);
     [[maybe_unused]] const uint64_t rowBytes = uint64_t(W) * info_->bytesPerPixel;
@@ -488,25 +499,37 @@ void Texture::xrDecodeRect(uint8_t* out, uint64_t outPitch, uint32_t W, uint32_t
         uintptr_t a = reinterpret_cast<uintptr_t>(rows + uint64_t(y) * pitch_) & ~uintptr_t(63);
         const uintptr_t end = reinterpret_cast<uintptr_t>(rows + uint64_t(y) * pitch_ + rowBytes);
         for (; a < end; a += 64) __asm__ volatile("dc civac, %0" ::"r"(a) : "memory");
+        if (alphaRows != nullptr) {
+            uintptr_t aa = reinterpret_cast<uintptr_t>(alphaRows + uint64_t(y) * alphaPitch) & ~uintptr_t(63);
+            const uintptr_t aend = reinterpret_cast<uintptr_t>(alphaRows + uint64_t(y) * alphaPitch + W);
+            for (; aa < aend; aa += 64) __asm__ volatile("dc civac, %0" ::"r"(aa) : "memory");
+        }
     }
     __asm__ volatile("dsb sy" ::: "memory");
 #endif
-    // (alpha is linear: (code - 384) / 510 clamped to [0, 1] as Metal reads it; BGR10_XR has none, 1)
+    // (alpha is linear: (code - 384) / 510 clamped to [0, 1] as Metal reads it; BGR10_XR has none, 1; RGB10A8_2P_XR10 has A8 plane 1)
     static const std::vector<uint16_t> alpha = [] {
         std::vector<uint16_t> v(1024);
         for (uint32_t c = 0; c < 1024; c++) v[c] = halfOf(std::min(1.0f, std::max(0.0f, (float(c) - 384.0f) / 510.0f)));
+        return v;
+    }();
+    static const std::vector<uint16_t> alpha8 = [] {
+        std::vector<uint16_t> v(256);
+        for (uint32_t c = 0; c < 256; c++) v[c] = halfOf(float(c) / 255.0f);
         return v;
     }();
     (void)alut;
     std::vector<uint16_t> line(size_t(W) * 4);
     for (uint32_t y = 0; y < H; y++) {
         const uint8_t* in = rows + uint64_t(y) * pitch_;
+        const uint8_t* ain = alphaRows != nullptr ? alphaRows + uint64_t(y) * alphaPitch : nullptr;
         uint16_t* o = line.data();
-        if (xr <= 2) {
+        if (xr <= 2 || xr >= 5) {
             for (uint32_t x = 0; x < W; x++, o += 4) {
                 uint32_t w;
                 memcpy(&w, in + 4ull * x, 4);
-                o[0] = lut[(w >> 20) & 1023], o[1] = lut[(w >> 10) & 1023], o[2] = lut[w & 1023], o[3] = 0x3c00;
+                o[0] = lut[(w >> 20) & 1023], o[1] = lut[(w >> 10) & 1023], o[2] = lut[w & 1023];
+                o[3] = ain != nullptr ? alpha8[ain[x]] : 0x3c00;
             }
         } else {
             for (uint32_t x = 0; x < W; x++, o += 4) {
@@ -669,18 +692,34 @@ uint64_t Texture::xrRowsSum(uint32_t step) const {
     if (buffer_->contents() == nullptr || info_->xr == 0) return 0;
     const uint8_t* rows = static_cast<const uint8_t*>(buffer_->contents()) + offset_;
     const uint64_t rowBytes = uint64_t(desc_.width) * info_->bytesPerPixel & ~uint64_t(7);
+    const uint8_t* alphaRows = (info_->xr >= 5 && chroma_.rowBytes != 0) ? static_cast<const uint8_t*>(buffer_->contents()) + chroma_.offset : nullptr;
     uint64_t h = 1469598103934665603ull;
     for (uint32_t y = 0; y < desc_.height; y += std::max(step, 1u)) {
         const uint8_t* r = rows + uint64_t(y) * pitch_;
 #if defined(__aarch64__)
         for (uintptr_t a = reinterpret_cast<uintptr_t>(r) & ~uintptr_t(63); a < reinterpret_cast<uintptr_t>(r + rowBytes); a += 64)
             __asm__ volatile("dc civac, %0" ::"r"(a) : "memory");
+        if (alphaRows != nullptr) {
+            const uint8_t* ar = alphaRows + uint64_t(y) * chroma_.rowBytes;
+            for (uintptr_t a = reinterpret_cast<uintptr_t>(ar) & ~uintptr_t(63); a < reinterpret_cast<uintptr_t>(ar + desc_.width); a += 64)
+                __asm__ volatile("dc civac, %0" ::"r"(a) : "memory");
+        }
         __asm__ volatile("dsb sy" ::: "memory");
 #endif
         for (uint64_t x = 0; x < rowBytes; x += 8) {
             uint64_t v;
             memcpy(&v, r + x, 8);
             h = (h ^ v) * 1099511628211ull;
+        }
+        if (alphaRows != nullptr) {
+            const uint8_t* ar = alphaRows + uint64_t(y) * chroma_.rowBytes;
+            const uint64_t a8 = uint64_t(desc_.width) & ~uint64_t(7);
+            for (uint64_t x = 0; x < a8; x += 8) {
+                uint64_t v;
+                memcpy(&v, ar + x, 8);
+                h = (h ^ v) * 1099511628211ull;
+            }
+            for (uint64_t x = a8; x < desc_.width; x++) h = (h ^ ar[x]) * 1099511628211ull;
         }
     }
     return h;
@@ -689,7 +728,7 @@ uint64_t Texture::xrRowsSum(uint32_t step) const {
 // (redfin hmv11) HM_XR_GPU: xrDecodeInto's tables for the xr_decode kernel
 const std::vector<uint32_t>& Texture::xrGpuTable() {
     static const std::vector<uint32_t> t = [] {
-        std::vector<uint32_t> v(3072);
+        std::vector<uint32_t> v(3328);
         const uint16_t* lin = xrTable(false);
         const uint16_t* srgb = xrTable(true);
         for (uint32_t c = 0; c < 1024; c++) {
@@ -697,6 +736,7 @@ const std::vector<uint32_t>& Texture::xrGpuTable() {
             v[1024 + c] = srgb[c];
             v[2048 + c] = halfOf(std::min(1.0f, std::max(0.0f, (float(c) - 384.0f) / 510.0f)));
         }
+        for (uint32_t c = 0; c < 256; c++) v[3072 + c] = halfOf(float(c) / 255.0f);
         return v;
     }();
     return t;
@@ -834,25 +874,29 @@ void Texture::xrWriteBack(const XrTarget& t, uint32_t w, uint32_t h) const {
     const uint8_t* from = static_cast<const uint8_t*>(t.tex->contents());
     if (rows == nullptr || from == nullptr) return;
     const uint8_t xr = info_->xr;
-    const bool srgb = xr == 2 || xr == 4;
+    const bool srgb = xr == 2 || xr == 4 || xr == 6;
     // the halves as codes, by a table of every half (xrCodeTables, xr_encode's too)
     const std::vector<uint16_t>* codes = xrCodeTables();
     const uint16_t* lut = codes[srgb ? 1 : 0].data();
     const uint16_t* alut = codes[0].data();
+    const uint16_t* a8lut = codes[2].data();
+    uint8_t* alphaRows = (xr >= 5 && chroma_.rowBytes != 0) ? static_cast<uint8_t*>(buffer_->contents()) + chroma_.offset : nullptr;
     std::vector<uint16_t> line(size_t(W) * 4);
     for (uint32_t y = 0; y < H; y++) {
         memcpy(line.data(), from + uint64_t(y) * t.tex->bytesPerRow(), line.size() * 2);   // (one read of write-combined memory)
         uint8_t* o = rows + uint64_t(y) * pitch_;
+        uint8_t* ao = alphaRows != nullptr ? alphaRows + uint64_t(y) * chroma_.rowBytes : nullptr;
         const uint16_t* in = line.data();
-        if (xr <= 2) {
+        if (xr <= 2 || xr >= 5) {
             for (uint32_t x = 0; x < W; x++, in += 4) {
-                const uint32_t w = uint32_t(lut[in[2]]) | uint32_t(lut[in[1]]) << 10 | uint32_t(lut[in[0]]) << 20;
-                memcpy(o + 4ull * x, &w, 4);
+                const uint32_t px = uint32_t(lut[in[2]]) | uint32_t(lut[in[1]]) << 10 | uint32_t(lut[in[0]]) << 20;
+                memcpy(o + 4ull * x, &px, 4);
+                if (ao != nullptr) ao[x] = uint8_t(a8lut[in[3]]);
             }
         } else {
             for (uint32_t x = 0; x < W; x++, in += 4) {
-                const uint16_t w[4] = {uint16_t(lut[in[2]] << 6), uint16_t(lut[in[1]] << 6), uint16_t(lut[in[0]] << 6), uint16_t(alut[in[3]] << 6)};
-                memcpy(o + 8ull * x, w, 8);
+                const uint16_t px[4] = {uint16_t(lut[in[2]] << 6), uint16_t(lut[in[1]] << 6), uint16_t(lut[in[0]] << 6), uint16_t(alut[in[3]] << 6)};
+                memcpy(o + 8ull * x, px, 8);
             }
         }
 #if defined(__aarch64__)
@@ -860,6 +904,11 @@ void Texture::xrWriteBack(const XrTarget& t, uint32_t w, uint32_t h) const {
         uintptr_t a = reinterpret_cast<uintptr_t>(o) & ~uintptr_t(63);
         const uintptr_t end = reinterpret_cast<uintptr_t>(o) + uint64_t(W) * info_->bytesPerPixel;
         for (; a < end; a += 64) __asm__ volatile("dc cvac, %0" ::"r"(a) : "memory");
+        if (ao != nullptr) {
+            uintptr_t aa = reinterpret_cast<uintptr_t>(ao) & ~uintptr_t(63);
+            const uintptr_t aend = reinterpret_cast<uintptr_t>(ao) + W;
+            for (; aa < aend; aa += 64) __asm__ volatile("dc cvac, %0" ::"r"(aa) : "memory");
+        }
 #endif
     }
 #if defined(__aarch64__)
@@ -1008,7 +1057,7 @@ bool Texture::plan(const TextureDesc& desc, const FormatInfo** infoOut, uint64_t
                     " (and with HM_XR_RT=1 as one level of 2D)");
         return false;
     }
-    if (info->twoPlane) {
+    if (info->twoPlane || info->xr >= 5) {
         refuse(why, std::string("a ") + info->name + " texture of its own memory: the format is served over a two-plane IOSurface alone");
         return false;
     }
@@ -1398,7 +1447,7 @@ bool Texture::replace(uint32_t level, uint32_t x, uint32_t y, uint32_t w, uint32
     if (info_->depth) {
         return refuse(why, std::string("a ") + info_->name + " texture is tiled (TILE6_3): its bytes are not rows the CPU can address");
     }
-    if (info_->twoPlane) {
+    if (info_->twoPlane || info_->xr >= 5) {
         return refuse(why, std::string("a ") + info_->name + " texture is two planes of different sizes: write the surface's planes through the surface");
     }
     if (contents() == nullptr) {
@@ -1428,7 +1477,7 @@ bool Texture::read(uint32_t level, uint32_t x, uint32_t y, uint32_t w, uint32_t 
     if (info_->depth) {
         return refuse(why, std::string("a ") + info_->name + " texture is tiled (TILE6_3): its bytes are not rows the CPU can address");
     }
-    if (info_->twoPlane) {
+    if (info_->twoPlane || info_->xr >= 5) {
         return refuse(why, std::string("a ") + info_->name + " texture is two planes of different sizes: read the surface's planes through the surface");
     }
     if (contents() == nullptr) {
@@ -1711,7 +1760,13 @@ std::shared_ptr<Texture> Texture::wrapSurface(Gpu& gpu, uint32_t surfaceId, cons
     // (ws-hm-alib) and as BGR10_XR (or its _sRGB twin) over that plane: what the plug-in serves for Metal's
     // RGB10A8_2P_XR10 under HM_CA_B3A8 (CoreAnimation's deep snapshots: the App Library's backdrop), the codes decoded
     // for a draw and written back after one, as over a 'w30r' surface; the alpha plane is not read (alpha 1)
-    const bool b3a8 = s.pixelFormat == 0x62336138u && s.planes == 2 && info->bytesPerPixel == 4 && (info->xr == 0 || info->xr == 1 || info->xr == 2);
+    const bool b3a8 = (s.pixelFormat == 0x62336138u || s.pixelFormat == 0x26623338u) && s.planes == 2 && info->bytesPerPixel == 4 &&
+                      (info->xr == 0 || info->xr == 1 || info->xr == 2 || info->xr >= 5);
+    if (info->xr >= 5 && (!b3a8 || chroma == nullptr || chroma->rowBytes < desc.width ||
+                          chroma->offset + uint64_t(chroma->rowBytes) * desc.height > s.size)) {
+        refuse(why, std::string("a ") + info->name + " texture over " + name + ": expects a two-plane 'b3a8' surface with a valid A8 plane 1");
+        return nullptr;
+    }
     if (s.planes > 1 && !b3a8) {
         refuse(why, name + " has " + n(s.planes) + " planes: a single-plane surface is what is served");
         return nullptr;
@@ -1740,6 +1795,7 @@ std::shared_ptr<Texture> Texture::wrapSurface(Gpu& gpu, uint32_t surfaceId, cons
         {0x77333072u, 4},   // 'w30r': BGR10_XR (redfin hmv2)
         {0x26773461u, 8},   // '&w4a': BGRA10_XR (redfin hmv2)
         {0x62336138u, 4},   // 'b3a8': its BGRA plane (redfin hmv4)
+        {0x26623338u, 4},   // '&b38': compressed/variant b3a8 FourCC (ws-hm-alib)
     };
     uint32_t surfaceBytes = 0;
     for (const FourCC& f : kFourCCs) {
@@ -1770,6 +1826,7 @@ std::shared_ptr<Texture> Texture::wrapSurface(Gpu& gpu, uint32_t surfaceId, cons
     if (t != nullptr) {   // (redfin hm-int5) the surface's own size: an extended-range companion is the surface's (xrTarget)
         t->surfaceW_ = s.width;
         t->surfaceH_ = s.height;
+        if (info->xr >= 5 && chroma != nullptr) t->chroma_ = *chroma;
     }
     return t;
 }

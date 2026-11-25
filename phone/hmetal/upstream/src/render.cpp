@@ -4932,8 +4932,11 @@ void CommandBuffer::xrEncodeAppend() {
         const Texture& dst = *d->source;
         const uint32_t bpp = dst.info().bytesPerPixel;
         const uint8_t xr = dst.info().xr;
+        const bool two = xr >= 5;
+        const Texture::SurfacePlane ap = dst.secondPlane();
         if (xk == nullptr || xr == 0 || (bpp != 4 && bpp != 8) || dst.bytesPerRow() % 4 != 0 || comp.bytesPerRow() % 8 != 0 || dst.buffer() == nullptr ||
-            comp.buffer() == nullptr || dst.compressed() || comp.compressed() || d->w == 0 || d->h == 0 || d->w > comp.width() || d->h > comp.height()) {
+            comp.buffer() == nullptr || dst.compressed() || comp.compressed() || d->w == 0 || d->h == 0 || d->w > comp.width() || d->h > comp.height() ||
+            (two && (ap.rowBytes < d->w || ap.offset + uint64_t(ap.rowBytes) * d->h > dst.buffer()->length()))) {
             gXrEnc[2]++;
             continue;
         }
@@ -4943,14 +4946,22 @@ void CommandBuffer::xrEncodeAppend() {
             gXrEnc[2]++;
             continue;
         }
-        const uint32_t p[6] = {d->w, d->h, uint32_t(comp.bytesPerRow() / 4), uint32_t(dst.bytesPerRow() / 4), bpp == 8 ? 1u : 0u,
-                               (xr == 2 || xr == 4) ? 65536u : 0u};
+        const uint32_t wide = two ? 2u : (bpp == 8 ? 1u : 0u);
+        const uint32_t p[8] = {d->w,
+                               d->h,
+                               uint32_t(comp.bytesPerRow() / 4),
+                               uint32_t(dst.bytesPerRow() / 4),
+                               wide,
+                               (xr == 2 || xr == 4 || xr == 6) ? 65536u : 0u,
+                               two ? uint32_t(ap.offset & 3ull) : 0u,
+                               two ? ap.rowBytes : 0u};
         memcpy(params.contents(), p, sizeof p);
-        std::vector<Binding> b(4);
+        std::vector<Binding> b(5);
         b[0] = Binding{params.buffer.get(), params.offset};
         b[1] = Binding{comp.buffer().get(), comp.gpuAddress() - comp.buffer()->gpuAddress()};
         b[2] = Binding{dst.buffer().get(), dst.gpuAddress() - dst.buffer()->gpuAddress()};
         b[3] = Binding{xk->table.get(), 0};
+        b[4] = two ? Binding{dst.buffer().get(), ap.offset & ~3ull} : Binding{xk->table.get(), 0};
         const uint32_t local[3] = {8, 8, 1};
         const uint32_t groups[3] = {(d->w + 7) / 8, (d->h + 7) / 8, 1};
         if (!dispatch(xk->k->kernel, groups, local, b)) {
@@ -4989,8 +5000,11 @@ std::shared_ptr<CommandBuffer> CommandBuffer::xrDecodeDeferred() {
             const Texture& dst = *l.copy;
             const uint8_t xr = src.info().xr;
             const uint32_t bpp = src.info().bytesPerPixel;
+            const bool two = xr >= 5;
+            const Texture::SurfacePlane ap = src.secondPlane();
             if (xr == 0 || (bpp != 4 && bpp != 8) || src.bytesPerRow() % 4 != 0 || dst.bytesPerRow() % 8 != 0 || src.buffer() == nullptr ||
-                dst.buffer() == nullptr || dst.compressed() || src.compressed() || dst.width() < src.width() || dst.height() < src.height()) {
+                dst.buffer() == nullptr || dst.compressed() || src.compressed() || dst.width() < src.width() || dst.height() < src.height() ||
+                (two && (ap.rowBytes < src.width() || ap.offset + uint64_t(ap.rowBytes) * src.height() > src.buffer()->length()))) {
                 gXrGpu[2]++;
                 continue;
             }
@@ -5012,16 +5026,24 @@ std::shared_ptr<CommandBuffer> CommandBuffer::xrDecodeDeferred() {
                 continue;
             }
             pre->paramsXrUsed_++;
-            const uint32_t p[6] = {src.width(), src.height(), uint32_t(src.bytesPerRow() / 4), uint32_t(dst.bytesPerRow() / 4), bpp == 8 ? 1u : 0u,
-                                   (xr == 2 || xr == 4) ? 1024u : 0u};
+            const uint32_t wide = two ? 2u : (bpp == 8 ? 1u : 0u);
+            const uint32_t p[8] = {src.width(),
+                                   src.height(),
+                                   uint32_t(src.bytesPerRow() / 4),
+                                   uint32_t(dst.bytesPerRow() / 4),
+                                   wide,
+                                   (xr == 2 || xr == 4 || xr == 6) ? 1024u : 0u,
+                                   two ? uint32_t(ap.offset & 3ull) : 0u,
+                                   two ? ap.rowBytes : 0u};
             memcpy(static_cast<uint8_t*>(pre->paramsXr_->contents()) + at, p, sizeof p);
             const uint64_t srcOff = src.gpuAddress() - src.buffer()->gpuAddress();
             const uint64_t dstOff = dst.gpuAddress() - dst.buffer()->gpuAddress();
-            std::vector<Binding> b(4);
+            std::vector<Binding> b(5);
             b[0] = Binding{pre->paramsXr_.get(), at};
             b[1] = Binding{src.buffer().get(), srcOff};
             b[2] = Binding{dst.buffer().get(), dstOff};
             b[3] = Binding{xk->table.get(), 0};
+            b[4] = two ? Binding{src.buffer().get(), ap.offset & ~3ull} : Binding{xk->table.get(), 0};
             const uint32_t local[3] = {8, 8, 1};
             const uint32_t groups[3] = {(src.width() + 7) / 8, (src.height() + 7) / 8, 1};
             if (!pre->dispatch(xk->k->kernel, groups, local, b)) {

@@ -3540,6 +3540,25 @@ hm_caller_is_quartzcore(const void *ra)
 	return NO;
 }
 
+static hakios_metal_texture *
+hm_new_iosurface_tex(hakios_metal_device *gpu, IOSurfaceRef surface, NSUInteger plane, MTLTextureDescriptor *d, MTLTextureUsage usage)
+{
+	const MTLPixelFormat f = [d pixelFormat];
+
+	if (hm_ca_b3a8_on() && hm_b3a8_surface(surface) && plane == 0 && (f == (MTLPixelFormat)550 || f == (MTLPixelFormat)551)) {
+		const uint8_t *b0 = IOSurfaceGetBaseAddress(surface);
+		const uint8_t *p1 = IOSurfaceGetBaseAddressOfPlane(surface, 1);
+		const uintptr_t start = b0 != NULL ? ((uintptr_t)b0 & ~(uintptr_t)4095) : 0;
+		const uint64_t aoff = (b0 != NULL && p1 != NULL && (uintptr_t)p1 >= start) ? (uint64_t)((uintptr_t)p1 - start) : 0;
+		const unsigned arow = (unsigned)IOSurfaceGetBytesPerRowOfPlane(surface, 1);
+
+		return hakios_metal_texture_new_iosurface2(gpu, IOSurfaceGetID(surface), 0, (unsigned)f,
+							   (unsigned)[d width], (unsigned)[d height], (unsigned)usage, aoff, arow);
+	}
+	return hakios_metal_texture_new_iosurface(gpu, IOSurfaceGetID(surface), (unsigned)plane, (unsigned)f,
+						  (unsigned)[d width], (unsigned)[d height], (unsigned)usage);
+}
+
 """
 
 HM_B3A8_EDITS = [
@@ -3556,20 +3575,40 @@ HM_B3A8_EDITS = [
      '\treturn ((BOOL (*)(struct objc_super *, SEL, MTLGPUFamily))objc_msgSendSuper)(&sup, _cmd, family);\n}\n\n'
      '/* (redfin hmv4) HM_XR10 (see hm_xr10_on) */\n- (BOOL)supportsExtendedXR10Formats\n'),
     ('\tdescriptor = hm_xr10_descriptor(descriptor);   /* (redfin hmv4) HM_XR10=0: 550/551 (a b3a8 surface) as BGRA8 over its first plane */\n',
+     '\tBOOL hm_b3a8_keep = NO;\n'
      '\tif (hm_ca_b3a8_on() && hm_b3a8_surface(surface) && descriptor != nil) {   /* (ws-hm-alib) HM_CA_B3A8 */\n'
      '\t\tconst MTLPixelFormat f = [descriptor pixelFormat];\n'
      '\t\tif (plane == 0 && (f == (MTLPixelFormat)550 || f == (MTLPixelFormat)551)) {\n'
-     '\t\t\tHM_ONCE("HM_CA_B3A8=1: format %lu over the \'b3a8\' surface %u (%zux%zu) served as BGR10_XR%s over its colour plane, alpha 1\\n",\n'
-     '\t\t\t\t(unsigned long)f, IOSurfaceGetID(surface), IOSurfaceGetWidth(surface), IOSurfaceGetHeight(surface), f == 551 ? "_sRGB" : "");\n'
-     '\t\t\tdescriptor = [[descriptor copy] autorelease];\n'
-     '\t\t\t[descriptor setPixelFormat:f == (MTLPixelFormat)550 ? (MTLPixelFormat)554 : (MTLPixelFormat)555];\n'
+     '\t\t\tHM_ONCE("HM_CA_B3A8=1: format %lu (RGB10A8_2P_XR10%s) over the \'b3a8\' surface %u (%zux%zu), plane 1 alpha %zu bytes/row\\n",\n'
+     '\t\t\t\t(unsigned long)f, f == 551 ? "_sRGB" : "", IOSurfaceGetID(surface), IOSurfaceGetWidth(surface),\n'
+     '\t\t\t\tIOSurfaceGetHeight(surface), IOSurfaceGetBytesPerRowOfPlane(surface, 1));\n'
+     '\t\t\thm_b3a8_keep = YES;\n'
      '\t\t} else if (plane == 1) {\n'
      '\t\t\tHM_ONCE("HM_CA_B3A8=1: plane 1 (alpha) of the \'b3a8\' surface %u as a texture of its own, format %lu (not read back)\\n",\n'
      '\t\t\t\tIOSurfaceGetID(surface), (unsigned long)f);\n'
      '\t\t\treturn [self newTextureWithDescriptor:descriptor];\n'
      '\t\t}\n'
      '\t}\n'
-     '\tdescriptor = hm_xr10_descriptor(descriptor);   /* (redfin hmv4) HM_XR10=0: 550/551 (a b3a8 surface) as BGRA8 over its first plane */\n'),
+     '\tif (!hm_b3a8_keep) descriptor = hm_xr10_descriptor(descriptor);   /* (redfin hmv4) HM_XR10=0: 550/551 as BGRA8 unless 2-plane b3a8 */\n'),
+    ('\t\t\ttexture = hakios_metal_texture_new_iosurface(_gpu, IOSurfaceGetID(surface), (unsigned)plane, (unsigned)[descriptor pixelFormat],\n'
+     '\t\t\t\t\t\t\t\t     (unsigned)[descriptor width], (unsigned)[descriptor height],\n'
+     '\t\t\t\t\t\t\t\t     (unsigned)(usage | MTLTextureUsageRenderTarget));\n'
+     '\t\t\tif (texture != NULL) {\n'
+     '\t\t\t\tusage |= MTLTextureUsageRenderTarget;\n'
+     '\t\t\t}\n'
+     '\t\t}\n'
+     '\t\tif (texture == NULL) {\n'
+     '\t\t\ttexture = hakios_metal_texture_new_iosurface(_gpu, IOSurfaceGetID(surface), (unsigned)plane, (unsigned)[descriptor pixelFormat],\n'
+     '\t\t\t\t\t\t\t\t     (unsigned)[descriptor width], (unsigned)[descriptor height], (unsigned)usage);\n'
+     '\t\t}\n',
+     '\t\t\ttexture = hm_new_iosurface_tex(_gpu, surface, plane, descriptor, usage | MTLTextureUsageRenderTarget);\n'
+     '\t\t\tif (texture != NULL) {\n'
+     '\t\t\t\tusage |= MTLTextureUsageRenderTarget;\n'
+     '\t\t\t}\n'
+     '\t\t}\n'
+     '\t\tif (texture == NULL) {\n'
+     '\t\t\ttexture = hm_new_iosurface_tex(_gpu, surface, plane, descriptor, usage);\n'
+     '\t\t}\n'),
 ]
 
 EDITS += HM_B3A8_EDITS   # (ws-hm-alib) HM_CA_B3A8

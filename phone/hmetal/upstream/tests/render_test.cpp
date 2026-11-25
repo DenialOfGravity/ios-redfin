@@ -6902,13 +6902,15 @@ TEST(an_extended_range_surface_is_decoded_on_the_gpu_before_the_buffer) {
 // (redfin hmv11) the GPU decode's tables are the processor's: code 384 is 0.0, 894 1.0, alpha clamped
 TEST(the_gpu_decode_tables_match_the_processor_decode) {
     const std::vector<uint32_t>& t = Texture::xrGpuTable();
-    CHECK_EQ(t.size(), 3072u);
+    CHECK_EQ(t.size(), 3328u);
     CHECK_EQ(t[384], 0u);
     CHECK_EQ(t[894], 0x3c00u);
     CHECK_EQ(t[1024 + 384], 0u);
     CHECK_EQ(t[1024 + 894], 0x3c00u);
     CHECK_EQ(t[2048 + 0], 0u);
     CHECK_EQ(t[2048 + 1023], 0x3c00u);
+    CHECK_EQ(t[3072 + 0], 0u);
+    CHECK_EQ(t[3072 + 255], 0x3c00u);
 }
 
 // (redfin hmv10) HM_XR_WB_SYNC (default): the write-back is done when the buffer's completion is: the rows hold the XR
@@ -6975,11 +6977,69 @@ TEST(a_b3a8_two_plane_surface_is_drawn_and_read_as_bgr10_xr) {
     CHECK_EQ(r.fake->stats().faults, 0u);
 }
 
+// Two-plane 'b3a8' as native RGB10A8_2P_XR10 (550/551): clear writes plane 0 XR10 codes and plane 1 A8 alpha, and decode
+// reads plane 1 back into RGBA16Float alpha bit-for-bit across all 256 alpha bytes
+TEST(a_b3a8_two_plane_surface_preserves_alpha_as_rgb10a8_2p_xr10) {
+    CommandBuffer::setXrGpuForTesting(0);
+    struct Back { ~Back() { CommandBuffer::setXrGpuForTesting(-1); } } back;
+    Rig r;
+    r.fake->addSurface(43, 64, 16, 256, 0x62336138u, 0, 2);   // 'b3a8', two planes (8192 bytes)
+    TextureDesc d;
+    d.format = PixelFormat::kRGB10A8_2P_XR10;
+    d.width = 64;
+    d.height = 16;
+    d.usage = kTextureUsageRead | kTextureUsageRenderTarget;
+    const Texture::SurfacePlane alphaPlane{4099, 64};   // intentionally unaligned start offset (% 4 != 0)
+    std::string why;
+    auto x = Texture::wrapSurface(*r.gpu, 43, d, &why, &alphaPlane);
+    CHECK(x != nullptr);
+    if (x == nullptr) { std::printf("       %s\n", why.c_str()); return; }
+    // Clear with non-opaque alpha (~0.5 -> 128 in A8)
+    auto cb = clearOnce(r, clearPass(x.get(), 0.25, 0.5, 1.0, 128.0 / 255.0));
+    CHECK(cb->status() == CommandBuffer::kCompleted);
+    const uint32_t word = 894u | 639u << 10 | 512u << 20;
+    uint8_t want[4];
+    memcpy(want, &word, 4);
+    CHECK(allPixels(*x, want, 4));
+    const uint8_t* arows = static_cast<const uint8_t*>(x->buffer()->contents()) + alphaPlane.offset;
+    for (uint32_t y = 0; y < 16; y++) {
+        for (uint32_t px = 0; px < 64; px++) {
+            CHECK_EQ(arows[y * alphaPlane.rowBytes + px], 128u);
+        }
+    }
+    // Round-trip all 256 alpha values through xrDecode -> xrTarget -> xrWriteBack
+    r.fake->addSurface(44, 256, 2, 1024, 0x62336138u, 0, 2);
+    d.width = 256;
+    d.height = 2;
+    const Texture::SurfacePlane ap2{2048, 256};
+    auto u = Texture::wrapSurface(*r.gpu, 44, d, &why, &ap2);
+    CHECK(u != nullptr);
+    if (u != nullptr) {
+        uint8_t* base = static_cast<uint8_t*>(u->buffer()->contents());
+        for (uint32_t px = 0; px < 256; px++) {
+            const uint32_t c0 = 384u | 512u << 10 | 894u << 20;
+            memcpy(base + 4 * px, &c0, 4);
+            base[ap2.offset + px] = uint8_t(px);
+        }
+        auto xt = u->xrTarget(*r.gpu, true, &why);
+        CHECK(xt != nullptr);
+        if (xt != nullptr) {
+            std::vector<uint8_t> before(base + ap2.offset, base + ap2.offset + 256);
+            memset(base + ap2.offset, 0, 256);
+            u->xrWriteBack(*xt);
+            CHECK(memcmp(before.data(), base + ap2.offset, 256) == 0);
+        }
+    }
+    // Must refuse when no plane 1 is provided for 550
+    CHECK(Texture::wrapSurface(*r.gpu, 43, d, &why, nullptr) == nullptr);
+    CHECK_EQ(r.fake->stats().faults, 0u);
+}
+
 // (redfin hm-int5) HM_XR_WB=gpu: xr_encode's table is the processor write-back's codes (round(v * 510 + 384), clamped;
-// the sRGB twin's half beside it), and the kernel compiles
+// the sRGB twin's half beside it, plus A8 alpha at 131072), and the kernel compiles
 TEST(the_gpu_encode_table_is_the_processor_write_backs) {
     const std::vector<uint32_t>& t = Texture::xrEncodeTable();
-    CHECK_EQ(t.size(), 131072u);
+    CHECK_EQ(t.size(), 196608u);
     CHECK_EQ(t[0x0000], 384u);            // +0.0
     CHECK_EQ(t[0x8000], 384u);            // -0.0
     CHECK_EQ(t[0x3c00], 894u);            // 1.0
@@ -6989,6 +7049,9 @@ TEST(the_gpu_encode_table_is_the_processor_write_backs) {
     CHECK_EQ(t[65536 + 0x0000], 384u);    // the sRGB curve's 0 and 1
     CHECK_EQ(t[65536 + 0x3c00], 894u);
     CHECK(t[65536 + 0x3800] != t[0x3800]);   // 0.5 linear is not 0.5 encoded
+    CHECK_EQ(t[131072 + 0x0000], 0u);
+    CHECK_EQ(t[131072 + 0x3800], 128u);
+    CHECK_EQ(t[131072 + 0x3c00], 255u);
     if (!hasCompiler()) return;
     std::string why;
     auto k = compileAir(kernels::xr_encode_bc, sizeof kernels::xr_encode_bc, &why);
@@ -6997,7 +7060,7 @@ TEST(the_gpu_encode_table_is_the_processor_write_backs) {
         std::printf("       %s\n", why.c_str());
         return;
     }
-    CHECK_EQ(k->resources.size(), 4u);
+    CHECK_EQ(k->resources.size(), 5u);
     CHECK(k->kernel.numWords > 0);
 }
 

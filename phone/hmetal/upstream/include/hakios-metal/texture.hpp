@@ -131,6 +131,8 @@ enum class PixelFormat : uint32_t {
     // 16-bit words, blue, green, red, alpha, each code in the word's top 10 bits (metal2vulkan fill_value.rs). A colour
     // reads (code - 384) / 510, which no A6xx format decodes: a draw samples an RGBA16Float copy this processor decodes
     // (Texture::xrDecode, HM_XR=1, the default); HM_XR=2 samples the raw codes as unorm (wrong values, no copy)
+    kRGB10A8_2P_XR10 = 550,
+    kRGB10A8_2P_XR10_sRGB = 551,
     kBGRA10_XR = 552,
     kBGRA10_XR_sRGB = 553,
     kBGR10_XR = 554,
@@ -360,6 +362,7 @@ public:
     uint32_t usage() const { return desc_.usage; }
     const FormatInfo& info() const { return *info_; }
     uint64_t bytesPerRow() const { return pitch_; }                  // the GPU's pitch
+    const SurfacePlane& secondPlane() const { return chroma_; }      // two-plane format's second plane (offset in surface buffer, pitch)
     const std::shared_ptr<Buffer>& buffer() const { return buffer_; }
     uint64_t gpuAddress() const { return buffer_->gpuAddress() + offset_; }
     void* contents() const {                                          // the rows, write-combined (nullptr for a surface the driver maps nowhere, or a compressed texture)
@@ -445,8 +448,8 @@ public:
     // (redfin hmv10) HM_XR_CHECK: a sum of every 16th row of the surface's codes (this processor's lines of them dropped
     // first): one taken at the decode and one at completion differ when another process's GPU wrote the rows after
     uint64_t xrRowsSum(uint32_t step = 16) const;   // (redfin xrreuse) STEP: every STEP-th row (HM_XR_REUSE=3: every row)
-    // (redfin hmv11) HM_XR_GPU: the tables the xr_decode kernel reads, 3072 words each a half in its low 16 bits -- [0, 1024)
-    // the codes' linear values, [1024, 2048) the _sRGB twins', [2048, 3072) alpha -- the processor decode's own
+    // (redfin hmv11) HM_XR_GPU: the tables the xr_decode kernel reads, 3328 words each a half in its low 16 bits -- [0, 1024)
+    // the codes' linear values, [1024, 2048) the _sRGB twins', [2048, 3072) BGRA10_XR alpha, [3072, 3328) 'b3a8' A8 alpha
     static const std::vector<uint32_t>& xrGpuTable();
     // (redfin hmv11) HM_XR_GPU_VERIFY: texels of COPY (an RGBA16Float copy the GPU decoded) that differ from this
     // surface's rows decoded on the processor now (every 8th row), out of *CHECKED
@@ -486,7 +489,7 @@ public:
     // texture's region of it (the same origin and rows)
     const Texture* xrRenderView(const XrTarget& t) const;
     std::shared_ptr<Texture> xrSampleView(const XrTarget& t) const;
-    // (redfin hm-int5) HM_XR_WB=gpu: xr_encode's table, 131072 words: the 10-bit code of each half (linear, then sRGB)
+    // (redfin hm-int5) HM_XR_WB=gpu: xr_encode's table, 196608 words: 10-bit code of each half (linear, sRGB), then [131072, 196608) A8 alpha (0..255)
     static const std::vector<uint32_t>& xrEncodeTable();
     // (redfin hm-int5) the region a write-back writes: this texture's size (0 0 when the companion is not its own size)
     uint32_t xrWidth() const { return desc_.width; }

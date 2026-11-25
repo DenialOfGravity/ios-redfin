@@ -1021,15 +1021,15 @@ note = "AirFair moved aside (FairPlay off; KNOWN-GOOD rk3a notes)"
 
 [[bundle]]
 path = "/var/local/hmetal/lib/HakiosMetal.bundle"
-source = "builds/hmetal-mesa/redfin-int-audit1-31f3372311/bench/HakiosMetal.bundle"
+source = "builds/hmetal-mesa/phase1-b3a8/bench/HakiosMetal.bundle"
 target = "hmetal-mesa"
-ref = "redfin-int-audit1"
-sha = "31f3372311"
-note = "2026-11-24 (audit1): wrap-safe 32-bit fence comparisons in native_adreno_transport.cpp (plus full redfin-int cefcd91c + MESA=1, host tests 369/369/14/195 ok). Previous 100b61c5 (c8d929506b)."
+ref = "wake-combo-phase1-b3a8"
+sha = "4926bafc8e"
+note = "2026-11-25 (phase1-b3a8): real 2-plane RGB10A8_2P_XR10 (550/551) alpha in xr_decode/xr_encode + texture.cpp/render.cpp + plugin.py HM_CA_B3A8, eliminating Messages/Safari black boxes while preserving App Library blur; host tests 370/370, transport 14/14, e2e 195 (0 fail, 15 skip)."
 restart = "backboardd"
 CFBundleIdentifier = "org.redfin.hakios-metal-bench"
 CFBundleVersion = "1"
-files = { HakiosMetal = "acf08438c75f64ee26984f71d91850176f9fe2487f11da0f236b909c8b0b62de", "Info.plist" = "4e5e31dbeee1dddbe8cee3b74cbe495dd24ffeb0849aeca21fc9b0405417aebe", "_CodeSignature/CodeResources" = "536acb95717fe40781fba7e18b1fa8d3ba5280d7ce40d1432b7e3d70c4c89acf" }
+files = { HakiosMetal = "4926bafc8e3c368d860c3385e3af9bc494435964ac265e6847ebc5f091f90917", "Info.plist" = "4e5e31dbeee1dddbe8cee3b74cbe495dd24ffeb0849aeca21fc9b0405417aebe", "_CodeSignature/CodeResources" = "536acb95717fe40781fba7e18b1fa8d3ba5280d7ce40d1432b7e3d70c4c89acf" }
 
 [[bundle]]
 path = "/var/local/hmetal/lib/SweetMetal2.bundle"
@@ -1388,10 +1388,7 @@ restart = "backboardd"
 [[flag]]
 path = "/var/local/hmetal/m2-procs"
 content = """
-# g1114 (19:40): Safari (MobileSafari, WebContent, WebKit.GPU) on SweetMetal2 as before hm-int3; original in m2-procs.pre-g1114
-MobileSafari
-com.apple.WebKit.WebContent
-com.apple.WebKit.GPU
+# phase1-b3a8: Safari (MobileSafari, WebContent, WebKit.GPU) on HakiosMetal with native RGB10A8_2P_XR10
 """
 mode = "644"
 restart = "backboardd"
