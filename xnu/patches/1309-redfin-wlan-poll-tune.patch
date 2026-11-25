@@ -16,11 +16,11 @@ diff --git a/bsd/dev/sweet_wlan.c b/bsd/dev/sweet_wlan.c
 +/*
 + * 1309: poll tuning. The thread has no interrupt and polls; after any "activity" it polls every
 + * sw_busy_ms for sw_hold_ms, else sw_up_ms (display on) / sw_off_ms (display off) while associated.
-+ * sw_act_mode 0 (default, = 1308): any CE rx counts as activity. 1: only the data path counts
++ * sw_act_mode 0 (= 1308): any CE rx counts as activity. 1 (default since wake-combo): only the data path counts
 + * (HTT tx send, tx completion, unicast data / EAPOL rx; any data rx while not S_UP), not WMI events,
 + * other HTC endpoints / HTT messages, nor broadcast/multicast data rx'd while S_UP.
 + */
-+static int sw_hold_ms = 500, sw_busy_ms = 2, sw_up_ms = 15, sw_off_ms = 50, sw_act_mode = 0;
++static int sw_hold_ms = 50, sw_busy_ms = 2, sw_up_ms = 15, sw_off_ms = 50, sw_act_mode = 1;
 +enum { SW_BK_BUSY = 0, SW_BK_UP, SW_BK_OFF, SW_BK_SETUP, SW_BK_N };
 +static uint32_t sw_last_bucket = SW_BK_SETUP;
 +static uint64_t sw_wake_kick, sw_wake_tmo, sw_wake_bk[SW_BK_N];
@@ -160,7 +160,7 @@ diff --git a/bsd/dev/sweet_wlan.c b/bsd/dev/sweet_wlan.c
 +	return 0;
 +}
 +SYSCTL_PROC(_kern, OID_AUTO, sweet_wlan_hold_ms, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED,
-+    &sw_hold_ms, 0, sysctl_sweet_wlan_tune, "I", "redfin 1309: ms of fast polling after activity (0-5000, default 500)");
++    &sw_hold_ms, 0, sysctl_sweet_wlan_tune, "I", "redfin 1309: ms of fast polling after activity (0-5000, default 50)");
 +SYSCTL_PROC(_kern, OID_AUTO, sweet_wlan_busy_ms, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED,
 +    &sw_busy_ms, 1, sysctl_sweet_wlan_tune, "I", "redfin 1309: poll interval while active (1-1000, default 2)");
 +SYSCTL_PROC(_kern, OID_AUTO, sweet_wlan_up_ms, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED,
