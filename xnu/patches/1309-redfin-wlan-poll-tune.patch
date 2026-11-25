@@ -1,0 +1,175 @@
+diff --git a/bsd/dev/sweet_wlan.c b/bsd/dev/sweet_wlan.c
+--- a/bsd/dev/sweet_wlan.c
++++ b/bsd/dev/sweet_wlan.c
+@@ -10,6 +10,7 @@
+  *
+  * Boot-arg: sweetwlank=1 (default 1; 0 disables kernel Wi-Fi and leaves userland wland).
+  * Sysctls:  kern.sweet_wlan_kernel (RO), kern.sweet_wlan_stats (RO).
++ * 1309:     poll tuning (RW): kern.sweet_wlan_hold_ms / busy_ms / up_ms / off_ms / act_mode.
+  */
+ #if defined(ARM64_BOARD_CONFIG_SWEET)
+ #include <sys/param.h>
+@@ -2261,6 +2262,17 @@
+ static uint64_t s_replay, s_mgmt_pa, tx_pool_pa, tx_busy;
+ static uint32_t tx_sent, tx_done, tx_fail, rx_up;
+ static uint64_t sw_last_act_ms;
++/*
++ * 1309: poll tuning. The thread has no interrupt and polls; after any "activity" it polls every
++ * sw_busy_ms for sw_hold_ms, else sw_up_ms (display on) / sw_off_ms (display off) while associated.
++ * sw_act_mode 0 (default, = 1308): any CE rx counts as activity. 1: only the data path counts
++ * (HTT tx send, tx completion, unicast data / EAPOL rx; any data rx while not S_UP), not WMI events,
++ * other HTC endpoints / HTT messages, nor broadcast/multicast data rx'd while S_UP.
++ */
++static int sw_hold_ms = 500, sw_busy_ms = 2, sw_up_ms = 15, sw_off_ms = 50, sw_act_mode = 0;
++enum { SW_BK_BUSY = 0, SW_BK_UP, SW_BK_OFF, SW_BK_SETUP, SW_BK_N };
++static uint32_t sw_last_bucket = SW_BK_SETUP;
++static uint64_t sw_wake_kick, sw_wake_tmo, sw_wake_bk[SW_BK_N];
+ 
+ struct sw_ev_frame {
+ 	uint16_t len;
+@@ -2966,7 +2978,9 @@
+ 	memcpy(e + 6, sa, 6);
+ 	memcpy(e + 12, llc + 6, 2);
+ 	memcpy(e + 14, llc + 8, plen);
+-	sw_last_act_ms = now_ms();
++	if (sw_act_mode == 0 || s_state != S_UP || !(da[0] & 1) || (e[12] == 0x88 && e[13] == 0x8e)) {
++		sw_last_act_ms = now_ms();
++	}
+ 	if (e[12] == 0x88 && e[13] == 0x8e) {
+ 		w_eapol_rx(e, 14 + plen);
+ 		return;
+@@ -3273,7 +3287,9 @@
+ 			wr32(s->dst_pa + (uint64_t)slot * CE_DESC + 8, 0);
+ 			s->dst_sw = (slot + 1) & (s->dst_n - 1);
+ 			s->rx++;
+-			sw_last_act_ms = now_ms();
++			if (sw_act_mode == 0) {
++				sw_last_act_ms = now_ms();
++			}
+ 			htc_rx(c, buf, n);
+ 			ce_post(c);
+ 			posted = 1;
+@@ -3652,17 +3668,24 @@
+ static uint32_t
+ sw_pick_sleep_ms(uint64_t now)
+ {
++	sw_last_bucket = SW_BK_SETUP;
+ 	if (!wlfw_done || !ce_up || !htc_ready || !wmi_ready || htt_state != 2 || !scan_started) {
+ 		return 10;
+ 	}
+ 	if (scanning || s_join_asked || (s_state >= S_START && s_state < S_UP)) {
+ 		return 2;
+ 	}
+-	if (now - sw_last_act_ms < 500ULL) {
+-		return 2;
++	if (now - sw_last_act_ms < (uint64_t)sw_hold_ms) {
++		sw_last_bucket = SW_BK_BUSY;
++		return (uint32_t)sw_busy_ms;
+ 	}
+ 	if (s_state == S_UP) {
+-		return sweet_display_off ? 50U : 15U;
++		if (sweet_display_off) {
++			sw_last_bucket = SW_BK_OFF;
++			return (uint32_t)sw_off_ms;
++		}
++		sw_last_bucket = SW_BK_UP;
++		return (uint32_t)sw_up_ms;
+ 	}
+ 	return 100U;
+ }
+@@ -3740,6 +3763,7 @@
+ 		}
+ 		sw_process_reqs_and_timers_locked(now);
+ 		uint32_t sl_ms = sw_pick_sleep_ms(now_ms());
++		uint32_t bk = sw_last_bucket;
+ 		sw_last_sleep_ms = sl_ms;
+ 		lck_mtx_unlock(&sw_lock);
+ 
+@@ -3752,6 +3776,12 @@
+ 			ts.tv_nsec = (long)(sl_ms % 1000U) * 1000000L;
+ 			msleep(&sw_wake_tok, &sw_wait_lock, PZERO, "sweetwlan", &ts);
+ 		}
++		if (sw_wake_pend) {
++			sw_wake_kick++;
++		} else {
++			sw_wake_tmo++;
++		}
++		sw_wake_bk[bk < SW_BK_N ? bk : SW_BK_SETUP]++;
+ 		sw_wake_pend = false;
+ 		sw_wake_count++;
+ 		lck_mtx_unlock(&sw_wait_lock);
+@@ -3859,18 +3889,71 @@
+ sysctl_sweet_wlan_stats SYSCTL_HANDLER_ARGS
+ {
+ #pragma unused(oidp, arg1, arg2)
+-	char buf[384];
++	char buf[512];
+ 	int n = snprintf(buf, sizeof(buf),
+-	    "on %d smmu %d rails %d crypto %d wlfw %d/%d ce %d htc %d/%d wmi %d htt %u hello %d | state %u ht %d qos %d bss %u scans %u | tx %u/%u fail %u rx %u msdus %u qdrop %u rxdrop %u | sleep %u ms wakes %llu",
++	    "on %d smmu %d rails %d crypto %d wlfw %d/%d ce %d htc %d/%d wmi %d htt %u hello %d | state %u ht %d qos %d bss %u scans %u | tx %u/%u fail %u rx %u msdus %u qdrop %u rxdrop %u | sleep %u ms wakes %llu"
++	    " | kick %llu tmo %llu | bk busy %llu up %llu off %llu setup %llu",
+ 	    sweet_wlan_on() ? 1 : 0, sw_smmu_ok ? 1 : 0, sw_rails_ok ? 1 : 0, sw_crypto_ok ? 1 : 0,
+ 	    wlfw_up ? 1 : 0, wlfw_done ? 1 : 0, ce_up ? 1 : 0, htc_ready, htc_setup, wmi_ready, htt_state,
+ 	    sw_hello_sent ? 1 : 0, (unsigned)s_state, s_ht, s_qos, nbss, scans, tx_sent, tx_done, tx_fail,
+-	    rx_up, htt_msdus, sw_q_drop, sw_rx_drop, sw_last_sleep_ms, (unsigned long long)sw_wake_count);
++	    rx_up, htt_msdus, sw_q_drop, sw_rx_drop, sw_last_sleep_ms, (unsigned long long)sw_wake_count,
++	    (unsigned long long)sw_wake_kick, (unsigned long long)sw_wake_tmo,
++	    (unsigned long long)sw_wake_bk[SW_BK_BUSY], (unsigned long long)sw_wake_bk[SW_BK_UP],
++	    (unsigned long long)sw_wake_bk[SW_BK_OFF], (unsigned long long)sw_wake_bk[SW_BK_SETUP]);
++	if (n < 0) {
++		return EINVAL;
++	}
++	if (n >= (int)sizeof(buf)) {
++		n = (int)sizeof(buf) - 1;
++	}
+ 	return SYSCTL_OUT(req, buf, (size_t)n + 1);
+ }
+ SYSCTL_PROC(_kern, OID_AUTO, sweet_wlan_stats, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED,
+     NULL, 0, sysctl_sweet_wlan_stats, "A", "redfin 1308: kernel Wi-Fi driver status and counters");
+ 
++/* 1309: poll tuning knobs; arg2 = index into sw_tune_lim (min, max). Out-of-range writes are clamped. */
++static const int sw_tune_lim[5][2] = {
++	{ 0, 5000 },    /* hold_ms */
++	{ 1, 1000 },    /* busy_ms */
++	{ 1, 1000 },    /* up_ms */
++	{ 1, 1000 },    /* off_ms */
++	{ 0, 1 },       /* act_mode */
++};
++
++static int
++sysctl_sweet_wlan_tune SYSCTL_HANDLER_ARGS
++{
++#pragma unused(oidp)
++	int *p = (int *)arg1;
++	int v = *p;
++	int err = sysctl_handle_int(oidp, &v, 0, req);
++	if (err || req->newptr == USER_ADDR_NULL) {
++		return err;
++	}
++	if (arg2 < 0 || arg2 >= 5) {
++		return EINVAL;
++	}
++	if (v < sw_tune_lim[arg2][0]) {
++		v = sw_tune_lim[arg2][0];
++	}
++	if (v > sw_tune_lim[arg2][1]) {
++		v = sw_tune_lim[arg2][1];
++	}
++	*p = v;
++	sw_kick();
++	return 0;
++}
++SYSCTL_PROC(_kern, OID_AUTO, sweet_wlan_hold_ms, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED,
++    &sw_hold_ms, 0, sysctl_sweet_wlan_tune, "I", "redfin 1309: ms of fast polling after activity (0-5000, default 500)");
++SYSCTL_PROC(_kern, OID_AUTO, sweet_wlan_busy_ms, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED,
++    &sw_busy_ms, 1, sysctl_sweet_wlan_tune, "I", "redfin 1309: poll interval while active (1-1000, default 2)");
++SYSCTL_PROC(_kern, OID_AUTO, sweet_wlan_up_ms, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED,
++    &sw_up_ms, 2, sysctl_sweet_wlan_tune, "I", "redfin 1309: idle poll interval, associated, display on (1-1000, default 15)");
++SYSCTL_PROC(_kern, OID_AUTO, sweet_wlan_off_ms, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED,
++    &sw_off_ms, 3, sysctl_sweet_wlan_tune, "I", "redfin 1309: idle poll interval, associated, display off (1-1000, default 50)");
++SYSCTL_PROC(_kern, OID_AUTO, sweet_wlan_act_mode, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED,
++    &sw_act_mode, 4, sysctl_sweet_wlan_tune, "I", "redfin 1309: 0 any CE rx is activity (1308), 1 data path only");
++
+ void sweet_wlan_init(void);
+ 
+ void
