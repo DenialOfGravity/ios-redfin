@@ -32,11 +32,7 @@ if which == 'prev':
         sys.exit('lastlog: the kernel saw no previous boot in the region')
     slot = int(m.group(1))
 else:
-    m = re.search(r'this boot \d+ slot (\d)', desc)
-    if not m:
-        sys.exit('lastlog: no "this boot" in kern.sweet_lastlog')
-    slot = int(m.group(1))
-hpa = BASE + slot * SLOT
+    slot = None         # this boot: the valid slot with the highest boot counter (read below)
 TMP = '/tmp/lastlog.bin'
 
 def rd(pa, n):
@@ -53,6 +49,18 @@ def rd(pa, n):
         time.sleep(1 + k)
     sys.exit('lastlog: /dev/pmem read 0x%x+%d failed 3 times' % (pa, n4))
 
+if slot is None:
+    best = None
+    for k in (0, 1):
+        hh = rd(BASE + k * SLOT, 88)
+        if hh[:8] == b'SWEETLL1' and struct.unpack_from('<I', hh, 12)[0] == k:
+            bt = struct.unpack_from('<Q', hh, 16)[0]
+            if best is None or bt > best[1]:
+                best = (k, bt)
+    if best is None:
+        sys.exit('lastlog: no valid slot')
+    slot = best[0]
+hpa = BASE + slot * SLOT
 h = rd(hpa, 88)
 magic, ver, hslot, boot = struct.unpack_from('<8sIIQ', h, 0)
 uuid = h[24:64].split(b'\0')[0].decode('latin1')
