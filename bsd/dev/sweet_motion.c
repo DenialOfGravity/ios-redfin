@@ -282,6 +282,7 @@ static struct {
 } sm_fake[SWEET_SENSOR_COUNT];
 static uint32_t sm_fake_secs = 10;
 static bool sm_fake_thread_started;
+extern uint32_t sweet_pm_idle_flags;
 static int sm_fake_chan;
 
 static void
@@ -322,7 +323,22 @@ sm_fake_thread(void *arg __unused, wait_result_t wr __unused)
 			due[i].ts_mach = 0;
 			(void)sweet_hid_sensor(&due[i]);
 		}
-		sm_sleep_ms(any ? 10 : 250);
+		if (!any && (sweet_pm_idle_flags & 2u)) {
+			(void)assert_wait(&sm_fake_chan, THREAD_UNINT);
+			lck_mtx_lock(&sweet_motion_mtx);
+			bool now_any = false;
+			for (int i = 0; i < SWEET_SENSOR_COUNT; i++) {
+				now_any |= sm_fake[i].active;
+			}
+			lck_mtx_unlock(&sweet_motion_mtx);
+			if (now_any) {
+				clear_wait(current_thread(), THREAD_AWAKENED);
+			} else {
+				thread_block(THREAD_CONTINUE_NULL);
+			}
+		} else {
+			sm_sleep_ms(any ? 10 : 250);
+		}
 	}
 }
 
@@ -352,6 +368,8 @@ sm_fake_start(int i, const uint32_t v[4])
 		if (kernel_thread_start(sm_fake_thread, NULL, &t) == KERN_SUCCESS) {
 			thread_deallocate(t);
 		}
+	} else {
+		thread_wakeup(&sm_fake_chan);
 	}
 }
 

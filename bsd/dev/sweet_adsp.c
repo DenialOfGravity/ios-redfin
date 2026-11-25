@@ -4272,29 +4272,27 @@ link_thread(__unused void *parameter, __unused wait_result_t result)
 	while (link_wanted) {
 		uint64_t now = now_us();
 		uint64_t idle_us = now >= adsp_last_act_us ? now - adsp_last_act_us : 0;
-		uint32_t wait_us = 1000;
 		if (sweet_pm_idle_flags & 8) {
-			if (idle_us >= 2000000ull) {
-				wait_us = sweet_display_off ? 50000u : 25000u;
-			} else if (idle_us >= 200000ull) {
-				wait_us = 10000u;
-			}
-		}
-		if (wait_us > 1000 && !os_atomic_load(&adsp_link_wake, acquire)) {
-			uint64_t dl;
-			clock_interval_to_deadline(wait_us, NSEC_PER_USEC, &dl);
-			if (assert_wait_deadline(&adsp_link_chan, THREAD_UNINT, dl) == THREAD_WAITING) {
-				sweet_ipcc_drain();
-				if (os_atomic_load(&adsp_link_wake, acquire)) {
-					clear_wait(current_thread(), THREAD_AWAKENED);
-				} else {
-					thread_block(THREAD_CONTINUE_NULL);
+			uint32_t wait_us = (idle_us >= 2000000ull)
+			    ? (sweet_display_off ? 50000u : 25000u)
+			    : 10000u;
+			if (!os_atomic_xchg(&adsp_link_wake, 0u, acq_rel)) {
+				uint64_t dl;
+				clock_interval_to_deadline(wait_us, NSEC_PER_USEC, &dl);
+				if (assert_wait_deadline(&adsp_link_chan, THREAD_UNINT, dl) == THREAD_WAITING) {
+					sweet_ipcc_drain();
+					if (os_atomic_xchg(&adsp_link_wake, 0u, acq_rel)) {
+						clear_wait(current_thread(), THREAD_AWAKENED);
+					} else {
+						thread_block(THREAD_CONTINUE_NULL);
+						os_atomic_store(&adsp_link_wake, 0u, relaxed);
+					}
 				}
 			}
 		} else {
 			sleep_us(1000);
+			os_atomic_store(&adsp_link_wake, 0u, relaxed);
 		}
-		os_atomic_store(&adsp_link_wake, 0u, relaxed);
 		doorbells();
 		if (dsp_words(&words) && memcmp(&words, &last, sizeof(words)) != 0) {
 			adsp_last_act_us = now_us();

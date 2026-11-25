@@ -43,6 +43,7 @@ extern "C" int sweet_console_muted;     /* osfmk/console/serial_console.c */
 extern "C" {
 volatile int sweet_display_off;
 uint32_t sweet_pm_idle_flags = 0xff;
+void sweet_cpufreq_display_changed(void);
 }
 
 /* bsd/dev/sweet_gpu.c: the Adreno 640's 2D engine scales each frame onto the panel (boot-arg sweetgpu=1). */
@@ -6700,6 +6701,7 @@ AppleCLCD::fbCmd(const char *s, const char *end)
 			if (needVsync) {
 				resumeVsync();
 			}
+			sweet_cpufreq_display_changed();
 			if (off && sweet_scan_live()) {
 				sweet_scan_leave(this, "display off");  /* 0989: the fade goes through the panel buffer */
 			}
@@ -8148,6 +8150,7 @@ IOMobileFramebufferUserClient::externalMethod(uint32_t selector, IOExternalMetho
 			if (resumeVsync) {
 				fFB->resumeVsync();
 			}
+			sweet_cpufreq_display_changed();
 			if (off && sweet_scan_live()) {
 				sweet_scan_leave(fFB, "display off");  /* 0989: the fade goes through the panel buffer */
 			}

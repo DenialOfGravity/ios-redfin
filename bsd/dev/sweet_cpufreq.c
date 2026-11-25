@@ -289,6 +289,75 @@ sysctl_sweet_ui_rebal SYSCTL_HANDLER_ARGS
 SYSCTL_PROC(_kern, OID_AUTO, sweet_ui_rebal, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED,
     0, 0, sysctl_sweet_ui_rebal, "I", "SWEET UI 1163: 1 hold tagged CA threads on the chosen idle big core, 2 pull them off an A55 when CPU6/7 idles (0 off)");
 
+extern volatile int sweet_display_off;
+extern uint32_t sweet_pm_idle_flags;
+extern int sweet_idle_mode_get(void);
+extern int sweet_idle_mode_set(int mode);
+static uint32_t cf_silver_floor_khz = 576000u;
+static uint32_t cf_silver_sleep_khz = 300000u;
+
+void sweet_cpufreq_display_changed(void);
+void
+sweet_cpufreq_display_changed(void)
+{
+	if (!sweet_display_off) {
+		thread_wakeup(&cf_gov_chan);
+	}
+}
+
+static int
+sysctl_sweet_silver_floor SYSCTL_HANDLER_ARGS
+{
+#pragma unused(oidp, arg1, arg2)
+	int val = (int)cf_silver_floor_khz, changed = 0;
+	int err = sysctl_io_number(req, val, sizeof(val), &val, &changed);
+	if (err || !changed) {
+		return err;
+	}
+	if (val < 300000 || val > 1804800) {
+		return EINVAL;
+	}
+	cf_silver_floor_khz = (uint32_t)val;
+	thread_wakeup(&cf_gov_chan);
+	return 0;
+}
+SYSCTL_PROC(_kern, OID_AUTO, sweet_silver_floor_khz, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED,
+    0, 0, sysctl_sweet_silver_floor, "I", "Silver active idle DVFS floor in kHz (300000..1804800)");
+
+static int
+sysctl_sweet_silver_sleep SYSCTL_HANDLER_ARGS
+{
+#pragma unused(oidp, arg1, arg2)
+	int val = (int)cf_silver_sleep_khz, changed = 0;
+	int err = sysctl_io_number(req, val, sizeof(val), &val, &changed);
+	if (err || !changed) {
+		return err;
+	}
+	if (val < 300000 || val > 1804800) {
+		return EINVAL;
+	}
+	cf_silver_sleep_khz = (uint32_t)val;
+	thread_wakeup(&cf_gov_chan);
+	return 0;
+}
+SYSCTL_PROC(_kern, OID_AUTO, sweet_silver_sleep_khz, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED,
+    0, 0, sysctl_sweet_silver_sleep, "I", "Silver display-off DVFS floor in kHz (300000..1804800)");
+
+static int
+sysctl_sweet_idle SYSCTL_HANDLER_ARGS
+{
+#pragma unused(oidp, arg1, arg2)
+	int val = sweet_idle_mode_get(), changed = 0;
+	int err = sysctl_io_number(req, val, sizeof(val), &val, &changed);
+	if (err || !changed) {
+		return err;
+	}
+	int rc = sweet_idle_mode_set(val);
+	return rc == 0 ? 0 : (rc == -2 ? ENXIO : EINVAL);
+}
+SYSCTL_PROC(_kern, OID_AUTO, sweet_idle, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED,
+    0, 0, sysctl_sweet_idle, "I", "PSCI CPU_SUSPEND idle mode for CPUs 1-7: 0 off, 1 pc (0x40000003), 2 rail-pc (0x40000004)");
+
 /* 1037: the lowest choosable position at or above PCT % of the top (0 = no hold) */
 static unsigned
 cf_hold_pos(const struct cf_dom *d, int pct)
@@ -431,7 +500,7 @@ cf_build_choices(struct cf_dom *d)
 		}
 		d->ch[j] = (uint8_t)i;
 	}
-	uint32_t floor_khz = d->first == 0 ? 1100000u : 0;
+	uint32_t floor_khz = d->first == 0 ? cf_silver_floor_khz : 0;
 	d->floor_pos = 0;
 	while (d->floor_pos + 1 < d->nch && d->khz[d->ch[d->floor_pos]] < floor_khz) {
 		d->floor_pos++;
@@ -671,7 +740,9 @@ cf_gov_tick(struct cf_load *ld)
 		if (util >= 95) {
 			target *= 2;            /* saturated: the real demand is unknown, ramp fast */
 		}
-		unsigned want = d->floor_pos < ceil ? d->floor_pos : ceil;
+		uint32_t fl_khz = (i == 0) ? (sweet_display_off ? cf_silver_sleep_khz : cf_silver_floor_khz) : 0;
+		unsigned fl_pos = fl_khz ? cf_khz_pos(d, fl_khz) : d->floor_pos;
+		unsigned want = fl_pos < ceil ? fl_pos : ceil;
 		while (want < ceil && d->khz[d->ch[want]] < target) {
 			want++;
 		}
@@ -727,7 +798,8 @@ cf_gov_thread_fn(void *arg __unused, wait_result_t wr __unused)
 		}
 		cf_gov_tick(&ld);
 		uint64_t deadline;
-		clock_interval_to_deadline(cf_gov_ms, NSEC_PER_MSEC, &deadline);
+		unsigned g_ms = (sweet_display_off && (sweet_pm_idle_flags & 1u)) ? 100u : cf_gov_ms;
+		clock_interval_to_deadline(g_ms, NSEC_PER_MSEC, &deadline);
 		(void)assert_wait_deadline(&cf_gov_chan, THREAD_UNINT, deadline);
 		thread_block(THREAD_CONTINUE_NULL);
 	}

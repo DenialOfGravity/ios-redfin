@@ -94,7 +94,11 @@ keys_read(uint16_t apid, uint16_t addr, uint8_t *out)
 			}
 			break;
 		}
-		delay(1);
+		if ((sweet_pm_idle_flags & 0x10u) && i < 64u) {
+			__asm__ volatile("yield");
+		} else {
+			delay(1);
+		}
 	}
 	sweet_spmi_bus_unlock(bus);
 	return ok;

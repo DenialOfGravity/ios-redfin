@@ -1518,7 +1518,7 @@ sbb_thread(__unused void *param, __unused wait_result_t wr)
 		if (gl.desc == 0) {
 			us = 100000;
 		} else if (sweet_pm_idle_flags & 8) {
-			if (idle_ms < 150) {
+			if (idle_ms < 150 && !ipcc_irq_on) {
 				us = 1000;
 			} else if (idle_ms < 2000) {
 				us = 10000;
