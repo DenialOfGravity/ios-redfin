@@ -703,7 +703,10 @@ static bool mapped, copp_open, stream_open, stream_runs;
 static uint32_t map_handle, copp;
 static volatile uint32_t returned;              /* periods the DSP is done with (a bit each) */
 static volatile uint32_t written_done, underflows, write_errors;
-static int feeder_wake;
+extern uint32_t sweet_pm_idle_flags;
+#define QUIET_BEFORE_OFF_US     2000000ull
+static volatile bool amps_on;
+static int feeder_wake, watch_wake;
 
 /* The DSP's events (on the link's thread): WRITE_DONE and underflows. */
 static bool
@@ -855,6 +858,8 @@ ios_sink(const int16_t *frames, uint32_t count)
 	ios_dropped += count - taken;
 	if (sound) {
 		last_sound_us = now_us();
+		thread_wakeup(&feeder_wake);
+		thread_wakeup(&watch_wake);
 	}
 	return taken;
 }
@@ -1006,8 +1011,11 @@ feeder_thread(__unused void *parameter, __unused wait_result_t result)
 			inflight &= ~back;
 			idle |= back;
 		}
+		bool idle_pause = (sweet_pm_idle_flags & 0x20u) && level >= 4 && !cm && !amps_on &&
+		    now >= tone_until_us && ring_head == ring_tail &&
+		    (last_sound_us == 0 || now - last_sound_us > QUIET_BEFORE_OFF_US + 500000ull);
 		/* (without the call mode every period given back is filled and written again at once, lowest first, as before) */
-		while (idle != 0 && (uint32_t)__builtin_popcount(inflight) < most) {
+		while (!idle_pause && idle != 0 && (uint32_t)__builtin_popcount(inflight) < most) {
 			unsigned p = (unsigned)__builtin_ctz(idle);
 
 			idle &= ~(1u << p);
@@ -1035,8 +1043,8 @@ feeder_thread(__unused void *parameter, __unused wait_result_t result)
 			    sent_periods, failed_sends, written_done, write_errors, underflows, tone_periods, silent_periods);
 		}
 		if (returned == 0 && !stopping) {
-			/* (a WRITE_DONE between the test and the wait is picked up at the 40 ms timeout: 160 ms are queued) */
-			assert_wait_timeout((event_t)&feeder_wake, THREAD_UNINT, cm ? 5 : 40, NSEC_PER_MSEC);   /* 1090: 30 ms queued in a call */
+			unsigned wait_ms = (idle_pause && inflight == 0) ? 2000u : (cm ? 5u : 40u);
+			assert_wait_timeout((event_t)&feeder_wake, THREAD_UNINT, wait_ms, NSEC_PER_MSEC);
 			thread_block(THREAD_CONTINUE_NULL);
 		}
 	}
@@ -1128,6 +1136,8 @@ tone_for(uint32_t ms)
 	uint32_t done = written_done;
 
 	tone_until_us = now_us() + 1000ull * ms;
+	thread_wakeup(&feeder_wake);
+	thread_wakeup(&watch_wake);
 	SAY("tone: 1 kHz at -30 dBFS for %u ms into the DSP%s\n", ms, level >= 3 && sweet_amp_ready() ?
 	    " (AUDIBLE: the amplifiers follow)" : " (amplifiers off: nothing to hear)");
 	sleep_ms(ms + 200);
@@ -1137,9 +1147,7 @@ tone_for(uint32_t ms)
 
 /* ---- the amplifiers: on while something plays, off after 2 s of silence ------------------------------------------ */
 
-#define QUIET_BEFORE_OFF_US     2000000ull
-
-static volatile bool amps_on, amps_held_off, amps_given_up, watcher_runs;
+static volatile bool amps_held_off, amps_given_up, watcher_runs;
 static volatile uint32_t below_wanted;          /* set by poke `a gain`; applied by the watcher */
 /*
  * 1065, a call (redwood_sound_voice(), sweet_voice.c): which amplifiers it holds on (bit 0 = 0x40 earpiece, bit 1 = 0x41
@@ -1286,7 +1294,9 @@ watch(void)
 				guard_say("(5 s)");
 			}
 		}
-		sleep_ms(10);
+		unsigned wms = (sweet_pm_idle_flags & 0x20u) ? ((amps_on || wanted) ? 25u : 500u) : 10u;
+		assert_wait_timeout((event_t)&watch_wake, THREAD_UNINT, wms, NSEC_PER_MSEC);
+		thread_block(THREAD_CONTINUE_NULL);
 	}
 	amps_off("the run ends");
 	watcher_runs = false;
@@ -1304,6 +1314,7 @@ take_down(void)
 		redwood_audio_set_sink("nothing", NULL);
 	}
 	thread_wakeup(&feeder_wake);
+	thread_wakeup(&watch_wake);
 	for (unsigned ms = 0; ms < 2000 && (feeder_runs || watcher_runs); ms++) {
 		sleep_ms(1);
 	}
@@ -1481,6 +1492,7 @@ redwood_sound_voice(uint32_t amps, uint32_t level_below)
 	if (watcher_runs && !stopping) {
 		voice_below = level_below;
 		voice_amps = amps;
+		thread_wakeup(&watch_wake);
 		for (unsigned ms = 0; ms < 2000 && (voice_applied != amps || (amps != 0 && voice_below_applied != level_below)); ms += 10) {
 			sleep_ms(10);
 		}
@@ -1620,6 +1632,8 @@ sweet_sound_cmd(const char *s, const char *end)
 		}
 		ms = ms > 5000 ? 5000 : ms;
 		tone_until_us = now_us() + 1000ull * ms;
+	thread_wakeup(&feeder_wake);
+	thread_wakeup(&watch_wake);
 		SAY("tone: 1 kHz -30 dBFS for %u ms%s\n", ms, level >= 3 && !amps_held_off && !amps_given_up && sweet_amp_ready() ?
 		    " (AUDIBLE)" : " (amplifiers off)");
 		return 0;

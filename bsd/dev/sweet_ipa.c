@@ -1430,6 +1430,7 @@ keep_poll(uint64_t now)
 		return;
 	}
 	keep_at = now + 1000ull * (keep_s > 30 ? 30 : keep_s);
+	uint64_t saved_lt = last_traffic;
 	uint32_t idx = tx_wp % TX_BUFS;
 	uint8_t *ip = dva(tx_buf_pa + (uint64_t)idx * TX_CAP) + QMAP_HDR + QMAP5_CSUM_HDR, *l4 = ip + 20;
 	const uint32_t pl = 8 + 32;
@@ -1460,6 +1461,7 @@ keep_poll(uint64_t now)
 	ip[11] = (uint8_t)c;
 	sx.keep_sent++;
 	tx_post_frame(idx, (uint8_t)keep_mux, 20 + pl);
+	last_traffic = saved_lt;
 }
 
 static void
@@ -1471,7 +1473,9 @@ dp_poll(uint64_t now)
 		if (e.chid == CH_MDM_TX) {
 			tx_done++;
 			sx.tx_evts++;
-			last_traffic = now;
+			if (last_ul_ms && now - last_ul_ms < 2000) {
+				last_traffic = now;
+			}
 		} else if (e.chid == CH_MDM_RX) {
 			rx_event(&e);
 		} else {

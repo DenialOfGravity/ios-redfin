@@ -6360,7 +6360,8 @@ sweet_scan_thread(void *arg)
 			IOLockSleepDeadline(fb->fLock, &sweet_scan, dl, THREAD_UNINT);
 		} else {
 			uint64_t dl;
-			clock_interval_to_deadline(100, kMillisecondScale, &dl);
+			uint32_t ms = (fb->fPowerOff && (sweet_pm_idle_flags & 1)) ? 1000u : 100u;
+			clock_interval_to_deadline(ms, kMillisecondScale, &dl);
 			IOLockSleepDeadline(fb->fLock, &sweet_scan, dl, THREAD_UNINT);
 		}
 	}

@@ -40,6 +40,11 @@
 #include <libkern/section_keywords.h>
 
 extern void cons_cinput(char ch);               /* The BSD routine that gets characters */
+#if defined(SWEET)
+extern volatile int sweet_display_off;
+extern uint32_t sweet_pm_idle_flags;
+static uint32_t sweet_ser_quiet;
+#endif
 
 SECURITY_READ_ONLY_LATE(unsigned int) serialmode;                               /* Serial mode keyboard and console control */
 
@@ -81,15 +86,31 @@ serial_keyboard_poll(void)
 	int chr;
 	uint64_t next;
 
+	bool got_char = false;
 	while (1) {
 		chr = _serial_getc(false); /* Get a character if there is one */
 		if (chr < 0) { /* The serial buffer is empty */
 			break;
 		}
+		got_char = true;
 		cons_cinput((char)chr); /* Buffer up the character */
 	}
 
-	clock_interval_to_deadline(16, 1000000, &next); /* Get time of pop */
+	uint32_t ms = 16;
+#if defined(SWEET)
+	if (got_char) {
+		sweet_ser_quiet = 0;
+	} else if (sweet_pm_idle_flags & 0x80u) {
+		if (sweet_ser_quiet < 100) {
+			sweet_ser_quiet++;
+		} else {
+			ms = sweet_display_off ? 500 : 250;
+		}
+	}
+#else
+	(void)got_char;
+#endif
+	clock_interval_to_deadline(ms, 1000000, &next); /* Get time of pop */
 
 	assert_wait_deadline((event_t)serial_keyboard_poll, THREAD_UNINT, next); /* Show we are "waiting" */
 	thread_block((thread_continue_t)serial_keyboard_poll); /* Wait for it */

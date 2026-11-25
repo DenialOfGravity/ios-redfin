@@ -72,6 +72,7 @@ static volatile uint64_t fpc_win_t;             /* start of the current FPC_STOR
 static uint64_t fpc_storm_abs;                  /* FPC_STORM_MS in mach time units, set when the irq is enabled */
 static volatile uint64_t fpc_irq_t[8];  /* mach time of event n, at [n & 7] */
 static int fpc_wait_chan, fpc_log_chan;
+extern uint32_t sweet_pm_idle_flags;
 static int fpc_wait_last;
 
 static uint32_t
@@ -320,9 +321,15 @@ sysctl_sweet_fpc_wait SYSCTL_HANDLER_ARGS
 		if (now >= deadline) {
 			break;
 		}
-		uint64_t step;
-		clock_interval_to_deadline(5, NSEC_PER_MSEC, &step);
-		(void)assert_wait_deadline(&fpc_wait_chan, THREAD_ABORTSAFE, step < deadline ? step : deadline);
+		uint64_t until = deadline;
+		if (!fpc_irq_on || fpc_storm_masked || !(sweet_pm_idle_flags & 0x40u)) {
+			uint64_t step;
+			clock_interval_to_deadline(5, NSEC_PER_MSEC, &step);
+			if (step < until) {
+				until = step;
+			}
+		}
+		(void)assert_wait_deadline(&fpc_wait_chan, THREAD_ABORTSAFE, until);
 		if (fpc_level()) {
 			clear_wait(current_thread(), THREAD_AWAKENED);
 			result = 1;
