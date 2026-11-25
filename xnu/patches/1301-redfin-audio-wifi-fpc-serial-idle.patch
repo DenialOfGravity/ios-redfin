@@ -1,0 +1,258 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Wed, 25 Nov 2026 08:38:00 +0100
+Subject: [PATCH] 1301 redfin: Pause silent audio feeder, FPC IRQ wait, WiFi net_thread, serial poll
+
+- redwood_net.c: sleep 60 s instead of 10 ms when net_link->poll is NULL (92 Hz -> 0).
+- sweet_sound.c: wake watcher_thread on demand (500 ms idle sleep vs 10 ms) and
+  pause silent 50 Hz ASM period submissions after 2.5 s of silence (stopping
+  150/s ADSP IPCC IRQs + 834/s adsp link_thread churn); wake immediately on audio.
+- sweet_fpc.c: skip 5 ms level polling in sweet_fpc_wait when GPIO112 IRQ is live.
+- sweet_ipa.c: prevent keep_poll ICMP probes from holding 1 ms active polling.
+- serial_general.c & SweetFramebuffer.cpp: slow serial_keyboard_poll (250/500 ms)
+  and sweet_scan idle check (1000 ms while asleep).
+---
+diff --git a/bsd/dev/redwood_net.c b/bsd/dev/redwood_net.c
+index e7b46fd..2a15305 100644
+--- a/bsd/dev/redwood_net.c
++++ b/bsd/dev/redwood_net.c
+@@ -285,7 +285,8 @@ net_thread(__unused void *parameter, __unused wait_result_t result)
+ 			    net_count.sent, net_count.sent_bytes, net_count.received, net_count.received_bytes,
+ 			    net_count.dropped_out, net_count.dropped_in);
+ 		}
+-		delay_for_interval(quiet < 100 ? 2 : 10, NSEC_PER_MSEC);
++		unsigned ms = net_link->poll != NULL ? (quiet < 100 ? 2u : 10u) : 60000u;
++		delay_for_interval(ms, NSEC_PER_MSEC);
+ 	}
+ }
+ 
+diff --git a/bsd/dev/sweet_fpc.c b/bsd/dev/sweet_fpc.c
+index fbce1eb..b7695be 100644
+--- a/bsd/dev/sweet_fpc.c
++++ b/bsd/dev/sweet_fpc.c
+@@ -72,6 +72,7 @@ static volatile uint64_t fpc_win_t;             /* start of the current FPC_STOR
+ static uint64_t fpc_storm_abs;                  /* FPC_STORM_MS in mach time units, set when the irq is enabled */
+ static volatile uint64_t fpc_irq_t[8];  /* mach time of event n, at [n & 7] */
+ static int fpc_wait_chan, fpc_log_chan;
++extern uint32_t sweet_pm_idle_flags;
+ static int fpc_wait_last;
+ 
+ static uint32_t
+@@ -320,9 +321,15 @@ sysctl_sweet_fpc_wait SYSCTL_HANDLER_ARGS
+ 		if (now >= deadline) {
+ 			break;
+ 		}
+-		uint64_t step;
+-		clock_interval_to_deadline(5, NSEC_PER_MSEC, &step);
+-		(void)assert_wait_deadline(&fpc_wait_chan, THREAD_ABORTSAFE, step < deadline ? step : deadline);
++		uint64_t until = deadline;
++		if (!fpc_irq_on || fpc_storm_masked || !(sweet_pm_idle_flags & 0x40u)) {
++			uint64_t step;
++			clock_interval_to_deadline(5, NSEC_PER_MSEC, &step);
++			if (step < until) {
++				until = step;
++			}
++		}
++		(void)assert_wait_deadline(&fpc_wait_chan, THREAD_ABORTSAFE, until);
+ 		if (fpc_level()) {
+ 			clear_wait(current_thread(), THREAD_AWAKENED);
+ 			result = 1;
+diff --git a/bsd/dev/sweet_ipa.c b/bsd/dev/sweet_ipa.c
+index 1cca4ae..ffbae4f 100644
+--- a/bsd/dev/sweet_ipa.c
++++ b/bsd/dev/sweet_ipa.c
+@@ -1430,6 +1430,7 @@ keep_poll(uint64_t now)
+ 		return;
+ 	}
+ 	keep_at = now + 1000ull * (keep_s > 30 ? 30 : keep_s);
++	uint64_t saved_lt = last_traffic;
+ 	uint32_t idx = tx_wp % TX_BUFS;
+ 	uint8_t *ip = dva(tx_buf_pa + (uint64_t)idx * TX_CAP) + QMAP_HDR + QMAP5_CSUM_HDR, *l4 = ip + 20;
+ 	const uint32_t pl = 8 + 32;
+@@ -1460,6 +1461,7 @@ keep_poll(uint64_t now)
+ 	ip[11] = (uint8_t)c;
+ 	sx.keep_sent++;
+ 	tx_post_frame(idx, (uint8_t)keep_mux, 20 + pl);
++	last_traffic = saved_lt;
+ }
+ 
+ static void
+@@ -1471,7 +1473,9 @@ dp_poll(uint64_t now)
+ 		if (e.chid == CH_MDM_TX) {
+ 			tx_done++;
+ 			sx.tx_evts++;
+-			last_traffic = now;
++			if (last_ul_ms && now - last_ul_ms < 2000) {
++				last_traffic = now;
++			}
+ 		} else if (e.chid == CH_MDM_RX) {
+ 			rx_event(&e);
+ 		} else {
+diff --git a/bsd/dev/sweet_sound.c b/bsd/dev/sweet_sound.c
+index 318c915..6dc23b3 100644
+--- a/bsd/dev/sweet_sound.c
++++ b/bsd/dev/sweet_sound.c
+@@ -703,7 +703,10 @@ static bool mapped, copp_open, stream_open, stream_runs;
+ static uint32_t map_handle, copp;
+ static volatile uint32_t returned;              /* periods the DSP is done with (a bit each) */
+ static volatile uint32_t written_done, underflows, write_errors;
+-static int feeder_wake;
++extern uint32_t sweet_pm_idle_flags;
++#define QUIET_BEFORE_OFF_US     2000000ull
++static volatile bool amps_on;
++static int feeder_wake, watch_wake;
+ 
+ /* The DSP's events (on the link's thread): WRITE_DONE and underflows. */
+ static bool
+@@ -855,6 +858,8 @@ ios_sink(const int16_t *frames, uint32_t count)
+ 	ios_dropped += count - taken;
+ 	if (sound) {
+ 		last_sound_us = now_us();
++		thread_wakeup(&feeder_wake);
++		thread_wakeup(&watch_wake);
+ 	}
+ 	return taken;
+ }
+@@ -1006,8 +1011,11 @@ feeder_thread(__unused void *parameter, __unused wait_result_t result)
+ 			inflight &= ~back;
+ 			idle |= back;
+ 		}
++		bool idle_pause = (sweet_pm_idle_flags & 0x20u) && level >= 4 && !cm && !amps_on &&
++		    now >= tone_until_us && ring_head == ring_tail &&
++		    (last_sound_us == 0 || now - last_sound_us > QUIET_BEFORE_OFF_US + 500000ull);
+ 		/* (without the call mode every period given back is filled and written again at once, lowest first, as before) */
+-		while (idle != 0 && (uint32_t)__builtin_popcount(inflight) < most) {
++		while (!idle_pause && idle != 0 && (uint32_t)__builtin_popcount(inflight) < most) {
+ 			unsigned p = (unsigned)__builtin_ctz(idle);
+ 
+ 			idle &= ~(1u << p);
+@@ -1035,8 +1043,8 @@ feeder_thread(__unused void *parameter, __unused wait_result_t result)
+ 			    sent_periods, failed_sends, written_done, write_errors, underflows, tone_periods, silent_periods);
+ 		}
+ 		if (returned == 0 && !stopping) {
+-			/* (a WRITE_DONE between the test and the wait is picked up at the 40 ms timeout: 160 ms are queued) */
+-			assert_wait_timeout((event_t)&feeder_wake, THREAD_UNINT, cm ? 5 : 40, NSEC_PER_MSEC);   /* 1090: 30 ms queued in a call */
++			unsigned wait_ms = (idle_pause && inflight == 0) ? 2000u : (cm ? 5u : 40u);
++			assert_wait_timeout((event_t)&feeder_wake, THREAD_UNINT, wait_ms, NSEC_PER_MSEC);
+ 			thread_block(THREAD_CONTINUE_NULL);
+ 		}
+ 	}
+@@ -1128,6 +1136,8 @@ tone_for(uint32_t ms)
+ 	uint32_t done = written_done;
+ 
+ 	tone_until_us = now_us() + 1000ull * ms;
++	thread_wakeup(&feeder_wake);
++	thread_wakeup(&watch_wake);
+ 	SAY("tone: 1 kHz at -30 dBFS for %u ms into the DSP%s\n", ms, level >= 3 && sweet_amp_ready() ?
+ 	    " (AUDIBLE: the amplifiers follow)" : " (amplifiers off: nothing to hear)");
+ 	sleep_ms(ms + 200);
+@@ -1137,9 +1147,7 @@ tone_for(uint32_t ms)
+ 
+ /* ---- the amplifiers: on while something plays, off after 2 s of silence ------------------------------------------ */
+ 
+-#define QUIET_BEFORE_OFF_US     2000000ull
+-
+-static volatile bool amps_on, amps_held_off, amps_given_up, watcher_runs;
++static volatile bool amps_held_off, amps_given_up, watcher_runs;
+ static volatile uint32_t below_wanted;          /* set by poke `a gain`; applied by the watcher */
+ /*
+  * 1065, a call (redwood_sound_voice(), sweet_voice.c): which amplifiers it holds on (bit 0 = 0x40 earpiece, bit 1 = 0x41
+@@ -1286,7 +1294,9 @@ watch(void)
+ 				guard_say("(5 s)");
+ 			}
+ 		}
+-		sleep_ms(10);
++		unsigned wms = (sweet_pm_idle_flags & 0x20u) ? ((amps_on || wanted) ? 25u : 500u) : 10u;
++		assert_wait_timeout((event_t)&watch_wake, THREAD_UNINT, wms, NSEC_PER_MSEC);
++		thread_block(THREAD_CONTINUE_NULL);
+ 	}
+ 	amps_off("the run ends");
+ 	watcher_runs = false;
+@@ -1304,6 +1314,7 @@ take_down(void)
+ 		redwood_audio_set_sink("nothing", NULL);
+ 	}
+ 	thread_wakeup(&feeder_wake);
++	thread_wakeup(&watch_wake);
+ 	for (unsigned ms = 0; ms < 2000 && (feeder_runs || watcher_runs); ms++) {
+ 		sleep_ms(1);
+ 	}
+@@ -1481,6 +1492,7 @@ redwood_sound_voice(uint32_t amps, uint32_t level_below)
+ 	if (watcher_runs && !stopping) {
+ 		voice_below = level_below;
+ 		voice_amps = amps;
++		thread_wakeup(&watch_wake);
+ 		for (unsigned ms = 0; ms < 2000 && (voice_applied != amps || (amps != 0 && voice_below_applied != level_below)); ms += 10) {
+ 			sleep_ms(10);
+ 		}
+@@ -1620,6 +1632,8 @@ sweet_sound_cmd(const char *s, const char *end)
+ 		}
+ 		ms = ms > 5000 ? 5000 : ms;
+ 		tone_until_us = now_us() + 1000ull * ms;
++	thread_wakeup(&feeder_wake);
++	thread_wakeup(&watch_wake);
+ 		SAY("tone: 1 kHz -30 dBFS for %u ms%s\n", ms, level >= 3 && !amps_held_off && !amps_given_up && sweet_amp_ready() ?
+ 		    " (AUDIBLE)" : " (amplifiers off)");
+ 		return 0;
+diff --git a/iokit/Kernel/arm/SweetFramebuffer.cpp b/iokit/Kernel/arm/SweetFramebuffer.cpp
+index fdb18b8..223de8c 100644
+--- a/iokit/Kernel/arm/SweetFramebuffer.cpp
++++ b/iokit/Kernel/arm/SweetFramebuffer.cpp
+@@ -6360,7 +6360,8 @@ sweet_scan_thread(void *arg)
+ 			IOLockSleepDeadline(fb->fLock, &sweet_scan, dl, THREAD_UNINT);
+ 		} else {
+ 			uint64_t dl;
+-			clock_interval_to_deadline(100, kMillisecondScale, &dl);
++			uint32_t ms = (fb->fPowerOff && (sweet_pm_idle_flags & 1)) ? 1000u : 100u;
++			clock_interval_to_deadline(ms, kMillisecondScale, &dl);
+ 			IOLockSleepDeadline(fb->fLock, &sweet_scan, dl, THREAD_UNINT);
+ 		}
+ 	}
+diff --git a/osfmk/console/serial_general.c b/osfmk/console/serial_general.c
+index b1ca47a..c0d7b56 100644
+--- a/osfmk/console/serial_general.c
++++ b/osfmk/console/serial_general.c
+@@ -40,6 +40,11 @@
+ #include <libkern/section_keywords.h>
+ 
+ extern void cons_cinput(char ch);               /* The BSD routine that gets characters */
++#if defined(SWEET)
++extern volatile int sweet_display_off;
++extern uint32_t sweet_pm_idle_flags;
++static uint32_t sweet_ser_quiet;
++#endif
+ 
+ SECURITY_READ_ONLY_LATE(unsigned int) serialmode;                               /* Serial mode keyboard and console control */
+ 
+@@ -81,15 +86,31 @@ serial_keyboard_poll(void)
+ 	int chr;
+ 	uint64_t next;
+ 
++	bool got_char = false;
+ 	while (1) {
+ 		chr = _serial_getc(false); /* Get a character if there is one */
+ 		if (chr < 0) { /* The serial buffer is empty */
+ 			break;
+ 		}
++		got_char = true;
+ 		cons_cinput((char)chr); /* Buffer up the character */
+ 	}
+ 
+-	clock_interval_to_deadline(16, 1000000, &next); /* Get time of pop */
++	uint32_t ms = 16;
++#if defined(SWEET)
++	if (got_char) {
++		sweet_ser_quiet = 0;
++	} else if (sweet_pm_idle_flags & 0x80u) {
++		if (sweet_ser_quiet < 100) {
++			sweet_ser_quiet++;
++		} else {
++			ms = sweet_display_off ? 500 : 250;
++		}
++	}
++#else
++	(void)got_char;
++#endif
++	clock_interval_to_deadline(ms, 1000000, &next); /* Get time of pop */
+ 
+ 	assert_wait_deadline((event_t)serial_keyboard_poll, THREAD_UNINT, next); /* Show we are "waiting" */
+ 	thread_block((thread_continue_t)serial_keyboard_poll); /* Wait for it */
