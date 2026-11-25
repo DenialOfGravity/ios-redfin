@@ -2697,6 +2697,10 @@ qrtr_control(const struct qrtr_header *header, const struct qrtr_control *contro
 		}
 		printf("adsp: qrtr: a service: %u (%#x), version %u, instance %u, at node %u port %u\n", control->words[0],
 		    control->words[0], control->words[1] & 0xff, control->words[1] >> 8, control->words[2], control->words[3]);
+		if (control->words[0] == 400u) {
+			extern void sweet_sensors_adsp_notify(void);
+			sweet_sensors_adsp_notify();
+		}
 		break;
 	case QRTR_DEL_SERVER:
 		printf("adsp: qrtr: service %u at node %u port %u has gone\n", control->words[0], control->words[2], control->words[3]);
@@ -2726,6 +2730,10 @@ qrtr_control(const struct qrtr_header *header, const struct qrtr_control *contro
 	case QRTR_BYE:
 		printf("adsp: qrtr: BYE from node %u\n", header->from_node);
 		bzero(qrtr_servers, sizeof(qrtr_servers));
+		{
+			extern void sweet_sensors_adsp_notify(void);
+			sweet_sensors_adsp_notify();
+		}
 		break;
 	default:
 		break;
@@ -3925,9 +3933,14 @@ static struct {
 static int qport_major = -1;
 
 /* A datagram from the DSP to a port of ours: queued for its reader. From the link's thread. */
+extern bool sweet_sensors_qrtr_deliver(uint32_t from_node, uint32_t from_port, uint32_t to_port, const uint8_t *data, uint32_t length);
+
 static bool
 qrtr_deliver(const struct qrtr_header *header, const uint8_t *data, uint32_t length)
 {
+	if (sweet_sensors_qrtr_deliver(header->from_node, header->from_port, header->to_port, data, length)) {
+		return true;
+	}
 	unsigned n = header->to_port - QRTR_PORT_BASE;
 	struct qrtr_datagram *datagram;
 	bool dropped = false;
@@ -4029,6 +4042,30 @@ qport_close(dev_t dev, __unused int flags, __unused int devtype, __unused proc_t
 	    qport[n].pid, qport[n].sent, qport[n].received, qport[n].dropped);
 	os_atomic_store(&qport[n].claimed, 0u, release);
 	return 0;
+}
+
+bool redwood_qrtr_connected(uint32_t *peer_node);
+void redwood_qrtr_del_client(uint32_t port);
+
+bool
+redwood_qrtr_connected(uint32_t *peer_node)
+{
+	if (glink.channel[CHANNEL_QRTR].open && qrtr_peer != 0) {
+		if (peer_node) {
+			*peer_node = qrtr_peer;
+		}
+		return true;
+	}
+	return false;
+}
+
+void
+redwood_qrtr_del_client(uint32_t port)
+{
+	struct qrtr_control bye = { .command = QRTR_DEL_CLIENT, .words = { QRTR_US, port } };
+	if (glink.channel[CHANNEL_QRTR].open && qrtr_peer != 0) {
+		(void)qrtr_out_packet(QRTR_DEL_CLIENT, QRTR_CONTROL, qrtr_peer, QRTR_CONTROL, &bye, sizeof(bye));
+	}
 }
 
 static int
@@ -4639,6 +4676,10 @@ whole_thread(__unused void *parameter, __unused wait_result_t result)
 		redwood_sound_dsp_up();         /* (boot-arg sound=N: the speakers' path, redwood_sound.c) */
 		redwood_mic_dsp_up();           /* (boot-arg mic=N: the microphones' path, redwood_mic.c) */
 		battmgr_start();                /* (how the battery is, from the DSP; battmgr=0: not asked) */
+		{
+			extern void sweet_sensors_adsp_notify(void);
+			sweet_sensors_adsp_notify();
+		}
 	} else {
 		tell("adsp: THE AUDIO DSP DID NOT COME UP: step %u failed (%s); see the kernel's own log for the steps\n", step + 1,
 		    last_write);

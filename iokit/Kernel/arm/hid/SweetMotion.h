@@ -49,6 +49,9 @@ void sweet_hid_sensor_relog(void);	/* forget which setProperties keys were logge
 void sweet_hid_als_fix_changed(void);	/* re-publish ALS True Tone properties on kern.sweet_bl_fix change */
 /* Service index of a motion type, or -1. */
 int sweet_motion_index(uint32_t type);
+uint32_t sweet_milli_to_f32(int64_t milli);
+int64_t sweet_f32_to_milli(uint32_t u);
+void sweet_sensors_wake(void);
 
 #ifdef __cplusplus
 }

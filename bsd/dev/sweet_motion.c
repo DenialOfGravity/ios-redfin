@@ -203,6 +203,35 @@ sm_milli_f32(int64_t milli)
 	return sign | ((uint32_t)(150 - k) << 23) | (uint32_t)(m & 0x7fffff);
 }
 
+uint32_t
+sweet_milli_to_f32(int64_t milli)
+{
+	return sm_milli_f32(milli);
+}
+
+int64_t
+sweet_f32_to_milli(uint32_t u)
+{
+	uint32_t mag = u & 0x7fffffffu;
+	if (mag == 0) {
+		return 0;
+	}
+	int exp = (int)((u >> 23) & 0xffu) - 127;
+	if (exp < -12) {
+		return 0;
+	}
+	if (exp > 20) {
+		return (u >> 31) ? -2000000000LL : 2000000000LL;
+	}
+	uint64_t val = (uint64_t)((u & 0x7fffffu) | 0x800000u) * 1000ULL;
+	int shift = 23 - exp;
+	uint64_t res = (shift > 0) ? ((val + (1ULL << (shift - 1))) >> shift) : (val << (-shift));
+	if (res > 2000000000ULL) {
+		res = 2000000000ULL;
+	}
+	return (u >> 31) ? -(int64_t)res : (int64_t)res;
+}
+
 static const char *
 sm_skip(const char *s, const char *end)
 {

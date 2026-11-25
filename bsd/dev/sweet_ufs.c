@@ -2321,6 +2321,7 @@ sweet_ufs_init(void)
 	sweet_audio_init();	/* /dev/redwood-audio, /dev/redwood-haptic: bsd/dev/sweet_audio.c */
 	sweet_voicedev_init();	/* 1091: /dev/redwood-voice (idle unless kern.sweet_voice_proxy 2): bsd/dev/sweet_voicedev.c */
 	redwood_adsp_init();	/* the audio DSP (adsp=1): bsd/dev/sweet_adsp.c */
+	{ extern void sweet_sensors_init(void); sweet_sensors_init(); }	/* 1306: kernel SEE sensors */
 	sweet_geniuart_init();	/* /dev/btuart, the Bluetooth UART (btuart=1): bsd/dev/sweet_geniuart.c */
 	sweet_btbridge_init();	/* /dev/cu.bluetooth etc. <-> btd (btbridge=1): bsd/dev/sweet_btbridge.c */
 	sweet_nfc_init();	/* 1115/1117: NFC P0 read-only ST54J probe (kern.sweet_nfc_probe=1 or sweetnfc=1; default off): bsd/dev/sweet_nfc.c */

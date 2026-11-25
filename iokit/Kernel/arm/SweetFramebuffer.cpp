@@ -6702,6 +6702,7 @@ AppleCLCD::fbCmd(const char *s, const char *end)
 				resumeVsync();
 			}
 			sweet_cpufreq_display_changed();
+			sweet_sensors_wake();
 			if (off && sweet_scan_live()) {
 				sweet_scan_leave(this, "display off");  /* 0989: the fade goes through the panel buffer */
 			}
@@ -8151,6 +8152,7 @@ IOMobileFramebufferUserClient::externalMethod(uint32_t selector, IOExternalMetho
 				fFB->resumeVsync();
 			}
 			sweet_cpufreq_display_changed();
+			sweet_sensors_wake();
 			if (off && sweet_scan_live()) {
 				sweet_scan_leave(fFB, "display off");  /* 0989: the fade goes through the panel buffer */
 			}

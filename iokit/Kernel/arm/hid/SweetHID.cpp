@@ -1182,6 +1182,9 @@ SweetHIDSensor::open(IOService *client, IOOptionBits options, void *context, Act
 	}
 	IOLog("SWEET MOTION: %s opened by pid %d (%s) options 0x%x -> %d, %u clients\n",
 	    gSweetSensorInfo[sensorIndex()].name, proc_selfpid(), who, (unsigned)options, ok, fClients);
+	if (ok) {
+		sweet_sensors_wake();
+	}
 	return ok;
 }
 
@@ -1196,6 +1199,7 @@ SweetHIDSensor::close(IOService *forClient, IOOptionBits options)
 	IOLog("SWEET MOTION: %s closed by pid %d (%s), %u clients\n", gSweetSensorInfo[sensorIndex()].name,
 	    proc_selfpid(), who, fClients);
 	IOHIDEventService::close(forClient, options);
+	sweet_sensors_wake();
 }
 
 static void
@@ -1300,6 +1304,9 @@ SweetHIDSensor::setProperties(OSObject *properties)
 		fInitTimer->setTimeoutMS(15);   /* 1298: beat CoreBrightness 250 ms FirstALSSampleTimeout */
 	} else if (armKeep) {
 		keepAliveArm();         /* 1099 */
+	}
+	if (armKeep || wakeArm) {
+		sweet_sensors_wake();
 	}
 	return kIOReturnSuccess;
 }
