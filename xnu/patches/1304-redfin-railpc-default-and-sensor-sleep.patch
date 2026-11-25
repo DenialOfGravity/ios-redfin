@@ -1,0 +1,37 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Wed, 25 Nov 2026 09:24:00 +0100
+Subject: [PATCH] 1304 redfin: Default rail-pc idle mode 2 and quiesce non-prox ADSP sensors while asleep
+
+- osfmk/arm64/cpu.c: make sweetidle=2 (0x40000004 rail-pc with 0x40000003 pc
+  fallback) default-on after verifying GICR resume stability and fpsbench.
+- SweetHID.cpp: gate non-prox sensor demand (accel/gyro/als/compass/pressure/orient)
+  while sweet_display_off so sensd stops polling ADSP SLPI over FastRPC during
+  display sleep, restoring client demand immediately on wake.
+---
+diff --git a/iokit/Kernel/arm/hid/SweetHID.cpp b/iokit/Kernel/arm/hid/SweetHID.cpp
+index 99845bb..f27a950 100644
+--- a/iokit/Kernel/arm/hid/SweetHID.cpp
++++ b/iokit/Kernel/arm/hid/SweetHID.cpp
+@@ -1709,7 +1709,7 @@ SweetHIDSensor::want(struct sweet_motion_want *w)
+ {
+ 	int i = sensorIndex();
+ 	w->present |= 1u << i;
+-	w->clients[i] = ((sweet_pm_idle_flags & 2) && sweet_display_off && i == SWEET_SENSOR_ORIENT) ? 0 : fClients;
++	w->clients[i] = ((sweet_pm_idle_flags & 2) && sweet_display_off && i != SWEET_SENSOR_PROX) ? 0 : fClients;
+ 	w->interval_us[i] = fInterval;
+ 	w->interval_set[i] = fIntervalSet;
+ }
+diff --git a/osfmk/arm64/cpu.c b/osfmk/arm64/cpu.c
+index 2a06d35..0164ed5 100644
+--- a/osfmk/arm64/cpu.c
++++ b/osfmk/arm64/cpu.c
+@@ -686,7 +686,7 @@ sweet_idle_resume(cpu_data_t *cdp)
+ void
+ sweet_idle_setup(void)
+ {
+-	unsigned want = 1;
++	unsigned want = 2;
+ 	PE_parse_boot_argn("sweetidle", &want, sizeof(want));
+ 	if (want > 2) {
+ 		want = 1;
