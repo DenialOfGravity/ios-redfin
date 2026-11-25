@@ -1,0 +1,249 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Wed, 25 Nov 2026 09:14:00 +0100
+Subject: [PATCH] 1303 redfin: Phase 3 sleep gating (OLED blanking, GICR resume, IPCC split, GPU DCVS, batt sysctl)
+
+- SweetFramebuffer.cpp: default kern.sweet_fb_sleep_blank=1 (1186 DCS 0x28 +
+  backlight 0 on display off, 0x29 + restore on wake; sweetfbslp=0 disables).
+- pexpert/arm/pe_fiq.c: restore GICR_WAKER/IGROUPR0/IPRIORITYR0/ISENABLER0 in
+  sweet_gic_cpu_resume() when a rail power collapse resets the redistributor.
+- osfmk/arm64/cpu.c: compact sweet_idle_stats string so bc/err counters fit.
+- sweet_bb.c: route IPCC client 2 (MPSS) vs client 3 (LPASS) interrupts to only
+  the target thread instead of waking both, plus kern.sweet_ipcc_stats.
+- sweet_gpu.c: relax GPU dcvs_thread poll from 16 ms to 100 ms while asleep at floor.
+- sweet_charger.c: expose kern.sweet_batt live voltage/current telemetry.
+---
+diff --git a/bsd/dev/sweet_bb.c b/bsd/dev/sweet_bb.c
+index 00196c5..b7646e7 100644
+--- a/bsd/dev/sweet_bb.c
++++ b/bsd/dev/sweet_bb.c
+@@ -124,8 +124,19 @@ static int sbb_wait_chan;
+ static bool ipcc_irq_on;
+ static void (* volatile ipcc_adsp_wake)(void);
+ static uint32_t ipcc_adsp_glink, ipcc_adsp_smp2p, ipcc_mpss_glink;
+-static uint64_t ipcc_irqs;
++static uint64_t ipcc_irqs, ipcc_tot_adsp_glink, ipcc_tot_adsp_smp2p, ipcc_tot_mpss_glink;
+ SYSCTL_QUAD(_kern, OID_AUTO, sweet_ipcc_irqs, CTLFLAG_RD | CTLFLAG_LOCKED, &ipcc_irqs, "");
++static int
++sysctl_sweet_ipcc_stats SYSCTL_HANDLER_ARGS
++{
++#pragma unused(oidp, arg1, arg2)
++	char s[128];
++	snprintf(s, sizeof(s), "irqs=%llu mpss_glink=%llu adsp_glink=%llu adsp_smp2p=%llu",
++	    ipcc_irqs, ipcc_tot_mpss_glink, ipcc_tot_adsp_glink, ipcc_tot_adsp_smp2p);
++	return SYSCTL_OUT(req, s, strlen(s) + 1);
++}
++SYSCTL_PROC(_kern, OID_AUTO, sweet_ipcc_stats, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED,
++    NULL, 0, sysctl_sweet_ipcc_stats, "A", "IPCC interrupt and client signal counts");
+ 
+ static inline uint32_t
+ rd32(vm_offset_t va)
+@@ -178,10 +189,22 @@ sweet_ipcc_irq(__unused void *arg)
+ {
+ 	sweet_spi_mask(IPCC_INTID, true);
+ 	os_atomic_inc(&ipcc_irqs, relaxed);
+-	sbb_wake();
++	uint32_t who = ipcc_va ? rd32(ipcc_va + IPCC_RECEIVED) : IPCC_NOBODY;
++	uint32_t cli = who >> 16;
+ 	void (*fn)(void) = ipcc_adsp_wake;
+-	if (fn) {
+-		fn();
++	if (who != IPCC_NOBODY && cli == IPCC_CLIENT_MPSS) {
++		sbb_wake();
++	} else if (who != IPCC_NOBODY && cli == IPCC_CLIENT_LPASS) {
++		if (fn) {
++			fn();
++		} else {
++			sbb_wake();
++		}
++	} else {
++		sbb_wake();
++		if (fn) {
++			fn();
++		}
+ 	}
+ }
+ 
+@@ -211,7 +234,7 @@ sweet_ipcc_drain(void)
+ 		return;
+ 	}
+ 	lck_mtx_lock(&ipcc_mtx);
+-	bool unknown = false;
++	bool unknown = false, saw_lpass = false, saw_mpss = false;
+ 	for (unsigned i = 0; i < 32; i++) {
+ 		uint32_t who = rd32(ipcc_va + IPCC_RECEIVED);
+ 		if (who == IPCC_NOBODY) {
+@@ -220,14 +243,19 @@ sweet_ipcc_drain(void)
+ 		uint32_t cli = who >> 16, sig = who & 0xffff;
+ 		if (cli == IPCC_CLIENT_LPASS) {
+ 			wr32(ipcc_va + IPCC_CLEAR, who);
++			saw_lpass = true;
+ 			if (sig == 0) {
+ 				ipcc_adsp_glink++;
++				ipcc_tot_adsp_glink++;
+ 			} else if (sig == 2) {
+ 				ipcc_adsp_smp2p++;
++				ipcc_tot_adsp_smp2p++;
+ 			}
+ 		} else if (cli == IPCC_CLIENT_MPSS) {
+ 			wr32(ipcc_va + IPCC_CLEAR, who);
++			saw_mpss = true;
+ 			ipcc_mpss_glink++;
++			ipcc_tot_mpss_glink++;
+ 		} else {
+ 			unknown = true;
+ 			break;
+@@ -237,6 +265,15 @@ sweet_ipcc_drain(void)
+ 		sweet_spi_mask(IPCC_INTID, false);
+ 	}
+ 	lck_mtx_unlock(&ipcc_mtx);
++	if (saw_mpss) {
++		sbb_wake();
++	}
++	if (saw_lpass) {
++		void (*fn)(void) = ipcc_adsp_wake;
++		if (fn) {
++			fn();
++		}
++	}
+ }
+ 
+ void
+diff --git a/bsd/dev/sweet_charger.c b/bsd/dev/sweet_charger.c
+index 3800b0e..4bed168 100644
+--- a/bsd/dev/sweet_charger.c
++++ b/bsd/dev/sweet_charger.c
+@@ -506,4 +506,26 @@ sysctl_sweet_chg_dump SYSCTL_HANDLER_ARGS
+ }
+ SYSCTL_PROC(_kern, OID_AUTO, sweet_chg_dump, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, 0, 0, sysctl_sweet_chg_dump, "I",
+     "1123: write 1 = read-only dump of the PM7250B charger registers to the klog");
++
++static int
++sysctl_sweet_batt SYSCTL_HANDLER_ARGS
++{
++#pragma unused(oidp, arg1, arg2)
++	if (sweet_spmi_init() != 0) {
++		return ENXIO;
++	}
++	int vraw = 0, iraw = 0;
++	uint8_t sub = 0, usbin = 0;
++	if (chg_word(0x48c0, &vraw) || chg_word(0x48c2, &iraw) || !chg_rd(0x4805, &sub) || !chg_rd(0x1310, &usbin)) {
++		return EIO;
++	}
++	int mv = (int)((int64_t)(uint16_t)vraw * 194637 / 1000000);
++	int ma = (int)(-((int64_t)iraw * (sub == 3 ? 152588 : 305176)) / 1000000);
++	char s[64];
++	int n = snprintf(s, sizeof(s), "%d mV %+d mA (%s)", mv, ma, (usbin & 0x10) ? "plugged" : "unplugged");
++	size_t outlen = (n >= 0 && (size_t)n < sizeof(s)) ? (size_t)n + 1 : sizeof(s);
++	return SYSCTL_OUT(req, s, outlen);
++}
++SYSCTL_PROC(_kern, OID_AUTO, sweet_batt, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, NULL, 0, sysctl_sweet_batt, "A",
++    "PM7250B battery voltage, current, and USBIN plug state");
+ #endif /* ARM64_BOARD_CONFIG_SWEET */
+diff --git a/bsd/dev/sweet_gpu.c b/bsd/dev/sweet_gpu.c
+index 6e79e02..8b5d8e4 100644
+--- a/bsd/dev/sweet_gpu.c
++++ b/bsd/dev/sweet_gpu.c
+@@ -589,6 +589,9 @@ sweet_gpu_dcvs_boost(int why)
+ 	}
+ }
+ 
++extern volatile int sweet_display_off;
++extern uint32_t sweet_pm_idle_flags;
++
+ static void
+ dcvs_thread(void *arg __unused, wait_result_t wr __unused)
+ {
+@@ -596,7 +599,7 @@ dcvs_thread(void *arg __unused, wait_result_t wr __unused)
+ 	uint32_t quiet = 0, idle_ms = 0, busy_ms = 0;
+ 	uint32_t at_ms[8] = { 0 }, switches = 0, boosts = 0, capped = 0, stuck = 0;
+ 	uint64_t win_busy = 0, win_ticks = 0;
+-	bool use_cp = false, boosting = false, counter_on = false;
++	bool use_cp = false, boosting = false, counter_on = false, asleep_idle = false;
+ 	for (;;) {
+ 		if (!(dcvs_on & 1) || !gpu_ready) {
+ 			last_abs = 0;
+@@ -617,6 +620,7 @@ dcvs_thread(void *arg __unused, wait_result_t wr __unused)
+ 		gpu_stats_locked();     /* drains the CP stamps into dcvs_cp_busy (fallback source) */
+ 		uint64_t now = mach_absolute_time(), busy = a6_busy_counter(), cp = dcvs_cp_busy, ns = 0;
+ 		uint32_t nl = a6_nlevels(), cur = gpu.perf_level >= 1 && gpu.perf_level <= nl ? gpu.perf_level : nl;
++		asleep_idle = false;
+ 		if (last_abs == 0) {
+ 			last_abs = now;
+ 			last_busy = busy;
+@@ -696,6 +700,7 @@ dcvs_thread(void *arg __unused, wait_result_t wr __unused)
+ 				switches++;
+ 			}
+ 		}
++		asleep_idle = (sweet_display_off && (sweet_pm_idle_flags & 1u) && !boost && lvl == floor && idle_ms >= 160);
+ 		gpu_mhz_now = (int)(a6_level_khz(gpu.perf_level) / 1000);
+ 		lck_mtx_unlock(&sweet_gpu_lock);
+ 		if (log_abs == 0) {
+@@ -719,7 +724,7 @@ dcvs_thread(void *arg __unused, wait_result_t wr __unused)
+ sleep:
+ 		{
+ 			uint64_t dl;
+-			clock_interval_to_deadline(16, NSEC_PER_MSEC, &dl);
++			clock_interval_to_deadline(asleep_idle ? 100u : 16u, NSEC_PER_MSEC, &dl);
+ 			(void)assert_wait_deadline(&dcvs_chan, THREAD_UNINT, dl);
+ 			thread_block(THREAD_CONTINUE_NULL);
+ 		}
+diff --git a/iokit/Kernel/arm/SweetFramebuffer.cpp b/iokit/Kernel/arm/SweetFramebuffer.cpp
+index 8b4c3a2..f113f42 100644
+--- a/iokit/Kernel/arm/SweetFramebuffer.cpp
++++ b/iokit/Kernel/arm/SweetFramebuffer.cpp
+@@ -852,7 +852,7 @@ AppleCLCD::dsiSend(const uint8_t *pkt, uint32_t size)
+  * for the redraw to reach the panel RAM, DCS 0x29, then the stored level (0x51). klog "SWEET FB sleep-blank on|off".
+  */
+ extern "C" {
+-uint32_t sweet_fb_sleep_blank = 0;
++uint32_t sweet_fb_sleep_blank = 1;
+ }
+ 
+ /*
+diff --git a/osfmk/arm64/cpu.c b/osfmk/arm64/cpu.c
+index 6a31327..2a06d35 100644
+--- a/osfmk/arm64/cpu.c
++++ b/osfmk/arm64/cpu.c
+@@ -775,8 +775,8 @@ sweet_idle_stats(char *buf, size_t len)
+ 		r += sweet_idle_resumes[i];
+ 		x += sweet_idle_early[i];
+ 	}
+-	snprintf(buf, len, "idle %s(m%d): pc %llu rail %llu resumed %llu early %llu, bc %llu/%llu, err %d",
+-	    sweet_idle_on ? "on" : "off", sweet_idle_on, e, rl, r, x, sweet_bc_fires, sweet_bc_kicks, sweet_idle_err);
++	snprintf(buf, len, "idle m%d: p%llu rl%llu res%llu e%llu bc%llu/%llu err%d",
++	    sweet_idle_on, e, rl, r, x, sweet_bc_fires, sweet_bc_kicks, sweet_idle_err);
+ }
+ #endif /* SWEET */
+ 
+diff --git a/pexpert/arm/pe_fiq.c b/pexpert/arm/pe_fiq.c
+index 37e421c..d00c4ab 100644
+--- a/pexpert/arm/pe_fiq.c
++++ b/pexpert/arm/pe_fiq.c
+@@ -142,6 +142,26 @@ void sweet_gic_cpu_resume(void);
+ void
+ sweet_gic_cpu_resume(void)
+ {
++	if (gicr_base) {
++		vm_offset_t gicr_pe_base = find_gicr_pe_base();
++		uint32_t waker = gicr_read32(GICR_WAKER);
++		if ((waker & GICR_WAKER_CHILDRENASLEEP) != 0 ||
++		    (gicr_read32(GICR_ISENABLER0) & (1u << SWEET_IPI_SGI)) == 0) {
++			if (waker & GICR_WAKER_CHILDRENASLEEP) {
++				waker &= ~GICR_WAKER_PROCESSORSLEEP;
++				gicr_write32(GICR_WAKER, waker);
++				while (gicr_read32(GICR_WAKER) & GICR_WAKER_CHILDRENASLEEP) {
++					;
++				}
++			}
++			gicr_write32(GICR_IGROUPR0, 0xFFFFFFFF);
++			for (unsigned int i = 0; i < 32; i += 4) {
++				gicr_write32(GICR_IPRIORITYR0 + i, 0xA0A0A0A0);
++			}
++			gicr_write32(GICR_ISENABLER0, (1U << sweet_vtimer_intid) | (1U << SWEET_IPI_SGI));
++			__builtin_arm_dsb(DSB_SY);
++		}
++	}
+ 	__builtin_arm_wsr64("ICC_SRE_EL1", __builtin_arm_rsr64("ICC_SRE_EL1") | ICC_SRE_SRE);
+ 	__builtin_arm_isb(ISB_SY);
+ 	__builtin_arm_wsr64("ICC_BPR1_EL1", 0);
