@@ -1,0 +1,470 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Wed, 25 Nov 2026 21:00:00 +0100
+Subject: [PATCH] 1312 redfin: reset-surviving klog copy (LASTLOG, alt_ramoops) + APSS WDT bark stall dump
+
+Silent resets (WDT bite into fastboot) lost the last seconds: the live log goes through userland + USB net, the
+UFS sweetlog lags, and the RAM klog ring is inside the kernel image (the next boot overwrites it).
+
+- LASTLOG (bsd/dev/sweet_ufs.c): every klog byte is also copied (atomic offset reserve, no lock, any context) into
+  one of two 2 MB slots in the alt_ramoops carve-out at 0xb8241000 (4 MB; outside every XNU RAM range: 1054/1268
+  stop at 0xb7e00000 and restart at 0xb8654000), mapped write-combining (uncached). Header: SWEETLL1, boot counter,
+  kern.uuid, write position, last write time. Each boot takes the slot the previous boot did not use.
+  Boot line "SWEET LASTLOG: previous boot N, X bytes, ended at uptime T s"; kern.sweet_lastlog (RD string).
+  Host: tools-claude/lastlog.sh.
+- APSS WDT bark (osfmk/arm64/sweet_stall.c, SweetPlatformExpert.cpp pet thread, pexpert/arm/pe_fiq.c): after the
+  first pet, BARK_TIME 20 s and the bark interrupt on (WDT_EN bit 1); BITE_TIME and the enable bit untouched.
+  Bark SPI 0 (INTID 32, level, stock DT) routed 1-of-N; the CPU that takes it writes a full SWEET STALL dump
+  (every heartbeat, every CPU, 50 ms ping wait) and masks the SPI. Boot-arg sweetstallbark=0 skips it.
+  kern.sweet_stall_dump 2 = the same dump from the detector timer (rehearsal).
+---
+diff --git a/bsd/dev/sweet_stall.h b/bsd/dev/sweet_stall.h
+index 31b183b..80169f1 100644
+--- a/bsd/dev/sweet_stall.h
++++ b/bsd/dev/sweet_stall.h
+@@ -42,6 +42,9 @@ void sweet_stall_beat(unsigned id, const char *where);
+ void sweet_stall_idle(unsigned id, const char *where);
+ #define SWEET_WHERE(id, tag)    (sweet_stall_hb[(id)].where = (tag))
+ 
++/* 1311: APSS watchdog bark (osfmk/arm64/sweet_stall.c); the pet thread calls it right after a pet */
++void sweet_stall_wdt_setup(volatile uint32_t *wdt);
++
+ void sweet_mmio_enter(const char *tag, uint64_t pa);
+ void sweet_mmio_exit(void);
+ 
+diff --git a/bsd/dev/sweet_stall_ctl.c b/bsd/dev/sweet_stall_ctl.c
+index b95fec3..9872e06 100644
+--- a/bsd/dev/sweet_stall_ctl.c
++++ b/bsd/dev/sweet_stall_ctl.c
+@@ -3,7 +3,8 @@
+  *   kern.sweet_stall        RW int, default 1 (boot-arg sweetstall): 1 detect + print "SWEET STALL:" dumps, 0 off
+  *   kern.sweet_stall_test   WR int N (1-60): the test heartbeat stops for N s (overdue after 3 s: up to 4 test dumps)
+  *   kern.sweet_stall_stats  RD string: timers, checks, episodes, dumps, pings, max overdue, watched heartbeat ages (ms)
+- *   kern.sweet_stall_dump   WR int 1: one full dump (every watched heartbeat with its age) at the next 1 s check
++ *   kern.sweet_stall_dump   WR int 1: one full dump (every watched heartbeat with its age) at the next 1 s check;
++ *                           2: the same as a WDT bark dump (50 ms ping wait), a rehearsal of the bark path
+  *   kern.sweet_stall_dbg    RW int mask, default 0xf: dump parts (1 per-CPU lines, 2 pings, 4 names, 8 UFS log kick)
+  */
+ #include <sys/param.h>
+@@ -16,7 +17,7 @@ extern int sweet_stall_dbg;
+ extern int sweet_stall_set(int on);
+ extern int sweet_stall_test(int secs);
+ extern int sweet_stall_stats(char *buf, size_t len);
+-extern int sweet_stall_dump_req(void);
++extern int sweet_stall_dump_req(int how);
+ 
+ static int
+ sysctl_sweet_stall SYSCTL_HANDLER_ARGS
+@@ -81,10 +82,10 @@ sysctl_sweet_stall_dump SYSCTL_HANDLER_ARGS
+ 	if (error || !changed) {
+ 		return error;
+ 	}
+-	if (value != 1) {
++	if (value != 1 && value != 2) {
+ 		return EINVAL;
+ 	}
+-	return sweet_stall_dump_req() == 0 ? 0 : ENXIO;
++	return sweet_stall_dump_req(value) == 0 ? 0 : ENXIO;
+ }
+ SYSCTL_PROC(_kern, OID_AUTO, sweet_stall_dump, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, 0, 0, sysctl_sweet_stall_dump,
+-    "I", "redfin 1311: write 1 = one full SWEET STALL dump (every watched heartbeat) at the next check");
++    "I", "redfin 1311: write 1 = one full SWEET STALL dump (every watched heartbeat) at the next check, 2 = the same as a WDT bark dump");
+diff --git a/bsd/dev/sweet_ufs.c b/bsd/dev/sweet_ufs.c
+index bbea56a..5262704 100644
+--- a/bsd/dev/sweet_ufs.c
++++ b/bsd/dev/sweet_ufs.c
+@@ -2387,6 +2387,59 @@ struct sweet_mirror_header {
+ static volatile struct sweet_mirror_header *sweet_mirror_hdr;
+ static volatile char *sweet_mirror_ring;
+ 
++/*
++ * 1311 (stall-det, LASTLOG): a reset-surviving copy of the klog in Pixel 5's alt_ramoops carve-out
++ * (reserved-memory alt_ramoops_region@b8241000, 4 MB; TWRP shows it as /dev/access-ramoops, TWRP's own pstore is at
++ * 0xb7e41000 and stays untouched). XNU never maps it as RAM: the low-bank extra-RAM ranges (1054 xram, 1268 guards)
++ * stop at 0xb7e00000 and restart at 0xb8654000 (after ramdumplog). Two 2 MB slots, each a 4 KB header + ring:
++ *   "SWEETLL1" | u32 version 1 | u32 slot | u64 boot | char uuid[40] | u64 wpos | u64 last_abs | u32 size
++ * wpos = bytes ever written (byte n at +4096 + n % size), last_abs = mach_absolute_time of the last write.
++ * Each boot takes the slot the previous boot (highest valid boot counter) did not use and leaves that one intact;
++ * every byte that goes into the klog ring (sweet_log_put, any context, interrupts off included) is copied with an
++ * atomic offset reserve, no lock. Write-combining (uncached) mapping: stores reach DDR without cache maintenance.
++ * kern.sweet_lastlog (RD string): the previous slot's PA, length, boot and uuid. Host: tools-claude/lastlog.sh.
++ */
++#define SWEET_LL_PA             0xb8241000ULL
++#define SWEET_LL_SLOT           (2u << 20)
++#define SWEET_LL_HDR            0x1000u
++#define SWEET_LL_DATA           (SWEET_LL_SLOT - SWEET_LL_HDR)
++struct sweet_ll_header {
++	char magic[8];
++	uint32_t version;
++	uint32_t slot;
++	uint64_t boot;
++	char uuid[40];
++	uint64_t wpos;
++	uint64_t last_abs;
++	uint32_t size;
++	uint32_t pad;
++};
++static volatile struct sweet_ll_header *sweet_ll_hdr;
++static volatile char *sweet_ll_ring;
++static uint64_t sweet_ll_pos;
++static char sweet_ll_prev[256] = "no previous boot in the lastlog region";
++SYSCTL_STRING(_kern, OID_AUTO, sweet_lastlog, CTLFLAG_RD | CTLFLAG_LOCKED, sweet_ll_prev, sizeof(sweet_ll_prev),
++    "1311: previous boot's klog copy in alt_ramoops (pa, len, wrapped, boot, uuid, end uptime)");
++
++static void
++sweet_ll_put(const char *c, int size)
++{
++	volatile char *r = sweet_ll_ring;
++	volatile struct sweet_ll_header *h = sweet_ll_hdr;
++	if (r == NULL || h == NULL) {
++		return;
++	}
++	uint64_t at = os_atomic_add_orig(&sweet_ll_pos, (uint64_t)size, relaxed);
++	for (int i = 0; i < size; i++) {
++		r[(at + (uint64_t)i) % SWEET_LL_DATA] = c[i];
++	}
++	uint64_t end = at + (uint64_t)size;
++	if (end > h->wpos) {
++		h->wpos = end;
++	}
++	h->last_abs = mach_absolute_time();
++}
++
+ static void
+ sweet_log_put(const char *c, int size)
+ {
+@@ -2394,6 +2447,7 @@ sweet_log_put(const char *c, int size)
+ 	for (int i = 0; i < size; i++) {
+ 		sweet_log_ring[(at + (uint64_t)i) % SWEET_LOG_SIZE] = c[i];
+ 	}
++	sweet_ll_put(c, size);  /* 1311 */
+ 	if (sweet_mirror_ring) {
+ 		for (int i = 0; i < size; i++) {
+ 			sweet_mirror_ring[(at + (uint64_t)i) % SWEET_LOG_SIZE] = c[i];
+@@ -2407,9 +2461,95 @@ sweet_log_put(const char *c, int size)
+ 
+ void sweet_log_mirror_start(void);
+ 
++/* 1311: pick and set up this boot's lastlog slot, describe the previous one (thread context, once) */
++static void
++sweet_lastlog_start(void)
++{
++	extern char kernel_uuid_string[];
++	extern vm_offset_t ml_io_map_wcomb(vm_offset_t, vm_size_t);
++	vm_offset_t m = ml_io_map_wcomb((vm_offset_t)SWEET_LL_PA, 2 * SWEET_LL_SLOT);
++	if (!m) {
++		printf("SWEET LASTLOG: map of 0x%llx failed\n", SWEET_LL_PA);
++		return;
++	}
++	volatile struct sweet_ll_header *hs[2];
++	bool ok[2];
++	for (int k = 0; k < 2; k++) {
++		hs[k] = (volatile struct sweet_ll_header *)(m + (vm_offset_t)k * SWEET_LL_SLOT);
++		const char *mg = "SWEETLL1";
++		ok[k] = hs[k]->version == 1 && hs[k]->size == SWEET_LL_DATA && hs[k]->slot == (uint32_t)k;
++		for (int i = 0; i < 8; i++) {
++			ok[k] = ok[k] && hs[k]->magic[i] == mg[i];
++		}
++	}
++	int prev = -1;
++	if (ok[0] && (!ok[1] || hs[0]->boot >= hs[1]->boot)) {
++		prev = 0;
++	} else if (ok[1]) {
++		prev = 1;
++	}
++	int cur = prev == 0 ? 1 : 0;
++	uint64_t boot = prev >= 0 ? hs[prev]->boot + 1 : 1;
++	if (prev >= 0) {
++		volatile struct sweet_ll_header *p = hs[prev];
++		char uuid[41];
++		for (int i = 0; i < 40; i++) {
++			uuid[i] = p->uuid[i];
++		}
++		uuid[40] = 0;
++		uint64_t wpos = p->wpos, ms = p->last_abs / 19200;   /* 19.2 MHz, as the klog's own stamps */
++		uint64_t len = wpos > SWEET_LL_DATA ? SWEET_LL_DATA : wpos;
++		snprintf(sweet_ll_prev, sizeof(sweet_ll_prev), "boot %llu slot %d pa 0x%llx len %llu wpos %llu size %u%s uuid %s "
++		    "ended at uptime %llu.%03llu s | this boot %llu slot %d", p->boot, prev,
++		    SWEET_LL_PA + (uint64_t)prev * SWEET_LL_SLOT + SWEET_LL_HDR, len, wpos, SWEET_LL_DATA,
++		    wpos > SWEET_LL_DATA ? " wrapped" : "", uuid, ms / 1000, ms % 1000, boot, cur);
++	}
++	volatile struct sweet_ll_header *h = hs[cur];
++	for (int i = 0; i < 8; i++) {
++		h->magic[i] = 0;
++	}
++	__asm__ volatile ("dsb sy" ::: "memory");
++	h->version = 1;
++	h->slot = (uint32_t)cur;
++	h->boot = boot;
++	for (int i = 0; i < 40; i++) {
++		h->uuid[i] = i < 36 ? kernel_uuid_string[i] : 0;
++	}
++	h->wpos = 0;
++	h->last_abs = mach_absolute_time();
++	h->size = SWEET_LL_DATA;
++	const char *mg = "SWEETLL1";
++	for (int i = 0; i < 8; i++) {
++		h->magic[i] = mg[i];
++	}
++	__asm__ volatile ("dsb sy" ::: "memory");
++	/* this boot's console so far, then every byte as it comes */
++	volatile char *r = (volatile char *)(m + (vm_offset_t)cur * SWEET_LL_SLOT + SWEET_LL_HDR);
++	uint64_t total = os_atomic_load(&sweet_log_total, relaxed);
++	uint64_t from = total > SWEET_LL_DATA ? total - SWEET_LL_DATA : 0;
++	for (uint64_t i = from; i < total; i++) {
++		r[(i - from) % SWEET_LL_DATA] = sweet_log_ring[i % SWEET_LOG_SIZE];
++	}
++	sweet_ll_pos = total - from;
++	h->wpos = sweet_ll_pos;
++	__asm__ volatile ("dsb sy" ::: "memory");
++	sweet_ll_ring = r;
++	sweet_ll_hdr = h;
++	if (prev >= 0) {
++		printf("SWEET LASTLOG: previous boot %llu, %llu bytes, ended at uptime %llu.%03llu s (kern.sweet_lastlog: %s)\n",
++		    hs[prev]->boot, hs[prev]->wpos > SWEET_LL_DATA ? (uint64_t)SWEET_LL_DATA : hs[prev]->wpos,
++		    (hs[prev]->last_abs / 19200) / 1000, (hs[prev]->last_abs / 19200) % 1000, sweet_ll_prev);
++	} else {
++		printf("SWEET LASTLOG: previous boot none (no valid slot at 0x%llx)\n", SWEET_LL_PA);
++	}
++	printf("SWEET LASTLOG: this boot %llu -> slot %d at 0x%llx (2 MB ring, alt_ramoops)\n", boot, cur,
++	    SWEET_LL_PA + (uint64_t)cur * SWEET_LL_SLOT);
++}
++
+ void
+ sweet_log_mirror_start(void)
+ {
++	sweet_lastlog_start();  /* 1311 */
+ 	extern vm_offset_t ml_io_map_wcomb(vm_offset_t, vm_size_t);
+ 	vm_offset_t m = ml_io_map_wcomb((vm_offset_t)SWEET_MIRROR_PA, 0x1000 + SWEET_LOG_SIZE);
+ 	if (!m) {
+diff --git a/iokit/Kernel/arm/SweetPlatformExpert.cpp b/iokit/Kernel/arm/SweetPlatformExpert.cpp
+index 2514af3..897db99 100644
+--- a/iokit/Kernel/arm/SweetPlatformExpert.cpp
++++ b/iokit/Kernel/arm/SweetPlatformExpert.cpp
+@@ -33,6 +33,7 @@ OSDefineMetaClassAndStructors(SweetPlatformExpert, IODTPlatformExpert);
+  */
+ extern "C" vm_offset_t ml_io_map(vm_offset_t phys_addr, vm_size_t size);
+ 
++#include "../../../bsd/dev/sweet_stall.h"      /* 1311 */
+ #define FLAME_WDT_PA    0x17c10000
+ #define FLAME_WDT_RST   0x04
+ #define FLAME_WDT_EN    0x08
+@@ -46,6 +47,9 @@ flame_wdt_thread(void *arg)
+ 	PE_parse_boot_argn("flamereboot", &reboot_s, sizeof(reboot_s));
+ 	for (int t = 0; reboot_s <= 0 || t < reboot_s; t += FLAME_WDT_PET_S) {
+ 		wdt[FLAME_WDT_RST / 4] = 1;
++		if (t == 0) {
++			sweet_stall_wdt_setup(wdt);     /* 1311: bark at 20 s -> SWEET STALL dump (bite unchanged) */
++		}
+ 		IOSleep(FLAME_WDT_PET_S * 1000);
+ 	}
+ 	IOLog("FLAME WDT: flamereboot=%d reached, no more pets: reset follows\n", reboot_s);
+diff --git a/osfmk/arm64/sweet_stall.c b/osfmk/arm64/sweet_stall.c
+index f8669c8..2e997d9 100644
+--- a/osfmk/arm64/sweet_stall.c
++++ b/osfmk/arm64/sweet_stall.c
+@@ -27,6 +27,10 @@
+  * kern.sweet_stall_test N (1-60): the test heartbeat stops beating for N s (4 test dumps per write, not counted in
+  * the 8). kern.sweet_stall_dump 1: one full dump (every watched heartbeat, "age") at the next check, not counted.
+  * kern.sweet_stall_dbg MASK (default 0xf): dump parts, 1 per-CPU lines, 2 pings, 4 names, 8 UFS log kick.
++ *
++ * 1312: the APSS watchdog bark (20 s without a pet; bite unchanged at 30 s) writes the same full dump from whichever
++ * CPU takes SPI 0 (see sweet_stall_wdt_setup); kern.sweet_stall_dump 2 rehearses it from the detector timer. The
++ * klog, dumps included, is also copied into a reset-surviving slot in alt_ramoops (bsd/dev/sweet_ufs.c, LASTLOG).
+  * kern.sweet_stall_stats: counters.
+  */
+ #if defined(ARM64_BOARD_CONFIG_SWEET)
+@@ -133,8 +137,9 @@ static bool ss_ep_active;
+ static uint64_t ss_ep_start, ss_last_dump, ss_test_until;
+ static uint32_t ss_dumps, ss_test_left, ss_episodes, ss_checks, ss_test_dumps;
+ static uint64_t ss_max_overdue_ms;
+-static volatile uint32_t ss_force;     /* kern.sweet_stall_dump: one full dump at the next check */
++static volatile uint32_t ss_force;     /* kern.sweet_stall_dump: 1 one full dump at the next check, 2 the same as a bark */
+ static bool ss_force_all;
++static const char *ss_bark_why;         /* non-NULL: a WDT bark dump (or its kern.sweet_stall_dump 2 rehearsal) */
+ 
+ /* pings */
+ static volatile uint64_t ss_ping_sent[SS_NCPU], ss_ping_ans[SS_NCPU];
+@@ -411,7 +416,8 @@ ss_dump(uint64_t now, int me, uint32_t mask, bool real)
+ 			ss_pings_busy++;
+ 		}
+ 	}
+-	uint64_t until = mach_absolute_time() + ss_period_abs / 500;    /* 2 ms (big cores wake from power collapse in ~0.8 ms) */
++	/* 2 ms (big cores wake from power collapse in ~0.8 ms); a bark waits 50 ms: the last word before the bite */
++	uint64_t until = mach_absolute_time() + (ss_bark_why ? ss_period_abs / 20 : ss_period_abs / 500);
+ 	for (;;) {
+ 		bool open = false;
+ 		for (int i = 0; i <= maxc; i++) {
+@@ -434,7 +440,10 @@ ss_dump(uint64_t now, int me, uint32_t mask, bool real)
+ 		tl += snprintf(tmr + tl, sizeof(tmr) - (size_t)(tl < (int)sizeof(tmr) ? tl : (int)sizeof(tmr) - 1), "%s cpu%d %llu ms", k ? "," : "", ss_tmr_cpu[k],
+ 		    l && l <= now ? ss_ms(now - l) : 0);
+ 	}
+-	if (real) {
++	if (ss_bark_why) {
++		ss_emitf("SWEET STALL: WDT BARK dump (%s) at %llu.%03llu s: %u overdue (cpu %d; timers%s ago; slide %#lx)",
++		    ss_bark_why, ns / NSEC_PER_SEC, (ns / NSEC_PER_MSEC) % 1000, n, me, tmr, (unsigned long)vm_kernel_slide);
++	} else if (real) {
+ 		ss_emitf("SWEET STALL: dump %u/%u at %llu.%03llu s: %u overdue (detector cpu %d; timers%s ago; slide %#lx)",
+ 		    ss_dumps, SS_MAX_DUMPS, ns / NSEC_PER_SEC, (ns / NSEC_PER_MSEC) % 1000, n, me, tmr, (unsigned long)vm_kernel_slide);
+ 	} else if (ss_force_all) {
+@@ -456,7 +465,7 @@ ss_dump(uint64_t now, int me, uint32_t mask, bool real)
+ 		ss_cpu_line(i, me, mach_absolute_time(), true);
+ 	}
+ 	__asm__ volatile ("dsb sy" ::: "memory");      /* the write-combining klog mirror (sweet_ufs.c) */
+-	if (sweet_stall_dbg & 8) {
++	if ((sweet_stall_dbg & 8) && !ss_bark_why) {
+ 		sweet_log_kick();
+ 	}
+ }
+@@ -493,11 +502,13 @@ ss_check(uint64_t now, int me)
+ 		}
+ 	}
+ 	if (ss_force) {
++		ss_bark_why = ss_force == 2 ? "rehearsal: kern.sweet_stall_dump 2, no bark" : NULL;
+ 		ss_force = 0;
+ 		ss_force_all = true;
+ 		ss_test_dumps++;
+ 		ss_dump(now, me, mask, false);
+ 		ss_force_all = false;
++		ss_bark_why = NULL;
+ 		return;
+ 	}
+ 	if (mask == 0) {
+@@ -631,18 +642,95 @@ sweet_stall_start(void)
+ int sweet_stall_set(int on);
+ int sweet_stall_test(int secs);
+ int sweet_stall_stats(char *buf, size_t len);
+-int sweet_stall_dump_req(void);
++int sweet_stall_dump_req(int how);
+ 
+ int
+-sweet_stall_dump_req(void)
++sweet_stall_dump_req(int how)
+ {
+ 	if (!ss_inited || !sweet_stall_on) {
+ 		return -1;
+ 	}
+-	ss_force = 1;
++	ss_force = (uint32_t)how;
+ 	return 0;
+ }
+ 
++/*
++ * APSS watchdog bark (1311). The shim arms qcom,wdt@17c10000 with the bite at 30 s (bark 28 s, its interrupt off);
++ * SweetPlatformExpert's thread pets it every 5 s. Right after its first pet: BARK_TIME = 20 s, the bark interrupt
++ * enabled (WDT_EN bit 1; bit 0 and BITE_TIME untouched), bark SPI 0 (INTID 32, level, stock DT
++ * interrupts = <0 0 4>) attached and routed 1-of-N. No pet for 20 s: the CPU that takes it writes a full dump (every
++ * heartbeat, every CPU with breadcrumbs and a 50 ms ping) into the klog (and so into the lastlog slot), masks the
++ * SPI (a level interrupt that stays up until a pet) and returns; the bite still comes at 30 s as before.
++ */
++#define SS_WDT_HZ       32765u
++#define SS_WDT_INTID    32u
++extern bool sweet_spi_attach(uint32_t intid, bool edge, void (*fn)(void *arg), void *arg);
++extern void sweet_spi_mask(uint32_t intid, bool masked);
++extern bool sweet_spi_route_any(uint32_t intid);
++static volatile uint32_t *ss_wdt;
++static uint32_t ss_barks;
++
++static void
++ss_bark_irq(__unused void *arg)
++{
++	sweet_spi_mask(SS_WDT_INTID, true);
++	uint64_t now = mach_absolute_time();
++	int me = cpu_number();
++	ss_barks++;
++	ss_emitf("SWEET STALL: WDT BARK on cpu %d: no pet for %u s, bite at %u s (sts %#x)", me,
++	    ss_wdt ? ss_wdt[0x10 / 4] / SS_WDT_HZ : 0, ss_wdt ? ss_wdt[0x14 / 4] / SS_WDT_HZ : 0, ss_wdt ? ss_wdt[0x0c / 4] : 0);
++	/* the 1 s detector may be mid-dump on another CPU: wait up to 50 ms for it, then go anyway */
++	uint64_t until = now + ss_period_abs / 20;
++	while (!os_atomic_cmpxchg(&ss_dumping, 0u, 1u, acquire) && mach_absolute_time() < until) {
++	}
++	uint32_t mask = 0;
++	for (unsigned id = 0; id < SWEET_STALL_N; id++) {
++		struct sweet_stall_hb *h = &sweet_stall_hb[id];
++		uint64_t thr = h->period_ms * 5ull / 2;
++		if (h->name != NULL && h->last != 0 && h->last <= now && ss_ms(now - h->last) > (thr < 3000 ? 3000 : thr)) {
++			mask |= 1u << id;
++		}
++	}
++	ss_bark_why = "no WDT pet for 20 s";
++	ss_force_all = true;
++	ss_dump(now, me, mask, false);
++	ss_force_all = false;
++	ss_bark_why = NULL;
++	ss_emitf("SWEET STALL: WDT BARK dump done on cpu %d (SPI %u masked; bite unchanged)", me, SS_WDT_INTID);
++	__asm__ volatile ("dsb sy" ::: "memory");
++	os_atomic_store(&ss_dumping, 0u, release);
++}
++
++void
++sweet_stall_wdt_setup(volatile uint32_t *wdt)
++{
++	int v = 1;
++	if (wdt == NULL || ss_wdt != NULL || (PE_parse_boot_argn("sweetstallbark", &v, sizeof(v)) && v == 0)) {
++		return;
++	}
++	if (ss_period_abs == 0) {
++		nanoseconds_to_absolutetime(NSEC_PER_SEC, &ss_period_abs);
++	}
++	uint32_t en = wdt[0x08 / 4], bark = wdt[0x10 / 4], bite = wdt[0x14 / 4], nb = 20 * SS_WDT_HZ;
++	if (!(en & 1) || bite <= nb + 2 * SS_WDT_HZ) {
++		printf("SWEET STALL: WDT bark not set up (en %#x bark %#x bite %#x)\n", en, bark, bite);
++		return;
++	}
++	ss_wdt = wdt;
++	if (!sweet_spi_attach(SS_WDT_INTID, false, ss_bark_irq, NULL)) {
++		printf("SWEET STALL: WDT bark: SPI %u not attached\n", SS_WDT_INTID);
++		ss_wdt = NULL;
++		return;
++	}
++	bool any = sweet_spi_route_any(SS_WDT_INTID);
++	wdt[0x10 / 4] = nb;             /* BARK_TIME; BITE_TIME untouched */
++	wdt[0x08 / 4] = en | 2;         /* bark interrupt on; enable bit kept */
++	__asm__ volatile ("dsb sy" ::: "memory");
++	printf("SWEET STALL: WDT bark at %u s (was %u s, interrupt off), bite %u s unchanged; en %#x -> %#x; SPI %u %s\n",
++	    nb / SS_WDT_HZ, bark / SS_WDT_HZ, bite / SS_WDT_HZ, en, wdt[0x08 / 4], SS_WDT_INTID,
++	    any ? "routed 1-of-N" : "routed to the pet thread's CPU (no 1-of-N)");
++}
++
+ int
+ sweet_stall_set(int on)
+ {
+@@ -687,8 +775,8 @@ sweet_stall_stats(char *buf, size_t len)
+ 		    ss_tmr_armed[k] ? "" : " (stopped)");
+ 	}
+ 	n += snprintf(buf + n, len - (size_t)n, " | checks %u episodes %u dumps %u/%u test dumps %u | pings %u busy %u | "
+-	    "max overdue %llu ms | watched", ss_checks, ss_episodes, ss_dumps, SS_MAX_DUMPS, ss_test_dumps, ss_pings,
+-	    ss_pings_busy, ss_max_overdue_ms);
++	    "max overdue %llu ms | wdt bark %s, barks %u | watched", ss_checks, ss_episodes, ss_dumps, SS_MAX_DUMPS, ss_test_dumps,
++	    ss_pings, ss_pings_busy, ss_max_overdue_ms, ss_wdt ? "20 s" : "off", ss_barks);
+ 	for (unsigned id = 0; id < SWEET_STALL_N && n < (int)len - 40; id++) {
+ 		struct sweet_stall_hb *h = &sweet_stall_hb[id];
+ 		if (h->name != NULL && h->last != 0 && h->last <= now) {
+diff --git a/pexpert/arm/pe_fiq.c b/pexpert/arm/pe_fiq.c
+index d00c4ab..2793949 100644
+--- a/pexpert/arm/pe_fiq.c
++++ b/pexpert/arm/pe_fiq.c
+@@ -128,6 +128,23 @@ sweet_spi_attach(uint32_t intid, bool edge, void (*fn)(void *arg), void *arg)
+ 	return true;
+ }
+ 
++/*
++ * 1311 (stall-det, WDT bark): route an attached SPI to any participating CPU (GICD_IROUTER.Interrupt_Routing_Mode
++ * 1-of-N) instead of the attaching one, so a stuck CPU cannot swallow it. false (route unchanged) when the
++ * distributor has no 1-of-N support (GICD_TYPER.No1N).
++ */
++bool sweet_spi_route_any(uint32_t intid);
++bool
++sweet_spi_route_any(uint32_t intid)
++{
++	if (intid < 32 || intid >= SWEET_SPI_MAX || gicd_base == 0 || (gicd_read32(0x0004) & (1u << 25))) {
++		return false;
++	}
++	*(volatile uint64_t *)(gicd_base + GICD_IROUTER(intid)) = 1ULL << 31;
++	sweet_gicd_rwp();
++	return true;
++}
++
+ /* Masked: the line stays quiet at the GIC (a driver giving up on a storming interrupt). */
+ void
+ sweet_spi_mask(uint32_t intid, bool masked)
