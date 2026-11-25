@@ -42,6 +42,7 @@
 #include <kern/locks.h>
 #include <kern/kalloc.h>
 #include <kern/thread.h>
+#include <kern/sched_prim.h>
 #include <kern/clock.h>
 #include <pexpert/pexpert.h>
 #include <libkern/libkern.h>
@@ -65,7 +66,6 @@ uint32_t sweet_bb;
 static LCK_GRP_DECLARE(sbb_grp, "sweet-bb");
 static LCK_MTX_DECLARE(ml_lock, &sbb_grp);      /* the GLINK FIFOs, intents, channel state */
 static LCK_MTX_DECLARE(q_lock, &sbb_grp);       /* the packet queues (taken inside ml_lock, never the other way) */
-static LCK_MTX_DECLARE(wait_lock, &sbb_grp);    /* the thread's sleep */
 
 /* ---- time ---- */
 
@@ -95,13 +95,37 @@ sleep_us(uint32_t us)
 #define APPS_PROC_ID            1u
 #define IPCC_PHYS               0x00408000UL
 #define IPCC_SEND_ID            0x0c
+#define IPCC_RECEIVED           0x10
+#define IPCC_ENABLE             0x14
+#define IPCC_CLEAR              0x1c
+#define IPCC_NOBODY             0xffffffffu
+#define IPCC_CLIENT_MPSS        2u
+#define IPCC_CLIENT_LPASS       3u
+#define IPCC_INTID              (32u + 229u)
 #define DB_MODEM_GLINK          ((2u << 16) | 0u)       /* client MPSS 2, signal GLINK_QMP 0 (wland ipcc.h) */
+extern bool sweet_spi_attach(uint32_t intid, bool edge, void (*fn)(void *arg), void *arg);
+extern void sweet_spi_mask(uint32_t intid, bool masked);
+extern volatile int sweet_display_off;
+extern uint32_t sweet_pm_idle_flags;
+void sbb_wake(void);
+void sweet_ipcc_init(void);
+void sweet_ipcc_register_adsp(void (*wake_fn)(void));
+void sweet_ipcc_drain(void);
+void sweet_ipcc_take_adsp(uint32_t *glink_cnt, uint32_t *smp2p_cnt);
 #define ITEM_GLINK_DESC         478u
 #define ITEM_GLINK_TX           479u            /* ours: apps -> modem */
 #define ITEM_GLINK_RX           480u            /* the modem's */
 #define GLINK_TX_FIFO_SIZE      16384u
 
 static vm_offset_t smem_va, tcsr_va, ipcc_va;
+static LCK_MTX_DECLARE(ipcc_mtx, &sbb_grp);
+static volatile uint32_t ipcc_init_once, sbb_woken;
+static int sbb_wait_chan;
+static bool ipcc_irq_on;
+static void (* volatile ipcc_adsp_wake)(void);
+static uint32_t ipcc_adsp_glink, ipcc_adsp_smp2p, ipcc_mpss_glink;
+static uint64_t ipcc_irqs;
+SYSCTL_QUAD(_kern, OID_AUTO, sweet_ipcc_irqs, CTLFLAG_RD | CTLFLAG_LOCKED, &ipcc_irqs, "");
 
 static inline uint32_t
 rd32(vm_offset_t va)
@@ -147,6 +171,83 @@ static void
 ring_modem(void)
 {
 	wr32(ipcc_va + IPCC_SEND_ID, DB_MODEM_GLINK);
+}
+
+static void
+sweet_ipcc_irq(__unused void *arg)
+{
+	sweet_spi_mask(IPCC_INTID, true);
+	os_atomic_inc(&ipcc_irqs, relaxed);
+	sbb_wake();
+	void (*fn)(void) = ipcc_adsp_wake;
+	if (fn) {
+		fn();
+	}
+}
+
+void
+sweet_ipcc_init(void)
+{
+	if (ipcc_va == 0) {
+		ipcc_va = ml_io_map(IPCC_PHYS, 0x1000);
+	}
+	if (ipcc_va && os_atomic_cmpxchg(&ipcc_init_once, 0u, 1u, acq_rel)) {
+		ipcc_irq_on = sweet_spi_attach(IPCC_INTID, false, sweet_ipcc_irq, NULL);
+		SAY("IPCC INTID %u %s\n", IPCC_INTID, ipcc_irq_on ? "attached" : "unavailable (poll)");
+	}
+}
+
+void
+sweet_ipcc_register_adsp(void (*wake_fn)(void))
+{
+	ipcc_adsp_wake = wake_fn;
+	sweet_ipcc_init();
+}
+
+void
+sweet_ipcc_drain(void)
+{
+	if (!ipcc_va) {
+		return;
+	}
+	lck_mtx_lock(&ipcc_mtx);
+	bool unknown = false;
+	for (unsigned i = 0; i < 32; i++) {
+		uint32_t who = rd32(ipcc_va + IPCC_RECEIVED);
+		if (who == IPCC_NOBODY) {
+			break;
+		}
+		uint32_t cli = who >> 16, sig = who & 0xffff;
+		if (cli == IPCC_CLIENT_LPASS) {
+			wr32(ipcc_va + IPCC_CLEAR, who);
+			if (sig == 0) {
+				ipcc_adsp_glink++;
+			} else if (sig == 2) {
+				ipcc_adsp_smp2p++;
+			}
+		} else if (cli == IPCC_CLIENT_MPSS) {
+			wr32(ipcc_va + IPCC_CLEAR, who);
+			ipcc_mpss_glink++;
+		} else {
+			unknown = true;
+			break;
+		}
+	}
+	if (ipcc_irq_on && !unknown && (sweet_pm_idle_flags & 8)) {
+		sweet_spi_mask(IPCC_INTID, false);
+	}
+	lck_mtx_unlock(&ipcc_mtx);
+}
+
+void
+sweet_ipcc_take_adsp(uint32_t *glink_cnt, uint32_t *smp2p_cnt)
+{
+	lck_mtx_lock(&ipcc_mtx);
+	*glink_cnt = ipcc_adsp_glink;
+	ipcc_adsp_glink = 0;
+	*smp2p_cnt = ipcc_adsp_smp2p;
+	ipcc_adsp_smp2p = 0;
+	lck_mtx_unlock(&ipcc_mtx);
 }
 
 /* ---- SMEM (port of wland smem.c: partitions the apps CPU is part of, or the global one, only) ---- */
@@ -1349,25 +1450,27 @@ sbb_server(uint32_t svc, uint32_t inst, uint32_t *node, uint32_t *port, uint32_t
 
 /* ---- the thread ---- */
 
-static bool wake_flag;
 static uint32_t idle_us = 4000;
 static uint64_t rounds;
 
 void
 sbb_wake(void)
 {
-	lck_mtx_lock(&wait_lock);
-	wake_flag = true;
-	wakeup(&wake_flag);
-	lck_mtx_unlock(&wait_lock);
+	os_atomic_store(&sbb_woken, 1u, release);
+	thread_wakeup(&sbb_wait_chan);
 }
 
 static void
 sbb_thread(__unused void *param, __unused wait_result_t wr)
 {
 	SAY("thread up (sweetbb=0x%x)\n", sweet_bb);
+	sweet_ipcc_init();
+	if (ipcc_va && ipcc_irq_on) {
+		wr32(ipcc_va + IPCC_ENABLE, DB_MODEM_GLINK);
+	}
 	for (;;) {
 		rounds++;
+		sweet_ipcc_drain();
 		lck_mtx_lock(&ml_lock);
 		if (gl.desc != 0) {
 			pump_locked();
@@ -1410,15 +1513,35 @@ sbb_thread(__unused void *param, __unused wait_result_t wr)
 			}
 			sweet_qmux_poll();
 		}
-		uint64_t now = sbb_ms();
-		uint32_t us = gl.desc == 0 ? 100000 : (now - gl.last_traffic < 2000 ? 1000 : (idle_us < 1000 ? 1000 : idle_us));
-		struct timespec ts = { .tv_sec = us / 1000000, .tv_nsec = (long)(us % 1000000) * 1000 };
-		lck_mtx_lock(&wait_lock);
-		if (!wake_flag) {
-			(void)msleep(&wake_flag, &wait_lock, PZERO, "sweetbb", &ts);
+		uint64_t now = sbb_ms(), idle_ms = now >= gl.last_traffic ? now - gl.last_traffic : 0;
+		uint32_t us;
+		if (gl.desc == 0) {
+			us = 100000;
+		} else if (sweet_pm_idle_flags & 8) {
+			if (idle_ms < 150) {
+				us = 1000;
+			} else if (idle_ms < 2000) {
+				us = 10000;
+			} else {
+				uint32_t deep_us = sweet_display_off ? 50000u : 20000u;
+				us = idle_us > deep_us ? idle_us : deep_us;
+			}
+		} else {
+			us = idle_ms < 2000 ? 1000 : (idle_us < 1000 ? 1000 : idle_us);
 		}
-		wake_flag = false;
-		lck_mtx_unlock(&wait_lock);
+		if (!os_atomic_load(&sbb_woken, acquire)) {
+			uint64_t dl;
+			clock_interval_to_deadline(us, NSEC_PER_USEC, &dl);
+			if (assert_wait_deadline(&sbb_wait_chan, THREAD_UNINT, dl) == THREAD_WAITING) {
+				sweet_ipcc_drain();
+				if (os_atomic_load(&sbb_woken, acquire)) {
+					clear_wait(current_thread(), THREAD_AWAKENED);
+				} else {
+					thread_block(THREAD_CONTINUE_NULL);
+				}
+			}
+		}
+		os_atomic_store(&sbb_woken, 0u, relaxed);
 	}
 }
 

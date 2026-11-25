@@ -43,6 +43,10 @@ extern vm_offset_t ml_io_map_wcomb(vm_offset_t, vm_size_t);
 void sweet_usb_probe(void);
 static void sweet_usb_gadget_start(vm_offset_t dwc);
 extern ppnum_t pmap_find_phys(pmap_t pmap, addr64_t va);
+extern bool sweet_spi_attach(uint32_t intid, bool edge, void (*fn)(void *arg), void *arg);
+extern volatile int sweet_display_off;
+extern uint32_t sweet_pm_idle_flags;
+#define DWC3_IRQ_INTID  (32u + 240u)
 
 #define GCC_PA                  0x00100000
 #define GCC_SIZE                0x00090000
@@ -382,6 +386,11 @@ SYSCTL_QUAD(_kern, OID_AUTO, sweet_usb_tx_drops, CTLFLAG_RD | CTLFLAG_LOCKED, &u
  */
 static int ud_recover = 1;
 static uint64_t ud_resets, ud_rearms, ud_stuck, ud_stale, ud_tx_done;
+static volatile bool ud_irq_on;
+static uint64_t ud_irqs;
+SYSCTL_UINT(_kern, OID_AUTO, sweet_pm_idle, CTLFLAG_RW | CTLFLAG_LOCKED, &sweet_pm_idle_flags, 0,
+    "1299/1300 PM idle flags (1 vsync pause, 2 orient quiesce, 4 usb irq, 8 ipcc irq/backoff, 16 ipa/keys)");
+SYSCTL_QUAD(_kern, OID_AUTO, sweet_usb_irqs, CTLFLAG_RD | CTLFLAG_LOCKED, &ud_irqs, "");
 static uint32_t ud_cfg_count;
 static vm_offset_t ud_tx_trb;   /* first TRB of the TX transfer in flight (single or batch) */
 static uint64_t ud_tx_trb_pa;
@@ -419,6 +428,44 @@ ud_sleep_us_crit(unsigned us)
 	    deadline, 0) == THREAD_WAITING) {
 		thread_block(THREAD_CONTINUE_NULL);
 	}
+}
+
+static uint64_t
+ud_now_ms(void)
+{
+	uint64_t ns;
+	absolutetime_to_nanoseconds(mach_absolute_time(), &ns);
+	return ns / NSEC_PER_MSEC;
+}
+
+static void
+ud_irq(__unused void *arg)
+{
+	if (ud.dwc) {
+		dwc_wr(GEVNTSIZ, (1u << 31) | UD_EVT_SIZE);
+		__asm__ volatile ("dsb sy" ::: "memory");
+	}
+	os_atomic_inc(&ud_irqs, relaxed);
+	thread_wakeup(&ud.sleep_chan);
+}
+
+static void
+ud_sleep_irq_ms(unsigned ms)
+{
+	uint64_t deadline;
+	clock_interval_to_deadline(ms, NSEC_PER_MSEC, &deadline);
+	wait_result_t wr = assert_wait_deadline(&ud.sleep_chan, THREAD_UNINT, deadline);
+	if (wr == THREAD_WAITING) {
+		dwc_wr(GEVNTSIZ, UD_EVT_SIZE);
+		__asm__ volatile ("dsb sy" ::: "memory");
+		if ((dwc_rd(GEVNTCOUNT) & 0xffff) != 0) {
+			dwc_wr(GEVNTSIZ, (1u << 31) | UD_EVT_SIZE);
+			clear_wait(current_thread(), THREAD_AWAKENED);
+			return;
+		}
+		thread_block(THREAD_CONTINUE_NULL);
+	}
+	dwc_wr(GEVNTSIZ, (1u << 31) | UD_EVT_SIZE);
 }
 
 static int
@@ -1169,6 +1216,8 @@ static void
 ud_thread(void *arg __unused, wait_result_t wr __unused)
 {
 	uint32_t ticks = 0;
+	uint64_t next_stat = 10000, next_60s = 5000;
+	uint64_t t0_ms = ud_now_ms(), last_ms = t0_ms;
 	/* redfin (0969): poll every 1 ms while events flow, every 10 ms after 200 quiet polls; sweetudpoll=1: always 1 ms */
 	uint32_t quiet = 0, fast = 0, sub_us = 0;
 	/* 1045 watchdog: ms with TX busy and no RX/TX progress, the counters/events then, last re-arm */
@@ -1176,10 +1225,15 @@ ud_thread(void *arg __unused, wait_result_t wr __unused)
 	uint64_t wd_rx = 0, wd_txc = 0;
 	PE_parse_boot_argn("sweetudpoll", &fast, sizeof(fast));
 	for (;;) {
+		dwc_wr(GEVNTSIZ, (1u << 31) | UD_EVT_SIZE);
 		uint32_t count = dwc_rd(GEVNTCOUNT) & 0xffff;
+		uint64_t now_ms = ud_now_ms();
+		uint32_t dt = (uint32_t)(now_ms >= last_ms ? now_ms - last_ms : 0);
+		last_ms = now_ms;
+		bool irq_mode = ud_irq_on && (sweet_pm_idle_flags & 4) && fast != 1;
 		/* 1034: kern.sweet_usb_poll_us polls faster while TX is in flight or within 5 ms of an event
-		 * (not 0969's 200 ms: the live log's 100 ms datagrams would keep it on); ticks/quiet stay in ms */
-		uint32_t pus = (uint32_t)ud_poll_us;
+		 * (not 0969's 200 ms: the live log's 100 ms datagrams would keep it on); disabled while IRQ-driven */
+		uint32_t pus = irq_mode ? 0 : (uint32_t)ud_poll_us;
 		bool fastpoll = pus != 0 && (quiet < 5 || ud.tx_busy || count);
 		bool tick = true;
 		if (fastpoll) {
@@ -1191,7 +1245,7 @@ ud_thread(void *arg __unused, wait_result_t wr __unused)
 		} else {
 			sub_us = 0;
 		}
-		quiet = count ? 0 : (quiet < 200 && tick) ? quiet + 1 : quiet;
+		quiet = count ? 0 : (quiet < 200 && tick) ? quiet + (dt ? dt : 1) : quiet;
 		if (count) {
 			ud_sync(UD_EVT, UD_EVT_SIZE);
 			for (uint32_t done = 0; done < count; done += 4) {
@@ -1211,26 +1265,31 @@ ud_thread(void *arg __unused, wait_result_t wr __unused)
 				wd_rx = ud.rx_frames;
 				wd_txc = ud_tx_done;
 				wd_ev = ud.events;
-			} else if (++wd_ms >= 5000 && (wd_last == 0 || ticks - wd_last >= 10000)) {
-				uint32_t lnk = (dwc_rd(DSTS) >> 18) & 0xf;
-				uint32_t dev = ud.events - wd_ev;
-				if (lnk == 0 || dev != 0) {     /* host there: link in U0/L0, or it sent something */
-					ud_stuck++;
-					wd_last = ticks ? ticks : 1;
-					printf("SWEET USB: stuck, re-arming (rx %llu tx %llu frames, no progress %u ms, tx busy, link state %u, events +%u; stuck %llu)\n",
-					    ud.rx_frames, ud.tx_frames, wd_ms, lnk, dev, ud_stuck);
-					ud_data_rearm("watchdog");
-					lck_mtx_lock(ud.lock);
-					ud_tx_kick_locked();
-					lck_mtx_unlock(ud.lock);
+			} else {
+				wd_ms += dt ? dt : 1;
+				if (wd_ms >= 5000 && (wd_last == 0 || ticks - wd_last >= 10000)) {
+					uint32_t lnk = (dwc_rd(DSTS) >> 18) & 0xf;
+					uint32_t dev = ud.events - wd_ev;
+					if (lnk == 0 || dev != 0) {     /* host there: link in U0/L0, or it sent something */
+						ud_stuck++;
+						wd_last = ticks ? ticks : 1;
+						printf("SWEET USB: stuck, re-arming (rx %llu tx %llu frames, no progress %u ms, tx busy, link state %u, events +%u; stuck %llu)\n",
+						    ud.rx_frames, ud.tx_frames, wd_ms, lnk, dev, ud_stuck);
+						ud_data_rearm("watchdog");
+						lck_mtx_lock(ud.lock);
+						ud_tx_kick_locked();
+						lck_mtx_unlock(ud.lock);
+					}
+					wd_ms = 0;
+					wd_rx = ud.rx_frames;
+					wd_txc = ud_tx_done;
+					wd_ev = ud.events;
 				}
-				wd_ms = 0;
-				wd_rx = ud.rx_frames;
-				wd_txc = ud_tx_done;
-				wd_ev = ud.events;
 			}
 		}
-		if (tick && (++ticks % 10000) == 0) {
+		ticks = (uint32_t)(now_ms - t0_ms);
+		if (ticks >= next_stat) {
+			next_stat = (uint64_t)ticks + 10000;
 			volatile uint32_t *rt = (volatile uint32_t *)(ud.dma + UD_TRB_RX);
 			volatile uint32_t *tt = (volatile uint32_t *)(ud.dma + UD_TRB_TX);
 			ud_sync(UD_TRB_RX, 16);
@@ -1240,7 +1299,8 @@ ud_thread(void *arg __unused, wait_result_t wr __unused)
 			    ud.tx_busy, dwc_rd(DSTS), ud_resets, ud_rearms, ud_stuck, ud_recover,
 			    ud_xact[EP_RX], ud_xact[EP_TX], ud_xact[EP_INT], ud.txq_count, ud_stale);
 		}
-		if (tick && ticks <= 60000 && (ticks % 5000) == 0) {
+		if (ticks <= 60000 && ticks >= next_60s) {
+			next_60s = (uint64_t)ticks + 5000;
 			printf("SWEET USB: t=%us DCFG %08x DCTL %08x DSTS %08x GUSB2PHYCFG %08x GUSB3PIPECTL %08x GCTL %08x GSTS %08x EVCNT %x\n",
 			    ticks / 1000, dwc_rd(DCFG), dwc_rd(DCTL), dwc_rd(DSTS), dwc_rd(0xc200),
 			    dwc_rd(0xc2c0), dwc_rd(GCTL), dwc_rd(0xc118), dwc_rd(GEVNTCOUNT));
@@ -1256,7 +1316,11 @@ ud_thread(void *arg __unused, wait_result_t wr __unused)
 				}
 			}
 		}
-		if (fastpoll) {
+		if (irq_mode) {
+			uint32_t lnk = (dwc_rd(DSTS) >> 18) & 0xf;
+			unsigned wait_ms = ud.tx_busy ? 10 : ((!ud.configured || lnk >= 3 || sweet_display_off) ? 500 : 200);
+			ud_sleep_irq_ms(wait_ms);
+		} else if (fastpoll) {
 			ud_sleep_us_crit(pus);
 		} else {
 			ud_sleep_ms((fast == 1 || quiet < 200 || ud.tx_busy) ? 1 : 10);
@@ -1887,6 +1951,8 @@ sweet_usb_gadget_start(vm_offset_t dwc)
 		delay(1000);
 	}
 	printf("SWEET USB: running (DSTS 0x%08x after %d ms), DMA at 0x%llx\n", dwc_rd(DSTS), i, ud.dma_pa);
+	ud_irq_on = sweet_spi_attach(DWC3_IRQ_INTID, false, ud_irq, NULL);
+	printf("SWEET USB: event IRQ INTID %u %s\n", DWC3_IRQ_INTID, ud_irq_on ? "attached" : "unavailable (poll)");
 	if (kernel_thread_start(ud_thread, NULL, &thread) == KERN_SUCCESS) {
 		thread_deallocate(thread);
 	}

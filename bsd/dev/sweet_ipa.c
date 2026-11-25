@@ -178,6 +178,8 @@ struct ring {
 static LCK_GRP_DECLARE(ipa_grp, "sweet-ipa");
 static LCK_MTX_DECLARE(ipa_lock, &ipa_grp);     /* rx queue, tx queue, requests; a leaf lock: nothing is called under it */
 
+extern volatile int sweet_display_off;
+extern uint32_t sweet_pm_idle_flags;
 static volatile int ipa_state;                  /* kern.sweet_ipa_state */
 static volatile int ipa_drv;                    /* kern.sweet_ipa_drv: 1 INIT_DRIVER accepted, -1 refused/none */
 static bool started;
@@ -1469,6 +1471,7 @@ dp_poll(uint64_t now)
 		if (e.chid == CH_MDM_TX) {
 			tx_done++;
 			sx.tx_evts++;
+			last_traffic = now;
 		} else if (e.chid == CH_MDM_RX) {
 			rx_event(&e);
 		} else {
@@ -1740,7 +1743,23 @@ ipa_thread(__unused void *param, __unused wait_result_t wr)
 		} else {
 			txq_flush();
 		}
-		uint32_t us = (ipa_state == 3 && dp_stage == 2) ? (poll_us < 500 ? 500 : poll_us) : 20000;
+		uint32_t us = 20000;
+		if (ipa_state == 3 && dp_stage == 2) {
+			uint32_t active_us = poll_us < 500 ? 500 : poll_us;
+			if (sweet_pm_idle_flags & 0x10u) {
+				uint64_t idle_ms = (last_traffic && now >= last_traffic) ? (now - last_traffic) : 5000;
+				if (idle_ms < 500) {
+					us = active_us;
+				} else if (idle_ms < 2000) {
+					us = active_us > 10000 ? active_us : 10000;
+				} else {
+					uint32_t deep_us = sweet_display_off ? 50000u : 20000u;
+					us = active_us > deep_us ? active_us : deep_us;
+				}
+			} else {
+				us = active_us;
+			}
+		}
 		struct timespec ts = { .tv_sec = us / 1000000, .tv_nsec = (long)(us % 1000000) * 1000 };
 		lck_mtx_lock(&ipa_lock);
 		if (!wake_flag) {
