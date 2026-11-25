@@ -775,8 +775,8 @@ sweet_idle_stats(char *buf, size_t len)
 		r += sweet_idle_resumes[i];
 		x += sweet_idle_early[i];
 	}
-	snprintf(buf, len, "idle %s(m%d): pc %llu rail %llu resumed %llu early %llu, bc %llu/%llu, err %d",
-	    sweet_idle_on ? "on" : "off", sweet_idle_on, e, rl, r, x, sweet_bc_fires, sweet_bc_kicks, sweet_idle_err);
+	snprintf(buf, len, "idle m%d: p%llu rl%llu res%llu e%llu bc%llu/%llu err%d",
+	    sweet_idle_on, e, rl, r, x, sweet_bc_fires, sweet_bc_kicks, sweet_idle_err);
 }
 #endif /* SWEET */
 

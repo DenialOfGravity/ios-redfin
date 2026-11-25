@@ -852,7 +852,7 @@ AppleCLCD::dsiSend(const uint8_t *pkt, uint32_t size)
  * for the redraw to reach the panel RAM, DCS 0x29, then the stored level (0x51). klog "SWEET FB sleep-blank on|off".
  */
 extern "C" {
-uint32_t sweet_fb_sleep_blank = 0;
+uint32_t sweet_fb_sleep_blank = 1;
 }
 
 /*

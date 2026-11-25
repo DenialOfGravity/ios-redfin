@@ -506,4 +506,26 @@ sysctl_sweet_chg_dump SYSCTL_HANDLER_ARGS
 }
 SYSCTL_PROC(_kern, OID_AUTO, sweet_chg_dump, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, 0, 0, sysctl_sweet_chg_dump, "I",
     "1123: write 1 = read-only dump of the PM7250B charger registers to the klog");
+
+static int
+sysctl_sweet_batt SYSCTL_HANDLER_ARGS
+{
+#pragma unused(oidp, arg1, arg2)
+	if (sweet_spmi_init() != 0) {
+		return ENXIO;
+	}
+	int vraw = 0, iraw = 0;
+	uint8_t sub = 0, usbin = 0;
+	if (chg_word(0x48c0, &vraw) || chg_word(0x48c2, &iraw) || !chg_rd(0x4805, &sub) || !chg_rd(0x1310, &usbin)) {
+		return EIO;
+	}
+	int mv = (int)((int64_t)(uint16_t)vraw * 194637 / 1000000);
+	int ma = (int)(-((int64_t)iraw * (sub == 3 ? 152588 : 305176)) / 1000000);
+	char s[64];
+	int n = snprintf(s, sizeof(s), "%d mV %+d mA (%s)", mv, ma, (usbin & 0x10) ? "plugged" : "unplugged");
+	size_t outlen = (n >= 0 && (size_t)n < sizeof(s)) ? (size_t)n + 1 : sizeof(s);
+	return SYSCTL_OUT(req, s, outlen);
+}
+SYSCTL_PROC(_kern, OID_AUTO, sweet_batt, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, NULL, 0, sysctl_sweet_batt, "A",
+    "PM7250B battery voltage, current, and USBIN plug state");
 #endif /* ARM64_BOARD_CONFIG_SWEET */

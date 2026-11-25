@@ -142,6 +142,26 @@ void sweet_gic_cpu_resume(void);
 void
 sweet_gic_cpu_resume(void)
 {
+	if (gicr_base) {
+		vm_offset_t gicr_pe_base = find_gicr_pe_base();
+		uint32_t waker = gicr_read32(GICR_WAKER);
+		if ((waker & GICR_WAKER_CHILDRENASLEEP) != 0 ||
+		    (gicr_read32(GICR_ISENABLER0) & (1u << SWEET_IPI_SGI)) == 0) {
+			if (waker & GICR_WAKER_CHILDRENASLEEP) {
+				waker &= ~GICR_WAKER_PROCESSORSLEEP;
+				gicr_write32(GICR_WAKER, waker);
+				while (gicr_read32(GICR_WAKER) & GICR_WAKER_CHILDRENASLEEP) {
+					;
+				}
+			}
+			gicr_write32(GICR_IGROUPR0, 0xFFFFFFFF);
+			for (unsigned int i = 0; i < 32; i += 4) {
+				gicr_write32(GICR_IPRIORITYR0 + i, 0xA0A0A0A0);
+			}
+			gicr_write32(GICR_ISENABLER0, (1U << sweet_vtimer_intid) | (1U << SWEET_IPI_SGI));
+			__builtin_arm_dsb(DSB_SY);
+		}
+	}
 	__builtin_arm_wsr64("ICC_SRE_EL1", __builtin_arm_rsr64("ICC_SRE_EL1") | ICC_SRE_SRE);
 	__builtin_arm_isb(ISB_SY);
 	__builtin_arm_wsr64("ICC_BPR1_EL1", 0);

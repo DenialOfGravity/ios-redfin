@@ -124,8 +124,19 @@ static int sbb_wait_chan;
 static bool ipcc_irq_on;
 static void (* volatile ipcc_adsp_wake)(void);
 static uint32_t ipcc_adsp_glink, ipcc_adsp_smp2p, ipcc_mpss_glink;
-static uint64_t ipcc_irqs;
+static uint64_t ipcc_irqs, ipcc_tot_adsp_glink, ipcc_tot_adsp_smp2p, ipcc_tot_mpss_glink;
 SYSCTL_QUAD(_kern, OID_AUTO, sweet_ipcc_irqs, CTLFLAG_RD | CTLFLAG_LOCKED, &ipcc_irqs, "");
+static int
+sysctl_sweet_ipcc_stats SYSCTL_HANDLER_ARGS
+{
+#pragma unused(oidp, arg1, arg2)
+	char s[128];
+	snprintf(s, sizeof(s), "irqs=%llu mpss_glink=%llu adsp_glink=%llu adsp_smp2p=%llu",
+	    ipcc_irqs, ipcc_tot_mpss_glink, ipcc_tot_adsp_glink, ipcc_tot_adsp_smp2p);
+	return SYSCTL_OUT(req, s, strlen(s) + 1);
+}
+SYSCTL_PROC(_kern, OID_AUTO, sweet_ipcc_stats, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED,
+    NULL, 0, sysctl_sweet_ipcc_stats, "A", "IPCC interrupt and client signal counts");
 
 static inline uint32_t
 rd32(vm_offset_t va)
@@ -178,10 +189,22 @@ sweet_ipcc_irq(__unused void *arg)
 {
 	sweet_spi_mask(IPCC_INTID, true);
 	os_atomic_inc(&ipcc_irqs, relaxed);
-	sbb_wake();
+	uint32_t who = ipcc_va ? rd32(ipcc_va + IPCC_RECEIVED) : IPCC_NOBODY;
+	uint32_t cli = who >> 16;
 	void (*fn)(void) = ipcc_adsp_wake;
-	if (fn) {
-		fn();
+	if (who != IPCC_NOBODY && cli == IPCC_CLIENT_MPSS) {
+		sbb_wake();
+	} else if (who != IPCC_NOBODY && cli == IPCC_CLIENT_LPASS) {
+		if (fn) {
+			fn();
+		} else {
+			sbb_wake();
+		}
+	} else {
+		sbb_wake();
+		if (fn) {
+			fn();
+		}
 	}
 }
 
@@ -211,7 +234,7 @@ sweet_ipcc_drain(void)
 		return;
 	}
 	lck_mtx_lock(&ipcc_mtx);
-	bool unknown = false;
+	bool unknown = false, saw_lpass = false, saw_mpss = false;
 	for (unsigned i = 0; i < 32; i++) {
 		uint32_t who = rd32(ipcc_va + IPCC_RECEIVED);
 		if (who == IPCC_NOBODY) {
@@ -220,14 +243,19 @@ sweet_ipcc_drain(void)
 		uint32_t cli = who >> 16, sig = who & 0xffff;
 		if (cli == IPCC_CLIENT_LPASS) {
 			wr32(ipcc_va + IPCC_CLEAR, who);
+			saw_lpass = true;
 			if (sig == 0) {
 				ipcc_adsp_glink++;
+				ipcc_tot_adsp_glink++;
 			} else if (sig == 2) {
 				ipcc_adsp_smp2p++;
+				ipcc_tot_adsp_smp2p++;
 			}
 		} else if (cli == IPCC_CLIENT_MPSS) {
 			wr32(ipcc_va + IPCC_CLEAR, who);
+			saw_mpss = true;
 			ipcc_mpss_glink++;
+			ipcc_tot_mpss_glink++;
 		} else {
 			unknown = true;
 			break;
@@ -237,6 +265,15 @@ sweet_ipcc_drain(void)
 		sweet_spi_mask(IPCC_INTID, false);
 	}
 	lck_mtx_unlock(&ipcc_mtx);
+	if (saw_mpss) {
+		sbb_wake();
+	}
+	if (saw_lpass) {
+		void (*fn)(void) = ipcc_adsp_wake;
+		if (fn) {
+			fn();
+		}
+	}
 }
 
 void

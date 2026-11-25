@@ -589,6 +589,9 @@ sweet_gpu_dcvs_boost(int why)
 	}
 }
 
+extern volatile int sweet_display_off;
+extern uint32_t sweet_pm_idle_flags;
+
 static void
 dcvs_thread(void *arg __unused, wait_result_t wr __unused)
 {
@@ -596,7 +599,7 @@ dcvs_thread(void *arg __unused, wait_result_t wr __unused)
 	uint32_t quiet = 0, idle_ms = 0, busy_ms = 0;
 	uint32_t at_ms[8] = { 0 }, switches = 0, boosts = 0, capped = 0, stuck = 0;
 	uint64_t win_busy = 0, win_ticks = 0;
-	bool use_cp = false, boosting = false, counter_on = false;
+	bool use_cp = false, boosting = false, counter_on = false, asleep_idle = false;
 	for (;;) {
 		if (!(dcvs_on & 1) || !gpu_ready) {
 			last_abs = 0;
@@ -617,6 +620,7 @@ dcvs_thread(void *arg __unused, wait_result_t wr __unused)
 		gpu_stats_locked();     /* drains the CP stamps into dcvs_cp_busy (fallback source) */
 		uint64_t now = mach_absolute_time(), busy = a6_busy_counter(), cp = dcvs_cp_busy, ns = 0;
 		uint32_t nl = a6_nlevels(), cur = gpu.perf_level >= 1 && gpu.perf_level <= nl ? gpu.perf_level : nl;
+		asleep_idle = false;
 		if (last_abs == 0) {
 			last_abs = now;
 			last_busy = busy;
@@ -696,6 +700,7 @@ dcvs_thread(void *arg __unused, wait_result_t wr __unused)
 				switches++;
 			}
 		}
+		asleep_idle = (sweet_display_off && (sweet_pm_idle_flags & 1u) && !boost && lvl == floor && idle_ms >= 160);
 		gpu_mhz_now = (int)(a6_level_khz(gpu.perf_level) / 1000);
 		lck_mtx_unlock(&sweet_gpu_lock);
 		if (log_abs == 0) {
@@ -719,7 +724,7 @@ dcvs_thread(void *arg __unused, wait_result_t wr __unused)
 sleep:
 		{
 			uint64_t dl;
-			clock_interval_to_deadline(16, NSEC_PER_MSEC, &dl);
+			clock_interval_to_deadline(asleep_idle ? 100u : 16u, NSEC_PER_MSEC, &dl);
 			(void)assert_wait_deadline(&dcvs_chan, THREAD_UNINT, dl);
 			thread_block(THREAD_CONTINUE_NULL);
 		}
