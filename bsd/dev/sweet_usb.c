@@ -957,6 +957,324 @@ ud_tx_kick_locked(void)
 	}
 }
 
+static errno_t ud_if_output(ifnet_t ifp, mbuf_t m);
+
+/*
+ * 1313 (stall-det): NETLOG. Every klog line as UDP 192.168.7.2:6666 -> 192.168.7.1:6666 (host MAC
+ * 02:00:5e:77:ee:01, the ECM iMACAddress), built here, without the IP stack, userland or the files server.
+ *   normal path: ud_netlog_thread (50 ms) reads the klog ring (sweet_log_copy) from the shared position nl_pos and
+ *     queues frames as mbufs on ue0's own TX ring (ud_if_output); drops when the ring is half full or no link.
+ *   polled path: sweet_netlog_polled(), for the stall detector's dumps and the WDT bark handler (interrupt
+ *     context, interrupts off): waits up to 5 ms for the IN endpoint's TRBs to be done, writes one frame into a
+ *     spare DMA page (ud.dma + 0x3000), starts it with its own StartTransfer and polls the TRB for up to 5 ms,
+ *     like KDP's polled ethernet. No lock, no printf; a busy or absent link drops (counted). The completion event
+ *     reaches ud_thread later and is handled as any TX completion.
+ * kern.sweet_netlog: 1 (default) every line, 2 only "SWEET STALL" lines (dumps, bark), 0 off.
+ * kern.sweet_netlog_stats: counters. Host: tools-claude/netlog-rx.py.
+ */
+extern uint32_t sweet_log_copy(uint64_t *pos, char *out, uint32_t max);    /* sweet_ufs.c */
+extern uint64_t sweet_log_position(void);
+#define UD_NL_TRB       0x3000u
+#define UD_NL_BUF       0x3100u
+#define NL_PORT         6666
+#define NL_PAYLOAD      1400u
+int sweet_netlog = 1;
+static uint64_t nl_pos;
+static uint16_t nl_ipid;
+static uint64_t nl_frames, nl_polled, nl_drops, nl_pdrops, nl_bytes;
+static const uint8_t nl_host_mac[ETHER_ADDR_LEN] = { 0x02, 0x00, 0x5e, 0x77, 0xee, 0x01 };
+
+/* Ethernet + IPv4 + UDP around pl[0..n) into fr; returns the frame length (padded as ud_tx_fill does) */
+static uint32_t
+nl_frame(uint8_t *fr, const char *pl, uint32_t n)
+{
+	memcpy(fr, nl_host_mac, 6);
+	memcpy(fr + 6, ud_phone_mac, 6);
+	fr[12] = 0x08;
+	fr[13] = 0x00;
+	uint8_t *ip = fr + 14;
+	uint32_t iplen = 20 + 8 + n;
+	uint16_t id = nl_ipid++;
+	ip[0] = 0x45; ip[1] = 0; ip[2] = (uint8_t)(iplen >> 8); ip[3] = (uint8_t)iplen;
+	ip[4] = (uint8_t)(id >> 8); ip[5] = (uint8_t)id; ip[6] = 0x40; ip[7] = 0;     /* DF */
+	ip[8] = 64; ip[9] = 17; ip[10] = 0; ip[11] = 0;
+	ip[12] = 192; ip[13] = 168; ip[14] = 7; ip[15] = 2;
+	ip[16] = 192; ip[17] = 168; ip[18] = 7; ip[19] = 1;
+	uint32_t sum = 0;
+	for (int i = 0; i < 20; i += 2) {
+		sum += (uint32_t)(ip[i] << 8 | ip[i + 1]);
+	}
+	while (sum >> 16) {
+		sum = (sum & 0xffff) + (sum >> 16);
+	}
+	sum = ~sum & 0xffff;
+	ip[10] = (uint8_t)(sum >> 8);
+	ip[11] = (uint8_t)sum;
+	uint8_t *u = ip + 20;
+	u[0] = NL_PORT >> 8; u[1] = NL_PORT & 0xff; u[2] = NL_PORT >> 8; u[3] = NL_PORT & 0xff;
+	u[4] = (uint8_t)((8 + n) >> 8); u[5] = (uint8_t)(8 + n); u[6] = 0; u[7] = 0;     /* no UDP checksum (IPv4) */
+	memcpy(u + 8, pl, n);
+	uint32_t len = 14 + iplen;
+	while (len < 60) {
+		fr[len++] = 0;
+	}
+	if ((len % 512) == 0) {
+		fr[len++] = 0;
+	}
+	return len;
+}
+
+/*
+ * Take whole lines from buf[0..n) into out (at most NL_PAYLOAD bytes; mode 2: only SWEET STALL lines).
+ * Returns the bytes of buf consumed (complete lines only, or a cut of one line longer than NL_PAYLOAD).
+ */
+static uint32_t
+nl_pack(const char *buf, uint32_t n, char *out, uint32_t *outn, int mode)
+{
+	uint32_t used = 0, o = 0;
+	while (used < n) {
+		uint32_t e = used;
+		while (e < n && buf[e] != '\n') {
+			e++;
+		}
+		if (e >= n) {
+			if (n - used >= NL_PAYLOAD && o == 0) {
+				e = used + NL_PAYLOAD - 1;      /* a giant line: send a cut */
+			} else {
+				break;                  /* partial line: wait for its end */
+			}
+		}
+		uint32_t ll = e - used + 1;
+		bool want = mode != 2;
+		if (!want) {
+			for (uint32_t i = used; i + 11 <= e; i++) {
+				if (buf[i] == 'S' && memcmp(buf + i, "SWEET STALL", 11) == 0) {
+					want = true;
+					break;
+				}
+			}
+		}
+		if (want) {
+			if (o + ll > NL_PAYLOAD) {
+				break;
+			}
+			memcpy(out + o, buf + used, ll);
+			o += ll;
+		}
+		used += ll;
+	}
+	*outn = o;
+	return used;
+}
+
+static bool
+nl_link_up(void)
+{
+	return ud.dma != 0 && ud.ifp != NULL && ud.configured && ud.data_alt == 1;
+}
+
+static void
+ud_netlog_thread(void *arg __unused, wait_result_t wr __unused)
+{
+	static char buf[8192], pl[NL_PAYLOAD], fr[UD_FRAME_MAX];
+	uint64_t total = sweet_log_position();
+	nl_pos = total > (256u << 10) ? total - (256u << 10) : 0;    /* the boot so far (at most 256 KB) */
+	for (;;) {
+		ud_sleep_ms(50);
+		int mode = sweet_netlog;
+		if (mode == 0) {
+			nl_pos = sweet_log_position();
+			continue;
+		}
+		if (!nl_link_up()) {
+			continue;
+		}
+		for (int k = 0; k < 16 && ud.txq_count < UD_TXQ / 2; k++) {
+			uint64_t pos = os_atomic_load(&nl_pos, relaxed), p = pos;
+			uint32_t n = sweet_log_copy(&p, buf, sizeof(buf));
+			uint64_t base = p - n;          /* sweet_log_copy skips ahead when we fell a ring behind */
+			if (n == 0) {
+				break;
+			}
+			uint32_t on = 0, used = nl_pack(buf, n, pl, &on, mode);
+			if (used == 0) {
+				break;
+			}
+			if (on > 0) {
+				uint32_t len = nl_frame((uint8_t *)fr, pl, on);
+				mbuf_t m = NULL;
+				if (mbuf_allocpacket(MBUF_DONTWAIT, len, NULL, &m) != 0 || m == NULL) {
+					nl_drops++;
+					break;
+				}
+				if (mbuf_copyback(m, 0, len, fr, MBUF_DONTWAIT) != 0) {
+					mbuf_freem(m);
+					nl_drops++;
+					break;
+				}
+				mbuf_pkthdr_setlen(m, len);
+				uint64_t d0 = ud_tx_drops;
+				(void)ud_if_output(ud.ifp, m);
+				if (ud_tx_drops != d0) {
+					nl_drops++;
+				} else {
+					nl_frames++;
+					nl_bytes += on;
+				}
+			}
+			(void)os_atomic_cmpxchg(&nl_pos, pos, base + used, relaxed);
+		}
+	}
+}
+
+/* any TRB of the IN endpoint still owned by the controller */
+static bool
+nl_tx_hw_busy(void)
+{
+	if (!ud_xact[EP_TX]) {
+		return false;
+	}
+	if (ud_txb_va != 0) {
+		flush_dcache64((addr64_t)ud_txb_pa, 16u * UD_TXB_MAX, TRUE);
+		for (unsigned k = 0; k < UD_TXB_MAX; k++) {
+			if (*(volatile uint32_t *)(ud_txb_va + 16u * k + 12) & TRB_HWO) {
+				return true;
+			}
+		}
+	}
+	ud_sync(UD_TRB_TX, 16);
+	ud_sync(UD_NL_TRB, 16);
+	return ((*(volatile uint32_t *)(ud.dma + UD_TRB_TX + 12)) & TRB_HWO) ||
+	       ((*(volatile uint32_t *)(ud.dma + UD_NL_TRB + 12)) & TRB_HWO);
+}
+
+static bool
+nl_send_polled(const char *pl, uint32_t n)
+{
+	uint64_t t0 = mach_absolute_time(), lim;
+	nanoseconds_to_absolutetime(5 * NSEC_PER_MSEC, &lim);
+	while (nl_tx_hw_busy()) {
+		if (mach_absolute_time() - t0 > lim) {
+			return false;
+		}
+		delay(20);
+	}
+	uint8_t *fr = (uint8_t *)(ud.dma + UD_NL_BUF);
+	uint32_t len = nl_frame(fr, pl, n);
+	volatile uint32_t *t = (volatile uint32_t *)(ud.dma + UD_NL_TRB);
+	uint64_t bpa = ud.dma_pa + UD_NL_BUF, tpa = ud.dma_pa + UD_NL_TRB;
+	t[0] = (uint32_t)bpa;
+	t[1] = (uint32_t)(bpa >> 32);
+	t[2] = len;
+	t[3] = TRBCTL_NORMAL | TRB_HWO | TRB_LST | TRB_ISP_IMI | TRB_IOC;
+	ud_sync(UD_NL_BUF, len);
+	ud_sync(UD_NL_TRB, 16);
+	/* StartTransfer, as ud_epcmd but without printf (interrupt context) */
+	dwc_wr(DEPCMDPAR0(EP_TX), (uint32_t)(tpa >> 32));
+	dwc_wr(DEPCMDPAR1(EP_TX), (uint32_t)tpa);
+	dwc_wr(DEPCMDPAR2(EP_TX), 0);
+	dwc_wr(DEPCMD(EP_TX), DEPCMD_STARTTRANSFER | DEPCMD_CMDACT);
+	uint32_t v = DEPCMD_CMDACT;
+	for (int i = 0; i < 1000 && (v & DEPCMD_CMDACT); i++) {
+		v = dwc_rd(DEPCMD(EP_TX));
+		if (v & DEPCMD_CMDACT) {
+			delay(1);
+		}
+	}
+	if ((v & DEPCMD_CMDACT) || ((v >> 12) & 0xf)) {
+		return false;
+	}
+	ud_rsc[EP_TX] = (uint8_t)((v >> 16) & 0x7f);
+	ud_xact[EP_TX] = true;
+	ud_tx_trb = ud.dma + UD_NL_TRB;
+	ud_tx_trb_pa = tpa;
+	ud.tx_busy = true;              /* its XferComplete (ud_thread) clears it and kicks the queue */
+	t0 = mach_absolute_time();
+	for (;;) {
+		ud_sync(UD_NL_TRB, 16);
+		if (!(t[3] & TRB_HWO)) {
+			return true;
+		}
+		if (mach_absolute_time() - t0 > lim) {
+			return false;           /* host not reading: ud_thread's 1045 watchdog recovers the endpoint */
+		}
+		delay(20);
+	}
+}
+
+/* polled flush of the klog from nl_pos (at most the last 64 KB) to its end; any context, never blocks */
+void sweet_netlog_polled(void);
+void
+sweet_netlog_polled(void)
+{
+	static char buf[4096], pl[NL_PAYLOAD];
+	int mode = sweet_netlog;
+	if (mode == 0 || !nl_link_up()) {
+		nl_pdrops++;
+		return;
+	}
+	uint64_t end = sweet_log_position(), pos = os_atomic_load(&nl_pos, relaxed);
+	if (end - pos > (64u << 10)) {
+		pos = end - (64u << 10);
+	}
+	for (int guard = 0; guard < 256 && pos < end; guard++) {
+		uint64_t p = pos;
+		uint32_t n = sweet_log_copy(&p, buf, sizeof(buf));
+		uint64_t base = p - n;
+		if (n == 0) {
+			break;
+		}
+		uint32_t on = 0, used = nl_pack(buf, n, pl, &on, mode);
+		if (used == 0) {
+			break;
+		}
+		if (on > 0) {
+			if (nl_send_polled(pl, on)) {
+				nl_polled++;
+				nl_bytes += on;
+			} else {
+				nl_pdrops++;
+				break;
+			}
+		}
+		pos = base + used;
+		uint64_t cur = os_atomic_load(&nl_pos, relaxed);
+		if (pos > cur) {
+			(void)os_atomic_cmpxchg(&nl_pos, cur, pos, relaxed);
+		}
+	}
+}
+
+static int
+sysctl_sweet_netlog SYSCTL_HANDLER_ARGS
+{
+#pragma unused(oidp, arg1, arg2)
+	int value = 0, changed = 0;
+	int error = sysctl_io_number(req, sweet_netlog, sizeof(value), &value, &changed);
+	if (error || !changed) {
+		return error;
+	}
+	if (value < 0 || value > 2) {
+		return EINVAL;
+	}
+	sweet_netlog = value;
+	return 0;
+}
+SYSCTL_PROC(_kern, OID_AUTO, sweet_netlog, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, 0, 0, sysctl_sweet_netlog, "I",
+    "redfin 1313: klog as UDP to 192.168.7.1:6666 from the kernel: 1 every line (default), 2 only SWEET STALL lines, 0 off");
+
+static int
+sysctl_sweet_netlog_stats SYSCTL_HANDLER_ARGS
+{
+#pragma unused(oidp, arg1, arg2)
+	char t[200];
+	int n = snprintf(t, sizeof(t), "mode %d | frames %llu polled %llu | drops %llu polled drops %llu | bytes %llu | pos %llu of %llu",
+	    sweet_netlog, nl_frames, nl_polled, nl_drops, nl_pdrops, nl_bytes, nl_pos, sweet_log_position());
+	return SYSCTL_OUT(req, t, (size_t)MIN(n, (int)sizeof(t) - 1) + 1);
+}
+SYSCTL_PROC(_kern, OID_AUTO, sweet_netlog_stats, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, 0, 0,
+    sysctl_sweet_netlog_stats, "A", "redfin 1313: netlog counters");
+
 static errno_t
 ud_if_output(ifnet_t ifp, mbuf_t m)
 {
@@ -1967,6 +2285,11 @@ sweet_usb_gadget_start(vm_offset_t dwc)
 	PE_parse_boot_argn("sweetusblog", &livelog, sizeof(livelog));
 	if (livelog && ud.ifp != NULL && kernel_thread_start(ud_log_thread, NULL, &thread) == KERN_SUCCESS) {
 		thread_deallocate(thread);
+	}
+	if (ud.ifp != NULL && kernel_thread_start(ud_netlog_thread, NULL, &thread) == KERN_SUCCESS) {   /* 1313 */
+		thread_deallocate(thread);
+		printf("SWEET NETLOG: klog as UDP 192.168.7.2 -> 192.168.7.1:%d from the kernel (kern.sweet_netlog %d)\n",
+		    NL_PORT, sweet_netlog);
 	}
 	if (ud.ifp != NULL && kernel_thread_start(ud_cmd_thread, NULL, &thread) == KERN_SUCCESS) {
 		thread_deallocate(thread);

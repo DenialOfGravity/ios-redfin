@@ -2461,6 +2461,41 @@ sweet_log_put(const char *c, int size)
 
 void sweet_log_mirror_start(void);
 
+/*
+ * 1313: retention canaries. 32 bytes "SWEETCAN" | u64 boot | u64 mach time | u64 ~boot, written at boot into pages we
+ * already own: the lastlog region (0xb8241800, slot 0's header page) and the klog mirror's header page
+ * (0x27f200800, top of the high bank; 1033: mirror 0x27f200000, nothing else of ours or XNU's there). Before writing,
+ * the previous boot's canary is read: "SWEET CANARY: ... survived (boot N)" or "lost (first bytes ...)". The
+ * mirror's own header (SWEETMIR + total) is checked the same way before it is rewritten.
+ */
+static char sweet_canary_line[300] = "SWEET CANARY: not run";
+SYSCTL_STRING(_kern, OID_AUTO, sweet_canary, CTLFLAG_RD | CTLFLAG_LOCKED, sweet_canary_line, sizeof(sweet_canary_line),
+    "1313: which boot-time canaries of the previous boot survived the reset");
+
+static int
+sweet_canary(volatile uint64_t *c, const char *name, uint64_t pa, char *out, size_t len)
+{
+	uint64_t mg = 0, b = c[1], nb = c[3];
+	const char *m8 = "SWEETCAN";
+	memcpy(&mg, m8, 8);
+	bool ok = c[0] == mg && nb == ~b;
+	int n;
+	if (ok) {
+		n = snprintf(out, len, " | %s 0x%llx survived (boot %llu, written at %llu ms)", name, pa, b, c[2] / 19200);
+	} else {
+		n = snprintf(out, len, " | %s 0x%llx lost (%016llx %016llx)", name, pa, c[0], c[1]);
+	}
+	uint64_t boot = ok ? b + 1 : 1;
+	c[0] = 0;
+	__asm__ volatile ("dsb sy" ::: "memory");
+	c[1] = boot;
+	c[2] = mach_absolute_time();
+	c[3] = ~boot;
+	c[0] = mg;
+	__asm__ volatile ("dsb sy" ::: "memory");
+	return n;
+}
+
 /* 1311: pick and set up this boot's lastlog slot, describe the previous one (thread context, once) */
 static void
 sweet_lastlog_start(void)
@@ -2471,6 +2506,11 @@ sweet_lastlog_start(void)
 	if (!m) {
 		printf("SWEET LASTLOG: map of 0x%llx failed\n", SWEET_LL_PA);
 		return;
+	}
+	{
+		int cl = snprintf(sweet_canary_line, sizeof(sweet_canary_line), "SWEET CANARY: previous boot's");
+		sweet_canary((volatile uint64_t *)(m + 0x800), "alt_ramoops", SWEET_LL_PA + 0x800, sweet_canary_line + cl,
+		    sizeof(sweet_canary_line) - (size_t)cl);
 	}
 	volatile struct sweet_ll_header *hs[2];
 	bool ok[2];
@@ -2557,6 +2597,19 @@ sweet_log_mirror_start(void)
 	}
 	volatile struct sweet_mirror_header *h = (volatile struct sweet_mirror_header *)m;
 	volatile char *r = (volatile char *)(m + 0x1000);
+	{
+		/* 1313: canary + the old mirror header, before both are rewritten */
+		size_t cl = strlen(sweet_canary_line);
+		const char *mm = "SWEETMIR";
+		bool mir = true;
+		for (int i = 0; i < 8; i++) {
+			mir = mir && h->magic[i] == mm[i];
+		}
+		cl += (size_t)snprintf(sweet_canary_line + cl, sizeof(sweet_canary_line) - cl, " | mirror header %s (total %llu)",
+		    mir ? "survived" : "lost", mir ? h->total : 0);
+		(void)sweet_canary((volatile uint64_t *)(m + 0x800), "high", SWEET_MIRROR_PA + 0x800, sweet_canary_line + cl,
+		    sizeof(sweet_canary_line) - cl);
+	}
 	uint64_t total = os_atomic_load(&sweet_log_total, relaxed);
 	for (uint64_t i = total > SWEET_LOG_SIZE ? total - SWEET_LOG_SIZE : 0; i < total; i++) {
 		r[i % SWEET_LOG_SIZE] = sweet_log_ring[i % SWEET_LOG_SIZE];
@@ -2571,6 +2624,7 @@ sweet_log_mirror_start(void)
 	sweet_mirror_hdr = h;
 	sweet_mirror_ring = r;
 	printf("SWEET LOG: uncached mirror at 0x%llx for crash rescue\n", SWEET_MIRROR_PA);
+	printf("%s\n", sweet_canary_line);    /* 1313 */
 }
 
 /*

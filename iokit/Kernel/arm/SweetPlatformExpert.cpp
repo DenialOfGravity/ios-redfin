@@ -151,11 +151,13 @@ SweetPlatformExpert::setGMTTimeOfDay(long secs)
 
 extern "C" void sweet_log_mirror_start(void);
 extern "C" void sweet_poke_start(void);
+extern "C" void sweet_stall_start(void);        /* 1313: osfmk/arm64/sweet_stall.c */
 
 bool
 SweetPlatformExpert::start(IOService *provider)
 {
 	sweet_log_mirror_start();       /* crash rescue: bsd/dev/sweet_ufs.c */
+	sweet_stall_start();            /* 1313: the stall detector from here (was: sweet_cpufreq_init + 15 s) */
 	IOLog("SWEET: starting device-tree platform expert\n");
 	if (!IODTPlatformExpert::start(provider)) {
 		return false;

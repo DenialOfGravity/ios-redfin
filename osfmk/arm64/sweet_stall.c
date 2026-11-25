@@ -59,6 +59,7 @@ extern char *proc_name_address(void *p);
 extern int proc_pid(void *p);
 extern vm_offset_t vm_kernel_slide;
 extern void sweet_log_kick(void);       /* bsd/dev/sweet_ufs.c (1311) */
+extern void sweet_netlog_polled(void);  /* bsd/dev/sweet_usb.c (1313): the dump out over ue0, polled */
 extern void sweet_log_append(const char *c, int size);  /* bsd/dev/sweet_ufs.c: the klog ring, lock-free */
 extern int vsnprintf(char *, size_t, const char *, va_list);
 
@@ -289,9 +290,15 @@ ss_hb_line(unsigned id, uint64_t now, bool overdue)
 	if (th != NULL && h->deref) {
 		int on = ss_oncpu(th);
 		processor_t lp = th->last_processor;
-		SS_ADD(" | tid %llu state %#x hint %d event %#llx pri %d last proc %d %s%d",
+		char onb[16];
+		if (on >= 0) {
+			snprintf(onb, sizeof(onb), "ON cpu %d", on);
+		} else {
+			snprintf(onb, sizeof(onb), "off cpu");
+		}
+		SS_ADD(" | tid %llu state %#x hint %d event %#llx pri %d last proc %d %s",
 		    thread_tid(th), th->state, (int)th->block_hint, (unsigned long long)th->wait_event, th->sched_pri,
-		    lp != PROCESSOR_NULL ? lp->cpu_id : -1, on >= 0 ? "ON cpu " : "off cpu", on >= 0 ? on : 0);
+		    lp != PROCESSOR_NULL ? lp->cpu_id : -1, onb);
 		vm_offset_t stk = th->kernel_stack;
 		if (on < 0 && stk != 0 && th->machine.kstackptr != 0) {
 			arm_kernel_saved_state_t *ks = &((thread_kernel_state_t)th->machine.kstackptr)->machine.ss;
@@ -465,6 +472,7 @@ ss_dump(uint64_t now, int me, uint32_t mask, bool real)
 		ss_cpu_line(i, me, mach_absolute_time(), true);
 	}
 	__asm__ volatile ("dsb sy" ::: "memory");      /* the write-combining klog mirror (sweet_ufs.c) */
+	sweet_netlog_polled();                          /* 1313: out over ue0 now, polled (no thread needed) */
 	if ((sweet_stall_dbg & 8) && !ss_bark_why) {
 		sweet_log_kick();
 	}
@@ -611,7 +619,7 @@ ss_start_fn(__unused thread_call_param_t p0, __unused thread_call_param_t p1)
 	    "kern.sweet_stall 0 = off, kern.sweet_stall_test N = test\n", ss_home[0], ss_home[1]);
 }
 
-/* sweet_thermal_start (thread context, boot): set up, arm 15 s later (every CPU up by then) */
+/* SweetPlatformExpert start / sweet_cpufreq_init (thread context, boot; first call wins): set up, arm 1 s later */
 void sweet_stall_start(void);
 void
 sweet_stall_start(void)
@@ -634,7 +642,7 @@ sweet_stall_start(void)
 	}
 	ss_start_tc = thread_call_allocate_with_options(ss_start_fn, NULL, THREAD_CALL_PRIORITY_KERNEL, 0);
 	uint64_t dl;
-	clock_interval_to_deadline(15, NSEC_PER_SEC, &dl);
+	clock_interval_to_deadline(1, NSEC_PER_SEC, &dl);      /* 1313: 1 s (was 15 s): watch from early boot */
 	thread_call_enter_delayed(ss_start_tc, dl);
 }
 
@@ -698,6 +706,7 @@ ss_bark_irq(__unused void *arg)
 	ss_bark_why = NULL;
 	ss_emitf("SWEET STALL: WDT BARK dump done on cpu %d (SPI %u masked; bite unchanged)", me, SS_WDT_INTID);
 	__asm__ volatile ("dsb sy" ::: "memory");
+	sweet_netlog_polled();          /* 1313 */
 	os_atomic_store(&ss_dumping, 0u, release);
 }
 
