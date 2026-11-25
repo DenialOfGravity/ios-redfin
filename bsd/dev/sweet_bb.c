@@ -907,7 +907,7 @@ static bool
 port_kernel_reserved(uint32_t port)
 {
 	return router_port(port) || port == SWEET_SSR_MDM_PORT || ((sweet_bb & SBB_DATA) && sweet_ipa_port(port)) ||
-	    efs_port(port) || port == SBB_LOC_PORT || aux_port(port) || qr_port(port);
+	    efs_port(port) || port == SBB_LOC_PORT || port == SBB_WLFW_PORT || aux_port(port) || qr_port(port);
 }
 
 static void
@@ -965,6 +965,10 @@ qrtr_in(const uint8_t *d, uint32_t n)
 			sweet_loc_qrtr_enqueue(&h, p, pl);
 			return;
 		}
+		if (h.dst_port == SBB_WLFW_PORT) {
+			sweet_wlan_qrtr_enqueue(&h, p, pl);
+			return;
+		}
 		if (aux_port(h.dst_port)) {                 /* 1124: sweetlocd's ports: only its device */
 			chan_deliver(&chan_aux, &h, p, pl);
 			return;
@@ -998,7 +1002,7 @@ qrtr_in(const uint8_t *d, uint32_t n)
 		srv_gone(h.src_node, 0xffffffffu);
 		break;
 	case SBB_QRTR_RESUME_TX:
-		if (router_port(h.dst_port) || efs_port(h.dst_port) || h.dst_port == SBB_LOC_PORT) {
+		if (router_port(h.dst_port) || efs_port(h.dst_port) || h.dst_port == SBB_LOC_PORT || h.dst_port == SBB_WLFW_PORT) {
 			return;                         /* the router/efs/loc do not flow-control their sends */
 		}
 		if (aux_port(h.dst_port)) {
@@ -1021,6 +1025,7 @@ qrtr_in(const uint8_t *d, uint32_t n)
 	    h.type == SBB_QRTR_DEL_CLIENT) {
 		if (h.type != SBB_QRTR_DEL_CLIENT) {
 			sweet_loc_qrtr_enqueue(&h, p, pl);
+			sweet_wlan_qrtr_enqueue(&h, p, pl);
 		}
 		chan_broadcast_ctrl(&h, p, pl, -1);
 		return;
@@ -1321,6 +1326,7 @@ link_reinit(uint32_t timeout_ms, const char *why)
 				sweet_efs_wake();
 			}
 			sweet_loc_wake();
+			sweet_wlan_wake();
 			return 0;
 		}
 		sleep_us(2000);
@@ -1533,6 +1539,7 @@ sbb_thread(__unused void *param, __unused wait_result_t wr)
 				sweet_efs_wake();
 			}
 			sweet_loc_wake();
+			sweet_wlan_wake();
 		}
 		if (sweet_bb & SBB_QMUX) {
 			struct sbb_pkt *p;
@@ -2506,6 +2513,23 @@ sbb_link_ups(void)
 	uint32_t u = gl.ups;
 	lck_mtx_unlock(&ml_lock);
 	return u;
+}
+
+bool
+sbb_srv_lookup(uint32_t svc, uint32_t *node_out, uint32_t *port_out)
+{
+	bool found = false;
+	lck_mtx_lock(&ml_lock);
+	for (int i = 0; i < NSRV; i++) {
+		if (srv[i].up && srv[i].svc == svc) {
+			if (node_out) *node_out = srv[i].node;
+			if (port_out) *port_out = srv[i].port;
+			found = true;
+			break;
+		}
+	}
+	lck_mtx_unlock(&ml_lock);
+	return found;
 }
 
 void

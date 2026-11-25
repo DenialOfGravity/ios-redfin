@@ -445,6 +445,13 @@ out:
 	return rc;
 }
 
+int sweet_qmp_send(const char *msg);
+int
+sweet_qmp_send(const char *msg)
+{
+	return qmp_send(msg);
+}
+
 /* ---- Generic PAS Loader (MPSS + IPA) ---- */
 
 struct elf_phdr32 {

@@ -24,6 +24,20 @@
 #include <sys/flame_wlan.h>
 
 void flame_wlan_init(void);
+extern bool sweet_wlan_on(void);
+extern int sweet_wlan_scan_req(void);
+extern int sweet_wlan_join_req(const uint8_t *ssid, unsigned ssid_len, const uint8_t *bssid, uint8_t kind, const uint8_t *key, unsigned key_len);
+extern int sweet_wlan_leave_req(void);
+extern bool sweet_wlan_tx_ether(const uint8_t *frame, size_t length);
+void flame_wlan_kern_hello(const uint8_t addr[6]);
+void flame_wlan_kern_bss_begin(void);
+void flame_wlan_kern_bss(const struct fw_bss *b);
+void flame_wlan_kern_scan_done(int32_t status);
+void flame_wlan_kern_join_done(int32_t status);
+void flame_wlan_kern_left(int32_t status);
+void flame_wlan_kern_link(bool up, const struct fw_link *info);
+void flame_wlan_kern_rssi(int16_t rssi, uint16_t tx_rate, const uint8_t bssid[6]);
+void flame_wlan_kern_rx(const uint8_t *frame, size_t len);
 void flame_sta_init(void);              /* bsd/dev/flame_sta.c */
 void redwood_net_init(void);            /* bsd/dev/redwood_net.c: its boot-args */
 
@@ -127,9 +141,33 @@ flame_wlan_ready(void)
 	return fw_ready;
 }
 
+static int
+fw_kern_wait(int32_t *status, int secs, int rc_kick)
+{
+	if (rc_kick != 0) {
+		return rc_kick;
+	}
+	lck_mtx_lock(&fw_lock);
+	struct timespec ts = { secs, 0 };
+	while (*status == FW_PENDING) {
+		if (msleep(status, &fw_lock, PZERO, "flamewlank", &ts) == EWOULDBLOCK) {
+			break;
+		}
+	}
+	int rc = (*status != FW_PENDING) ? *status : ETIMEDOUT;
+	lck_mtx_unlock(&fw_lock);
+	return rc;
+}
+
 int
 flame_wlan_scan(void)
 {
+	if (sweet_wlan_on()) {
+		lck_mtx_lock(&fw_lock);
+		fw_scan_status = FW_PENDING;
+		lck_mtx_unlock(&fw_lock);
+		return fw_kern_wait(&fw_scan_status, 20, sweet_wlan_scan_req());
+	}
 	return fw_request(FW_SCAN, NULL, 0, &fw_scan_status, 20);
 }
 
@@ -171,6 +209,12 @@ fw_join(const uint8_t *ssid, unsigned ssid_len, const uint8_t *bssid, uint8_t ki
 	if (key_len) {
 		memcpy(j.key, key, key_len);
 	}
+	if (sweet_wlan_on()) {
+		lck_mtx_lock(&fw_lock);
+		fw_join_status = FW_PENDING;
+		lck_mtx_unlock(&fw_lock);
+		return fw_kern_wait(&fw_join_status, 40, sweet_wlan_join_req(ssid, ssid_len, bssid, kind, key, key_len));
+	}
 	return fw_request(FW_JOIN, &j, sizeof(j), &fw_join_status, 40);
 }
 
@@ -190,6 +234,12 @@ flame_wlan_join_pmk(const uint8_t *ssid, unsigned ssid_len, const uint8_t *bssid
 int
 flame_wlan_leave(void)
 {
+	if (sweet_wlan_on()) {
+		lck_mtx_lock(&fw_lock);
+		fw_left_status = FW_PENDING;
+		lck_mtx_unlock(&fw_lock);
+		return fw_kern_wait(&fw_left_status, 10, sweet_wlan_leave_req());
+	}
 	return fw_request(FW_LEAVE, NULL, 0, &fw_left_status, 10);
 }
 
@@ -223,6 +273,18 @@ flame_wlan_link_bss(struct flame_wlan_bss *bss)
 bool
 flame_wlan_transmit(const uint8_t *frame, size_t length)
 {
+	if (sweet_wlan_on()) {
+		lck_mtx_lock(&fw_lock);
+		bool up = fw_link_up;
+		lck_mtx_unlock(&fw_lock);
+		bool ok = up && sweet_wlan_tx_ether(frame, length);
+		if (!ok) {
+			lck_mtx_lock(&fw_lock);
+			fw_tx_dropped++;
+			lck_mtx_unlock(&fw_lock);
+		}
+		return ok;
+	}
 	lck_mtx_lock(&fw_lock);
 	bool ok = fw_opened && fw_link_up && fw_queue_locked(FW_TX, frame, length);
 	if (!ok) {
@@ -429,6 +491,120 @@ fw_write(__unused dev_t dev, struct uio *uio, __unused int ioflag)
 		return EINVAL;
 	}
 	return 0;
+}
+
+void
+flame_wlan_kern_hello(const uint8_t addr[6])
+{
+	bool first = !fw_ready;
+	memcpy(fw_addr, addr, 6);
+	fw_ready = true;
+	printf("flame wlan: the radio is up (%02x:%02x:%02x:%02x:%02x:%02x)%s\n", fw_addr[0], fw_addr[1], fw_addr[2],
+	    fw_addr[3], fw_addr[4], fw_addr[5], first ? ": en0 for wifid (kernel)" : "");
+	if (first && flame_wlan_ready_hook != NULL) {
+		flame_wlan_ready_hook();
+	}
+}
+
+void
+flame_wlan_kern_bss_begin(void)
+{
+	lck_mtx_lock(&fw_lock);
+	fw_nbss = 0;
+	lck_mtx_unlock(&fw_lock);
+}
+
+void
+flame_wlan_kern_bss(const struct fw_bss *b)
+{
+	lck_mtx_lock(&fw_lock);
+	if (fw_nbss < FW_BSS_MAX) {
+		struct flame_wlan_bss *t = &fw_bss[fw_nbss++];
+		memcpy(t->bssid, b->bssid, 6);
+		memcpy(t->ssid, b->ssid, sizeof(t->ssid));
+		t->ssid_length = b->ssid_len > 32 ? 32 : b->ssid_len;
+		t->frequency = b->frequency;
+		t->rssi = b->rssi;
+		t->beacon_interval = b->beacon_interval;
+		t->capability = b->capability;
+		t->age_ms = b->age_ms;
+		t->elements_length = b->elements_len > sizeof(t->elements) ? sizeof(t->elements) : b->elements_len;
+		memcpy(t->elements, b->elements, t->elements_length);
+		if (fw_link_up && memcmp(t->bssid, fw_link.bssid, 6) == 0) {
+			fw_link_bss = *t;
+			fw_link_bss_heard = true;
+		}
+	}
+	lck_mtx_unlock(&fw_lock);
+}
+
+void
+flame_wlan_kern_scan_done(int32_t status)
+{
+	lck_mtx_lock(&fw_lock);
+	fw_scan_status = status;
+	wakeup(&fw_scan_status);
+	lck_mtx_unlock(&fw_lock);
+}
+
+void
+flame_wlan_kern_join_done(int32_t status)
+{
+	lck_mtx_lock(&fw_lock);
+	fw_join_status = status;
+	wakeup(&fw_join_status);
+	lck_mtx_unlock(&fw_lock);
+}
+
+void
+flame_wlan_kern_left(int32_t status)
+{
+	lck_mtx_lock(&fw_lock);
+	fw_left_status = status;
+	wakeup(&fw_left_status);
+	lck_mtx_unlock(&fw_lock);
+}
+
+void
+flame_wlan_kern_link(bool up, const struct fw_link *info)
+{
+	lck_mtx_lock(&fw_lock);
+	bool changed = up != fw_link_up;
+	fw_link_up = up;
+	if (up && info != NULL) {
+		fw_link = *info;
+		fw_link_bss_heard = false;
+		for (unsigned i = 0; i < fw_nbss; i++) {
+			if (memcmp(fw_bss[i].bssid, fw_link.bssid, 6) == 0) {
+				fw_link_bss = fw_bss[i];
+				fw_link_bss_heard = true;
+				break;
+			}
+		}
+	}
+	lck_mtx_unlock(&fw_lock);
+	if (changed && flame_wlan_link_hook != NULL) {
+		flame_wlan_link_hook(up);
+	}
+}
+
+void
+flame_wlan_kern_rssi(int16_t rssi, uint16_t tx_rate, const uint8_t bssid[6])
+{
+	lck_mtx_lock(&fw_lock);
+	bool ours = fw_link_up && memcmp(bssid, fw_link.bssid, 6) == 0;
+	lck_mtx_unlock(&fw_lock);
+	if (ours) {
+		redwood_apple80211_signal(rssi, tx_rate != 0 ? tx_rate : 54);
+	}
+}
+
+void
+flame_wlan_kern_rx(const uint8_t *frame, size_t len)
+{
+	if (len >= 14 && len <= FW_FRAME_MAX && flame_wlan_rx_hook != NULL) {
+		flame_wlan_rx_hook(frame, len);
+	}
 }
 
 static const struct cdevsw fw_cdevsw = {

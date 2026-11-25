@@ -2326,6 +2326,7 @@ sweet_ufs_init(void)
 	sweet_btbridge_init();	/* /dev/cu.bluetooth etc. <-> btd (btbridge=1): bsd/dev/sweet_btbridge.c */
 	sweet_nfc_init();	/* 1115/1117: NFC P0 read-only ST54J probe (kern.sweet_nfc_probe=1 or sweetnfc=1; default off): bsd/dev/sweet_nfc.c */
 	sweet_touchid_init();	/* 1247: boot-arg sweettouchid=N: the tested Touch ID set, persona last (default: nothing) */
+	{ extern void sweet_wlan_init(void); sweet_wlan_init(); }	/* 1308: kernel WCN3990 Wi-Fi (SMMU before modem boot) */
 	sweet_abp_init();	/* 1061: AppleBasebandPCI stand-in + /dev/abpbridge (sweetabp=1|2): bsd/dev/sweet_abp.c */
 	{ extern void sweet_loc_init(void); sweet_loc_init(); }	/* 1307: kernel GNSS LOC + PDS bridge */
 	sweet_usb_probe();

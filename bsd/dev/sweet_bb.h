@@ -45,6 +45,7 @@
 #define SBB_AUX_PORT0           0x4700u
 #define SBB_AUX_NPORTS          0x10u
 #define SBB_LOC_PORT            0x46fcu /* 1307: kernel QMI LOC client port */
+#define SBB_WLFW_PORT           0x46fdu /* 1308: kernel QMI WLFW client port */
 /*
  * Phase 2: /dev/qrtr cloning multi-client QRTR character device.
  * Each open() gets a dedicated slot (minor 0..SBB_QR_NPORTS-1) with default ephemeral
@@ -136,6 +137,12 @@ void sweet_qmux_server(uint32_t service, uint32_t instance, uint32_t node, uint3
 void sweet_qmux_server_gone(uint32_t node, uint32_t port);
 void sweet_qmux_qrtr(const struct sbb_qrtr_hdr *h, const uint8_t *d, uint32_t n);
 int sweet_qmux_stats(char *buf, size_t len);
+
+/* sweet_wlan.c (1308: kernel WCN3990 Wi-Fi driver) */
+void sweet_wlan_init(void);
+void sweet_wlan_wake(void);
+void sweet_wlan_qrtr_enqueue(const struct sbb_qrtr_hdr *h, const uint8_t *d, uint32_t n);
+bool sbb_srv_lookup(uint32_t svc, uint32_t *node_out, uint32_t *port_out);
 
 /* sweet_abp.c */
 void sweet_abp_set_ready(bool ready, const char *why);
