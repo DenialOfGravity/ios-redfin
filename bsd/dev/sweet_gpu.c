@@ -591,6 +591,7 @@ sweet_gpu_dcvs_boost(int why)
 
 extern volatile int sweet_display_off;
 extern uint32_t sweet_pm_idle_flags;
+extern uint32_t sweet_wake_opt;         /* 1310 (sweet_wakeprof.c): 0x8 = the 100 ms idle window with the display on too */
 
 static void
 dcvs_thread(void *arg __unused, wait_result_t wr __unused)
@@ -700,7 +701,8 @@ dcvs_thread(void *arg __unused, wait_result_t wr __unused)
 				switches++;
 			}
 		}
-		asleep_idle = (sweet_display_off && (sweet_pm_idle_flags & 1u) && !boost && lvl == floor && idle_ms >= 160);
+		asleep_idle = ((sweet_display_off && (sweet_pm_idle_flags & 1u)) || (sweet_wake_opt & 8u)) && !boost &&
+		    lvl == floor && idle_ms >= 160;
 		gpu_mhz_now = (int)(a6_level_khz(gpu.perf_level) / 1000);
 		lck_mtx_unlock(&sweet_gpu_lock);
 		if (log_abs == 0) {
@@ -1632,6 +1634,14 @@ sweet_gpu_present_poll(void)
 		lck_mtx_unlock(&sweet_gpu_lock);
 	}
 	return (present_queued_abs[0] | present_queued_abs[1]) != 0;
+}
+
+/* 1310: a frame still on its way to the panel (back buffer waiting for its fence, or a present not landed)? No lock. */
+bool sweet_gpu_present_busy(void);
+bool
+sweet_gpu_present_busy(void)
+{
+	return gpu_ready && ((fb_flip > 0 && back_fence != 0) || (present_queued_abs[0] | present_queued_abs[1]) != 0);
 }
 
 /* Sum (absolute time) and count of blit->fence latencies since the last call (0 when the GPU lock is busy). */

@@ -180,6 +180,8 @@ static LCK_MTX_DECLARE(ipa_lock, &ipa_grp);     /* rx queue, tx queue, requests;
 
 extern volatile int sweet_display_off;
 extern uint32_t sweet_pm_idle_flags;
+extern uint32_t sweet_wake_opt;         /* 1310 (sweet_wakeprof.c) */
+extern bool sweet_ipcc_irq_live(void);  /* 1310 (sweet_bb.c) */
 static volatile int ipa_state;                  /* kern.sweet_ipa_state */
 static volatile int ipa_drv;                    /* kern.sweet_ipa_drv: 1 INIT_DRIVER accepted, -1 refused/none */
 static bool started;
@@ -1763,6 +1765,16 @@ ipa_thread(__unused void *param, __unused wait_result_t wr)
 			} else {
 				us = active_us;
 			}
+			if (sweet_wake_opt & 0x40) {
+				/* 1310: data plane idle 2 s: polled (no IRQ), 100 ms */
+				uint64_t idle_ms = (last_traffic && now >= last_traffic) ? (now - last_traffic) : 5000;
+				if (idle_ms >= 2000 && us < 100000) {
+					us = 100000;
+				}
+			}
+		} else if ((sweet_wake_opt & 2) && (ipa_state < 2 || (ipa_state == 3 && dp_stage == 0 && !use_ee1)) &&
+		    sweet_ipcc_irq_live()) {
+			us = 250000;    /* 1310: only QMI to wait for, which arrives through sbb's IPCC IRQ (sweet_ipa_qrtr_in wakes) */
 		}
 		struct timespec ts = { .tv_sec = us / 1000000, .tv_nsec = (long)(us % 1000000) * 1000 };
 		lck_mtx_lock(&ipa_lock);

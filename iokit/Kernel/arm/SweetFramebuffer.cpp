@@ -44,6 +44,10 @@ extern "C" {
 volatile int sweet_display_off;
 uint32_t sweet_pm_idle_flags = 0xff;
 void sweet_cpufreq_display_changed(void);
+/* 1310 (bsd/dev/sweet_wakeprof.c): kern.sweet_wake_opt 0x4 = the vsync timer stops after kern.sweet_vsync_idle_ms idle */
+extern uint32_t sweet_wake_opt, sweet_vsync_idle_ms;
+extern uint32_t sweet_vsync_idle_pauses, sweet_vsync_idle_resumes, sweet_vsync_idle_held;
+bool sweet_gpu_present_busy(void);
 }
 
 /* bsd/dev/sweet_gpu.c: the Adreno 640's 2D engine scales each frame onto the panel (boot-arg sweetgpu=1). */
@@ -389,6 +393,10 @@ public:
 	bool          fPowerOff;      /* RequestPowerChange(0) */
 	bool          fVsyncPaused;   /* 1299: paused after fade-out while fPowerOff */
 	void          resumeVsync(void);
+	bool          fVsyncIdle;     /* 1310: stopped while on, idle (kern.sweet_wake_opt 0x4); with the fLock */
+	uint64_t      fVidleKickAbs;  /* 1310: last restart (an idle period counts from the later of it and the last swap) */
+	static IOReturn vidleResumeAction(OSObject *target, void *arg0, void *arg1, void *arg2, void *arg3);
+	void          vidleKick(void);        /* 1310: restart the ticks if fVsyncIdle (without the fLock held) */
 	bool          fGPU;           /* panel switched to the GPU's stride; frames scaled to fit */
 	uint32_t      fFadeStep;      /* fade-out steps done while off */
 	bool          fPresentReq;    /* 0149: vsync asked the present thread for the latest frame */
@@ -1653,6 +1661,40 @@ AppleCLCD::resumeVsync(void)
 	}
 }
 
+/*
+ * 1310: the ticks again after an idle stop (kern.sweet_wake_opt 0x4), display on or off (an off needs its fade ticks;
+ * 1299 pauses them after the fade as before). Runs on the work loop like resumeVsyncAction (vsyncFired is a work-loop
+ * timer: the gate orders this against a tick that is deciding to stop).
+ */
+IOReturn
+AppleCLCD::vidleResumeAction(OSObject *target, void *arg0 __unused, void *arg1 __unused,
+    void *arg2 __unused, void *arg3 __unused)
+{
+	AppleCLCD *fb = (AppleCLCD *)target;
+	if (fb == NULL || fb->fVsync == NULL) {
+		return kIOReturnSuccess;
+	}
+	IOLockLock(fb->fLock);
+	bool idle = fb->fVsyncIdle;
+	fb->fVsyncIdle = false;
+	fb->fVidleKickAbs = mach_absolute_time();
+	IOLockUnlock(fb->fLock);
+	if (idle) {
+		sweet_vsync_idle_resumes++;
+		fb->fNextVsync = 0;
+		fb->fVsync->setTimeoutUS(fb->fHz == 90 ? 11111 : SWEET_FB_VSYNC_US);
+	}
+	return kIOReturnSuccess;
+}
+
+void
+AppleCLCD::vidleKick(void)
+{
+	if (__improbable(fVsyncIdle) && fWorkLoop != NULL) {
+		fWorkLoop->runAction(&AppleCLCD::vidleResumeAction, this);
+	}
+}
+
 void
 AppleCLCD::vsyncFired(OSObject *owner, IOTimerEventSource *sender)
 {
@@ -1679,6 +1721,26 @@ AppleCLCD::vsyncFired(OSObject *owner, IOTimerEventSource *sender)
 			}
 		}
 		return;
+	}
+	if (__improbable(sweet_wake_opt & 4) && !fb->fPowerOff) {
+		/*
+		 * 1310: no swap for kern.sweet_vsync_idle_ms, no client with vsync notifications on (CA turns them on while it
+		 * animates and, with CA_FORCE_TIMER, starts a frame only on one), nothing waiting to be shown: no re-arm.
+		 * swap(), notifications on, a display change and the fDirty setters outside a tick restart it (vidleKick).
+		 */
+		uint64_t idle_abs, last = fb->fStLastSwap > fb->fVidleKickAbs ? fb->fStLastSwap : fb->fVidleKickAbs;
+		nanoseconds_to_absolutetime((uint64_t)sweet_vsync_idle_ms * NSEC_PER_MSEC, &idle_abs);
+		if (last != 0 && now - last >= idle_abs && !fb->fDirty && !fb->fPresentReq && fb->fQn == 0 &&
+		    !fb->fPaceOwed && !sweet_gpu_present_busy()) {
+			if (fb->vsyncOn()) {
+				sweet_vsync_idle_held++;
+			} else {
+				fb->fVsyncIdle = true;
+				sweet_vsync_idle_pauses++;
+				IOLockUnlock(fb->fLock);
+				return;
+			}
+		}
 	}
 	IOLockUnlock(fb->fLock);
 	uint64_t count = ++fb->fVsyncCount;
@@ -2311,6 +2373,7 @@ AppleCLCD::swap(const uint8_t *rec)
 	if (sweet_scan_live()) {
 		/* 0976: a frame on a scanout-slot surface goes to the display engine itself */
 		IOLockUnlock(fLock);
+		vidleKick();    /* 1310: a frame (fStLastSwap set under the fLock, so a tick that stopped is seen): ticks again */
 		/* 0989: the swapper's own last submit (its frame), not the latest of any client's */
 		uint32_t own = sweet_gpu_fence_of(proc_selfpid());
 		if (sweet_scan_swap(this, rec, now, own != 0 && (int32_t)(fence - own) >= 0 ? own : fence)) {
@@ -2321,6 +2384,7 @@ AppleCLCD::swap(const uint8_t *rec)
 	}
 	if (fSwapQ && queueSwap(rec, now)) {
 		IOLockUnlock(fLock);
+		vidleKick();    /* 1310 */
 		SWEET_TRACE_END(SWT_SWAP, get32(rec, 0x50), 2, 0, 0);    /* 0994 */
 		return;
 	}
@@ -2328,6 +2392,7 @@ AppleCLCD::swap(const uint8_t *rec)
 	fPendingAbs = now;
 	fDirty = true;
 	IOLockUnlock(fLock);
+	vidleKick();    /* 1310 */
 	SWEET_TRACE_END(SWT_SWAP, get32(rec, 0x50), 0, 0, 0);    /* 0994 */
 	if ((++sweet_fb_swap_count % 1000) == 0) {
 		IOLog("SWEET FB: %llu swaps\n", sweet_fb_swap_count);
@@ -3605,6 +3670,7 @@ sweet_mdp_restore_locked(AppleCLCD *fb, const char *why)
 	IOLockLock(fb->fLock);
 	fb->fDirty = true;      /* the latest frame again at the next tick */
 	IOLockUnlock(fb->fLock);
+	fb->vidleKick();        /* 1310 */
 	IOLog("SWEET MDP: restored (%s), presents resume\n", why);
 }
 
@@ -6701,6 +6767,7 @@ AppleCLCD::fbCmd(const char *s, const char *end)
 			if (needVsync) {
 				resumeVsync();
 			}
+			vidleKick();    /* 1310: off needs its fade ticks; on its redraw */
 			sweet_cpufreq_display_changed();
 			sweet_sensors_wake();
 			if (off && sweet_scan_live()) {
@@ -6850,6 +6917,7 @@ AppleCLCD::fbCmd(const char *s, const char *end)
 		fPresentReq = true;     /* the present thread (re)binds itself */
 		IOLockWakeup(fLock, &fPresentReq, true);
 		IOLockUnlock(fLock);
+		vidleKick();            /* 1310 */
 		IOLog("SWEET FB: fbx now %#x (swap queue %s)\n", sweet_fbx, q4 ? "on" : "off");
 		return;
 	}
@@ -8122,6 +8190,9 @@ IOMobileFramebufferUserClient::externalMethod(uint32_t selector, IOExternalMetho
 			fFunc[type] = args->scalarInput[0];
 			fRefcon[type] = args->scalarInput[1];
 			IOLockUnlock(fFB->fLock);
+			if (type == SWEET_FB_NOTIFY_VSYNC && args->scalarInput[0] != 0) {
+				fFB->vidleKick();       /* 1310: a vsync client: ticks again */
+			}
 			char name[32];
 			proc_selfname(name, sizeof(name));
 			IOLog("SWEET FB: %s notifications type %u %s\n", name, type,
@@ -8151,6 +8222,7 @@ IOMobileFramebufferUserClient::externalMethod(uint32_t selector, IOExternalMetho
 			if (resumeVsync) {
 				fFB->resumeVsync();
 			}
+			fFB->vidleKick();       /* 1310: off needs its fade ticks; on its redraw */
 			sweet_cpufreq_display_changed();
 			sweet_sensors_wake();
 			if (off && sweet_scan_live()) {

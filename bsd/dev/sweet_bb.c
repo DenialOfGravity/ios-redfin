@@ -122,6 +122,9 @@ static LCK_MTX_DECLARE(ipcc_mtx, &sbb_grp);
 static volatile uint32_t ipcc_init_once, sbb_woken;
 static int sbb_wait_chan;
 static bool ipcc_irq_on;
+static volatile bool ipcc_irq_armed;    /* 1310: the IPCC SPI is unmasked (an IPCC signal will wake us) */
+extern uint32_t sweet_wake_opt;         /* 1310 (bsd/dev/sweet_wakeprof.c) */
+bool sweet_ipcc_irq_live(void);
 static void (* volatile ipcc_adsp_wake)(void);
 static uint32_t ipcc_adsp_glink, ipcc_adsp_smp2p, ipcc_mpss_glink;
 static uint64_t ipcc_irqs, ipcc_tot_adsp_glink, ipcc_tot_adsp_smp2p, ipcc_tot_mpss_glink;
@@ -188,6 +191,7 @@ static void
 sweet_ipcc_irq(__unused void *arg)
 {
 	sweet_spi_mask(IPCC_INTID, true);
+	ipcc_irq_armed = false;
 	os_atomic_inc(&ipcc_irqs, relaxed);
 	uint32_t who = ipcc_va ? rd32(ipcc_va + IPCC_RECEIVED) : IPCC_NOBODY;
 	uint32_t cli = who >> 16;
@@ -216,6 +220,7 @@ sweet_ipcc_init(void)
 	}
 	if (ipcc_va && os_atomic_cmpxchg(&ipcc_init_once, 0u, 1u, acq_rel)) {
 		ipcc_irq_on = sweet_spi_attach(IPCC_INTID, false, sweet_ipcc_irq, NULL);
+		ipcc_irq_armed = ipcc_irq_on;
 		SAY("IPCC INTID %u %s\n", IPCC_INTID, ipcc_irq_on ? "attached" : "unavailable (poll)");
 	}
 }
@@ -262,6 +267,7 @@ sweet_ipcc_drain(void)
 		}
 	}
 	if (ipcc_irq_on && !unknown && (sweet_pm_idle_flags & 8)) {
+		ipcc_irq_armed = true;
 		sweet_spi_mask(IPCC_INTID, false);
 	}
 	lck_mtx_unlock(&ipcc_mtx);
@@ -274,6 +280,17 @@ sweet_ipcc_drain(void)
 			fn();
 		}
 	}
+}
+
+/*
+ * 1310: may a thread woken by IPCC (sbb_thread, the ADSP link_thread, ipa_thread through sbb) wait long? The IRQ is
+ * attached, unmasked after the last drain (0x8 of kern.sweet_pm_idle_flags re-arms it there) and not masked again by
+ * an IRQ nobody drained yet.
+ */
+bool
+sweet_ipcc_irq_live(void)
+{
+	return ipcc_irq_on && (sweet_pm_idle_flags & 8) && ipcc_irq_armed;
 }
 
 void
@@ -1579,6 +1596,9 @@ sbb_thread(__unused void *param, __unused wait_result_t wr)
 				uint32_t deep_us = sweet_display_off ? 50000u : 20000u;
 				us = idle_us > deep_us ? idle_us : deep_us;
 			}
+			if ((sweet_wake_opt & 2) && sweet_ipcc_irq_live() && us < 250000) {
+				us = 250000;    /* 1310: the IPCC IRQ wakes us; the timeout is only a fallback */
+			}
 		} else {
 			us = idle_ms < 2000 ? 1000 : (idle_us < 1000 ? 1000 : idle_us);
 		}
@@ -1587,7 +1607,8 @@ sbb_thread(__unused void *param, __unused wait_result_t wr)
 			clock_interval_to_deadline(us, NSEC_PER_USEC, &dl);
 			if (assert_wait_deadline(&sbb_wait_chan, THREAD_UNINT, dl) == THREAD_WAITING) {
 				sweet_ipcc_drain();
-				if (os_atomic_load(&sbb_woken, acquire)) {
+				if (os_atomic_load(&sbb_woken, acquire) || (us >= 250000 && !sweet_ipcc_irq_live())) {
+					/* 1310: the drain left the IRQ masked (a client nobody takes): not a long wait, loop again */
 					clear_wait(current_thread(), THREAD_AWAKENED);
 				} else {
 					thread_block(THREAD_CONTINUE_NULL);

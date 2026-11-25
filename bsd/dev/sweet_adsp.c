@@ -102,6 +102,8 @@ extern volatile int sweet_display_off;
 extern uint32_t sweet_pm_idle_flags;
 extern void sweet_ipcc_register_adsp(void (*wake_fn)(void));
 extern void sweet_ipcc_drain(void);
+extern bool sweet_ipcc_irq_live(void);  /* 1310 (sweet_bb.c) */
+extern uint32_t sweet_wake_opt;         /* 1310 (sweet_wakeprof.c) */
 extern void sweet_ipcc_take_adsp(uint32_t *glink_cnt, uint32_t *smp2p_cnt);
 #include <libkern/libkern.h>
 #include <os/atomic_private.h>
@@ -4313,12 +4315,16 @@ link_thread(__unused void *parameter, __unused wait_result_t result)
 			uint32_t wait_us = (idle_us >= 2000000ull)
 			    ? (sweet_display_off ? 50000u : 25000u)
 			    : 10000u;
+			bool long_wait = (sweet_wake_opt & 1) && sweet_ipcc_irq_live();
+			if (long_wait) {
+				wait_us = 250000u;      /* 1310: the IPCC IRQ wakes us (adsp_wake); the timeout is a fallback */
+			}
 			if (!os_atomic_xchg(&adsp_link_wake, 0u, acq_rel)) {
 				uint64_t dl;
 				clock_interval_to_deadline(wait_us, NSEC_PER_USEC, &dl);
 				if (assert_wait_deadline(&adsp_link_chan, THREAD_UNINT, dl) == THREAD_WAITING) {
 					sweet_ipcc_drain();
-					if (os_atomic_xchg(&adsp_link_wake, 0u, acq_rel)) {
+					if (os_atomic_xchg(&adsp_link_wake, 0u, acq_rel) || (long_wait && !sweet_ipcc_irq_live())) {
 						clear_wait(current_thread(), THREAD_AWAKENED);
 					} else {
 						thread_block(THREAD_CONTINUE_NULL);

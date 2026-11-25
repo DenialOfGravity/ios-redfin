@@ -925,6 +925,13 @@ struct thread {
 	void                   *decmp_upl;
 #endif /* CONFIG_IOSCHED */
 	struct knote            *ith_knote;         /* knote fired for rcv */
+#if defined(SWEET)
+	/* redfin 1310 (kern.sweet_wake_prof): the kernel_task wait being profiled (set at assert_wait, taken at thread_go) */
+	uint64_t                sweet_wake_key;
+	event64_t               sweet_wake_ev;
+	uint32_t                sweet_wake_gen;
+	uintptr_t               sweet_wake_bt[5];
+#endif /* SWEET */
 
 };
 

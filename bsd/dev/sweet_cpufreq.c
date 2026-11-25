@@ -119,6 +119,8 @@ static bool cf_ready;
 static volatile int cf_gov_on;
 static unsigned cf_gov_ms = 30;
 static bool cf_gov_thread;
+extern uint32_t sweet_wake_opt;         /* 1310 (sweet_wakeprof.c): 0x20 = 100 ms ticks while every CPU is < 10 % busy */
+static volatile bool cf_gov_slow;       /* 1310: the governor is on its 100 ms idle tick */
 static int cf_gov_chan;
 
 /*
@@ -170,6 +172,10 @@ void sweet_cpufreq_frame(void);
 void
 sweet_cpufreq_frame(void)
 {
+	if (__improbable(cf_gov_slow)) {
+		cf_gov_slow = false;
+		thread_wakeup((event_t)&cf_gov_chan);   /* 1310: frames: off the 100 ms idle tick now */
+	}
 	if (cf_framehold <= 0 || !cf_ready) {
 		return;
 	}
@@ -670,16 +676,20 @@ cf_gov_log(uint64_t now)
 	cf_log_t = now;
 }
 
-static void
+/* returns the busiest CPU's % of this tick (1310) */
+static unsigned
 cf_gov_tick(struct cf_load *ld)
 {
-	unsigned busy[CF_NCPU];
+	unsigned busy[CF_NCPU], maxbusy = 0;
 	uint64_t now = mach_absolute_time(), tick_ms = 0;
 	if (ld->t) {
 		absolutetime_to_nanoseconds(now - ld->t, &tick_ms);
 		tick_ms /= NSEC_PER_MSEC;
 	}
 	cf_busy(ld, busy);
+	for (unsigned c = 0; c < CF_NCPU; ++c) {
+		maxbusy = busy[c] > maxbusy ? busy[c] : maxbusy;
+	}
 	bool boost = cf_boost_on && now < cf_boost_until;
 	int hold = cf_framehold > 0 && now < cf_frame_until ? cf_framehold : 0;      /* 1037 */
 	bool clpc = sweet_clpc_freq_active() != 0;     /* 1182: frames and Edge load instead of boost / hold */
@@ -779,6 +789,7 @@ cf_gov_tick(struct cf_load *ld)
 		}
 	}
 	cf_gov_log(now);	/* 0970 */
+	return boost || hold ? 100 : maxbusy;
 }
 
 static void
@@ -796,9 +807,14 @@ cf_gov_thread_fn(void *arg __unused, wait_result_t wr __unused)
 			ld.t = 0;
 			continue;
 		}
-		cf_gov_tick(&ld);
+		unsigned maxbusy = cf_gov_tick(&ld);
 		uint64_t deadline;
 		unsigned g_ms = (sweet_display_off && (sweet_pm_idle_flags & 1u)) ? 100u : cf_gov_ms;
+		/* 1310: every CPU < 10 % busy (no boost / frame hold): 100 ms; the next busier tick, a swap or a boost: back */
+		cf_gov_slow = (sweet_wake_opt & 0x20u) && maxbusy < 10 && g_ms < 100u;
+		if (cf_gov_slow) {
+			g_ms = 100u;
+		}
 		clock_interval_to_deadline(g_ms, NSEC_PER_MSEC, &deadline);
 		(void)assert_wait_deadline(&cf_gov_chan, THREAD_UNINT, deadline);
 		thread_block(THREAD_CONTINUE_NULL);

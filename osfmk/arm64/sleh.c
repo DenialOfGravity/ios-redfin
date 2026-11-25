@@ -1849,6 +1849,8 @@ handle_simd_trap(arm_saved_state_t *state, uint32_t esr)
 
 #if defined(SWEET)
 extern bool sweet_spi_dispatch(uint32_t intid);
+extern int sweet_wake_prof;             /* redfin 1310 (osfmk/kern/sched_prim.c) */
+extern uint32_t sweet_irq_cnt[1024];
 #endif
 
 void
@@ -1870,6 +1872,9 @@ sleh_irq(arm_saved_state_t *state)
 
 	if (intid >= 1020 && intid <= 1023) {
 		return; /* spurious */
+	}
+	if (__improbable(sweet_wake_prof)) {
+		os_atomic_inc(&sweet_irq_cnt[intid & 1023], relaxed);  /* redfin 1310: kern.sweet_irq_top */
 	}
 	if (intid == sweet_vtimer_intid) {
 		sleh_interrupt_handler_prologue(state, DBG_INTR_TYPE_TIMER);

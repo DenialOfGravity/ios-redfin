@@ -120,11 +120,16 @@ keys_still(uint16_t apid, uint16_t base, uint16_t rt, bool known, uint8_t type, 
 	       keys_read(apid, rt, again) && *t == type && *s == sub && *again == val;
 }
 
+extern uint32_t sweet_wake_opt;         /* 1310 (sweet_wakeprof.c) */
+
 static void
-keys_wait(void)
+keys_wait(bool held)
 {
 	uint64_t deadline;
 	unsigned ms = ((sweet_pm_idle_flags & 0x10u) && sweet_display_off) ? 50u : 20u;
+	if ((sweet_wake_opt & 0x10u) && !held) {
+		ms = 50u;       /* 1310: 50 ms whatever the display state (20 ms while a key is held) */
+	}
 	clock_interval_to_deadline(ms, NSEC_PER_MSEC, &deadline);
 	(void)assert_wait_deadline(&keys_sleep_chan, THREAD_UNINT, deadline);
 	thread_block(THREAD_CONTINUE_NULL);
@@ -177,7 +182,7 @@ keys_thread(void *arg, wait_result_t result)
 				sweet_hid_key(k, state[k]);
 			}
 		}
-		keys_wait();
+		keys_wait(state[0] || state[1] || state[2]);
 	}
 }
 

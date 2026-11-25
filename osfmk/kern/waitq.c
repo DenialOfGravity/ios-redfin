@@ -75,6 +75,12 @@
 
 #include <sys/kdebug.h>
 
+#if defined(SWEET)
+/* redfin 1310: kern.sweet_wake_prof (osfmk/kern/sched_prim.c) */
+extern int sweet_wake_prof;
+extern void sweet_wake_prof_wait(thread_t thread, event64_t ev);
+#endif
+
 /*!
  * @const waitq_set_unlink_batch
  *
@@ -1384,6 +1390,11 @@ waitq_assert_wait64_locked(waitq_t waitq,
 	/* thread->wait_result has been set */
 	if (wait_result == THREAD_WAITING) {
 		waitq_thread_insert(safeq, thread, waitq, wait_event);
+#if defined(SWEET)
+		if (__improbable(sweet_wake_prof)) {
+			sweet_wake_prof_wait(thread, wait_event);       /* redfin 1310 */
+		}
+#endif
 
 		if (deadline != 0) {
 			bool was_active;
