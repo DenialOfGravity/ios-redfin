@@ -1,0 +1,596 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Wed, 25 Nov 2026 08:25:00 +0100
+Subject: [PATCH] 1300 redfin: DWC3 & IPCC IRQ wakeups + adaptive idle backoff for ADSP/BB/IPA
+
+- Attach DWC3 GIC SPI INTID 272 in sweet_usb.c, replacing 100 us critical busy
+  polling with event-driven sleeps (200 ms active idle, 500 ms unconfigured/asleep).
+- Share IPCC INTID 261 across MPSS (sweet_bb) and LPASS (sweet_adsp), clearing
+  enabled client doorbells and masking safely if an unknown client stays pending.
+- Add adaptive idle backoff (1 ms active -> 10 ms -> 20/25 ms awake, 50 ms asleep)
+  to sweet_adsp link_thread (replacing sleep_us(1000)), sweet_bb sbb_thread, and
+  sweet_ipa ipa_thread, with kern.sweet_pm_idle sysctl bitmask for runtime A/B.
+---
+diff --git a/bsd/dev/sweet_adsp.c b/bsd/dev/sweet_adsp.c
+index eecd28a..5cc01f6 100644
+--- a/bsd/dev/sweet_adsp.c
++++ b/bsd/dev/sweet_adsp.c
+@@ -97,6 +97,12 @@
+ #include <kern/kalloc.h>
+ #include <kern/locks.h>
+ #include <kern/thread.h>
++#include <kern/sched_prim.h>
++extern volatile int sweet_display_off;
++extern uint32_t sweet_pm_idle_flags;
++extern void sweet_ipcc_register_adsp(void (*wake_fn)(void));
++extern void sweet_ipcc_drain(void);
++extern void sweet_ipcc_take_adsp(uint32_t *glink_cnt, uint32_t *smp2p_cnt);
+ #include <libkern/libkern.h>
+ #include <os/atomic_private.h>
+ #include <mach/mach_types.h>
+@@ -695,6 +701,15 @@ static struct {
+ 	uint32_t glink, smp2p, said;
+ 	uint64_t since;
+ } doorbell;
++static int adsp_link_chan;
++static volatile uint32_t adsp_link_wake;
++static volatile uint64_t adsp_last_act_us;
++static void
++adsp_wake(void)
++{
++	os_atomic_store(&adsp_link_wake, 1u, release);
++	thread_wakeup(&adsp_link_chan);
++}
+ 
+ /*
+  * The audio DSP's rings, counted and cleared. Another's ring (the Wi-Fi DSP's, the always-on
+@@ -704,21 +719,18 @@ static struct {
+ static void
+ doorbells(void)
+ {
+-	for (unsigned i = 0; i < 8; i++) {
+-		uint32_t who = rd(ipcc.base + IPCC_RECEIVED);
+-
+-		if (who == IPCC_NOBODY || who >> 16 != IPCC_LPASS) {
+-			return;
+-		}
+-		wr(ipcc.base + IPCC_CLEAR, who);
+-		doorbell.glink += (who & 0xffff) == IPCC_GLINK;
+-		doorbell.smp2p += (who & 0xffff) == IPCC_SMP2P;
++	uint32_t dg = 0, ds = 0;
++	sweet_ipcc_drain();
++	sweet_ipcc_take_adsp(&dg, &ds);
++	if (dg || ds) {
++		doorbell.glink += dg;
++		doorbell.smp2p += ds;
++		adsp_last_act_us = now_us();
+ 		if (doorbell.said < 24) {
+-			uint64_t now = now_us() - doorbell.since;
+-
++			uint64_t now = adsp_last_act_us - doorbell.since;
+ 			doorbell.said++;
+-			printf("adsp: doorbell: +%llu.%03llu ms: signal %u of the audio DSP; heard and cleared\n", now / 1000, now % 1000,
+-			    who & 0xffff);
++			printf("adsp: doorbell: +%llu.%03llu ms: signal %s of the audio DSP; heard and cleared\n",
++			    now / 1000, now % 1000, ds ? "2" : "0");
+ 		}
+ 	}
+ }
+@@ -2098,6 +2110,8 @@ glink_say(unsigned command, uint32_t param1, uint32_t param2, const void *more,
+ 	struct glink_message message = { .command = (uint16_t)command, .param1 = (uint16_t)param1, .param2 = param2 };
+ 	bool sent = glink_put(&message, sizeof(message), more, more_length);
+ 
++	adsp_last_act_us = now_us();
++	adsp_wake();
+ 	if (glink.trace > 0 || !sent) {
+ 		glink.trace -= glink.trace > 0;
+ 		printf("adsp: glink: > %s %u %#x%s\n", glink_name(command), param1, param2, sent ? "" : ": NO ROOM IN OUR QUEUE, not sent");
+@@ -4253,10 +4267,37 @@ link_thread(__unused void *parameter, __unused wait_result_t result)
+ 
+ 	bzero(&last, sizeof(last));
+ 	dsp_words(&last);
++	sweet_ipcc_register_adsp(adsp_wake);
++	adsp_last_act_us = now_us();
+ 	while (link_wanted) {
+-		sleep_us(1000);
++		uint64_t now = now_us();
++		uint64_t idle_us = now >= adsp_last_act_us ? now - adsp_last_act_us : 0;
++		uint32_t wait_us = 1000;
++		if (sweet_pm_idle_flags & 8) {
++			if (idle_us >= 2000000ull) {
++				wait_us = sweet_display_off ? 50000u : 25000u;
++			} else if (idle_us >= 200000ull) {
++				wait_us = 10000u;
++			}
++		}
++		if (wait_us > 1000 && !os_atomic_load(&adsp_link_wake, acquire)) {
++			uint64_t dl;
++			clock_interval_to_deadline(wait_us, NSEC_PER_USEC, &dl);
++			if (assert_wait_deadline(&adsp_link_chan, THREAD_UNINT, dl) == THREAD_WAITING) {
++				sweet_ipcc_drain();
++				if (os_atomic_load(&adsp_link_wake, acquire)) {
++					clear_wait(current_thread(), THREAD_AWAKENED);
++				} else {
++					thread_block(THREAD_CONTINUE_NULL);
++				}
++			}
++		} else {
++			sleep_us(1000);
++		}
++		os_atomic_store(&adsp_link_wake, 0u, relaxed);
+ 		doorbells();
+ 		if (dsp_words(&words) && memcmp(&words, &last, sizeof(words)) != 0) {
++			adsp_last_act_us = now_us();
+ 			last = words;
+ 			dsp_listen(&words);
+ 			if ((dsp_state(&words) & DSP_FATAL) && !gave_up) {
+@@ -4285,6 +4326,7 @@ link_thread(__unused void *parameter, __unused wait_result_t result)
+ 			if (packet == NULL) {
+ 				break;
+ 			}
++			adsp_last_act_us = now_us();
+ 			if (from == CHANNEL_QRTR) {
+ 				qrtr_input(packet->data, packet->length);
+ 			} else if (from == CHANNEL_PMIC) {
+@@ -4310,6 +4352,7 @@ link_stop(void)
+ 
+ 	if (link_runs) {
+ 		link_wanted = false;
++		adsp_wake();
+ 		for (unsigned ms = 0; ms < 2000 && link_runs; ms++) {
+ 			sleep_ms(1);
+ 		}
+diff --git a/bsd/dev/sweet_bb.c b/bsd/dev/sweet_bb.c
+index 633c05c..d35609c 100644
+--- a/bsd/dev/sweet_bb.c
++++ b/bsd/dev/sweet_bb.c
+@@ -42,6 +42,7 @@
+ #include <kern/locks.h>
+ #include <kern/kalloc.h>
+ #include <kern/thread.h>
++#include <kern/sched_prim.h>
+ #include <kern/clock.h>
+ #include <pexpert/pexpert.h>
+ #include <libkern/libkern.h>
+@@ -65,7 +66,6 @@ uint32_t sweet_bb;
+ static LCK_GRP_DECLARE(sbb_grp, "sweet-bb");
+ static LCK_MTX_DECLARE(ml_lock, &sbb_grp);      /* the GLINK FIFOs, intents, channel state */
+ static LCK_MTX_DECLARE(q_lock, &sbb_grp);       /* the packet queues (taken inside ml_lock, never the other way) */
+-static LCK_MTX_DECLARE(wait_lock, &sbb_grp);    /* the thread's sleep */
+ 
+ /* ---- time ---- */
+ 
+@@ -95,13 +95,37 @@ sleep_us(uint32_t us)
+ #define APPS_PROC_ID            1u
+ #define IPCC_PHYS               0x00408000UL
+ #define IPCC_SEND_ID            0x0c
++#define IPCC_RECEIVED           0x10
++#define IPCC_ENABLE             0x14
++#define IPCC_CLEAR              0x1c
++#define IPCC_NOBODY             0xffffffffu
++#define IPCC_CLIENT_MPSS        2u
++#define IPCC_CLIENT_LPASS       3u
++#define IPCC_INTID              (32u + 229u)
+ #define DB_MODEM_GLINK          ((2u << 16) | 0u)       /* client MPSS 2, signal GLINK_QMP 0 (wland ipcc.h) */
++extern bool sweet_spi_attach(uint32_t intid, bool edge, void (*fn)(void *arg), void *arg);
++extern void sweet_spi_mask(uint32_t intid, bool masked);
++extern volatile int sweet_display_off;
++extern uint32_t sweet_pm_idle_flags;
++void sbb_wake(void);
++void sweet_ipcc_init(void);
++void sweet_ipcc_register_adsp(void (*wake_fn)(void));
++void sweet_ipcc_drain(void);
++void sweet_ipcc_take_adsp(uint32_t *glink_cnt, uint32_t *smp2p_cnt);
+ #define ITEM_GLINK_DESC         478u
+ #define ITEM_GLINK_TX           479u            /* ours: apps -> modem */
+ #define ITEM_GLINK_RX           480u            /* the modem's */
+ #define GLINK_TX_FIFO_SIZE      16384u
+ 
+ static vm_offset_t smem_va, tcsr_va, ipcc_va;
++static LCK_MTX_DECLARE(ipcc_mtx, &sbb_grp);
++static volatile uint32_t ipcc_init_once, sbb_woken;
++static int sbb_wait_chan;
++static bool ipcc_irq_on;
++static void (* volatile ipcc_adsp_wake)(void);
++static uint32_t ipcc_adsp_glink, ipcc_adsp_smp2p, ipcc_mpss_glink;
++static uint64_t ipcc_irqs;
++SYSCTL_QUAD(_kern, OID_AUTO, sweet_ipcc_irqs, CTLFLAG_RD | CTLFLAG_LOCKED, &ipcc_irqs, "");
+ 
+ static inline uint32_t
+ rd32(vm_offset_t va)
+@@ -149,6 +173,83 @@ ring_modem(void)
+ 	wr32(ipcc_va + IPCC_SEND_ID, DB_MODEM_GLINK);
+ }
+ 
++static void
++sweet_ipcc_irq(__unused void *arg)
++{
++	sweet_spi_mask(IPCC_INTID, true);
++	os_atomic_inc(&ipcc_irqs, relaxed);
++	sbb_wake();
++	void (*fn)(void) = ipcc_adsp_wake;
++	if (fn) {
++		fn();
++	}
++}
++
++void
++sweet_ipcc_init(void)
++{
++	if (ipcc_va == 0) {
++		ipcc_va = ml_io_map(IPCC_PHYS, 0x1000);
++	}
++	if (ipcc_va && os_atomic_cmpxchg(&ipcc_init_once, 0u, 1u, acq_rel)) {
++		ipcc_irq_on = sweet_spi_attach(IPCC_INTID, false, sweet_ipcc_irq, NULL);
++		SAY("IPCC INTID %u %s\n", IPCC_INTID, ipcc_irq_on ? "attached" : "unavailable (poll)");
++	}
++}
++
++void
++sweet_ipcc_register_adsp(void (*wake_fn)(void))
++{
++	ipcc_adsp_wake = wake_fn;
++	sweet_ipcc_init();
++}
++
++void
++sweet_ipcc_drain(void)
++{
++	if (!ipcc_va) {
++		return;
++	}
++	lck_mtx_lock(&ipcc_mtx);
++	bool unknown = false;
++	for (unsigned i = 0; i < 32; i++) {
++		uint32_t who = rd32(ipcc_va + IPCC_RECEIVED);
++		if (who == IPCC_NOBODY) {
++			break;
++		}
++		uint32_t cli = who >> 16, sig = who & 0xffff;
++		if (cli == IPCC_CLIENT_LPASS) {
++			wr32(ipcc_va + IPCC_CLEAR, who);
++			if (sig == 0) {
++				ipcc_adsp_glink++;
++			} else if (sig == 2) {
++				ipcc_adsp_smp2p++;
++			}
++		} else if (cli == IPCC_CLIENT_MPSS) {
++			wr32(ipcc_va + IPCC_CLEAR, who);
++			ipcc_mpss_glink++;
++		} else {
++			unknown = true;
++			break;
++		}
++	}
++	if (ipcc_irq_on && !unknown && (sweet_pm_idle_flags & 8)) {
++		sweet_spi_mask(IPCC_INTID, false);
++	}
++	lck_mtx_unlock(&ipcc_mtx);
++}
++
++void
++sweet_ipcc_take_adsp(uint32_t *glink_cnt, uint32_t *smp2p_cnt)
++{
++	lck_mtx_lock(&ipcc_mtx);
++	*glink_cnt = ipcc_adsp_glink;
++	ipcc_adsp_glink = 0;
++	*smp2p_cnt = ipcc_adsp_smp2p;
++	ipcc_adsp_smp2p = 0;
++	lck_mtx_unlock(&ipcc_mtx);
++}
++
+ /* ---- SMEM (port of wland smem.c: partitions the apps CPU is part of, or the global one, only) ---- */
+ 
+ #define PTABLE_OFF              (SMEM_SIZE - 0x1000u)
+@@ -1349,25 +1450,27 @@ sbb_server(uint32_t svc, uint32_t inst, uint32_t *node, uint32_t *port, uint32_t
+ 
+ /* ---- the thread ---- */
+ 
+-static bool wake_flag;
+ static uint32_t idle_us = 4000;
+ static uint64_t rounds;
+ 
+ void
+ sbb_wake(void)
+ {
+-	lck_mtx_lock(&wait_lock);
+-	wake_flag = true;
+-	wakeup(&wake_flag);
+-	lck_mtx_unlock(&wait_lock);
++	os_atomic_store(&sbb_woken, 1u, release);
++	thread_wakeup(&sbb_wait_chan);
+ }
+ 
+ static void
+ sbb_thread(__unused void *param, __unused wait_result_t wr)
+ {
+ 	SAY("thread up (sweetbb=0x%x)\n", sweet_bb);
++	sweet_ipcc_init();
++	if (ipcc_va && ipcc_irq_on) {
++		wr32(ipcc_va + IPCC_ENABLE, DB_MODEM_GLINK);
++	}
+ 	for (;;) {
+ 		rounds++;
++		sweet_ipcc_drain();
+ 		lck_mtx_lock(&ml_lock);
+ 		if (gl.desc != 0) {
+ 			pump_locked();
+@@ -1410,15 +1513,35 @@ sbb_thread(__unused void *param, __unused wait_result_t wr)
+ 			}
+ 			sweet_qmux_poll();
+ 		}
+-		uint64_t now = sbb_ms();
+-		uint32_t us = gl.desc == 0 ? 100000 : (now - gl.last_traffic < 2000 ? 1000 : (idle_us < 1000 ? 1000 : idle_us));
+-		struct timespec ts = { .tv_sec = us / 1000000, .tv_nsec = (long)(us % 1000000) * 1000 };
+-		lck_mtx_lock(&wait_lock);
+-		if (!wake_flag) {
+-			(void)msleep(&wake_flag, &wait_lock, PZERO, "sweetbb", &ts);
++		uint64_t now = sbb_ms(), idle_ms = now >= gl.last_traffic ? now - gl.last_traffic : 0;
++		uint32_t us;
++		if (gl.desc == 0) {
++			us = 100000;
++		} else if (sweet_pm_idle_flags & 8) {
++			if (idle_ms < 150) {
++				us = 1000;
++			} else if (idle_ms < 2000) {
++				us = 10000;
++			} else {
++				uint32_t deep_us = sweet_display_off ? 50000u : 20000u;
++				us = idle_us > deep_us ? idle_us : deep_us;
++			}
++		} else {
++			us = idle_ms < 2000 ? 1000 : (idle_us < 1000 ? 1000 : idle_us);
++		}
++		if (!os_atomic_load(&sbb_woken, acquire)) {
++			uint64_t dl;
++			clock_interval_to_deadline(us, NSEC_PER_USEC, &dl);
++			if (assert_wait_deadline(&sbb_wait_chan, THREAD_UNINT, dl) == THREAD_WAITING) {
++				sweet_ipcc_drain();
++				if (os_atomic_load(&sbb_woken, acquire)) {
++					clear_wait(current_thread(), THREAD_AWAKENED);
++				} else {
++					thread_block(THREAD_CONTINUE_NULL);
++				}
++			}
+ 		}
+-		wake_flag = false;
+-		lck_mtx_unlock(&wait_lock);
++		os_atomic_store(&sbb_woken, 0u, relaxed);
+ 	}
+ }
+ 
+diff --git a/bsd/dev/sweet_ipa.c b/bsd/dev/sweet_ipa.c
+index f0c1372..1cca4ae 100644
+--- a/bsd/dev/sweet_ipa.c
++++ b/bsd/dev/sweet_ipa.c
+@@ -178,6 +178,8 @@ struct ring {
+ static LCK_GRP_DECLARE(ipa_grp, "sweet-ipa");
+ static LCK_MTX_DECLARE(ipa_lock, &ipa_grp);     /* rx queue, tx queue, requests; a leaf lock: nothing is called under it */
+ 
++extern volatile int sweet_display_off;
++extern uint32_t sweet_pm_idle_flags;
+ static volatile int ipa_state;                  /* kern.sweet_ipa_state */
+ static volatile int ipa_drv;                    /* kern.sweet_ipa_drv: 1 INIT_DRIVER accepted, -1 refused/none */
+ static bool started;
+@@ -1469,6 +1471,7 @@ dp_poll(uint64_t now)
+ 		if (e.chid == CH_MDM_TX) {
+ 			tx_done++;
+ 			sx.tx_evts++;
++			last_traffic = now;
+ 		} else if (e.chid == CH_MDM_RX) {
+ 			rx_event(&e);
+ 		} else {
+@@ -1740,7 +1743,23 @@ ipa_thread(__unused void *param, __unused wait_result_t wr)
+ 		} else {
+ 			txq_flush();
+ 		}
+-		uint32_t us = (ipa_state == 3 && dp_stage == 2) ? (poll_us < 500 ? 500 : poll_us) : 20000;
++		uint32_t us = 20000;
++		if (ipa_state == 3 && dp_stage == 2) {
++			uint32_t active_us = poll_us < 500 ? 500 : poll_us;
++			if (sweet_pm_idle_flags & 0x10u) {
++				uint64_t idle_ms = (last_traffic && now >= last_traffic) ? (now - last_traffic) : 5000;
++				if (idle_ms < 500) {
++					us = active_us;
++				} else if (idle_ms < 2000) {
++					us = active_us > 10000 ? active_us : 10000;
++				} else {
++					uint32_t deep_us = sweet_display_off ? 50000u : 20000u;
++					us = active_us > deep_us ? active_us : deep_us;
++				}
++			} else {
++				us = active_us;
++			}
++		}
+ 		struct timespec ts = { .tv_sec = us / 1000000, .tv_nsec = (long)(us % 1000000) * 1000 };
+ 		lck_mtx_lock(&ipa_lock);
+ 		if (!wake_flag) {
+diff --git a/bsd/dev/sweet_usb.c b/bsd/dev/sweet_usb.c
+index c18af43..3bb63c5 100644
+--- a/bsd/dev/sweet_usb.c
++++ b/bsd/dev/sweet_usb.c
+@@ -43,6 +43,10 @@ extern vm_offset_t ml_io_map_wcomb(vm_offset_t, vm_size_t);
+ void sweet_usb_probe(void);
+ static void sweet_usb_gadget_start(vm_offset_t dwc);
+ extern ppnum_t pmap_find_phys(pmap_t pmap, addr64_t va);
++extern bool sweet_spi_attach(uint32_t intid, bool edge, void (*fn)(void *arg), void *arg);
++extern volatile int sweet_display_off;
++extern uint32_t sweet_pm_idle_flags;
++#define DWC3_IRQ_INTID  (32u + 240u)
+ 
+ #define GCC_PA                  0x00100000
+ #define GCC_SIZE                0x00090000
+@@ -382,6 +386,11 @@ SYSCTL_QUAD(_kern, OID_AUTO, sweet_usb_tx_drops, CTLFLAG_RD | CTLFLAG_LOCKED, &u
+  */
+ static int ud_recover = 1;
+ static uint64_t ud_resets, ud_rearms, ud_stuck, ud_stale, ud_tx_done;
++static volatile bool ud_irq_on;
++static uint64_t ud_irqs;
++SYSCTL_UINT(_kern, OID_AUTO, sweet_pm_idle, CTLFLAG_RW | CTLFLAG_LOCKED, &sweet_pm_idle_flags, 0,
++    "1299/1300 PM idle flags (1 vsync pause, 2 orient quiesce, 4 usb irq, 8 ipcc irq/backoff, 16 ipa/keys)");
++SYSCTL_QUAD(_kern, OID_AUTO, sweet_usb_irqs, CTLFLAG_RD | CTLFLAG_LOCKED, &ud_irqs, "");
+ static uint32_t ud_cfg_count;
+ static vm_offset_t ud_tx_trb;   /* first TRB of the TX transfer in flight (single or batch) */
+ static uint64_t ud_tx_trb_pa;
+@@ -421,6 +430,44 @@ ud_sleep_us_crit(unsigned us)
+ 	}
+ }
+ 
++static uint64_t
++ud_now_ms(void)
++{
++	uint64_t ns;
++	absolutetime_to_nanoseconds(mach_absolute_time(), &ns);
++	return ns / NSEC_PER_MSEC;
++}
++
++static void
++ud_irq(__unused void *arg)
++{
++	if (ud.dwc) {
++		dwc_wr(GEVNTSIZ, (1u << 31) | UD_EVT_SIZE);
++		__asm__ volatile ("dsb sy" ::: "memory");
++	}
++	os_atomic_inc(&ud_irqs, relaxed);
++	thread_wakeup(&ud.sleep_chan);
++}
++
++static void
++ud_sleep_irq_ms(unsigned ms)
++{
++	uint64_t deadline;
++	clock_interval_to_deadline(ms, NSEC_PER_MSEC, &deadline);
++	wait_result_t wr = assert_wait_deadline(&ud.sleep_chan, THREAD_UNINT, deadline);
++	if (wr == THREAD_WAITING) {
++		dwc_wr(GEVNTSIZ, UD_EVT_SIZE);
++		__asm__ volatile ("dsb sy" ::: "memory");
++		if ((dwc_rd(GEVNTCOUNT) & 0xffff) != 0) {
++			dwc_wr(GEVNTSIZ, (1u << 31) | UD_EVT_SIZE);
++			clear_wait(current_thread(), THREAD_AWAKENED);
++			return;
++		}
++		thread_block(THREAD_CONTINUE_NULL);
++	}
++	dwc_wr(GEVNTSIZ, (1u << 31) | UD_EVT_SIZE);
++}
++
+ static int
+ ud_epcmd(unsigned ep, uint32_t cmd, uint32_t p0, uint32_t p1, uint32_t p2)
+ {
+@@ -1169,6 +1216,8 @@ static void
+ ud_thread(void *arg __unused, wait_result_t wr __unused)
+ {
+ 	uint32_t ticks = 0;
++	uint64_t next_stat = 10000, next_60s = 5000;
++	uint64_t t0_ms = ud_now_ms(), last_ms = t0_ms;
+ 	/* redfin (0969): poll every 1 ms while events flow, every 10 ms after 200 quiet polls; sweetudpoll=1: always 1 ms */
+ 	uint32_t quiet = 0, fast = 0, sub_us = 0;
+ 	/* 1045 watchdog: ms with TX busy and no RX/TX progress, the counters/events then, last re-arm */
+@@ -1176,10 +1225,15 @@ ud_thread(void *arg __unused, wait_result_t wr __unused)
+ 	uint64_t wd_rx = 0, wd_txc = 0;
+ 	PE_parse_boot_argn("sweetudpoll", &fast, sizeof(fast));
+ 	for (;;) {
++		dwc_wr(GEVNTSIZ, (1u << 31) | UD_EVT_SIZE);
+ 		uint32_t count = dwc_rd(GEVNTCOUNT) & 0xffff;
++		uint64_t now_ms = ud_now_ms();
++		uint32_t dt = (uint32_t)(now_ms >= last_ms ? now_ms - last_ms : 0);
++		last_ms = now_ms;
++		bool irq_mode = ud_irq_on && (sweet_pm_idle_flags & 4) && fast != 1;
+ 		/* 1034: kern.sweet_usb_poll_us polls faster while TX is in flight or within 5 ms of an event
+-		 * (not 0969's 200 ms: the live log's 100 ms datagrams would keep it on); ticks/quiet stay in ms */
+-		uint32_t pus = (uint32_t)ud_poll_us;
++		 * (not 0969's 200 ms: the live log's 100 ms datagrams would keep it on); disabled while IRQ-driven */
++		uint32_t pus = irq_mode ? 0 : (uint32_t)ud_poll_us;
+ 		bool fastpoll = pus != 0 && (quiet < 5 || ud.tx_busy || count);
+ 		bool tick = true;
+ 		if (fastpoll) {
+@@ -1191,7 +1245,7 @@ ud_thread(void *arg __unused, wait_result_t wr __unused)
+ 		} else {
+ 			sub_us = 0;
+ 		}
+-		quiet = count ? 0 : (quiet < 200 && tick) ? quiet + 1 : quiet;
++		quiet = count ? 0 : (quiet < 200 && tick) ? quiet + (dt ? dt : 1) : quiet;
+ 		if (count) {
+ 			ud_sync(UD_EVT, UD_EVT_SIZE);
+ 			for (uint32_t done = 0; done < count; done += 4) {
+@@ -1211,26 +1265,31 @@ ud_thread(void *arg __unused, wait_result_t wr __unused)
+ 				wd_rx = ud.rx_frames;
+ 				wd_txc = ud_tx_done;
+ 				wd_ev = ud.events;
+-			} else if (++wd_ms >= 5000 && (wd_last == 0 || ticks - wd_last >= 10000)) {
+-				uint32_t lnk = (dwc_rd(DSTS) >> 18) & 0xf;
+-				uint32_t dev = ud.events - wd_ev;
+-				if (lnk == 0 || dev != 0) {     /* host there: link in U0/L0, or it sent something */
+-					ud_stuck++;
+-					wd_last = ticks ? ticks : 1;
+-					printf("SWEET USB: stuck, re-arming (rx %llu tx %llu frames, no progress %u ms, tx busy, link state %u, events +%u; stuck %llu)\n",
+-					    ud.rx_frames, ud.tx_frames, wd_ms, lnk, dev, ud_stuck);
+-					ud_data_rearm("watchdog");
+-					lck_mtx_lock(ud.lock);
+-					ud_tx_kick_locked();
+-					lck_mtx_unlock(ud.lock);
++			} else {
++				wd_ms += dt ? dt : 1;
++				if (wd_ms >= 5000 && (wd_last == 0 || ticks - wd_last >= 10000)) {
++					uint32_t lnk = (dwc_rd(DSTS) >> 18) & 0xf;
++					uint32_t dev = ud.events - wd_ev;
++					if (lnk == 0 || dev != 0) {     /* host there: link in U0/L0, or it sent something */
++						ud_stuck++;
++						wd_last = ticks ? ticks : 1;
++						printf("SWEET USB: stuck, re-arming (rx %llu tx %llu frames, no progress %u ms, tx busy, link state %u, events +%u; stuck %llu)\n",
++						    ud.rx_frames, ud.tx_frames, wd_ms, lnk, dev, ud_stuck);
++						ud_data_rearm("watchdog");
++						lck_mtx_lock(ud.lock);
++						ud_tx_kick_locked();
++						lck_mtx_unlock(ud.lock);
++					}
++					wd_ms = 0;
++					wd_rx = ud.rx_frames;
++					wd_txc = ud_tx_done;
++					wd_ev = ud.events;
+ 				}
+-				wd_ms = 0;
+-				wd_rx = ud.rx_frames;
+-				wd_txc = ud_tx_done;
+-				wd_ev = ud.events;
+ 			}
+ 		}
+-		if (tick && (++ticks % 10000) == 0) {
++		ticks = (uint32_t)(now_ms - t0_ms);
++		if (ticks >= next_stat) {
++			next_stat = (uint64_t)ticks + 10000;
+ 			volatile uint32_t *rt = (volatile uint32_t *)(ud.dma + UD_TRB_RX);
+ 			volatile uint32_t *tt = (volatile uint32_t *)(ud.dma + UD_TRB_TX);
+ 			ud_sync(UD_TRB_RX, 16);
+@@ -1240,7 +1299,8 @@ ud_thread(void *arg __unused, wait_result_t wr __unused)
+ 			    ud.tx_busy, dwc_rd(DSTS), ud_resets, ud_rearms, ud_stuck, ud_recover,
+ 			    ud_xact[EP_RX], ud_xact[EP_TX], ud_xact[EP_INT], ud.txq_count, ud_stale);
+ 		}
+-		if (tick && ticks <= 60000 && (ticks % 5000) == 0) {
++		if (ticks <= 60000 && ticks >= next_60s) {
++			next_60s = (uint64_t)ticks + 5000;
+ 			printf("SWEET USB: t=%us DCFG %08x DCTL %08x DSTS %08x GUSB2PHYCFG %08x GUSB3PIPECTL %08x GCTL %08x GSTS %08x EVCNT %x\n",
+ 			    ticks / 1000, dwc_rd(DCFG), dwc_rd(DCTL), dwc_rd(DSTS), dwc_rd(0xc200),
+ 			    dwc_rd(0xc2c0), dwc_rd(GCTL), dwc_rd(0xc118), dwc_rd(GEVNTCOUNT));
+@@ -1256,7 +1316,11 @@ ud_thread(void *arg __unused, wait_result_t wr __unused)
+ 				}
+ 			}
+ 		}
+-		if (fastpoll) {
++		if (irq_mode) {
++			uint32_t lnk = (dwc_rd(DSTS) >> 18) & 0xf;
++			unsigned wait_ms = ud.tx_busy ? 10 : ((!ud.configured || lnk >= 3 || sweet_display_off) ? 500 : 200);
++			ud_sleep_irq_ms(wait_ms);
++		} else if (fastpoll) {
+ 			ud_sleep_us_crit(pus);
+ 		} else {
+ 			ud_sleep_ms((fast == 1 || quiet < 200 || ud.tx_busy) ? 1 : 10);
+@@ -1887,6 +1951,8 @@ sweet_usb_gadget_start(vm_offset_t dwc)
+ 		delay(1000);
+ 	}
+ 	printf("SWEET USB: running (DSTS 0x%08x after %d ms), DMA at 0x%llx\n", dwc_rd(DSTS), i, ud.dma_pa);
++	ud_irq_on = sweet_spi_attach(DWC3_IRQ_INTID, false, ud_irq, NULL);
++	printf("SWEET USB: event IRQ INTID %u %s\n", DWC3_IRQ_INTID, ud_irq_on ? "attached" : "unavailable (poll)");
+ 	if (kernel_thread_start(ud_thread, NULL, &thread) == KERN_SUCCESS) {
+ 		thread_deallocate(thread);
+ 	}
