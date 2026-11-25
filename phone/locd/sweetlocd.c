@@ -31,6 +31,7 @@
 #include <unistd.h>
 #include <sys/select.h>
 #include <sys/stat.h>
+#include <sys/sysctl.h>
 #include "englock.h"
 #include "link.h"
 #include "loc.h"
@@ -185,6 +186,14 @@ int main(int argc, char **argv)
 	}
 	log_open();
 	setvbuf(stdout, NULL, _IOLBF, 0);
+	{
+		int lk = 0;
+		size_t lks = sizeof(lk);
+		if (sysctlbyname("kern.sweet_loc_kernel", &lk, &lks, NULL, 0) == 0 && lk == 1) {
+			printf("[     0] sweetlocd: kernel GNSS active (kern.sweet_loc_kernel=1), exit 0\n");
+			return 0;
+		}
+	}
 	time_t wall = time(NULL);
 	char ts[64];
 	strftime(ts, sizeof(ts), "%Y-%m-%d %H:%M:%S", localtime(&wall));
