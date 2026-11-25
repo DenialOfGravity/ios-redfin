@@ -35,6 +35,7 @@
 #include <vm/pmap.h>
 #include <vm/vm_kern.h>
 #include "sweet_bb.h"
+#include "sweet_stall.h"    /* 1311 */
 #include "../../libkern/crypto/sweet_bearssl/inc/bearssl_block.h"
 #include "../../libkern/crypto/sweet_bearssl/inc/bearssl_hash.h"
 
@@ -3719,8 +3720,10 @@ sweet_wlan_thread(void *arg __unused, wait_result_t wr __unused)
 	}
 
 	for (;;) {
+		sweet_stall_beat(SWEET_STALL_WLAN, "wlan:qrtr_drain");   /* 1311 */
 		uint64_t now = now_ms();
 		sw_qrtr_drain();
+		SWEET_WHERE(SWEET_STALL_WLAN, "wlan:wlfw");
 
 		if (!wlfw_up) {
 			uint32_t n = 0, p = 0;
@@ -3732,6 +3735,7 @@ sweet_wlan_thread(void *arg __unused, wait_result_t wr __unused)
 			}
 		}
 		if (wlfw_up && !wlfw_started) {
+			sweet_stall_idle(SWEET_STALL_WLAN, "wlan:wlfw_start");  /* 1311: bring-up (QMI waits), not watched */
 			if (wlfw_start() == 0) {
 				wlfw_done = true;
 				sleep_us(100000);
@@ -3741,10 +3745,13 @@ sweet_wlan_thread(void *arg __unused, wait_result_t wr __unused)
 			}
 		}
 
+		SWEET_WHERE(SWEET_STALL_WLAN, "wlan:sw_lock");          /* 1311 */
 		lck_mtx_lock(&sw_lock);
 		now = now_ms();
 		if (ce_up) {
+			SWEET_WHERE(SWEET_STALL_WLAN, "wlan:ce_poll");
 			ce_poll();
+			SWEET_WHERE(SWEET_STALL_WLAN, "wlan:htt_scan");
 			now = now_ms();
 			if (htt_state == 1 && now > htt_req_ms + 2000ULL) {
 				htt_configure("timeout");
@@ -3759,16 +3766,20 @@ sweet_wlan_thread(void *arg __unused, wait_result_t wr __unused)
 					scanning = !scan_send_start();
 				}
 			}
+			SWEET_WHERE(SWEET_STALL_WLAN, "wlan:sta_poll");  /* 1311 */
 			sta_poll();
 		}
+		SWEET_WHERE(SWEET_STALL_WLAN, "wlan:reqs_timers");       /* 1311 */
 		sw_process_reqs_and_timers_locked(now);
 		uint32_t sl_ms = sw_pick_sleep_ms(now_ms());
 		uint32_t bk = sw_last_bucket;
 		sw_last_sleep_ms = sl_ms;
 		lck_mtx_unlock(&sw_lock);
 
+		SWEET_WHERE(SWEET_STALL_WLAN, "wlan:flush_events");     /* 1311 */
 		sw_flush_events_unlocked();
 
+		SWEET_WHERE(SWEET_STALL_WLAN, "wlan:sleep");             /* 1311 */
 		lck_mtx_lock(&sw_wait_lock);
 		if (!sw_wake_pend) {
 			struct timespec ts;

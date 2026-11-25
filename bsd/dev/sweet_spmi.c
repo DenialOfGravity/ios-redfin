@@ -28,6 +28,7 @@
 #include <IOKit/IOLocks.h>
 #include <pexpert/pexpert.h>
 #include "sweet_spmi.h"
+#include "sweet_stall.h"    /* 1311 */
 #include <kern/thread.h>      /* 1130 */
 #include <kern/clock.h>
 #include <kern/cpu_number.h>
@@ -355,6 +356,7 @@ sweet_spmi_read(unsigned sid, unsigned addr, uint8_t *out)
 	unsigned off = 0x80u * apid;
 	uint32_t cmd = (1u << 27) | ((addr & 0xffu) << 4);
 	int bus = sweet_spmi_bus_lock();        /* 1062 (lock order: sp_lock, then the bus lock) */
+	sweet_mmio_enter("spmi_rd", SP_OBS_PA + off);    /* 1311: command + status poll + data */
 	__asm__ volatile("dmb oshst" ::: "memory");
 	*(volatile uint32_t *)(sp_obs + off) = cmd; /* EXT_READL, BC=0 */
 	__asm__ volatile("dsb osh" ::: "memory");
@@ -362,17 +364,20 @@ sweet_spmi_read(unsigned sid, unsigned addr, uint8_t *out)
 		uint32_t status = sp_rd(sp_obs, off + 0x08u);
 		if (status & 1u) {
 			if (status & 0x0eu) {
+				sweet_mmio_exit();
 				sweet_spmi_bus_unlock(bus);
 				IOLockUnlock(sp_lock);
 				return -1;
 			}
 			*out = (uint8_t)sp_rd(sp_obs, off + 0x18u);
+			sweet_mmio_exit();
 			sweet_spmi_bus_unlock(bus);
 			IOLockUnlock(sp_lock);
 			return 0;
 		}
 		delay(1);
 	}
+	sweet_mmio_exit();
 	sweet_spmi_bus_unlock(bus);
 	sp_poisoned[apid] = true;
 	printf("SWEET BATTERY: SPMI timeout sid=%u addr=%#x APID=%u disabled\n",
@@ -459,6 +464,7 @@ sweet_spmi_write(unsigned sid, unsigned addr, uint8_t val)
 	uint32_t status = 0;
 	unsigned t;
 	int bus = sweet_spmi_bus_lock();        /* 1062 */
+	sweet_mmio_enter("spmi_wr", (uint64_t)SP_CHNL_PA + 0x10000u * apid);    /* 1311 */
 	__asm__ volatile ("dmb oshst" ::: "memory");
 	*(volatile uint32_t *)(ch + 0x10u) = val;                       /* WDATA0 */
 	__asm__ volatile ("dmb oshst" ::: "memory");
@@ -471,6 +477,7 @@ sweet_spmi_write(unsigned sid, unsigned addr, uint8_t val)
 		}
 		delay(1);
 	}
+	sweet_mmio_exit();
 	sweet_spmi_bus_unlock(bus);
 	if (!(status & 1u)) {
 		sp_poisoned[apid] = true;

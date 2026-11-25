@@ -33,6 +33,7 @@
 #include <sys/sysctl.h>
 #include <kern/kalloc.h>
 #include "sweet_a6xx.h"
+#include "sweet_stall.h"    /* 1311 */
 #include "../../iokit/Kernel/arm/SweetDisplayMask.h"
 #include "../../iokit/Kernel/arm/SweetTrace.h"  /* 0994 */
 
@@ -133,8 +134,11 @@ a6_rd(uint64_t pa)
 		(void)a6_read(pa, &v, 4);
 		return v;
 	}
-	v = *gpu_io(pa);
+	volatile uint32_t *r = gpu_io(pa);
+	sweet_mmio_enter("gpu_rd", pa);        /* 1311: GPU/GMU/MDP registers */
+	v = *r;
 	__asm__ volatile ("dmb oshld" ::: "memory");
+	sweet_mmio_exit();
 	return v;
 }
 
@@ -145,9 +149,12 @@ a6_wr(uint64_t pa, uint32_t v)
 		(void)a6_write(pa, &v, 4);
 		return;
 	}
+	volatile uint32_t *r = gpu_io(pa);
+	sweet_mmio_enter("gpu_wr", pa);        /* 1311 */
 	__asm__ volatile ("dmb oshst" ::: "memory");
-	*gpu_io(pa) = v;
+	*r = v;
 	__asm__ volatile ("dsb osh" ::: "memory");
+	sweet_mmio_exit();
 }
 
 /*
@@ -605,6 +612,7 @@ dcvs_thread(void *arg __unused, wait_result_t wr __unused)
 		if (!(dcvs_on & 1) || !gpu_ready) {
 			last_abs = 0;
 			counter_on = false;
+			sweet_stall_idle(SWEET_STALL_GPU, "dcvs:off");  /* 1311: not watched while off */
 			assert_wait((event_t)&dcvs_chan, THREAD_UNINT);
 			if (!(dcvs_on & 1) || !gpu_ready) {
 				thread_block(THREAD_CONTINUE_NULL);
@@ -613,13 +621,18 @@ dcvs_thread(void *arg __unused, wait_result_t wr __unused)
 			}
 			continue;
 		}
+		sweet_stall_beat(SWEET_STALL_GPU, "dcvs:lock");  /* 1311 */
 		lck_mtx_lock(&sweet_gpu_lock);
 		if (!counter_on) {
+			SWEET_WHERE(SWEET_STALL_GPU, "dcvs:counter_enable");
 			a6_busy_counter_enable();
 			counter_on = true;
 		}
+		SWEET_WHERE(SWEET_STALL_GPU, "dcvs:stats");
 		gpu_stats_locked();     /* drains the CP stamps into dcvs_cp_busy (fallback source) */
+		SWEET_WHERE(SWEET_STALL_GPU, "dcvs:busy_counter");
 		uint64_t now = mach_absolute_time(), busy = a6_busy_counter(), cp = dcvs_cp_busy, ns = 0;
+		SWEET_WHERE(SWEET_STALL_GPU, "dcvs:policy");
 		uint32_t nl = a6_nlevels(), cur = gpu.perf_level >= 1 && gpu.perf_level <= nl ? gpu.perf_level : nl;
 		asleep_idle = false;
 		if (last_abs == 0) {
@@ -697,6 +710,7 @@ dcvs_thread(void *arg __unused, wait_result_t wr __unused)
 		}
 		if (lvl != cur) {
 			gpu.perf_level = lvl;   /* also what a reset/recovery brings the GPU up at */
+			SWEET_WHERE(SWEET_STALL_GPU, "dcvs:perf_vote");  /* 1311 */
 			if (a6_perf_vote_fast(&gpu, lvl) == 0) {
 				switches++;
 			}
@@ -705,6 +719,7 @@ dcvs_thread(void *arg __unused, wait_result_t wr __unused)
 		    lvl == floor && idle_ms >= 160;
 		gpu_mhz_now = (int)(a6_level_khz(gpu.perf_level) / 1000);
 		lck_mtx_unlock(&sweet_gpu_lock);
+		SWEET_WHERE(SWEET_STALL_GPU, "dcvs:log");        /* 1311 */
 		if (log_abs == 0) {
 			log_abs = now;
 		}
@@ -724,6 +739,7 @@ dcvs_thread(void *arg __unused, wait_result_t wr __unused)
 			log_abs = now;
 		}
 sleep:
+		SWEET_WHERE(SWEET_STALL_GPU, "dcvs:sleep");      /* 1311 */
 		{
 			uint64_t dl;
 			clock_interval_to_deadline(asleep_idle ? 100u : 16u, NSEC_PER_MSEC, &dl);

@@ -37,6 +37,7 @@
 #include <net/dlil.h>
 #include <sys/kern_event.h>
 #include <sys/sysctl.h>
+#include "sweet_stall.h"    /* 1311 */
 
 extern vm_offset_t ml_io_map(vm_offset_t, vm_size_t);
 extern vm_offset_t ml_io_map_wcomb(vm_offset_t, vm_size_t);
@@ -1225,6 +1226,7 @@ ud_thread(void *arg __unused, wait_result_t wr __unused)
 	uint64_t wd_rx = 0, wd_txc = 0;
 	PE_parse_boot_argn("sweetudpoll", &fast, sizeof(fast));
 	for (;;) {
+		sweet_stall_beat(SWEET_STALL_USB, "usb:evcount");        /* 1311 */
 		dwc_wr(GEVNTSIZ, (1u << 31) | UD_EVT_SIZE);
 		uint32_t count = dwc_rd(GEVNTCOUNT) & 0xffff;
 		uint64_t now_ms = ud_now_ms();
@@ -1247,6 +1249,7 @@ ud_thread(void *arg __unused, wait_result_t wr __unused)
 		}
 		quiet = count ? 0 : (quiet < 200 && tick) ? quiet + (dt ? dt : 1) : quiet;
 		if (count) {
+			SWEET_WHERE(SWEET_STALL_USB, "usb:events");      /* 1311 */
 			ud_sync(UD_EVT, UD_EVT_SIZE);
 			for (uint32_t done = 0; done < count; done += 4) {
 				uint32_t ev = *(volatile uint32_t *)(ud.dma + UD_EVT + ud.evt_pos);
@@ -1259,6 +1262,7 @@ ud_thread(void *arg __unused, wait_result_t wr __unused)
 			dwc_wr(GEVNTCOUNT, count);
 		}
 		if (tick) {
+			SWEET_WHERE(SWEET_STALL_USB, "usb:watchdog");    /* 1311 */
 			if (!ud_recover || !ud.configured || ud.data_alt != 1 || !ud.tx_busy ||
 			    ud.rx_frames != wd_rx || ud_tx_done != wd_txc) {
 				wd_ms = 0;
@@ -1289,6 +1293,7 @@ ud_thread(void *arg __unused, wait_result_t wr __unused)
 		}
 		ticks = (uint32_t)(now_ms - t0_ms);
 		if (ticks >= next_stat) {
+			SWEET_WHERE(SWEET_STALL_USB, "usb:stats");       /* 1311 */
 			next_stat = (uint64_t)ticks + 10000;
 			volatile uint32_t *rt = (volatile uint32_t *)(ud.dma + UD_TRB_RX);
 			volatile uint32_t *tt = (volatile uint32_t *)(ud.dma + UD_TRB_TX);
@@ -1300,6 +1305,7 @@ ud_thread(void *arg __unused, wait_result_t wr __unused)
 			    ud_xact[EP_RX], ud_xact[EP_TX], ud_xact[EP_INT], ud.txq_count, ud_stale);
 		}
 		if (ticks <= 60000 && ticks >= next_60s) {
+			SWEET_WHERE(SWEET_STALL_USB, "usb:boot_regs");   /* 1311 */
 			next_60s = (uint64_t)ticks + 5000;
 			printf("SWEET USB: t=%us DCFG %08x DCTL %08x DSTS %08x GUSB2PHYCFG %08x GUSB3PIPECTL %08x GCTL %08x GSTS %08x EVCNT %x\n",
 			    ticks / 1000, dwc_rd(DCFG), dwc_rd(DCTL), dwc_rd(DSTS), dwc_rd(0xc200),
@@ -1316,6 +1322,7 @@ ud_thread(void *arg __unused, wait_result_t wr __unused)
 				}
 			}
 		}
+		SWEET_WHERE(SWEET_STALL_USB, "usb:sleep");               /* 1311 */
 		if (irq_mode) {
 			uint32_t lnk = (dwc_rd(DSTS) >> 18) & 0xf;
 			unsigned wait_ms = ud.tx_busy ? 10 : ((!ud.configured || lnk >= 3 || sweet_display_off) ? 500 : 200);

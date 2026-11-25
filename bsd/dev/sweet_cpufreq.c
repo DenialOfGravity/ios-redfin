@@ -49,6 +49,7 @@
 #include <kern/sched_prim.h>
 #include <sys/sysctl.h>
 #include <pexpert/arm64/SWEET.h>     /* 1182: SWEET_AMP */
+#include "sweet_stall.h"                /* 1311 */
 
 extern vm_offset_t ml_io_map(vm_offset_t, vm_size_t);
 extern uint64_t sweet_cpu_idle_abs(int cpu);    /* osfmk/kern/sched_prim.c (0961) */
@@ -411,11 +412,27 @@ cf_khz_pos(const struct cf_dom *d, uint32_t khz)
 static LCK_GRP_DECLARE(cf_grp, "sweet_cpufreq");
 static LCK_MTX_DECLARE(cf_lock, &cf_grp);
 
+static uint64_t
+cf_pa(vm_offset_t base, uint32_t off)     /* 1311: for the MMIO breadcrumb */
+{
+	for (unsigned i = 0; i < CF_NDOM; ++i) {
+		if (cf[i].base == base) {
+			return (uint64_t)cf[i].pa + off;
+		}
+		if (cf[i].lmh == base) {
+			return (uint64_t)cf[i].lmh_pa + off;
+		}
+	}
+	return base + off;
+}
+
 static uint32_t
 cf_rd(vm_offset_t base, uint32_t off)
 {
+	sweet_mmio_enter("cpufreq", cf_pa(base, off));    /* 1311 */
 	uint32_t v = *(volatile uint32_t *)(base + off);
 	__asm__ volatile ("dmb oshld" ::: "memory");
+	sweet_mmio_exit();
 	return v;
 }
 
@@ -477,9 +494,11 @@ sweet_cpufreq_set(unsigned dom, unsigned idx, const char *why)
 	}
 	struct cf_dom *d = &cf[dom];
 	lck_mtx_lock(&cf_lock);
+	sweet_mmio_enter("cpufreq_set", (uint64_t)d->pa + CF_PERF);      /* 1311 */
 	__asm__ volatile ("dmb oshst" ::: "memory");
 	*(volatile uint32_t *)(d->base + CF_PERF) = idx;
 	__asm__ volatile ("dsb osh" ::: "memory");
+	sweet_mmio_exit();
 	d->req = idx;
 	int rb = (int)cf_rd(d->base, CF_PERF);
 	lck_mtx_unlock(&cf_lock);
@@ -686,12 +705,14 @@ cf_gov_tick(struct cf_load *ld)
 		absolutetime_to_nanoseconds(now - ld->t, &tick_ms);
 		tick_ms /= NSEC_PER_MSEC;
 	}
+	SWEET_WHERE(SWEET_STALL_GOV, "gov:busy");       /* 1311 */
 	cf_busy(ld, busy);
 	for (unsigned c = 0; c < CF_NCPU; ++c) {
 		maxbusy = busy[c] > maxbusy ? busy[c] : maxbusy;
 	}
 	bool boost = cf_boost_on && now < cf_boost_until;
 	int hold = cf_framehold > 0 && now < cf_frame_until ? cf_framehold : 0;      /* 1037 */
+	SWEET_WHERE(SWEET_STALL_GOV, "gov:clpc");       /* 1311 */
 	bool clpc = sweet_clpc_freq_active() != 0;     /* 1182: frames and Edge load instead of boost / hold */
 	uint32_t pload = 0;
 	if (clpc) {
@@ -741,6 +762,7 @@ cf_gov_tick(struct cf_load *ld)
 				}
 			}
 			if (d->ch[bw] != d->req) {
+				SWEET_WHERE(SWEET_STALL_GOV, "gov:set");        /* 1311 */
 				(void)sweet_cpufreq_set(i, d->ch[bw], NULL);
 				d->changes++;
 			}
@@ -784,10 +806,12 @@ cf_gov_tick(struct cf_load *ld)
 			d->down = 0;
 		}
 		if (d->ch[want] != d->req) {
+			SWEET_WHERE(SWEET_STALL_GOV, "gov:set");        /* 1311 */
 			(void)sweet_cpufreq_set(i, d->ch[want], NULL);
 			d->changes++;
 		}
 	}
+	SWEET_WHERE(SWEET_STALL_GOV, "gov:log");        /* 1311 */
 	cf_gov_log(now);	/* 0970 */
 	return boost || hold ? 100 : maxbusy;
 }
@@ -798,6 +822,7 @@ cf_gov_thread_fn(void *arg __unused, wait_result_t wr __unused)
 	struct cf_load ld = { { 0 }, 0 };
 	for (;;) {
 		if (!cf_gov_on) {
+			sweet_stall_idle(SWEET_STALL_GOV, "gov:off");  /* 1311: not watched while off */
 			assert_wait((event_t)&cf_gov_on, THREAD_UNINT);
 			if (!cf_gov_on) {
 				thread_block(THREAD_CONTINUE_NULL);
@@ -807,7 +832,9 @@ cf_gov_thread_fn(void *arg __unused, wait_result_t wr __unused)
 			ld.t = 0;
 			continue;
 		}
+		sweet_stall_beat(SWEET_STALL_GOV, "gov:tick");  /* 1311 */
 		unsigned maxbusy = cf_gov_tick(&ld);
+		SWEET_WHERE(SWEET_STALL_GOV, "gov:sleep");
 		uint64_t deadline;
 		unsigned g_ms = (sweet_display_off && (sweet_pm_idle_flags & 1u)) ? 100u : cf_gov_ms;
 		/* 1310: every CPU < 10 % busy (no boost / frame hold): 100 ms; the next busier tick, a swap or a boost: back */
@@ -981,6 +1008,8 @@ sweet_cpufreq_init(void)
 	if (want == 2) {
 		(void)sweet_cpufreq_gov(1, 0);
 	}
+	extern void sweet_stall_start(void);
+	sweet_stall_start();    /* 1311: stall detector, osfmk/arm64/sweet_stall.c (arms itself 15 s later) */
 	extern void sweet_thermal_start(void);
 	sweet_thermal_start();  /* 0960: TSENS sampling, bsd/dev/sweet_thermal.c */
 }

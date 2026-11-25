@@ -2355,6 +2355,14 @@ static uint64_t _Atomic sweet_log_total;
 static int sweet_log_chan;
 static uint32_t sweet_log_secs = SWEET_LOG_SECS;
 
+/* 1311: the stall detector (osfmk/arm64/sweet_stall.c, interrupt context) asks for the ring on UFS now */
+void sweet_log_kick(void);
+void
+sweet_log_kick(void)
+{
+	wakeup(&sweet_log_chan);
+}
+
 /*
  * Uncached mirror of the ring for crash rescue (shim/ramlog.c): DRAM keeps
  * its contents across the warm reset into fastboot, but the cached ring

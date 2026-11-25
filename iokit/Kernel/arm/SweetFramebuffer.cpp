@@ -38,6 +38,7 @@
 #include "SweetDisplayMask.h"
 #include "SweetTrace.h"     /* 0994 */
 #include "hid/SweetMotion.h"
+#include "../../../bsd/dev/sweet_stall.h"      /* 1311 */
 
 extern "C" int sweet_console_muted;     /* osfmk/console/serial_console.c */
 extern "C" {
@@ -1700,6 +1701,7 @@ AppleCLCD::vsyncFired(OSObject *owner, IOTimerEventSource *sender)
 {
 	AppleCLCD *fb = (AppleCLCD *)owner;
 	uint64_t now = mach_absolute_time();
+	sweet_stall_beat(SWEET_STALL_FB, "fb:lock");     /* 1311 */
 	IOLockLock(fb->fLock);
 	if (fb->fPowerOff && (sweet_pm_idle_flags & 1)) {
 		uint32_t step = fb->fFadeStep;
@@ -1710,6 +1712,7 @@ AppleCLCD::vsyncFired(OSObject *owner, IOTimerEventSource *sender)
 			sender->setTimeoutUS(fb->fHz == 90 ? 11111 : SWEET_FB_VSYNC_US);
 		} else {
 			fb->fVsyncPaused = true;
+			sweet_stall_idle(SWEET_STALL_FB, "fb:paused (display off)");   /* 1311 */
 		}
 		IOLockUnlock(fb->fLock);
 		if (step <= 6) {
@@ -1736,6 +1739,7 @@ AppleCLCD::vsyncFired(OSObject *owner, IOTimerEventSource *sender)
 				sweet_vsync_idle_held++;
 			} else {
 				fb->fVsyncIdle = true;
+				sweet_stall_idle(SWEET_STALL_FB, "fb:vsync idle");     /* 1311 */
 				sweet_vsync_idle_pauses++;
 				IOLockUnlock(fb->fLock);
 				return;
@@ -1779,10 +1783,15 @@ AppleCLCD::vsyncFired(OSObject *owner, IOTimerEventSource *sender)
 	} else {
 		sender->wakeAtTime(fb->fNextVsync);
 	}
+	SWEET_WHERE(SWEET_STALL_FB, "fb:flip_poll");    /* 1311 */
 	sweet_gpu_flip_poll();	/* 0905: a finished frame in the back buffer goes on screen at this vsync */
+	SWEET_WHERE(SWEET_STALL_FB, "fb:present_poll");
 	sweet_gpu_present_poll();	/* 0943: blit->fence latency */
+	SWEET_WHERE(SWEET_STALL_FB, "fb:statLine");
 	fb->statLine(now);		/* 0943: every 5 s, the frame statistics */
+	SWEET_WHERE(SWEET_STALL_FB, "fb:wk_tick");
 	sweet_wk_tick(fb, now);		/* 1264 */
+	SWEET_WHERE(SWEET_STALL_FB, "fb:notify");
 	if ((sweet_fb_early_retire & 2) && fb->fSwapQ) {
 		/* 1035: the flip latched at the TE this tick follows: a put-off queued frame is tried now, not 1 ms later */
 		IOLockLock(fb->fLock);
@@ -1829,6 +1838,7 @@ AppleCLCD::vsyncFired(OSObject *owner, IOTimerEventSource *sender)
 	SWEET_TRACE(SWT_VSYNC, count, send, mode | (sweet_vsync << 8),     /* 0994; 0995: sweetvsync in bits 8+ */
 	    fb->fPowerOff ? 0 : sweet_mdp_rd(SWEET_INTF1 + INTF_FRAME_COUNT));
 	if (send) {
+		SWEET_WHERE(SWEET_STALL_FB, "fb:sendVsync");    /* 1311 */
 		fb->sendVsync(count, now);
 		sweet_vlock_ticks++;    /* 1042 */
 	}
@@ -1870,6 +1880,7 @@ AppleCLCD::vsyncFired(OSObject *owner, IOTimerEventSource *sender)
 		fb->fPresentBusy = false;
 		fb->fPresentingAbs = recAbs;	/* 0946 */
 		SWEET_TRACE_START(SWT_PRESENT, get32(rec, 0x50), 0, 0, 0);       /* 0994 */
+		SWEET_WHERE(SWEET_STALL_FB, "fb:present");      /* 1311 */
 		fb->present(rec);
 		SWEET_TRACE_END(SWT_PRESENT, get32(rec, 0x50), fb->fPresentBusy, 0, 0);
 		fb->fStatPresentAbs += mach_absolute_time() - t0;
@@ -1884,6 +1895,7 @@ AppleCLCD::vsyncFired(OSObject *owner, IOTimerEventSource *sender)
 		}
 		IOFreeData(rec, SWEET_FB_SWAP_REC_SIZE);
 	}
+	SWEET_WHERE(SWEET_STALL_FB, "fb:done");         /* 1311 */
 }
 
 /* 0977: with the fLock. The vsync notification to every client that has it on (values as 0121). */
@@ -6403,13 +6415,17 @@ sweet_scan_thread(void *arg)
 	IOLockLock(fb->fLock);
 	for (;;) {
 		uint64_t now = mach_absolute_time();
+		sweet_stall_beat(SWEET_STALL_SCAN, "scan:step"); /* 1311 */
 		bool busy = sweet_scan.on && sweet_scan_step_locked(fb, now);
 		if (__improbable(sweet_cm_st.dirty || sweet_cm_st.checkAbs != 0)) {
+			SWEET_WHERE(SWEET_STALL_SCAN, "scan:cm_idle");
 			sweet_cm_idle_locked(now);      /* 1116: a PCC change with no flip to carry it */
 		}
 		if (sweet_scan.on) {
+			SWEET_WHERE(SWEET_STALL_SCAN, "scan:stats");
 			sweet_scan_stats_locked(now);
 		}
+		SWEET_WHERE(SWEET_STALL_SCAN, "scan:release");
 		bool armed = (int32_t)(sweet_scan.armedRef - sweet_scan.word) > 0;
 		if (armed) {
 			/* 0989: a CP wait not released by a latch within 50 ms is released here (the ring must not stall) */
@@ -6421,6 +6437,7 @@ sweet_scan_thread(void *arg)
 				armed = false;
 			}
 		}
+		SWEET_WHERE(SWEET_STALL_SCAN, "scan:sleep (or fLock)");  /* 1311 */
 		if (busy || sweet_scan.flipping != NULL || armed) {
 			uint64_t dl;
 			clock_interval_to_deadline(1, kMillisecondScale, &dl);

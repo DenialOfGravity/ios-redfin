@@ -47,6 +47,7 @@
 #include <machine/machine_routines.h>
 #include <pexpert/pexpert.h>
 #include "sweet_spmi.h"
+#include "sweet_stall.h"    /* 1311 */
 
 extern vm_offset_t ml_io_map(vm_offset_t, vm_size_t);
 extern void sweet_cpufreq_log(void);
@@ -101,8 +102,10 @@ SYSCTL_INT(_kern, OID_AUTO, sweet_temp_max, CTLFLAG_RD | CTLFLAG_LOCKED, &t_max,
 static uint32_t
 ts_rd(vm_offset_t base, unsigned off)
 {
+	sweet_mmio_enter("tsens", (base == ts_tm[0] ? TS0_TM_PA : TS1_TM_PA) + off);     /* 1311 */
 	uint32_t v = *(volatile uint32_t *)(base + off);
 	__asm__ volatile ("dmb oshld" ::: "memory");
+	sweet_mmio_exit();
 	return v;
 }
 
@@ -323,24 +326,33 @@ ts_thread(void *arg __unused, wait_result_t wr __unused)
 	unsigned elapsed = 0, ticks = 0;
 	bool dumped = false;
 	for (;;) {
+		sweet_stall_beat(SWEET_STALL_TS, "ts:lock");     /* 1311 */
 		lck_mtx_lock(&ts_lock);
+		SWEET_WHERE(SWEET_STALL_TS, "ts:sample");
 		ts_sample();
+		SWEET_WHERE(SWEET_STALL_TS, "ts:policy");
 		ts_policy();
 		lck_mtx_unlock(&ts_lock);
 		if ((ticks++ % 5) != 0) {
 			goto next_tick;
 		}
+		SWEET_WHERE(SWEET_STALL_TS, "ts:log");
 		ts_log();
+		SWEET_WHERE(SWEET_STALL_TS, "ts:cpufreq_log");
 		sweet_cpufreq_log();
+		SWEET_WHERE(SWEET_STALL_TS, "ts:bigcore_log");
 		sweet_ui_bigcore_log();         /* 1041 */
 		if (!dumped && elapsed >= 20000) {
 			dumped = true;
+			SWEET_WHERE(SWEET_STALL_TS, "ts:pmic_dump");
 			sweet_thermal_pmic_dump("boot");
 		}
 		if (dumped && ts_chg) {
+			SWEET_WHERE(SWEET_STALL_TS, "ts:charger_tick");
 			sweet_charger_tick();   /* 0968, after the boot register dump */
 		}
 next_tick:;
+		SWEET_WHERE(SWEET_STALL_TS, "ts:sleep");
 		uint64_t deadline;
 		clock_interval_to_deadline(ts_period_ms, NSEC_PER_MSEC, &deadline);
 		(void)assert_wait_deadline(&ts_chan, THREAD_UNINT, deadline);

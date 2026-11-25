@@ -5029,9 +5029,12 @@ sweet_edge_pref_set(int v)
 static uint64_t sweet_edge_last_t;
 static uint64_t sweet_edge_last_idle[MAX_CPUS];
 
+#include "../../bsd/dev/sweet_stall.h"  /* 1311 */
+
 static void
 sweet_edge_tick(__unused thread_call_param_t p0, __unused thread_call_param_t p1)
 {
+	sweet_stall_beat(SWEET_STALL_EDGE, "edge:mtx");  /* 1311 */
 	lck_mtx_lock(&sweet_edge_mtx);
 	if (!sweet_edge_applied) {
 		struct sweet_edge_count c = sweet_edge_apply_locked(sweet_edge_pref);
@@ -5040,6 +5043,7 @@ sweet_edge_tick(__unused thread_call_param_t p0, __unused thread_call_param_t p1
 	}
 	lck_mtx_unlock(&sweet_edge_mtx);
 
+	SWEET_WHERE(SWEET_STALL_EDGE, "edge:idle");      /* 1311 */
 	uint64_t now = mach_absolute_time();
 	uint64_t dt = now - sweet_edge_last_t;
 	uint64_t busy_ms[MAX_CPU_CLUSTERS] = {0};
@@ -5063,17 +5067,22 @@ sweet_edge_tick(__unused thread_call_param_t p0, __unused thread_call_param_t p1
 	sweet_edge_last_t = now;
 	if (!first) {
 		struct sweet_edge_count c = {0, 0, 0};
+		SWEET_WHERE(SWEET_STALL_EDGE, "edge:tg_foreach");        /* 1311 */
 		sweet_thread_group_foreach(sweet_edge_count_one, &c);
+		SWEET_WHERE(SWEET_STALL_EDGE, "edge:print");
 		uint32_t pc = (sweet_edge_pcluster >= 0) ? (uint32_t)sweet_edge_pcluster : 0;
 		uint32_t ec = pset0.pset_cluster_id;
 		printf("SWEET AMP: 5s edge_pref %d busy ms E %llu P %llu (cpu6 %llu cpu7 %llu); user tgs FG prefer P %u E %u\n",
 		    sweet_edge_pref, (unsigned long long)busy_ms[ec], (unsigned long long)busy_ms[pc],
 		    (unsigned long long)cpu_ms[6 % MAX_CPUS], (unsigned long long)cpu_ms[7 % MAX_CPUS], c.p, c.e);
 	}
+	SWEET_WHERE(SWEET_STALL_EDGE, "edge:clpc_tick"); /* 1311 */
 	sweet_clpc_tick();      /* 1182 */
+	SWEET_WHERE(SWEET_STALL_EDGE, "edge:rearm");
 	uint64_t deadline;
 	clock_interval_to_deadline(5, NSEC_PER_SEC, &deadline);
 	thread_call_enter_delayed(sweet_edge_tcall, deadline);
+	SWEET_WHERE(SWEET_STALL_EDGE, "edge:wait");
 }
 
 static void
