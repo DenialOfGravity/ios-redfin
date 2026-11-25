@@ -1578,6 +1578,12 @@ static int auto_up(void)
 	char args[1024] = "";
 	size_t n = sizeof(args) - 1;
 	sysctlbyname("kern.bootargs", args, &n, NULL, 0);
+	int kw = 0;
+	size_t kws = sizeof(kw);
+	if (sysctlbyname("kern.sweet_wlan_kernel", &kw, &kws, NULL, 0) == 0 && kw == 1) {
+		fprintf(stderr, "wland: kernel Wi-Fi active (kern.sweet_wlan_kernel=1), exit 0\n");
+		return 0;
+	}
 	if (!access("/var/local/wland.off", F_OK) || strstr(args, "sweetwifi=0")) {
 		fprintf(stderr, "wland: off (/var/local/wland.off or sweetwifi=0)\n");
 		return 0;
