@@ -907,7 +907,7 @@ static bool
 port_kernel_reserved(uint32_t port)
 {
 	return router_port(port) || port == SWEET_SSR_MDM_PORT || ((sweet_bb & SBB_DATA) && sweet_ipa_port(port)) ||
-	    efs_port(port) || aux_port(port) || qr_port(port);
+	    efs_port(port) || port == SBB_LOC_PORT || aux_port(port) || qr_port(port);
 }
 
 static void
@@ -961,6 +961,10 @@ qrtr_in(const uint8_t *d, uint32_t n)
 			sweet_efs_enqueue(&h, p, pl);
 			return;
 		}
+		if (h.dst_port == SBB_LOC_PORT) {
+			sweet_loc_qrtr_enqueue(&h, p, pl);
+			return;
+		}
 		if (aux_port(h.dst_port)) {                 /* 1124: sweetlocd's ports: only its device */
 			chan_deliver(&chan_aux, &h, p, pl);
 			return;
@@ -994,8 +998,8 @@ qrtr_in(const uint8_t *d, uint32_t n)
 		srv_gone(h.src_node, 0xffffffffu);
 		break;
 	case SBB_QRTR_RESUME_TX:
-		if (router_port(h.dst_port) || efs_port(h.dst_port)) {
-			return;                         /* the router/efs do not flow-control their sends */
+		if (router_port(h.dst_port) || efs_port(h.dst_port) || h.dst_port == SBB_LOC_PORT) {
+			return;                         /* the router/efs/loc do not flow-control their sends */
 		}
 		if (aux_port(h.dst_port)) {
 			chan_deliver(&chan_aux, &h, p, pl);
@@ -1015,6 +1019,9 @@ qrtr_in(const uint8_t *d, uint32_t n)
 	}
 	if (h.type == SBB_QRTR_NEW_SERVER || h.type == SBB_QRTR_DEL_SERVER || h.type == SBB_QRTR_BYE ||
 	    h.type == SBB_QRTR_DEL_CLIENT) {
+		if (h.type != SBB_QRTR_DEL_CLIENT) {
+			sweet_loc_qrtr_enqueue(&h, p, pl);
+		}
 		chan_broadcast_ctrl(&h, p, pl, -1);
 		return;
 	}
@@ -1313,6 +1320,7 @@ link_reinit(uint32_t timeout_ms, const char *why)
 			if (sweet_bb & SBB_SVC) {
 				sweet_efs_wake();
 			}
+			sweet_loc_wake();
 			return 0;
 		}
 		sleep_us(2000);
@@ -1524,6 +1532,7 @@ sbb_thread(__unused void *param, __unused wait_result_t wr)
 			if (sweet_bb & SBB_SVC) {
 				sweet_efs_wake();
 			}
+			sweet_loc_wake();
 		}
 		if (sweet_bb & SBB_QMUX) {
 			struct sbb_pkt *p;

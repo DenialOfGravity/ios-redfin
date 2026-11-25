@@ -44,6 +44,7 @@
  */
 #define SBB_AUX_PORT0           0x4700u
 #define SBB_AUX_NPORTS          0x10u
+#define SBB_LOC_PORT            0x46fcu /* 1307: kernel QMI LOC client port */
 /*
  * Phase 2: /dev/qrtr cloning multi-client QRTR character device.
  * Each open() gets a dedicated slot (minor 0..SBB_QR_NPORTS-1) with default ephemeral
@@ -115,6 +116,16 @@ void sweet_mpss_init(void);
 void sweet_efs_init(void);
 void sweet_efs_wake(void);
 void sweet_efs_enqueue(const struct sbb_qrtr_hdr *h, const uint8_t *d, uint32_t n);
+
+/* sweet_loc.c (1307: kernel GNSS LOC + PDS bridge) */
+void sweet_loc_init(void);
+void sweet_loc_wake(void);
+void sweet_loc_qrtr_enqueue(const struct sbb_qrtr_hdr *h, const uint8_t *d, uint32_t n);
+bool sweet_loc_on(void);
+int sweet_loc_pds_request(uint32_t pipe, uint32_t sess_id, unsigned cid, const uint8_t *sdu, uint32_t sn,
+    int *fail_out, int *code_out, uint8_t *tl_out, uint16_t *tn_out);
+void sweet_loc_pds_gone(uint32_t pipe, uint32_t sess_id);
+void sweet_loc_pds_cid(int alloc, uint32_t pipe, uint32_t sess_id, unsigned cid);
 
 /* sweet_qmux.c (all on the sweetbb thread, except sweet_qmux_c2w and the sysctls) */
 bool sweet_qmux_on(void);

@@ -149,6 +149,7 @@ bsd/dev/sweet_qmux.c			standard
 bsd/dev/sweet_ssr.c			standard
 bsd/dev/sweet_ipa.c			standard
 bsd/dev/sweet_efs.c			standard
+bsd/dev/sweet_loc.c			standard
 bsd/dev/sweet_mpss.c			standard
 bsd/dev/redwood_sta.c		standard
 bsd/dev/redwood_net.c		standard

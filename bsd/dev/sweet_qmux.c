@@ -2031,6 +2031,7 @@ sess_end(uint32_t pipe, uint32_t sess)
 		}
 	}
 	cl_free_sess(pipe, sess, "session closed");
+	sweet_loc_pds_gone(pipe, sess);                 /* 1307 */
 	pdsr_gone(pipe, sess, "session closed");        /* 1122 */
 }
 
@@ -2097,6 +2098,7 @@ ctl_answer(unsigned pipe, const uint8_t *s, uint32_t sn)
 			unsigned sv = tl[i + 3], c = tl[i + 4];
 			sess_cids(cur_pipe, cur_sess)[sv][c / 8] &= (uint8_t) ~(1u << (c % 8));
 			if (sv == 0x06) {
+				sweet_loc_pds_cid(0, cur_pipe, cur_sess, c);    /* 1307 */
 				pdsr_cid(0, c);                 /* 1122 */
 			}
 			struct cl *k = cl_get(cur_pipe, cur_sess, sv, c, 0);
@@ -2130,6 +2132,7 @@ ctl_answer(unsigned pipe, const uint8_t *s, uint32_t sn)
 			uint8_t v[2] = { (uint8_t)req_svc, (uint8_t)c };
 			put_tlv(b, &o, 0x01, v, 2);
 			if (req_svc == 0x06) {
+				sweet_loc_pds_cid(1, cur_pipe, cur_sess, (unsigned)c);  /* 1307 */
 				pdsr_cid(1, (unsigned)c);       /* 1122 */
 			}
 		}
@@ -4729,6 +4732,70 @@ pdsr_local(int i, const char *why)
 	kfree_data(f, n);
 }
 
+/* ---- 1307: Kernel GNSS PDS indication ring (thread-safe sweet_loc -> sbb_thread -> send_ind) ---- */
+#define KPDS_MAX        32u
+#define KPDS_TLV_MAX    256u
+static LCK_GRP_DECLARE(kpds_grp, "sweet-kpds");
+static LCK_MTX_DECLARE(kpds_lock, &kpds_grp);
+static struct {
+	uint32_t pipe, sess, cid;
+	uint16_t msg, len;
+	uint8_t data[KPDS_TLV_MAX];
+} kpds_q[KPDS_MAX];
+static unsigned kpds_head, kpds_tail, kpds_cnt;
+
+void
+sweet_qmux_pds_ind(uint32_t pipe, uint32_t sess, uint32_t cid, uint16_t msg, const uint8_t *tl, uint32_t tn)
+{
+	if (!on || tn > KPDS_TLV_MAX) {
+		return;
+	}
+	lck_mtx_lock(&kpds_lock);
+	if (kpds_cnt < KPDS_MAX) {
+		kpds_q[kpds_tail].pipe = pipe;
+		kpds_q[kpds_tail].sess = sess;
+		kpds_q[kpds_tail].cid = cid;
+		kpds_q[kpds_tail].msg = msg;
+		kpds_q[kpds_tail].len = (uint16_t)tn;
+		if (tn) {
+			memcpy(kpds_q[kpds_tail].data, tl, tn);
+		}
+		kpds_tail = (kpds_tail + 1u) % KPDS_MAX;
+		kpds_cnt++;
+	}
+	lck_mtx_unlock(&kpds_lock);
+	sbb_wake();
+}
+
+static void
+kpds_flush(void)
+{
+	for (unsigned i = 0; i < KPDS_MAX; i++) {
+		uint32_t pipe, sess, cid;
+		uint16_t msg, len;
+		uint8_t data[KPDS_TLV_MAX];
+		lck_mtx_lock(&kpds_lock);
+		if (!kpds_cnt) {
+			lck_mtx_unlock(&kpds_lock);
+			break;
+		}
+		pipe = kpds_q[kpds_head].pipe;
+		sess = kpds_q[kpds_head].sess;
+		cid = kpds_q[kpds_head].cid;
+		msg = kpds_q[kpds_head].msg;
+		len = kpds_q[kpds_head].len;
+		if (len) {
+			memcpy(data, kpds_q[kpds_head].data, len);
+		}
+		kpds_head = (kpds_head + 1u) % KPDS_MAX;
+		kpds_cnt--;
+		lck_mtx_unlock(&kpds_lock);
+		if (sess_live(pipe, sess) && cid_live(pipe, sess, 0x06, cid)) {
+			send_ind(pipe, sess, 0x06, cid, msg, data, len);
+		}
+	}
+}
+
 /* handle(): a PDS request; 1 = sent to wland (answered later), 0 = answer it here as before */
 static int
 pdsr_relay(unsigned pipe, uint32_t sess, unsigned cid, unsigned msg, const uint8_t *d, uint32_t n, const uint8_t *s,
@@ -4988,6 +5055,16 @@ handle(unsigned pipe, uint32_t sess, unsigned type, const uint8_t *d, uint32_t n
 		dst.local5564++;
 		svc_local(pipe, svc, cid, s, 0, 0);
 		return;
+	}
+	if (svc == 0x06 && sweet_loc_on()) {
+		int kfail = 0, kcode = 0;
+		uint8_t ktl[64];
+		uint16_t ktn = 0;
+		if (sweet_loc_pds_request(pipe, sess, cid, s, sn, &kfail, &kcode, ktl, &ktn)) {
+			svc_local_tlv(pipe, 0x06, cid, s, kfail, kcode, ktn ? ktl : NULL, ktn);
+			kpds_flush();
+			return;
+		}
 	}
 	if (svc == 0x06 && pdsr_relay(pipe, sess, cid, msg, d, n, s, sn)) {
 		return;                                         /* 1122: kern.sweet_qmux_pds 1: wland answers (or the timeout) */
@@ -5911,6 +5988,7 @@ sweet_qmux_poll(void)
 	}
 	data_poll(now);                 /* 1080 */
 	voc_poll();                     /* 1093 */
+	kpds_flush();                   /* 1307 */
 	pdsr_poll(sbb_ms());            /* 1122 */
 	if (now >= next_stats) {
 		if (next_stats) {
