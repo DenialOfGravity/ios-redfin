@@ -686,7 +686,7 @@ sweet_idle_resume(cpu_data_t *cdp)
 void
 sweet_idle_setup(void)
 {
-	unsigned want = 1;
+	unsigned want = 2;
 	PE_parse_boot_argn("sweetidle", &want, sizeof(want));
 	if (want > 2) {
 		want = 1;

@@ -1709,7 +1709,7 @@ SweetHIDSensor::want(struct sweet_motion_want *w)
 {
 	int i = sensorIndex();
 	w->present |= 1u << i;
-	w->clients[i] = ((sweet_pm_idle_flags & 2) && sweet_display_off && i == SWEET_SENSOR_ORIENT) ? 0 : fClients;
+	w->clients[i] = ((sweet_pm_idle_flags & 2) && sweet_display_off && i != SWEET_SENSOR_PROX) ? 0 : fClients;
 	w->interval_us[i] = fInterval;
 	w->interval_set[i] = fIntervalSet;
 }
