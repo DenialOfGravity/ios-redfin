@@ -35,7 +35,7 @@ if [ -n "$FILE" ]; then
 	cp "$FILE" "$TMP/top.txt"
 else
 	if [ "$RESET" = 1 ]; then
-		pa sh '/var/local/bin/sctl kern.sweet_wake_reset=1' >/dev/null
+		pa sh '/var/local/bin/sctl kern.sweet_wake_reset 1' >/dev/null
 		[ "$SECS" -gt 0 ] && sleep "$SECS"
 	fi
 	pa sh '/var/local/bin/sctl kern.sweet_wake_top' > "$TMP/top.txt" || { echo "pa sh failed"; exit 1; }
