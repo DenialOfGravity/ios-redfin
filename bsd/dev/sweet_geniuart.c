@@ -49,6 +49,18 @@ extern bool sweet_spi_attach(uint32_t intid, bool edge, void (*fn)(void *arg), v
 extern void sweet_spi_mask(uint32_t intid, bool masked);
 void sweet_geniuart_init(void);
 int sweet_geniuart_cmd(unsigned what);
+int sweet_btuart_open_k(void);
+void sweet_btuart_close_k(void);
+int sweet_btuart_set_baud_k(uint32_t baud);
+int sweet_btuart_set_os_k(uint32_t os);
+void sweet_btuart_set_flow_k(bool on);
+int sweet_btuart_drain_k(uint32_t ms);
+void sweet_btuart_flush_k(void);
+int sweet_btuart_read_k(uint8_t *buf, unsigned cap, unsigned *n, unsigned ms, bool nonblock);
+int sweet_btuart_write_k(const uint8_t *buf, unsigned n);
+uint32_t sweet_btuart_os_k(void);
+uint32_t sweet_btuart_baud_k(void);
+int sweet_btuart_sw_ctrl_k(void);
 
 /* phone/bt/btuart.h (keep in step) */
 struct btuart_stats {
@@ -171,8 +183,8 @@ static LCK_SPIN_DECLARE(gu_spin, &gu_grp);
 static LCK_MTX_DECLARE(gu_mtx, &gu_grp);
 
 static struct {
-	vm_offset_t se, wrap, vote, gcc, tlmm[4];
-	bool mapped, hw_ok, irq_attached, open, rx_masked;
+	vm_offset_t se, wrap, vote, gcc, tlmm[4], sw_ctrl;
+	bool mapped, hw_ok, irq_attached, open, rx_masked, abort_rx;
 	unsigned depth, os;
 	uint32_t timeout_ms;
 	uint32_t ring_head, ring_tail;
@@ -251,6 +263,7 @@ gu_map(void)
 	for (unsigned i = 0; i < 4; i++) {
 		gu.tlmm[i] = ml_io_map(GU_TLMM_PA + 0x1000u * i, 0x1000);
 	}
+	gu.sw_ctrl = ml_io_map(0x0f949000u, 0x1000);
 	gu.mapped = gu.se && gu.wrap && gu.vote && gu.gcc && gu.tlmm[0] && gu.tlmm[1] && gu.tlmm[2] && gu.tlmm[3];
 	if (!gu.mapped) {
 		printf("SWEET BTUART: ml_io_map failed\n");
@@ -549,6 +562,7 @@ gu_hw_init(void)
 	boolean_t st = gu_lock();
 	gu.ring_head = gu.ring_tail = 0;
 	gu.rx_masked = false;
+	gu.abort_rx = false;
 	gu_unlock(st);
 	printf("SWEET BTUART: SE5 at 115200 Bd (%u Hz / %u, oversampling %u), RTS/CTS, FIFO %u words\n",
 	    gu.st.src_hz, gu.st.divider, os, gu.depth);
@@ -573,7 +587,7 @@ gu_irq_on(bool on)
 
 /* bytes out of the ring, waiting up to ms (0 = forever) unless nonblocking; EAGAIN when none */
 static int
-gu_take(uint8_t *buf, unsigned cap, unsigned *n, unsigned ms, bool nonblock)
+gu_take_mode(uint8_t *buf, unsigned cap, unsigned *n, unsigned ms, bool nonblock, bool interruptible)
 {
 	uint64_t end = 0;
 	if (ms) {
@@ -590,18 +604,48 @@ gu_take(uint8_t *buf, unsigned cap, unsigned *n, unsigned ms, bool nonblock)
 			SE_WR(S_IRQ_EN, SE_RD(S_IRQ_EN) | S_RX_EN);
 			gu.rx_masked = false;
 		}
+		bool ab = gu.abort_rx;
 		gu_unlock(st);
 		if (k) {
 			*n = k;
 			return 0;
 		}
+		if (ab) {
+			return ESHUTDOWN;
+		}
 		if (nonblock || (ms && mach_absolute_time() >= end)) {
 			return EAGAIN;
 		}
-		if (gu_sleep(&gu.rx_chan, 2000, true)) {
-			return EINTR;
+		if (gu.irq_attached) {
+			wait_interrupt_t wt = interruptible ? THREAD_INTERRUPTIBLE : THREAD_UNINT;
+			if (ms) {
+				(void)assert_wait_deadline(&gu.rx_chan, wt, end);
+			} else {
+				(void)assert_wait(&gu.rx_chan, wt);
+			}
+			st = gu_lock();
+			(void)gu_drain_locked();
+			bool ready = (gu.ring_head != gu.ring_tail) || gu.abort_rx;
+			gu_unlock(st);
+			if (ready) {
+				(void)clear_wait(current_thread(), THREAD_AWAKENED);
+				continue;
+			}
+			if (thread_block(THREAD_CONTINUE_NULL) == THREAD_INTERRUPTED) {
+				return EINTR;
+			}
+		} else {
+			if (gu_sleep(&gu.rx_chan, 2000, interruptible)) {
+				return EINTR;
+			}
 		}
 	}
+}
+
+static int
+gu_take(uint8_t *buf, unsigned cap, unsigned *n, unsigned ms, bool nonblock)
+{
+	return gu_take_mode(buf, cap, n, ms, nonblock, true);
 }
 
 /* n bytes as one UART_START_TX command; returns once all are in the FIFO */
@@ -897,5 +941,139 @@ sweet_geniuart_init(void)
 	void *node = devfs_make_node(makedev(major, 0), DEVFS_CHAR, UID_ROOT, GID_WHEEL, 0600, "btuart");
 	gu_enabled = node != NULL;
 	printf("SWEET BTUART: /dev/btuart %s (major %d); SE5 untouched until opened\n", node ? "ready" : "failed", major);
+}
+
+int
+sweet_btuart_open_k(void)
+{
+	lck_mtx_lock(&gu_mtx);
+	if (gu.open) {
+		lck_mtx_unlock(&gu_mtx);
+		return EBUSY;
+	}
+	gu.hw_ok = gu_hw_init();
+	if (!gu.hw_ok) {
+		lck_mtx_unlock(&gu_mtx);
+		return ENXIO;
+	}
+	gu_irq_on(true);
+	gu.open = true;
+	gu.timeout_ms = 100;
+	lck_mtx_unlock(&gu_mtx);
+	return 0;
+}
+
+void
+sweet_btuart_close_k(void)
+{
+	lck_mtx_lock(&gu_mtx);
+	boolean_t st = gu_lock();
+	gu.abort_rx = true;
+	gu_unlock(st);
+	thread_wakeup(&gu.rx_chan);
+	if (gu.open) {
+		if (gu.hw_ok) {
+			gu_irq_on(false);
+		}
+		gu.open = false;
+	}
+	lck_mtx_unlock(&gu_mtx);
+}
+
+int
+sweet_btuart_set_baud_k(uint32_t baud)
+{
+	lck_mtx_lock(&gu_mtx);
+	(void)gu_drain_tx(100);
+	gu_stop_rx();
+	int e = gu_set_clock(baud);
+	SE_WR(S_CMD0, UART_START);
+	lck_mtx_unlock(&gu_mtx);
+	return e;
+}
+
+int
+sweet_btuart_set_os_k(uint32_t os)
+{
+	if (os != 16 && os != 32) {
+		return EINVAL;
+	}
+	lck_mtx_lock(&gu_mtx);
+	(void)gu_drain_tx(100);
+	gu_stop_rx();
+	gu.os = os;
+	gu.st.oversampling = os;
+	int e = gu_set_clock(gu.st.baud);
+	SE_WR(S_CMD0, UART_START);
+	lck_mtx_unlock(&gu_mtx);
+	return e;
+}
+
+void
+sweet_btuart_set_flow_k(bool on)
+{
+	lck_mtx_lock(&gu_mtx);
+	gu_set_flow(on);
+	lck_mtx_unlock(&gu_mtx);
+}
+
+int
+sweet_btuart_drain_k(uint32_t ms)
+{
+	lck_mtx_lock(&gu_mtx);
+	int e = gu_drain_tx(ms);
+	lck_mtx_unlock(&gu_mtx);
+	return e;
+}
+
+void
+sweet_btuart_flush_k(void)
+{
+	lck_mtx_lock(&gu_mtx);
+	boolean_t st = gu_lock();
+	(void)gu_drain_locked();
+	gu.ring_tail = gu.ring_head;
+	if (gu.rx_masked) {
+		SE_WR(S_IRQ_EN, SE_RD(S_IRQ_EN) | S_RX_EN);
+		gu.rx_masked = false;
+	}
+	gu_unlock(st);
+	lck_mtx_unlock(&gu_mtx);
+}
+
+int
+sweet_btuart_read_k(uint8_t *buf, unsigned cap, unsigned *n, unsigned ms, bool nonblock)
+{
+	return gu_take_mode(buf, cap, n, ms, nonblock, false);
+}
+
+int
+sweet_btuart_write_k(const uint8_t *buf, unsigned n)
+{
+	lck_mtx_lock(&gu_mtx);
+	int e = gu_tx(buf, n);
+	lck_mtx_unlock(&gu_mtx);
+	return e;
+}
+
+uint32_t
+sweet_btuart_os_k(void)
+{
+	return gu.os;
+}
+
+uint32_t
+sweet_btuart_baud_k(void)
+{
+	return gu.st.baud;
+}
+
+int
+sweet_btuart_sw_ctrl_k(void)
+{
+	if (!gu.sw_ctrl) {
+		return -1;
+	}
+	return (int)(gu_rd(gu.sw_ctrl, 4) & 1u);
 }
 #endif /* ARM64_BOARD_CONFIG_SWEET */

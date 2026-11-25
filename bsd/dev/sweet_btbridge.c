@@ -32,6 +32,10 @@
 #include <pexpert/pexpert.h>
 
 void sweet_btbridge_init(void);
+int sweet_btbridge_from_host(uint8_t *buf, unsigned cap, unsigned *n);
+void sweet_btbridge_to_host(const uint8_t *buf, unsigned len);
+bool sweet_btbridge_kernel_on(void);
+extern void sweet_bt_start(void);
 static void br_ctl_drain(void);
 static void br_ctl_init(void);
 
@@ -49,6 +53,7 @@ struct ring {
 	struct selinfo sel;
 };
 
+static bool br_kernel_mode;
 static struct {
 	bool host_open, bridge_open;
 	struct ring h2b, b2h;           /* h2b: host writes / bridge reads; b2h: the reverse */
@@ -320,14 +325,27 @@ sweet_btbridge_init(void)
 		printf("SWEET BTBR: cdevsw_add failed (%d)\n", major);
 		return;
 	}
+	uint32_t btk = 1;
+	PE_parse_boot_argn("sweetbtk", &btk, sizeof(btk));
+	br_kernel_mode = (btk != 0);
 	void *a = devfs_make_node(makedev(major, MINOR_HOST), DEVFS_CHAR, UID_ROOT, GID_WHEEL, 0666, "cu.bluetooth");
 	void *b = devfs_make_node(makedev(major, MINOR_HOST), DEVFS_CHAR, UID_ROOT, GID_WHEEL, 0666, "uart.bluetooth");
-	void *c = devfs_make_node(makedev(major, MINOR_BRIDGE), DEVFS_CHAR, UID_ROOT, GID_WHEEL, 0600, "btbridge");
+	/* When XNU owns Bluetooth, omit /dev/btbridge so userland btd-bridge exits 0 cleanly without racing SE5. */
+	void *c = br_kernel_mode ? NULL : devfs_make_node(makedev(major, MINOR_BRIDGE), DEVFS_CHAR, UID_ROOT, GID_WHEEL, 0600, "btbridge");
 	void *d = devfs_make_node(makedev(major, MINOR_WAKE), DEVFS_CHAR, UID_ROOT, GID_WHEEL, 0666, "btwake");
 	printf("SWEET BTBR: /dev/cu.bluetooth %s, /dev/uart.bluetooth %s, /dev/btbridge %s, /dev/btwake %s (major %d)\n",
-	    a ? "ok" : "failed", b ? "ok" : "failed", c ? "ok" : "failed", d ? "ok" : "failed", major);
+	    a ? "ok" : "failed", b ? "ok" : "failed", br_kernel_mode ? "kernel" : (c ? "ok" : "failed"),
+	    d ? "ok" : "failed", major);
+	if (br_kernel_mode) {
+		lck_mtx_lock(&br_lock);
+		br.bridge_open = true;
+		lck_mtx_unlock(&br_lock);
+	}
 	if (!(on & 2)) {
 		br_ctl_init();
+	}
+	if (br_kernel_mode) {
+		sweet_bt_start();
 	}
 }
 
@@ -361,6 +379,9 @@ br_ctl_connect(__unused kern_ctl_ref ref, struct sockaddr_ctl *sac, void **uniti
 	uint32_t old = br_ctl_unit;
 	br_ctl_unit = sac->sc_unit;
 	br.b2h.head = br.b2h.tail = 0;          /* a new client starts clean (as a fresh open would) */
+	if (br_kernel_mode) {
+		br.h2b.head = br.h2b.tail = 0;
+	}
 	lck_mtx_unlock(&br_lock);
 	*unitinfo = NULL;
 	printf("SWEET BTBR: kernel control connected by %s (unit %u%s)%s\n", who, sac->sc_unit, old ? ", replaces the last" : "",
@@ -539,5 +560,79 @@ br_ctl_init(void)
 	memcpy(br_termios + 64, &speed, 8);
 	errno_t e = ctl_register(&reg, &br_ctl_ref);
 	printf("SWEET BTBR: kernel control com.apple.uart.bluetooth -> %d (id %u)\n", e, reg.ctl_id);
+}
+
+bool
+sweet_btbridge_kernel_on(void)
+{
+	return br_kernel_mode;
+}
+
+int
+sweet_btbridge_from_host(uint8_t *buf, unsigned cap, unsigned *n)
+{
+	*n = 0;
+	lck_mtx_lock(&br_lock);
+	while (ring_used(&br.h2b) == 0) {
+		if (!br_kernel_mode) {
+			lck_mtx_unlock(&br_lock);
+			return ENXIO;
+		}
+		(void)msleep(&br.h2b, &br_lock, PZERO, "btkh2b", NULL);
+	}
+	unsigned got = 0;
+	while (ring_used(&br.h2b) && got < cap) {
+		uint32_t off = br.h2b.tail % BR_RING;
+		uint32_t run = BR_RING - off;
+		if (run > ring_used(&br.h2b)) {
+			run = ring_used(&br.h2b);
+		}
+		if (run > cap - got) {
+			run = cap - got;
+		}
+		memcpy(buf + got, br.h2b.buf + off, run);
+		br.h2b.tail += run;
+		got += run;
+	}
+	*n = got;
+	wakeup(&br.h2b);
+	selwakeup(&br.h2b.sel);
+	lck_mtx_unlock(&br_lock);
+	return 0;
+}
+
+void
+sweet_btbridge_to_host(const uint8_t *buf, unsigned len)
+{
+	unsigned off = 0;
+	lck_mtx_lock(&br_lock);
+	for (unsigned tries = 0; off < len && tries < 200;) {
+		if (ring_space(&br.b2h) == 0) {
+			lck_mtx_unlock(&br_lock);
+			br_ctl_drain();
+			lck_mtx_lock(&br_lock);
+			if (ring_space(&br.b2h) == 0) {
+				struct timespec ts = { 0, 1000000 };
+				(void)msleep(&br.b2h, &br_lock, PZERO, "btkb2h", &ts);
+				tries++;
+				continue;
+			}
+		}
+		uint32_t at = br.b2h.head % BR_RING;
+		uint32_t run = BR_RING - at;
+		if (run > ring_space(&br.b2h)) {
+			run = ring_space(&br.b2h);
+		}
+		if (run > len - off) {
+			run = len - off;
+		}
+		memcpy(br.b2h.buf + at, buf + off, run);
+		br.b2h.head += run;
+		off += run;
+		wakeup(&br.b2h);
+		selwakeup(&br.b2h.sel);
+	}
+	lck_mtx_unlock(&br_lock);
+	br_ctl_drain();
 }
 #endif /* ARM64_BOARD_CONFIG_SWEET */
