@@ -159,6 +159,9 @@ int main(int argc, char** argv) {
     Bench b;
     double best = 1e30;
     uint64_t draws = 0, words = 0;
+    // (redfin hm-perf) DRAWBENCH_HASH=1: an FNV-1a hash of every frame's words (the switches' byte identity on this frame)
+    const bool hash = getenv("DRAWBENCH_HASH") != nullptr && atoi(getenv("DRAWBENCH_HASH")) != 0;
+    uint64_t h = 1469598103934665603ull;
     for (int r = 0; r < runs; r++) {
         double ns = 0;
         draws = words = 0;
@@ -168,6 +171,9 @@ int main(int argc, char** argv) {
             draws += b.frame(*cb);
             ns += nowNs() - t0;
             words += cb->streamWords();
+            if (hash && r == 0) {
+                for (uint32_t w : cb->streamForTesting()) h = (h ^ w) * 1099511628211ull;
+            }
             if (commit) {
                 cb->commit();
                 cb->waitUntilCompleted();
@@ -177,5 +183,6 @@ int main(int argc, char** argv) {
     }
     std::printf("drawbench: %s, %u frames x %llu draws: %.0f ns/draw (best of %d), %.1f words/draw\n", chip, frames,
                 (unsigned long long)(draws / frames), best, runs, double(words) / double(draws));
+    if (hash) std::printf("drawbench: words hash %016llx\n", (unsigned long long)h);
     return 0;
 }

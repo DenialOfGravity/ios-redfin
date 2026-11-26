@@ -21,6 +21,7 @@
 #include <mutex>
 #include <set>
 #include <thread>
+#include <optional>
 #include <tuple>
 
 #include "hakios-metal/a6xx.hpp"
@@ -1393,13 +1394,46 @@ bool encodeDraw(pm4::Stream& stream, const Program& program, const RenderPass& p
     // A [[color(n)]] the pass has no attachment n for is written nowhere: Metal leaves that pipeline slot's format Invalid
     // and discards the output (CoreAnimation's fixed_frag_lph_cpf writes three into passes of one). The stage is drawn
     // as if it did not write it -- no register for the slot, RB_MRT_CONTROL 0 -- which is the slot nothing writes.
-    Stage fsDrawn = program.fs;
     // (a dual-source stage's second colour is the blend's second source, not attachment 1's: it is kept)
+    uint32_t dropMask = 0;
     for (uint32_t i = 0; i < kMaxColorOutputs; i++) {
         if (i == 1 && program.fs.dualSrcBlend) continue;
-        if (fsDrawn.colorRegid[i] != kRegidNone && attachmentOf(pass, i).texture == nullptr) fsDrawn.colorRegid[i] = kRegidNone;
+        if (program.fs.colorRegid[i] != kRegidNone && attachmentOf(pass, i).texture == nullptr) dropMask |= 1u << i;
     }
-    const Stage& fs = fsDrawn;
+    auto drop = [dropMask](Stage& s) {
+        for (uint32_t i = 0; i < kMaxColorOutputs; i++) {
+            if ((dropMask >> i) & 1) s.colorRegid[i] = kRegidNone;
+        }
+    };
+    // (redfin hm-perf) HM_LINK_MEMO: the program's memo (made at its first draw), the stage as drawn from it
+    ProgramMemo* memo = nullptr;
+    if (linkMemoOn()) {
+        memo = program.memo.get();
+        if (memo == nullptr) {
+            ProgramMemo* m = new ProgramMemo;
+            m->linked = render::link(program.vs, program.fs, &m->link, &m->why);
+            memo = program.memo.publish(m);
+        }
+    }
+    std::optional<Stage> fsCopy;
+    const Stage* fsDrawn = &program.fs;
+    if (dropMask != 0 && memo != nullptr) {
+        std::lock_guard<std::mutex> g(memo->m);
+        for (const ProgramMemo::Drawn& dw : memo->drawn) {
+            if (dw.mask == dropMask) fsDrawn = dw.fs.get();
+        }
+        if (fsDrawn == &program.fs) {
+            std::unique_ptr<Stage> s = std::make_unique<Stage>(program.fs);
+            drop(*s);
+            fsDrawn = s.get();
+            memo->drawn.push_back(ProgramMemo::Drawn{dropMask, std::move(s)});
+        }
+    } else if (memo == nullptr) {
+        fsCopy.emplace(program.fs);   // (HM_LINK_MEMO=0: a copy every draw, as before)
+        drop(*fsCopy);
+        fsDrawn = &*fsCopy;
+    }
+    const Stage& fs = *fsDrawn;
     // --- the two stages ---
     if (vs.kind != kStageVertex) {
         return refuse(why, std::string(stageName(vs)) + " is not a vertex stage");
@@ -1675,10 +1709,15 @@ bool encodeDraw(pm4::Stream& stream, const Program& program, const RenderPass& p
     }
     // --- the link: ir3_link_shaders over the two stages' tables (src/link.cpp), recomputed here so that a hand-built
     // Program needs none and the one linkProgram stored cannot disagree with the registers
-    Linkage link{};
-    if (!render::link(vs, fs, &link, why)) {
+    Linkage linkHere{};
+    const Linkage* linkOf = &linkHere;
+    if (memo != nullptr) {
+        if (!memo->linked) return refuse(why, memo->why);
+        linkOf = &memo->link;
+    } else if (!render::link(vs, fs, &linkHere, why)) {
         return false;
     }
+    const Linkage& link = *linkOf;
     if (link.cnt == 0 || link.cnt > kMaxStageOutputs || link.positionLoc == kLocNone || link.maxLoc == 0) {
         return refuse(why, "the link of " + std::string(stageName(vs)) + " and " + stageName(fs) + " has no position entry");
     }
@@ -3257,6 +3296,17 @@ std::atomic<bool> gGroupSkip{parseGroupSkip()};
 }  // namespace
 bool groupSkipOn() { return gGroupSkip.load(std::memory_order_relaxed); }
 void setGroupSkipForTesting(int on) { gGroupSkip.store(on < 0 ? parseGroupSkip() : on != 0); }
+
+// (redfin hm-perf) HM_LINK_MEMO (default 1)
+namespace {
+bool parseLinkMemo() {
+    const char* e = getenv("HM_LINK_MEMO");
+    return e == nullptr || e[0] == 0 || atoi(e) != 0;
+}
+std::atomic<bool> gLinkMemo{parseLinkMemo()};
+}  // namespace
+bool linkMemoOn() { return gLinkMemo.load(std::memory_order_relaxed); }
+void setLinkMemoForTesting(int on) { gLinkMemo.store(on < 0 ? parseLinkMemo() : on != 0); }
 
 uint32_t drawSkip() { return gDrawSkip.load(std::memory_order_relaxed); }
 void reloadDrawSkipForTesting() { gDrawSkip.store(parseDrawSkip()); }

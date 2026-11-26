@@ -556,3 +556,48 @@ TEST(drawcpu_groups_are_byte_identical) {
     if (old[0]) setenv("HM_CULL", keep[0].c_str(), 1); else unsetenv("HM_CULL");
     if (old[1]) setenv("HM_DEADFILL", keep[1].c_str(), 1); else unsetenv("HM_DEADFILL");
 }
+
+// (redfin hm-perf) HM_LINK_MEMO: the same words with the program's memo and without, the scenes and a program whose
+// fragment stage writes a colour output the pass has no attachment for (the stage drawn without it, as CA's
+// fixed_frag_lph_cpf into a pass of one), drawn into that pass and into one with the attachment, back and forth
+TEST(drawcpu_link_memo_is_byte_identical) {
+    auto extra = [](int memo) {
+        render::setLinkMemoForTesting(memo);
+        Scene s(64);
+        auto rt1 = dcTexture(s.r, 64, 64, kTextureUsageRenderTarget | kTextureUsageRead);
+        Program p = dcTex();
+        p.fs.colorRegid[1] = p.fs.colorRegid[0];
+        p.fs.numColorOutputs = 2;
+        RenderPass two = s.pass;
+        two.more[0].texture = rt1.get();
+        auto cb = s.r.queue->commandBuffer();
+        for (uint32_t i = 0; i < 12; i++) {
+            Draw d;
+            d.viewport = Viewport{0, 0, 64, 64, 0, 1};
+            d.vertexCount = 3;
+            d.vertexStart = 3 * i;
+            Bindings fs;
+            fs.textures = {s.tex[i % 4].get()};
+            fs.samplers = {&s.smp};
+            CHECK(cb->draw(p, (i / 3) % 2 ? two : s.pass, d, Bindings{}, fs, s.o));
+        }
+        std::vector<uint32_t> w = cb->streamForTesting();
+        cb->commit();
+        cb->waitUntilCompleted();
+        CHECK(cb->status() == CommandBuffer::kCompleted);
+        CHECK_EQ(s.r.fake->stats().faults, 0u);
+        return w;
+    };
+    std::vector<uint32_t> w[2][3];
+    for (int memo = 0; memo < 2; memo++) {
+        render::setLinkMemoForTesting(memo);
+        w[memo][0] = sceneWords(200);
+        w[memo][1] = sceneWords(200, true, true);
+        w[memo][2] = extra(memo);
+    }
+    render::setLinkMemoForTesting(-1);
+    for (int k = 0; k < 3; k++) {
+        CHECK(!w[0][k].empty());
+        CHECK(w[0][k] == w[1][k]);
+    }
+}

@@ -33,7 +33,10 @@
 //                 and a wait for it, which is what puts the colour in memory; LRZ_FLUSH; CACHE_FLUSH_TS and its wait.
 #pragma once
 
+#include <atomic>
 #include <cstdint>
+#include <memory>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -231,6 +234,45 @@ struct ColorBlend {
     uint32_t writeMask = 0xf;
 };
 
+// (redfin hm-perf) HM_LINK_MEMO (default 1; 0: as before): what encodeDraw worked out of a program every draw, made at
+// its first draw and kept with it -- render::link of its two stages (the colour outputs a pass has no attachment for
+// change only the link's mrtComponents, which the encoder masks by the drawn stage anyway), and the fragment stage as
+// drawn into passes lacking some of the attachments it writes (by that mask; was a 1.4 KB copy of the stage a draw).
+struct ProgramMemo {
+    bool linked = false;
+    Linkage link{};
+    std::string why;
+    std::mutex m;   // DRAWN
+    struct Drawn {
+        uint32_t mask;
+        std::unique_ptr<Stage> fs;
+    };
+    std::vector<Drawn> drawn;
+};
+// a Program's memo: made once (the first to publish one wins), let go with the Program; a copy of the Program starts
+// without one (a copy changed before it is drawn makes its own). A Program changed after it was drawn: forget() first.
+class ProgramMemoSlot {
+public:
+    ProgramMemoSlot() = default;
+    ProgramMemoSlot(const ProgramMemoSlot&) {}
+    ProgramMemoSlot& operator=(const ProgramMemoSlot&) {
+        forget();
+        return *this;
+    }
+    ~ProgramMemoSlot() { forget(); }
+    ProgramMemo* get() const { return p_.load(std::memory_order_acquire); }
+    ProgramMemo* publish(ProgramMemo* m) const {
+        ProgramMemo* had = nullptr;
+        if (p_.compare_exchange_strong(had, m, std::memory_order_acq_rel)) return m;
+        delete m;
+        return had;
+    }
+    void forget() { delete p_.exchange(nullptr); }
+
+private:
+    mutable std::atomic<ProgramMemo*> p_{nullptr};
+};
+
 struct Program {
     Stage vs;
     Stage fs;
@@ -251,6 +293,7 @@ struct Program {
     // (redfin hmv2) each stage's (0 the VS, 1 the FS) constant buffers at Metal index n < 32: the end of the furthest byte
     // its loads read (Resource::readEnd; 0 not known), for the short-binding padding (pushedRanges, HM_CB_PAD)
     uint32_t cbReadEnd[2][32]{};
+    ProgramMemoSlot memo{};   // (redfin hm-perf) HM_LINK_MEMO
 };
 
 namespace render {
@@ -260,6 +303,9 @@ namespace render {
 // *why: an FS varying no VS output serves (ir3 would read zeros through regid 63.0; refused here by slot), a VS without
 // a position, more than kMaxStageOutputs entries. Implemented in src/link.cpp.
 bool link(const Stage& vs, const Stage& fs, Linkage* out, std::string* why);
+// (redfin hm-perf) HM_LINK_MEMO: Program::memo used (1) or not (0); -1 the environment's again
+bool linkMemoOn();
+void setLinkMemoForTesting(int on);
 
 // (redfin hmv2) where the encoder's one-time notices go (a constant buffer padded, HM_CB_PAD): FN with the text, or
 // stderr when none is set
