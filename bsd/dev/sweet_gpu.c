@@ -2173,7 +2173,10 @@ SYSCTL_PROC(_kern, OID_AUTO, sweet_pace_min, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_
  * period (INTF1 frame counter), IOMFBDisplayRefresh published from it. 0 = the values from before.
  */
 extern int sweet_fb_vsync_lock(int on);         /* iokit/Kernel/arm/SweetFramebuffer.cpp */
-static int sweet_vsync_lock;
+static int sweet_vsync_lock = 1;
+int sweet_scan_adapt = 1;
+SYSCTL_INT(_kern, OID_AUTO, sweet_scan_adapt, CTLFLAG_RW | CTLFLAG_LOCKED, &sweet_scan_adapt, 0,
+    "SWEET SCANOUT: 1 (default) double buffer when on time, 3rd buffer after a miss");
 static int
 sysctl_sweet_vsync_lock SYSCTL_HANDLER_ARGS
 {
