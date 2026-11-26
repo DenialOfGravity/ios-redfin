@@ -5444,6 +5444,12 @@ uint32_t xrGpuVerifyCount() {
 }
 std::atomic<uint64_t> gXrGpu[6];
 // xr_decode compiled once a process (nullptr: no compiler, or it refused -- said once) and its tables in a buffer
+// (redfin) a kernel's table made on a Gpu that has since gone (the host tests' rigs, one after another): never released,
+// as its Gpu (and whatever now sits at its address) must not be told of it; a phone process has one Gpu, so never here
+void parkStaleTable(std::shared_ptr<Buffer> t) {
+    static auto* parked = new std::vector<std::shared_ptr<Buffer>>();
+    if (t != nullptr) parked->push_back(std::move(t));
+}
 struct XrKernel {
     std::unique_ptr<CompiledKernel> k;
     std::shared_ptr<Buffer> table;
@@ -5461,6 +5467,7 @@ const XrKernel* xrKernel(Gpu& gpu) {
         std::shared_ptr<Buffer> tb = newBuffer(gpu, 4 * t.size(), &why, kPoolTable);
         if (tb == nullptr || tb->contents() == nullptr) return nullptr;
         memcpy(tb->contents(), t.data(), 4 * t.size());
+        parkStaleTable(std::move(made->table));
         made->table = std::move(tb);
         madeGpuId = gpu.id();
         return made;
@@ -5519,6 +5526,7 @@ const XrEncKernel* xrEncodeKernel(Gpu& gpu) {
             std::shared_ptr<Buffer> tb = newBuffer(gpu, 4 * t.size(), &why, kPoolTable);
             if (tb == nullptr || tb->contents() == nullptr) return nullptr;
             memcpy(tb->contents(), t.data(), 4 * t.size());
+            parkStaleTable(std::move(made->table));
             made->table = std::move(tb);
             madeGpuId = gpu.id();
         }
