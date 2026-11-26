@@ -135,8 +135,14 @@ Stage handFs() {
 Program handProgram() { return Program{handVs(), handFs(), Linkage{}, "hand_vs+hand_fs"}; }
 // (redfin hm-int4) HM_DEADFILL off for a test whose identical draws must all be recorded
 struct NoDeadFill {
-    NoDeadFill() { setenv("HM_DEADFILL", "0", 1); }
-    ~NoDeadFill() { unsetenv("HM_DEADFILL"); }
+    NoDeadFill() {
+        setenv("HM_DEADFILL", "0", 1);
+        render::reloadDrawEnvForTesting();
+    }
+    ~NoDeadFill() {
+        unsetenv("HM_DEADFILL");
+        render::reloadDrawEnvForTesting();
+    }
 };
 Program flatProgram() { return Program{kernels::tri_flat_vs_air, kernels::tri_flat_fs_air, Linkage{}, "tri_flat"}; }
 Program colorProgram() { return Program{kernels::tri_color_vs_air, kernels::tri_color_fs_air, Linkage{}, "tri_color"}; }
@@ -6437,9 +6443,11 @@ TEST(a_fill_overwritten_by_the_next_of_the_same_geometry_is_taken_back) {
     CHECK_EQ(run({{&fill, 3}, {&fill, 3}, {&fill, 3}}, &dropped, &drawn), one);
     CHECK(dropped == 2 && drawn == 1);
     setenv("HM_DEADFILL", "0", 1);
+    render::reloadDrawEnvForTesting();
     CHECK(run({{&fill, 3}, {&fill, 3}}, &dropped, &drawn) > one);
     CHECK(dropped == 0 && drawn == 2);
     unsetenv("HM_DEADFILL");
+    render::reloadDrawEnvForTesting();
     run({{&fill, 3}, {&blended, 3}}, &dropped, &drawn);
     CHECK(dropped == 0 && drawn == 2);
     run({{&fill, 3}, {&fill, 6}}, &dropped, &drawn);
@@ -8182,10 +8190,12 @@ struct CullEnv {
     explicit CullEnv(const char* level, const char* deadfill = nullptr) {
         setenv("HM_CULL", level, 1);
         if (deadfill != nullptr) setenv("HM_DEADFILL", deadfill, 1);
+        render::reloadDrawEnvForTesting();
     }
     ~CullEnv() {
         unsetenv("HM_CULL");
         unsetenv("HM_DEADFILL");
+        render::reloadDrawEnvForTesting();
     }
 };
 Draw scissored(uint32_t x, uint32_t y, uint32_t w, uint32_t h, uint32_t n = 3) {

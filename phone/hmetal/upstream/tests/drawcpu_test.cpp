@@ -387,6 +387,7 @@ TEST(drawcpu_skip_culled_loader_reaches_the_draw_relying_on_it) {
             setenv("HM_CULL", "2", 1);
             if (fix != nullptr) setenv("HM_SKIP_CULL", fix, 1);
             else unsetenv("HM_SKIP_CULL");
+            render::reloadDrawEnvForTesting();
             LoadRig s;
             Program lph = dcAttr();
             lph.vs.k.name = "fixed_vert_lph_spc";
@@ -417,6 +418,7 @@ TEST(drawcpu_skip_culled_loader_reaches_the_draw_relying_on_it) {
             const uint32_t faults = s.r.fake->stats().faults - faults0, ran = s.r.fake->stats().draws - before;
             unsetenv("HM_CULL");
             unsetenv("HM_SKIP_CULL");
+            render::reloadDrawEnvForTesting();
             const bool skipping = strcmp(skip, "0") != 0;
             const bool off = fix != nullptr && strcmp(fix, "off") == 0, pin = fix != nullptr && strcmp(fix, "pin") == 0;
             if (skipping && off) {
@@ -506,6 +508,7 @@ TEST(drawcpu_direct_is_byte_identical) {
             SkipEnv e(skip);
             setenv("HM_CULL", "2", 1);
             setenv("HM_DEADFILL", df, 1);
+            render::reloadDrawEnvForTesting();
             CommandBuffer::setDrawDirectForTesting(0);
             const std::vector<uint32_t> a = sceneWords(200), a2 = sceneWords(200, true);
             CommandBuffer::setDrawDirectForTesting(1);
@@ -518,6 +521,7 @@ TEST(drawcpu_direct_is_byte_identical) {
     }
     if (old[0]) setenv("HM_CULL", keep[0].c_str(), 1); else unsetenv("HM_CULL");
     if (old[1]) setenv("HM_DEADFILL", keep[1].c_str(), 1); else unsetenv("HM_DEADFILL");
+    render::reloadDrawEnvForTesting();
 }
 
 // (redfin hm-perf) HM_GROUP_SKIP: the same words on and off -- the register groups left out are exactly the ones the
@@ -533,6 +537,7 @@ TEST(drawcpu_groups_are_byte_identical) {
                     SkipEnv e(skip);
                     setenv("HM_CULL", cull, 1);
                     setenv("HM_DEADFILL", df, 1);
+                    render::reloadDrawEnvForTesting();
                     CommandBuffer::setDrawDirectForTesting(direct);
                     std::vector<uint32_t> w[2][4];
                     for (int on = 0; on < 2; on++) {
@@ -555,6 +560,7 @@ TEST(drawcpu_groups_are_byte_identical) {
     }
     if (old[0]) setenv("HM_CULL", keep[0].c_str(), 1); else unsetenv("HM_CULL");
     if (old[1]) setenv("HM_DEADFILL", keep[1].c_str(), 1); else unsetenv("HM_DEADFILL");
+    render::reloadDrawEnvForTesting();
 }
 
 // (redfin hm-perf) HM_LINK_MEMO: the same words with the program's memo and without, the scenes and a program whose
@@ -600,4 +606,31 @@ TEST(drawcpu_link_memo_is_byte_identical) {
         CHECK(!w[0][k].empty());
         CHECK(w[0][k] == w[1][k]);
     }
+}
+
+namespace hakios::metal {
+int deadFillMode();   // (render.cpp)
+}
+// (redfin hm-perf) HM_ENV_CACHE: the draw path's switches read once -- a setenv after the first read changes nothing
+// until reloadDrawEnvForTesting -- and the words the same as reading them every time
+TEST(drawcpu_env_cache_reads_once) {
+    const char* old = getenv("HM_DEADFILL");
+    const std::string keep = old ? old : "";
+    setenv("HM_DEADFILL", "1", 1);
+    render::reloadDrawEnvForTesting();
+    CHECK_EQ(deadFillMode(), 1);
+    setenv("HM_DEADFILL", "0", 1);
+    CHECK_EQ(deadFillMode(), 1);   // (read once)
+    render::reloadDrawEnvForTesting();
+    CHECK_EQ(deadFillMode(), 0);
+    setenv("HM_DEADFILL", "2", 1);
+    setenv("HM_CULL", "2", 1);
+    render::reloadDrawEnvForTesting();
+    const std::vector<uint32_t> a = sceneWords(200, true, true);
+    render::reloadDrawEnvForTesting();
+    const std::vector<uint32_t> b = sceneWords(200, true, true);
+    CHECK(!a.empty() && a == b);
+    unsetenv("HM_CULL");
+    if (old) setenv("HM_DEADFILL", keep.c_str(), 1); else unsetenv("HM_DEADFILL");
+    render::reloadDrawEnvForTesting();
 }

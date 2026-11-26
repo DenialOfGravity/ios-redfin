@@ -68,10 +68,12 @@ struct P13Env {
         if (had) old = o;
         if (v != nullptr) setenv(n, v, 1);
         else unsetenv(n);
+        hakios::metal::render::reloadDrawEnvForTesting();
     }
     ~P13Env() {
         if (had) setenv(name.c_str(), old.c_str(), 1);
         else unsetenv(name.c_str());
+        hakios::metal::render::reloadDrawEnvForTesting();
     }
 };
 

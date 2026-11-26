@@ -754,7 +754,9 @@ enum : uint32_t { kSkipProgram = 1, kSkipTextures = 2, kSkipTable = 4, kSkipAll 
 // left out as well (an experiment: nothing invalidated, nothing reloaded)
 enum : uint32_t { kSkipProgImm = 8, kSkipProgInv = 16 };
 uint32_t drawSkip();
-void reloadDrawSkipForTesting();
+void reloadDrawSkipForTesting();   // (and reloadDrawEnvForTesting's)
+// (redfin hm-perf) HM_ENV_CACHE: HM_DEADFILL, HM_CULL, HM_DD and HM_SKIP_CULL read once; this reads them again at their next use
+void reloadDrawEnvForTesting();
 
 // (ws-hm-int12) HM_NOUC=1 (default 0: today's reads): no CPU read of a buffer's write-combined mapping (on the phone
 // MAIR 0x44, normal non-cacheable: every load ~100+ ns) on a draw's path as scattered loads. What a draw inspects on the

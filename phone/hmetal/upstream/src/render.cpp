@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <climits>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -3309,7 +3310,10 @@ bool linkMemoOn() { return gLinkMemo.load(std::memory_order_relaxed); }
 void setLinkMemoForTesting(int on) { gLinkMemo.store(on < 0 ? parseLinkMemo() : on != 0); }
 
 uint32_t drawSkip() { return gDrawSkip.load(std::memory_order_relaxed); }
-void reloadDrawSkipForTesting() { gDrawSkip.store(parseDrawSkip()); }
+void reloadDrawSkipForTesting() {
+    gDrawSkip.store(parseDrawSkip());
+    reloadDrawEnvForTesting();   // (redfin hm-perf)
+}
 
 // (ws-hm-int12) HM_NOUC
 namespace {
@@ -3623,10 +3627,52 @@ bool CommandBuffer::xrRedirect(const RenderPass& given, RenderPass* out, const R
 // pass; the first is
 // ~1.7 ms of a sysmem pass on the A620 for nothing. Counted in Counts::fillsDropped and hakios_metal_fills_dropped().
 std::atomic<uint64_t> gFillsDropped{0};
-bool deadFillOn() {
-    const char* e = getenv("HM_DEADFILL");
-    return e == nullptr || e[0] == 0 || atoi(e) != 0;
+// (redfin hm-perf) HM_ENV_CACHE (default 1; 0: a getenv at every use, as before): the switches the draw path read with a
+// getenv every draw (HM_DEADFILL, HM_DD -- up to three times a draw) or every pass (HM_CULL, HM_SKIP_CULL) read once.
+// render::reloadDrawEnvForTesting reads them again (the tests' environment helpers call it after their setenv).
+namespace {
+constexpr int kEnvUnread = INT_MIN;
+std::atomic<int> gEnvDeadFill{kEnvUnread}, gEnvCull{kEnvUnread}, gEnvDd{kEnvUnread}, gEnvSkipCull{kEnvUnread};
+bool envCacheOn() {
+    static const bool on = [] {
+        const char* e = getenv("HM_ENV_CACHE");
+        return e == nullptr || e[0] == 0 || atoi(e) != 0;
+    }();
+    return on;
 }
+int parseDeadFill() {
+    const char* e = getenv("HM_DEADFILL");
+    return e == nullptr || e[0] == 0 ? 1 : atoi(e);
+}
+int parseCull() {
+    const char* e = getenv("HM_CULL");
+    const int v = e != nullptr && e[0] != 0 ? atoi(e) : 0;
+    return v < 0 ? 0 : v > 3 ? 3 : v;
+}
+int parseDd() {
+    const char* e = getenv("HM_DD");
+    return e != nullptr && atoi(e) != 0 ? 1 : 0;
+}
+int parseSkipCull() {   // 1 inv (default), 2 pin, 0 off
+    const char* e = getenv("HM_SKIP_CULL");
+    return e == nullptr || strcmp(e, "inv") == 0 ? 1 : strcmp(e, "pin") == 0 ? 2 : strcmp(e, "off") == 0 ? 0 : 1;
+}
+int cachedEnv(std::atomic<int>& slot, int (*parse)()) {
+    if (!envCacheOn()) return parse();
+    int v = slot.load(std::memory_order_relaxed);
+    if (v == kEnvUnread) {
+        v = parse();
+        slot.store(v, std::memory_order_relaxed);
+    }
+    return v;
+}
+}  // namespace
+namespace render {
+void reloadDrawEnvForTesting() {
+    for (std::atomic<int>* s : {&gEnvDeadFill, &gEnvCull, &gEnvDd, &gEnvSkipCull}) s->store(kEnvUnread);
+}
+}  // namespace render
+bool deadFillOn() { return cachedEnv(gEnvDeadFill, parseDeadFill) != 0; }
 // a draw that writes colour 0 alone and nothing else (it may be taken back), and that writes every pixel it covers
 // opaquely (it may take back another): bit 1 and bit 2
 uint32_t deadFillRole(const Program& program, const RenderPass& pass, const Draw& d) {
@@ -3710,19 +3756,9 @@ uint64_t fillsDropped() { return gFillsDropped.load(std::memory_order_relaxed); 
 // one sample. The level is read as a pass opens; nothing is reordered.
 std::atomic<uint64_t> gCull[8];
 std::atomic<uint64_t> gSkipCullFixes{0};   // (ws-hm-int11) HLSQ_INVALIDATE_CMD writes zeroed by HM_SKIP_CULL=inv
-int cullLevelEnv() {
-    const char* e = getenv("HM_CULL");
-    const int v = e != nullptr && e[0] != 0 ? atoi(e) : 0;
-    return v < 0 ? 0 : v > 3 ? 3 : v;
-}
-int deadFillMode() {
-    const char* e = getenv("HM_DEADFILL");
-    return e == nullptr || e[0] == 0 ? 1 : atoi(e);
-}
-bool cullDdOn() {
-    const char* e = getenv("HM_DD");
-    return e != nullptr && atoi(e) != 0;
-}
+int cullLevelEnv() { return cachedEnv(gEnvCull, parseCull); }
+int deadFillMode() { return cachedEnv(gEnvDeadFill, parseDeadFill); }
+bool cullDdOn() { return cachedEnv(gEnvDd, parseDd) != 0; }
 // HM_DD's line for a culled draw: the first 400, then at most 40 every 5 s
 void cullDd(const std::string& line) {
     static std::atomic<uint64_t> said{0}, window{0}, inWindow{0};
@@ -5649,8 +5685,7 @@ void CommandBuffer::cullResolve() {
     // each surviving draw relying on it are written 0, so its queued loads reach that draw (all the same program and
     // pass: nothing of another program is queued); pin -- a loader something relies on is never culled; off -- as
     // ws-hm-drawcpu (the defect, for comparison)
-    const char* fixEnv = getenv("HM_SKIP_CULL");
-    const int fix = fixEnv == nullptr || strcmp(fixEnv, "inv") == 0 ? 1 : strcmp(fixEnv, "pin") == 0 ? 2 : strcmp(fixEnv, "off") == 0 ? 0 : 1;
+    const int fix = cachedEnv(gEnvSkipCull, parseSkipCull);   // (redfin hm-perf) HM_ENV_CACHE
     if (fix == 2) {
         for (const PassCullNote& q : v) {
             for (int32_t l : {q.progLoader, q.texLoader}) {

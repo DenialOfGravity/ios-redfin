@@ -59,8 +59,12 @@ struct Env {
     explicit Env(const char* n, const char* v) : name(n) {
         if (v != nullptr) setenv(n, v, 1);
         else unsetenv(n);
+        render::reloadDrawEnvForTesting();
     }
-    ~Env() { unsetenv(name); }
+    ~Env() {
+        unsetenv(name);
+        render::reloadDrawEnvForTesting();
+    }
 };
 struct NoUc {
     explicit NoUc(int on) { render::noUcSetForTesting(on); }
