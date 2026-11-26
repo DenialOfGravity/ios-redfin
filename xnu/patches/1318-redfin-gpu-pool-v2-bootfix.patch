@@ -11,20 +11,40 @@ sweetgpupool2=0, so 1315 at boot. Three things v2 did at boot that the free list
   the pool handed out and took back (gb_touchbm); never-allocated memory is zeroed by the allocation that takes it;
 - placement at a run's END when that was aligned (range 3 ends at 4 GB: v2 allocated from the top): now from the run's
   start, aligned up only when the gap is smaller than the alignment (host test: same alignment rate, fewer refusals).
+- the zeroing maps: ml_io_map_unmappable(VM_WIMG_WCOMB) (kernel_map, KMA_DATA; given back by ml_io_unmap), not
+  ml_io_map_wcomb: that one takes KMA_PERMANENT|KMA_NOFAIL memory from the 32 MB io_submap. The real boot killer:
+  1315's 920 MB pool map panicked at the first pool allocation (AppleCLCD::start); 1318's first version mapped every
+  zeroed piece there (submap exhausted) and ml_io_unmap'd it from kernel_map (wrong map).
 ---
 diff --git a/bsd/dev/sweet_gpool.c b/bsd/dev/sweet_gpool.c
-index d7586e0..3dc78e6 100644
+index d7586e0..c6eea7f 100644
 --- a/bsd/dev/sweet_gpool.c
 +++ b/bsd/dev/sweet_gpool.c
-@@ -39,6 +39,7 @@
+@@ -28,6 +28,7 @@
+ #include <kern/clock.h>
+ #include <kern/sched_prim.h>
+ #include <machine/machine_routines.h>
++#include <vm/pmap.h>
+ #include <pexpert/pexpert.h>
+ 
+ #define GB_SHIFT        14                      /* 16 KB units (GPOOL_UNIT) */
+@@ -38,7 +39,14 @@
+ #define GB_MAXR         4
  #define GB_NIL          0xffffffffu
  
- extern vm_offset_t ml_io_map_wcomb(vm_offset_t phys_addr, vm_size_t size);
+-extern vm_offset_t ml_io_map_wcomb(vm_offset_t phys_addr, vm_size_t size);
++/*
++ * 1318: NOT ml_io_map_wcomb: that allocates KMA_PERMANENT in the 32 MB io_submap (osfmk/arm/io_map.c IO_MAP_SIZE) with
++ * KMA_NOFAIL. 1315's 920 MB map of the whole pool panicked at the first pool allocation (AppleCLCD::start), and 1318's
++ * per-piece maps used up the submap (and ml_io_unmap kmem_frees from kernel_map: the wrong map). ui90 never booted
++ * with pool v2 on. ml_io_map_unmappable maps in kernel_map (KMA_DATA), which ml_io_unmap gives back.
++ */
++extern vm_offset_t ml_io_map_unmappable(vm_offset_t phys_addr, vm_size_t size, unsigned int flags);
 +extern void ml_io_unmap(vm_offset_t addr, vm_size_t sz);
  extern kern_return_t kernel_thread_start_priority(thread_continue_t continuation, void *parameter, integer_t priority,
      thread_t *new_thread);
  extern void thread_bind_cluster_type(thread_t, char cluster_type, bool soft_bind);
-@@ -53,6 +54,15 @@ static struct { uint32_t u, n; } gb_run[GB_MAXRUN];     /* free runs, sorted by
+@@ -53,6 +61,15 @@ static struct { uint32_t u, n; } gb_run[GB_MAXRUN];     /* free runs, sorted by
  static uint32_t gb_nrun;
  static int32_t gb_owner[GB_MAXU];               /* whose bytes the unit holds: pid, -1 unknown, -2 the kernel's */
  static uint64_t gb_freebm[GB_MAXU / 64], gb_zerobm[GB_MAXU / 64];
@@ -40,7 +60,7 @@ index d7586e0..3dc78e6 100644
  static bool gb_zthread, gb_zbusy;
  static uint32_t gb_zchan;
  int sweet_gbud_on = -1;                         /* kern.sweet_gpu_pool_v2 (sweet_gpu.c), -1 = not read yet */
-@@ -175,8 +185,8 @@ gb_take(uint32_t i, uint32_t at, uint32_t n)
+@@ -175,8 +192,8 @@ gb_take(uint32_t i, uint32_t at, uint32_t n)
  }
  
  /*
@@ -51,7 +71,7 @@ index d7586e0..3dc78e6 100644
   */
  static uint32_t
  gb_place(uint32_t i, uint32_t n)
-@@ -187,9 +197,6 @@ gb_place(uint32_t i, uint32_t n)
+@@ -187,9 +204,6 @@ gb_place(uint32_t i, uint32_t n)
  	if ((ps & (A - 1)) == 0) {
  		return s;
  	}
@@ -61,7 +81,7 @@ index d7586e0..3dc78e6 100644
  	uint64_t a = (ps + A - 1) & ~(A - 1);
  	if (a + ((uint64_t)n << GB_SHIFT) <= pe) {
  		return s + (uint32_t)((a - ps) >> GB_SHIFT);
-@@ -210,6 +217,20 @@ gb_dirty_for(uint32_t u, uint32_t n, int owner)
+@@ -210,6 +224,20 @@ gb_dirty_for(uint32_t u, uint32_t n, int owner)
  	return d;
  }
  
@@ -69,7 +89,7 @@ index d7586e0..3dc78e6 100644
 +static bool
 +gb_zero_pa(uint64_t pa, uint64_t len)
 +{
-+	vm_offset_t va = ml_io_map_wcomb((vm_offset_t)pa, (vm_size_t)len);
++	vm_offset_t va = ml_io_map_unmappable((vm_offset_t)pa, (vm_size_t)len, VM_WIMG_WCOMB);
 +	if (va == 0) {
 +		return false;
 +	}
@@ -82,7 +102,7 @@ index d7586e0..3dc78e6 100644
  /* ---- the API (sweet_gpu.c) ---- */
  
  /* The ranges (once; each mapped write-combined for the zeroing). Every unit starts in use (gb_free_import adds). */
-@@ -229,7 +250,7 @@ sweet_gbud_init(const uint64_t *pa, const uint64_t *size, uint32_t n)
+@@ -229,7 +257,7 @@ sweet_gbud_init(const uint64_t *pa, const uint64_t *size, uint32_t n)
  			gb_r[gb_nr].size = (uint64_t)nu << GB_SHIFT;
  			gb_r[gb_nr].u0 = gb_nu;
  			gb_r[gb_nr].nu = nu;
@@ -91,7 +111,7 @@ index d7586e0..3dc78e6 100644
  			gb_nu += nu;
  			gb_nr++;
  		}
-@@ -267,6 +288,7 @@ sweet_gbud_free_import(uint64_t pa, uint64_t size)
+@@ -267,6 +295,7 @@ sweet_gbud_free_import(uint64_t pa, uint64_t size)
  	if (gb_unit(pa, &u) && size != 0) {
  		uint32_t n = (uint32_t)(size >> GB_SHIFT);
  		gb_setrange(gb_zerobm, u, n, false);
@@ -99,7 +119,7 @@ index d7586e0..3dc78e6 100644
  		for (uint32_t i = 0; i < n; i++) {
  			gb_owner[u + i] = -1;
  		}
-@@ -373,6 +395,7 @@ sweet_gbud_alloc(uint64_t bytes, uint64_t *pa, int owner, int *zeroed)
+@@ -373,6 +402,7 @@ sweet_gbud_alloc(uint64_t bytes, uint64_t *pa, int owner, int *zeroed)
  		}
  	}
  	gb_setrange(gb_zerobm, at, n, false);
@@ -107,7 +127,7 @@ index d7586e0..3dc78e6 100644
  	for (uint32_t i = 0; i < n; i++) {
  		gb_owner[at + i] = owner;
  	}
-@@ -383,26 +406,26 @@ sweet_gbud_alloc(uint64_t bytes, uint64_t *pa, int owner, int *zeroed)
+@@ -383,26 +413,26 @@ sweet_gbud_alloc(uint64_t bytes, uint64_t *pa, int owner, int *zeroed)
  	} else {
  		gb_st.allocDirty++;
  	}
@@ -144,7 +164,7 @@ index d7586e0..3dc78e6 100644
  	if (zeroed) {
  		*zeroed = 1;
  	}
-@@ -474,7 +497,7 @@ static uint32_t
+@@ -474,7 +504,7 @@ static uint32_t
  gb_first_dirty(void)
  {
  	for (uint32_t w = 0; w < (gb_nu + 63) / 64; w++) {
@@ -153,7 +173,7 @@ index d7586e0..3dc78e6 100644
  		if (d != 0) {
  			uint32_t u = w * 64 + (uint32_t)__builtin_ctzll(d);
  			return u < gb_nu ? u : GB_NIL;
-@@ -490,7 +513,7 @@ gb_zero_one(void)
+@@ -490,7 +520,7 @@ gb_zero_one(void)
  	lck_mtx_lock(&gb_lock);
  	uint32_t u = sweet_gbud_on == 1 ? gb_first_dirty() : GB_NIL;
  	int rgn = u != GB_NIL ? gb_range_of(u) : -1;
@@ -162,7 +182,7 @@ index d7586e0..3dc78e6 100644
  		assert_wait((event_t)&gb_zchan, THREAD_UNINT);
  		lck_mtx_unlock(&gb_lock);
  		return false;
-@@ -507,25 +530,37 @@ gb_zero_one(void)
+@@ -507,25 +537,37 @@ gb_zero_one(void)
  	uint32_t n = e - s;
  	gb_take(i, s, n);
  	gb_zbusy = true;
