@@ -63,6 +63,9 @@ public:
 	uint32_t                  gpuFence;     /* the newest such job's fence (0: none yet) */
 	uint32_t                  gpuWriteFence; /* the newest job that writes it (0: none known) */
 	uint64_t                  gpuHoldAbs;   /* when the hold began or was last moved on */
+	/* 1314 (kern.sweet_surf_coh, SweetSurfaceCoh.cpp): kernel-owned CPU cache coherency */
+	volatile uint32_t         cohWriteFence; /* a flagged GPU job writes it: the next IOSurfaceLock waits + invalidates */
+	volatile uint8_t          cohClean;     /* 1: no CPU write since the last clean (0 at creation: clean first) */
 
 	bool init() APPLE_KEXT_OVERRIDE { return OSObject::init(); }
 	void free() APPLE_KEXT_OVERRIDE;
@@ -126,6 +129,16 @@ void sweet_surface_gpu_hold(const uint32_t *ids, const uint64_t *pas, const uint
 void sweet_surface_import_stat(bool matched);
 void sweet_surface_submit_stat(bool listed, uint32_t named, uint32_t held, bool overflow);
 IOMemoryDescriptor *sweet_surface_scan_md(uint32_t slot, uint64_t *pa);
+/*
+ * 1314: kern.sweet_surf_coh (SweetSurfaceCoh.cpp). Before a flagged submission (NativeAdrenoAbiSubmitKernelCoherent):
+ * the surfaces a CPU wrote since their last clean are cleaned + invalidated; after it: the written ones are marked
+ * with the fence (the next IOSurfaceLock waits for it and invalidates). trapLock/trapUnlock call the lock hooks.
+ */
+extern "C" int sweet_surf_coh;
+void sweet_surface_coh_before(const uint32_t *ids, const uint64_t *pas, uint32_t n);
+void sweet_surface_coh_after(const uint32_t *ids, const uint64_t *pas, const uint8_t *writes, uint32_t n, uint32_t fence);
+void sweet_surface_coh_lock(SweetSurface *s, bool readOnly);
+void sweet_surface_coh_unlock(SweetSurface *s, bool readOnly);
 
 /*
  * Publish physical memory (the panel framebuffer) as a surface. Returns a

@@ -45,7 +45,7 @@
 #include "SweetGPUABI.h"
 #include "SweetTrace.h"     /* 0994 */
 #define SWEET_V2_SUBMIT_FLAGS   (NativeAdrenoAbiSubmitWritesDisplay | NativeAdrenoAbiSubmitSurfaceMask | \
-                                 NativeAdrenoAbiSubmitBoListFlag)  /* 1104; 1105: + surface id; 1258: + BO list */
+                                 NativeAdrenoAbiSubmitBoListFlag | NativeAdrenoAbiSubmitKernelCoherent)  /* 1104; 1105: + surface id; 1258: + BO list; 1314 */
 #define SWEET_V2_HOLD_MAX       128     /* 1258: surfaces held per submission (more: counted, not held) */
 #define SWEET_V2_IB_HW  128     /* 1038: = A6_SUBMIT_MAX_HW (bsd/dev/sweet_a6xx.h) */
 
@@ -1125,6 +1125,7 @@ SweetAcceleratorUserClient::v2Method(uint32_t method, const void *in, uint32_t i
 	}
 	case NativeAdrenoMethodBoMap: {
 		V2_IN(NativeAdrenoAbiBoMap);
+		const uint32_t outCap = (out != NULL && outSize != NULL) ? *outSize : 0;     /* 1314: room for the reply2 */
 		V2_OUT(NativeAdrenoAbiBoMapReply);
 		if (!(rq->permissions & 1) || (rq->permissions & ~3u) || (rq->iova & 4095) || rq->reserved) {
 			return kIOReturnBadArgument;
@@ -1159,6 +1160,17 @@ SweetAcceleratorUserClient::v2Method(uint32_t method, const void *in, uint32_t i
 		if (r == kIOReturnSuccess) {
 			bo->iova = rq->iova;
 			rp->iova = rq->iova;
+			if (outCap >= sizeof(NativeAdrenoAbiBoMapReply2)) {
+				/* 1314: an import that is an IOSurface: the kernel owns its cache maintenance in flagged submissions */
+				NativeAdrenoAbiBoMapReply2 *r2 = (NativeAdrenoAbiBoMapReply2 *)out;
+				r2->surface_id = 0;
+				r2->flags = 0;
+				if (bo->imported && sweet_surf_coh != 0 && v2BoSurface(bo)) {
+					r2->surface_id = bo->surfId;
+					r2->flags = NativeAdrenoAbiMapKernelCoherent;
+				}
+				*outSize = sizeof(NativeAdrenoAbiBoMapReply2);
+			}
 		} else if (bo != NULL && bo->iova == 0 && r != kIOReturnBadArgument && r != kIOReturnBusy) {
 			sweet_gpu_unmap_at(rq->iova, bo->bytes);
 		}
@@ -1226,9 +1238,10 @@ SweetAcceleratorUserClient::v2Method(uint32_t method, const void *in, uint32_t i
 			return kIOReturnBadArgument;
 		}
 		if (nbuf == 0 || nbuf > nmax || nbuf > SWEET_V2_IB_HW || (rq->flags & ~SWEET_V2_SUBMIT_FLAGS) ||
-		    inSize != base) {
+		    inSize != base || ((rq->flags & NativeAdrenoAbiSubmitKernelCoherent) != 0 && bl == NULL)) {
 			return kIOReturnBadArgument;
 		}
+		const bool coh = (rq->flags & NativeAdrenoAbiSubmitKernelCoherent) != 0;      /* 1314 */
 		V2_OUT(NativeAdrenoAbiSubmitReply);
 		uint64_t iova[SWEET_V2_IB_HW];
 		uint32_t dw[SWEET_V2_IB_HW];
@@ -1254,13 +1267,20 @@ SweetAcceleratorUserClient::v2Method(uint32_t method, const void *in, uint32_t i
 		uint8_t hwr[SWEET_V2_HOLD_MAX];
 		uint8_t hpend[SWEET_V2_HOLD_MAX];
 		uint32_t nhold = 0;
-		if (sweet_surface_inuse_mode() != 0) {
-			bzero(hpend, sizeof(hpend));
+		const bool inuse = sweet_surface_inuse_mode() != 0;
+		bzero(hpend, sizeof(hpend));
+		if (inuse || coh) {
 			nhold = v2CollectSurfaces(bos, bl != NULL ? bl->count : 0, bl != NULL, hids, hpas, hwr);
+		}
+		if (inuse) {
 			sweet_surface_gpu_hold(hids, hpas, hwr, nhold, SWEET_SURF_FENCE_PENDING, hpend);
 		}
+		if (coh) {
+			sweet_surface_coh_before(hids, hpas, nhold);    /* 1314: CPU-written surfaces cleaned before the job */
+		}
 		bool busy = false;
-		uint32_t fence = sweet_gpu_submit_v2(iova, dw, nbuf, rq->flags & ~NativeAdrenoAbiSubmitBoListFlag, &busy);
+		uint32_t fence = sweet_gpu_submit_v2(iova, dw, nbuf,
+		    rq->flags & ~(NativeAdrenoAbiSubmitBoListFlag | NativeAdrenoAbiSubmitKernelCoherent), &busy);
 		if (fence == 0) {
 			sweet_surface_gpu_hold(hids, hpas, hwr, nhold, SWEET_SURF_FENCE_CANCEL, hpend);
 			v2_err_log("submit", busy ? "busy (ring full)" : "not ready (GPU down)");
@@ -1268,6 +1288,9 @@ SweetAcceleratorUserClient::v2Method(uint32_t method, const void *in, uint32_t i
 		}
 		fLastFence = fence;
 		rp->fence = fence;
+		if (coh) {
+			sweet_surface_coh_after(hids, hpas, hwr, nhold, fence);   /* 1314: the next IOSurfaceLock invalidates */
+		}
 		sweet_surface_gpu_hold(hids, hpas, hwr, nhold, fence, hpend);
 		if (fSystem && fName[0] == 'b') {
 			sweet_swaptrace('S', fence);    /* 0987: SweetFramebuffer.cpp (p swapdone trace) */

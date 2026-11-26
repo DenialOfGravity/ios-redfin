@@ -2122,6 +2122,7 @@ IOSurfaceRootUserClient::trapLock(void *id, void *options, void *seedOut,
 		return kIOReturnNotFound;
 	}
 	sweet_inuse_lock_wait(s, ((uintptr_t)options & kIOSurfaceLockReadOnly) != 0);     /* 1258 bit 3 */
+	sweet_surface_coh_lock(s, ((uintptr_t)options & kIOSurfaceLockReadOnly) != 0);   /* 1314 */
 	IOReturn ret = sweet_surface_seed_out(s, seedOut, false);
 	s->release();
 	return ret;
@@ -2135,6 +2136,7 @@ IOSurfaceRootUserClient::trapUnlock(void *id, void *options, void *seedOut,
 	if (s == NULL) {
 		return kIOReturnNotFound;
 	}
+	sweet_surface_coh_unlock(s, ((uintptr_t)options & kIOSurfaceLockReadOnly) != 0); /* 1314 */
 	IOReturn ret = sweet_surface_seed_out(s, seedOut,
 	    !((uintptr_t)options & kIOSurfaceLockReadOnly));
 	s->release();

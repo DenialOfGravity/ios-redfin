@@ -71,6 +71,18 @@ struct NativeAdrenoAbiBoMap {
 struct NativeAdrenoAbiBoMapReply {
     uint64_t iova;
 };
+/*
+ * redfin 1314: BoMap's reply grows to this when the caller's output buffer has room for it (an older kernel writes the
+ * 8-byte NativeAdrenoAbiBoMapReply only and leaves the rest as the caller set it: zero). flags bit 0
+ * (NativeAdrenoAbiMapKernelCoherent): the BO is an import that starts at byte 0 of IOSurface surface_id and the kernel
+ * owns its cache maintenance in submissions flagged NativeAdrenoAbiSubmitKernelCoherent (kern.sweet_surf_coh = 1).
+ */
+#define NativeAdrenoAbiMapKernelCoherent 1u
+struct NativeAdrenoAbiBoMapReply2 {
+    uint64_t iova;
+    uint32_t surface_id;          /* the IOSurface behind an import (0: none known) */
+    uint32_t flags;               /* NativeAdrenoAbiMapKernelCoherent */
+};
 struct NativeAdrenoAbiBoFree {
     uint64_t handle;
 };
@@ -107,6 +119,16 @@ struct NativeAdrenoAbiSubmit {
  */
 #define NativeAdrenoAbiSubmitBoListFlag    2u
 #define NativeAdrenoAbiSubmitBoWrite       1u  /* NativeAdrenoAbiSubmitBo.flags: the job writes it */
+/*
+ * redfin 1314: flags bit 2 (with bit 1, NativeAdrenoAbiSubmitBoListFlag): kernel-owned cache coherency for the IOSurfaces
+ * behind the named imports that BoMap reported as NativeAdrenoAbiMapKernelCoherent. Before the job is queued the
+ * kernel cleans + invalidates each such surface a CPU may have written since its last GPU use (IOSurfaceUnlock without
+ * kIOSurfaceLockReadOnly, or never cleaned since it was made); for each one the job writes (NativeAdrenoAbiSubmitBoWrite)
+ * the next IOSurfaceLock in any process waits for the job's fence and invalidates the surface's CPU caches. The
+ * client then does no dc civac of its own for those BOs (it still does for imports BoMap did not flag). Advertised by
+ * sysctl kern.sweet_surf_coh = 1; kernels before 1314 refuse the bit (kIOReturnBadArgument).
+ */
+#define NativeAdrenoAbiSubmitKernelCoherent 4u
 struct NativeAdrenoAbiSubmitBoList {
     uint32_t count;
     uint32_t reserved;            /* zero */
