@@ -4578,10 +4578,26 @@ void ubwcDrawLog(const Program& program, const RenderPass& pass, const Draw& d) 
 }
 }  // namespace
 
+// (redfin memless) a memoryless texture something reads as a texture (a draw's binding, a copy's source) is not one in
+// practice -- the plug-in answers storageMode Shared, and a client may keep what it drew there -- so it is memory like
+// any other from then on: stored by the passes that draw into it, loaded by those that load it
+static void memlessDemote(const Texture* t) {
+    if (t == nullptr || !t->memoryless()) return;
+    t->setMemoryless(false);
+    static std::atomic<uint32_t> said{0};
+    if (render::memlessMode() != 0 && said.fetch_add(1, std::memory_order_relaxed) < 16) {
+        render::notify("memless: a memoryless " + std::to_string(t->width()) + "x" + std::to_string(t->height()) +
+                       " texture is read as a texture: kept in memory from now on");
+    }
+}
+
 bool CommandBuffer::draw(const Program& program, const RenderPass& passGiven, const Draw& d, const Bindings& vsGiven, const Bindings& fsGiven,
                          const render::Options& options) {
     if (status_ > kEnqueued) {
         return fail("draw after commit");
+    }
+    for (const Bindings* b : {&vsGiven, &fsGiven}) {   // (redfin memless)
+        for (const Texture* t : b->textures) memlessDemote(t);
     }
     std::string why;
     RenderPass xrPass;
@@ -5418,6 +5434,7 @@ bool CommandBuffer::draw(const Program& program, const RenderPass& passGiven, co
 
 bool CommandBuffer::blit(const Texture& src, uint32_t srcLevel, render::BlitRect s, const Texture& dst, uint32_t dstLevel, render::BlitRect d, bool linear,
                          const render::Options& options) {
+    memlessDemote(&src);   // (redfin memless)
     // A compressed texture's rows are its truth (Texture::staging): a copy reads them and writes them, and a draw that
     // samples it after one wrote copies them into the compressed layout first (freshen)
     if (src.staging() != nullptr || dst.staging() != nullptr) {

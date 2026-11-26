@@ -8938,3 +8938,17 @@ TEST(memless_an_untouched_memoryless_attachment_takes_no_bins) {
     }
     CHECK_EQ(coordsWrong(*t), 0u);
 }
+
+// A memoryless texture read as one (here a copy's source) is memory from then on: its passes store it again
+TEST(memless_a_memoryless_texture_read_as_a_texture_is_kept_in_memory) {
+    MemlessEnv env("1");
+    Rig r;
+    auto u = target(r, 64, 64);
+    auto v = target(r, 64, 64);
+    u->setMemoryless(true);
+    auto cb = r.queue->commandBuffer();
+    CHECK(cb->blit(*u, 0, render::BlitRect{0, 0, 16, 16}, *v, 0, render::BlitRect{0, 0, 16, 16}, false));
+    cb->commit();
+    cb->waitUntilCompleted();
+    CHECK(!u->memoryless());
+}
