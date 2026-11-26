@@ -22,7 +22,7 @@ HM_UBWC_DISPLAY=1
 # (default) a sysmem fetch from a UBWC target runs FLUSH_PER_OVERLAP_AND_OVERWRITE as turnip (0 int6's NO_FLUSH, 2 every
 # sysmem fetch); HM_UBWC_ZERO=KiB (default 2048) small new UBWC targets zeroed whole, not only their flags (0: flags only);
 # HM_UBWC_LOG=1 one line per UBWC target made/kept linear, fetch, partial draw, first non-Clear use, partial copy
-HM_UBWC_MIN=16x16
+HM_UBWC_MIN=512x512
 #HM_UBWC_FETCH=1
 #HM_UBWC_LOG=1
 HM_TRACE=0
