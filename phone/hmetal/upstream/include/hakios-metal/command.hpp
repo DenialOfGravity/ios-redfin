@@ -767,6 +767,7 @@ private:
         bool decoded = false;
         bool gpu = false;   // (redfin hmv11) decoded by xr_decode on the GPU (HM_XR_GPU): no processor sum to check
         XrReuseKey key;   // (redfin xrreuse) HM_XR_REUSE: what the copy holds once decoded
+        bool isTarget = false;   // (redfin ui90-xrenc) XR render target LoadAction::kLoad decoded on GPU
     };
     std::vector<XrLate> xrLate_;
     // (redfin hmyc) this buffer's two-plane YCbCr copies (render.cpp), and those to decode at commit

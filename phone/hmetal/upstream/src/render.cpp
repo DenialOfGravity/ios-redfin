@@ -3762,6 +3762,7 @@ private:
     std::deque<XrDrawn> q_;
     std::thread thread_;
 };
+bool xrGpuOn();
 }  // namespace
 
 bool CommandBuffer::xrRedirect(const RenderPass& given, RenderPass* out, const RenderPass** use, std::string* why) {
@@ -3774,8 +3775,31 @@ bool CommandBuffer::xrRedirect(const RenderPass& given, RenderPass* out, const R
     auto redirect = [&](const Texture*& t, uint32_t level, LoadAction load) -> bool {
         if (!xrOf(t)) return true;
         if (level != 0) return render::refuse(why, std::string("a ") + t->info().name + " colour attachment at level " + render::n(level) + ": its companion has one level");
-        std::shared_ptr<Texture::XrTarget> x = t->xrTarget(queue_.gpu(), load == LoadAction::kLoad, why);
+        // (redfin ui90-xrenc) GPU xr_decode for XR render target LoadAction::kLoad:
+        // Avoid synchronous 9-12 ms CPU xrDecodeRect() into write-combined memory inside CommandBuffer::draw()
+        // for 1125x1536 Safari off-screen tiles. Queue into xrLate_ so xrDecodeDeferred() runs xr_decode on the GPU
+        // before this buffer's first draw (and falls back to CPU if there is no compiler).
+        std::shared_ptr<const Texture> srcRef;
+        bool gpuLoad = false;
+        if (load == LoadAction::kLoad && xrGpuOn() && hasCompiler() &&
+            t->bytesPerRow() % 4 == 0 && t->buffer() != nullptr && !t->compressed()) {
+            srcRef = Texture::byResourceId(t->resourceId());
+            gpuLoad = srcRef != nullptr;
+        }
+        std::shared_ptr<Texture::XrTarget> x = t->xrTarget(queue_.gpu(), load == LoadAction::kLoad && !gpuLoad, why);
         if (x == nullptr) return false;
+        if (gpuLoad && !x->live()) {
+            if (x->tex->width() == t->width() && x->tex->height() == t->height() && x->tex->bytesPerRow() % 8 == 0) {
+                XrLate l;
+                l.source = std::move(srcRef);
+                l.copy = x->tex;
+                l.isTarget = true;
+                xrLate_.push_back(std::move(l));
+            } else {
+                x = t->xrTarget(queue_.gpu(), true, why);
+                if (x == nullptr) return false;
+            }
+        }
         const uint64_t at = x->drew();
         keepAlive(x);
         bool found = false;
@@ -5327,9 +5351,20 @@ struct XrKernel {
 const XrKernel* xrKernel(Gpu& gpu) {
     static std::mutex m;
     static XrKernel* made = nullptr;
+    static Gpu* madeGpu = nullptr;
     static bool tried = false;
     std::lock_guard<std::mutex> g(m);
-    if (tried) return made;
+    if (tried && (made == nullptr || madeGpu == &gpu)) return made;
+    if (made != nullptr && madeGpu != &gpu) {
+        std::string why;
+        const std::vector<uint32_t>& t = Texture::xrGpuTable();
+        std::shared_ptr<Buffer> tb = newBuffer(gpu, 4 * t.size(), &why, kPoolTable);
+        if (tb == nullptr || tb->contents() == nullptr) return nullptr;
+        memcpy(tb->contents(), t.data(), 4 * t.size());
+        made->table = std::move(tb);
+        madeGpu = &gpu;
+        return made;
+    }
     tried = true;
     std::string why;
     if (!hasCompiler()) {
@@ -5352,6 +5387,7 @@ const XrKernel* xrKernel(Gpu& gpu) {
     render::notify("HM_XR_GPU: xr_decode compiled (" + std::to_string(x->k->kernel.numWords) + " words, " + std::to_string(x->k->resources.size()) +
                    " resources); extended-range surfaces decoded on the GPU, ordered on the ring (no barrier wait)");
     made = x.release();
+    madeGpu = &gpu;
     return made;
 }
 }  // namespace
@@ -5569,7 +5605,7 @@ std::shared_ptr<CommandBuffer> CommandBuffer::xrDecodeDeferred() {
             // (the parameters' page back to the pool once the GPU is done; the verify on the first few)
             std::vector<std::pair<std::shared_ptr<const Texture>, std::shared_ptr<Texture>>> verify;
             for (XrLate& l : xrLate_) {
-                if (!l.gpu) continue;
+                if (!l.gpu || l.isTarget) continue;
                 static std::atomic<uint32_t> verified{0};
                 if (verified.load() < xrGpuVerifyCount() && verified.fetch_add(1) < xrGpuVerifyCount()) verify.emplace_back(l.source, l.copy);
             }
