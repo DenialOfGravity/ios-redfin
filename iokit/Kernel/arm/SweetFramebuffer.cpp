@@ -519,6 +519,7 @@ OSDefineMetaClassAndStructors(AppleCLCD, IOMobileFramebuffer);
 /* 0976: the direct scanout (below) */
 static uint32_t get32(const uint8_t *p, uint32_t off);      /* 0994: the trace reads swap ids before its definition */
 static bool sweet_scan_live(void);
+static void sweet_scan_wake_locked(AppleCLCD *fb);
 static bool sweet_scan_swap(AppleCLCD *fb, const uint8_t *rec, uint64_t now, uint32_t fence);
 static void sweet_scan_wait(AppleCLCD *fb, uint32_t id);
 static IOReturn sweet_scan_poll(AppleCLCD *fb, uint32_t id);    /* 0996 */
@@ -1846,6 +1847,7 @@ AppleCLCD::vsyncFired(OSObject *owner, IOTimerEventSource *sender)
 		fb->sendVsync(count, now);
 		sweet_vlock_ticks++;    /* 1042 */
 	}
+	sweet_scan_wake_locked(fb);    /* 1322: catch INTF_FRAME_COUNT latch at vsync */
 	if (fb->fPowerOff) {
 		/* Fade out: halve every channel each vsync, then black, then idle. */
 		uint32_t step = fb->fFadeStep;
@@ -6176,6 +6178,14 @@ sweet_sf_line_locked(void)
 	sweet_sf.prevIntv = prev;
 }
 
+static void
+sweet_scan_wake_locked(AppleCLCD *fb)
+{
+	if (sweet_scan.on && sweet_scan.flipping != NULL) {
+		IOLockWakeup(fb->fLock, &sweet_scan, false);
+	}
+}
+
 /* With fLock, from the scanout thread: latch, then the next flip. False: nothing in flight. */
 static bool
 sweet_scan_step_locked(AppleCLCD *fb, uint64_t now)
@@ -6467,7 +6477,7 @@ sweet_scan_thread(void *arg)
 		SWEET_WHERE(SWEET_STALL_SCAN, "scan:sleep (or fLock)");  /* 1311 */
 		if (busy || sweet_scan.flipping != NULL || armed) {
 			uint64_t dl;
-			clock_interval_to_deadline(sweet_scan.flipping != NULL && sweet_scan.next != NULL ? 500 : 1000, kMicrosecondScale, &dl);
+			clock_interval_to_deadline(sweet_scan.flipping != NULL ? 250 : 1000, kMicrosecondScale, &dl);
 			IOLockSleepDeadline(fb->fLock, &sweet_scan, dl, THREAD_UNINT);
 		} else {
 			uint64_t dl;
