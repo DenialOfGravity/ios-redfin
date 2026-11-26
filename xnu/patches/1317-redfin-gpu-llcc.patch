@@ -1,0 +1,302 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Thu, 26 Nov 2026 09:45:01 +0100
+Subject: [PATCH] 1317 redfin: GPU LLCC system-cache slices (kern.sweet_gpu_llcc)
+
+bsd/dev/sweet_llcc.c: SM7250 LLCC (live DT "qcom,llcc-v1": banks 0x9200000 stride 0x80000, broadcast 0x9600000).
+Slices from the stock lito table (vendor_boot llcc-lito.ko, read as data): GPU 12 (1024 KB), GPUHTW 11 (256 KB),
+priority 1, fixed size, bonus ways 0xfff, retained over power collapse. Stock Android has the table but its GPU node
+names no cache slices and has no cx_misc block: Android never enables them for the GPU.
+- ATTR1/ATTR0 through the broadcast block, the retention bit, ACTIVATE with the trigger pulsed, every bank polled.
+- GPU side for an MMU-500 target: GPU SCID in the five fields of GBIF_SCACHE_CNTL1 (0x3c02); HTW SCID is the boot
+  chain's NoC override. MMU-500 targets cannot override allocation attributes in GBIF (CX_MISC write-no-allocate is the
+  non-MMU-500 path, and this SoC's cx_misc block is not in its DT), so MAIR0 attr 2 of the GPU bank = 0xf4 (inner NC,
+  outer WB RW-allocate) and 1316's a6_map_pages_big maps new v2 buffers with it.
+- At power-up and after each recovery. kern.sweet_gpu_llcc RW default 1; 0 = GBIF value restored, attr 0 for new maps,
+  slices deactivated. kern.sweet_gpu_llcc_info: slice status, GBIF, MAIR.
+---
+diff --git a/bsd/conf/files b/bsd/conf/files
+index 34f3190..a71632c 100644
+--- a/bsd/conf/files
++++ b/bsd/conf/files
+@@ -134,6 +134,7 @@ bsd/dev/sweet_a6xx.c			standard
+ bsd/dev/sweet_gpu.c			standard
+ bsd/dev/sweet_mem.c			standard
+ bsd/dev/sweet_gpool.c			standard
++bsd/dev/sweet_llcc.c			standard
+ bsd/dev/sweet_rpmh.c			standard
+ bsd/dev/sweet_spmi.c			standard
+ bsd/dev/sweet_charger.c			standard
+diff --git a/bsd/dev/sweet_a6xx.c b/bsd/dev/sweet_a6xx.c
+index 4210e24..fa624a2 100644
+--- a/bsd/dev/sweet_a6xx.c
++++ b/bsd/dev/sweet_a6xx.c
+@@ -1587,10 +1587,11 @@ void a6_unmap(struct a6_gpu *g, uint64_t iova, uint64_t size)
+  * (AP=01, SH inner, AF, attr 0). a6_map_replaced as map_4k (blocks only replace invalid slots).
+  */
+ uint32_t a6_map_big_blocks, a6_map_big_contig;
++int a6_map_attridx;	/* 1317: MAIR index of the v2 mappings made here (2 = system cache, kern.sweet_gpu_llcc) */
+ int a6_map_pages_big(struct a6_gpu *g, uint64_t iova, const uint64_t *pages, uint32_t npages)
+ {
+ 	static uint64_t pte[512], old[512];
+-	const uint64_t attrs = (1u << 10) | (3u << 8) | (1u << 6);
++	const uint64_t attrs = (1u << 10) | (3u << 8) | (1u << 6) | ((uint64_t)(a6_map_attridx & 7) << 2);
+ 	uint64_t l1 = a6_pool_pa(g, A6_OFF_GT_L1);
+ 	a6_map_replaced = 0;
+ 	for (uint32_t i = 0; i < npages;) {
+diff --git a/bsd/dev/sweet_a6xx.h b/bsd/dev/sweet_a6xx.h
+index 6c6b106..e7d620e 100644
+--- a/bsd/dev/sweet_a6xx.h
++++ b/bsd/dev/sweet_a6xx.h
+@@ -174,6 +174,7 @@ extern int a6_map_replaced;
+ /* 1316: 2 MB blocks / 64 KB contiguous-hint groups where the addresses allow (kern.sweet_gpu_bigmap) */
+ int a6_map_pages_big(struct a6_gpu *g, uint64_t iova, const uint64_t *pages, uint32_t npages);
+ extern uint32_t a6_map_big_blocks, a6_map_big_contig;
++extern int a6_map_attridx;	/* 1317: their MAIR attribute index (kern.sweet_gpu_llcc: 2) */
+ #define A6_UNMAP_BLOCKS_MAX	64
+ extern uint32_t a6_unmap_nblocks;	/* the 2 MB blocks the last a6_unmap cleared ... */
+ extern uint64_t a6_unmap_block_va[A6_UNMAP_BLOCKS_MAX];	/* ... and their VAs (the first 64) */
+diff --git a/bsd/dev/sweet_gpu.c b/bsd/dev/sweet_gpu.c
+index fa94a7e..6c4a986 100644
+--- a/bsd/dev/sweet_gpu.c
++++ b/bsd/dev/sweet_gpu.c
+@@ -36,6 +36,10 @@
+ #include "sweet_stall.h"    /* 1311 */
+ #include "../../iokit/Kernel/arm/SweetDisplayMask.h"
+ #include "../../iokit/Kernel/arm/SweetTrace.h"  /* 0994 */
++/* 1317: the GPU's LLCC slices (bsd/dev/sweet_llcc.c) */
++extern int sweet_gpu_llcc;
++void sweet_llcc_gpu_program(uint64_t cb);
++int sweet_llcc_info(char *buf, size_t len);
+ 
+ extern ppnum_t pmap_find_phys(pmap_t pmap, addr64_t va);
+ extern boolean_t pmap_valid_address(uint64_t pa);
+@@ -437,6 +441,7 @@ gpu_thread(void *arg __unused, wait_result_t wr __unused)
+ 		a6_unmap_high(&gpu);
+ 		gpu_ready = true;
+ 		gpuperf_program_locked("power-up");     /* 1160: nothing unless kern.sweet_gpuperf_sel is set */
++		sweet_llcc_gpu_program(A6_SMMU_CB(gpu.gpu_cb));        /* 1317 */
+ 	}
+ 	lck_mtx_unlock(&sweet_gpu_lock);
+ 	absolutetime_to_nanoseconds(mach_absolute_time() - t0, &ns);
+@@ -1035,6 +1040,7 @@ gpu_recover_locked(const char *why)
+ 		gpu_ready = false;
+ 	} else {
+ 		gpuperf_program_locked("recovery");     /* 1160: the soft reset lost the selects */
++		sweet_llcc_gpu_program(A6_SMMU_CB(gpu.gpu_cb));        /* 1317: GBIF and the bank's MAIR again */
+ 	}
+ 	a6_fence_force(&gpu);
+ 	progress_fence = gpu.fence;
+@@ -3255,6 +3261,47 @@ sysctl_sweet_gpu_tlbva_stats SYSCTL_HANDLER_ARGS
+ 	    a6_map_big_blocks, a6_map_big_contig, tlbva_cpre, tlbva_actlr0);
+ 	return SYSCTL_OUT(req, buf, strlen(buf) + 1);
+ }
++static int
++sysctl_sweet_gpu_llcc SYSCTL_HANDLER_ARGS
++{
++#pragma unused(oidp, arg1, arg2)
++	int value = 0, changed = 0;
++	int error = sysctl_io_number(req, sweet_gpu_llcc, sizeof(value), &value, &changed);
++	if (error || !changed) {
++		return error;
++	}
++	if (value != 0 && value != 1) {
++		return EINVAL;
++	}
++	lck_mtx_lock(&sweet_gpu_lock);
++	sweet_gpu_llcc = value;
++	if (gpu_ready) {
++		sweet_llcc_gpu_program(A6_SMMU_CB(gpu.gpu_cb));
++		a6_tlb_flush(&gpu);
++	}
++	lck_mtx_unlock(&sweet_gpu_lock);
++	return 0;
++}
++SYSCTL_PROC(_kern, OID_AUTO, sweet_gpu_llcc, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, 0, 0, sysctl_sweet_gpu_llcc, "I",
++    "SWEET GPU: LLCC slices GPU 12 + GPUHTW 11, GBIF SCID, system-cache attribute for new v2 maps (1317, default 1)");
++
++static int
++sysctl_sweet_gpu_llcc_info SYSCTL_HANDLER_ARGS
++{
++#pragma unused(oidp, arg1, arg2)
++	char buf[256];
++	lck_mtx_lock(&sweet_gpu_lock);
++	if (gpu_ready) {
++		sweet_llcc_info(buf, sizeof(buf));
++	} else {
++		snprintf(buf, sizeof(buf), "GPU not ready");
++	}
++	lck_mtx_unlock(&sweet_gpu_lock);
++	return SYSCTL_OUT(req, buf, strlen(buf) + 1);
++}
++SYSCTL_PROC(_kern, OID_AUTO, sweet_gpu_llcc_info, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, 0, 0,
++    sysctl_sweet_gpu_llcc_info, "A", "SWEET GPU: 1317 LLCC state");
++
+ SYSCTL_PROC(_kern, OID_AUTO, sweet_gpu_tlbva_stats, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, 0, 0,
+     sysctl_sweet_gpu_tlbva_stats, "A", "SWEET GPU: 1316 mapping / TLB counters");
+ 
+diff --git a/bsd/dev/sweet_llcc.c b/bsd/dev/sweet_llcc.c
+new file mode 100644
+index 0000000..a045d67
+--- /dev/null
++++ b/bsd/dev/sweet_llcc.c
+@@ -0,0 +1,159 @@
++/*
++ * redfin 1317: the GPU's system-cache (LLCC) slices on SM7250 (kern.sweet_gpu_llcc, default 1; 0 = none, as before).
++ *
++ * SM7250's LLCC ("qcom,llcc-v1" in the live DT: banks at 0x9200000, stride 0x80000, broadcast 0x9600000) has slices
++ * for the GPU (12) and its page-table walker (GPUHTW, 11). Their configuration is the stock lito table (vendor_boot
++ * llcc-lito.ko, read as data): GPU 1024 KB, GPUHTW 256 KB, priority 1, fixed size, bonus ways 0xfff, no reserved
++ * ways, retained over power collapse. (Stock Android has the table but its GPU node names no cache slices and no
++ * cx_misc block, so Android itself never turns them on for the GPU.)
++ *   - the slices: ATTR1 (cache mode 0, fixed, priority, max capacity per bank in 64-byte lines) and ATTR0 (bonus ways)
++ *     through the broadcast block, retention bit, then the ACTIVATE opcode with the trigger pulsed, polled on every bank
++ *     until the slice reads active.
++ *   - the GPU side for an MMU-500 target (the A620's SMMU): the GPU's SCID in the five 5-bit fields of
++ *     GBIF_SCACHE_CNTL1 (GPU register 0x3c02); the walker's SCID is the boot chain's NoC override. With MMU-500 the GBIF
++ *     cannot override allocation attributes (the CX_MISC write-no-allocate override is for non-MMU-500 targets; this
++ *     SoC's cx_misc block is not in its DT): what allocates is what the page tables say. So MAIR0 attribute 2 of the
++ *     GPU bank becomes 0xf4 (inner non-cacheable, outer write-back read/write-allocate: the system cache) and the v2
++ *     mappings made by 1316's a6_map_pages_big use it while this is on (new mappings; 4K-only maps with
++ *     kern.sweet_gpu_bigmap 0 keep attribute 0).
++ * Programmed at GPU power-up and after every recovery (GBIF is in the GX domain). 0: the SCID register and the
++ * attribute back as they were, the slices deactivated.
++ */
++#include <sys/param.h>
++#include <sys/systm.h>
++#include <sys/errno.h>
++#include <sys/sysctl.h>
++#include <kern/clock.h>
++#include <machine/machine_routines.h>
++#include <pexpert/pexpert.h>
++#include "sweet_a6xx.h"
++
++extern vm_offset_t ml_io_map(vm_offset_t phys_addr, vm_size_t size);
++
++#define LLCC_BASE               0x09200000ULL
++#define LLCC_BANK_STRIDE        0x80000ULL
++#define LLCC_BCAST              0x09600000ULL
++#define LLCC_BCAST_SIZE         0x50000ULL
++#define LLCC_ACT_CTRL(n)        (0x1000ULL * (n))
++#define LLCC_STATUS(n)          (4 + 0x1000ULL * (n))
++#define LLCC_ATTR0(n)           (0x21000ULL + 8 * (n))
++#define LLCC_ATTR1(n)           (0x21004ULL + 8 * (n))
++#define LLCC_PCB_ACT            0x21F04ULL
++#define LLCC_COMMON_STATUS0     0x3000cULL
++#define LLCC_OP_ACTIVATE        1u
++#define LLCC_OP_DEACTIVATE      2u
++#define LLCC_ST_ACTIVE          1u
++#define LLCC_ST_DEACTIVE        2u
++#define GPU_GBIF_SCACHE_CNTL1   (0x03d00000ULL + 4 * 0x3c02)
++
++static const struct { uint32_t sid, kb, prio, fixed, bonus, res; } llcc_gpu_slices[] = {
++	{ 11, 256, 1, 1, 0xfff, 0 },    /* GPUHTW */
++	{ 12, 1024, 1, 1, 0xfff, 0 },   /* GPU */
++};
++#define LLCC_GPU_SCID           12u
++
++int sweet_gpu_llcc = 1;
++static vm_offset_t llcc_va, llcc_bva;
++static uint32_t llcc_banks, llcc_gbif0, llcc_mair0, llcc_status[2];
++static bool llcc_saved, llcc_slices_on;
++static uint32_t llcc_programs;
++
++static uint32_t llcc_rd(vm_offset_t va, uint64_t off) { return *(volatile uint32_t *)(va + off); }
++static void llcc_wr(vm_offset_t va, uint64_t off, uint32_t v) { *(volatile uint32_t *)(va + off) = v; __asm__ volatile ("dsb sy" ::: "memory"); }
++
++static bool
++llcc_map(void)
++{
++	if (llcc_va == 0) {
++		llcc_va = ml_io_map((vm_offset_t)LLCC_BASE, (vm_size_t)(2 * LLCC_BANK_STRIDE));
++		llcc_bva = ml_io_map((vm_offset_t)LLCC_BCAST, (vm_size_t)LLCC_BCAST_SIZE);
++		if (llcc_va != 0) {
++			llcc_banks = llcc_rd(llcc_va, LLCC_COMMON_STATUS0) >> 28;
++			if (llcc_banks == 0 || llcc_banks > 2) {
++				printf("SWEET LLCC: %u banks? taken as 2\n", llcc_banks);
++				llcc_banks = 2;
++			}
++		}
++	}
++	return llcc_va != 0 && llcc_bva != 0;
++}
++
++/* opcode to slice sid, the trigger pulsed; then every bank polled until the slice no longer reads `gone` (<= ~1 ms) */
++static int
++llcc_act(uint32_t sid, uint32_t op, uint32_t gone)
++{
++	llcc_wr(llcc_bva, LLCC_ACT_CTRL(sid), (op << 1) | 1);
++	llcc_wr(llcc_bva, LLCC_ACT_CTRL(sid), op << 1);
++	for (uint32_t b = 0; b < llcc_banks; b++) {
++		unsigned i = 0;
++		while ((llcc_rd(llcc_va + b * LLCC_BANK_STRIDE, LLCC_STATUS(sid)) & gone) != 0 && i++ < 100) {
++			delay(10);
++		}
++		if (i > 100) {
++			return -1;
++		}
++	}
++	return 0;
++}
++
++static void
++llcc_slices(bool on)
++{
++	if (!llcc_map()) {
++		printf("SWEET LLCC: no map of the LLCC\n");
++		return;
++	}
++	if (on == llcc_slices_on) {
++		return;
++	}
++	for (unsigned i = 0; i < sizeof(llcc_gpu_slices) / sizeof(llcc_gpu_slices[0]); i++) {
++		uint32_t sid = llcc_gpu_slices[i].sid;
++		if (on) {
++			uint32_t lines = (llcc_gpu_slices[i].kb * 1024u / llcc_banks) >> 6;
++			llcc_wr(llcc_bva, LLCC_ATTR1(sid), (llcc_gpu_slices[i].fixed << 3) | (llcc_gpu_slices[i].prio << 4) | (lines << 16));
++			llcc_wr(llcc_bva, LLCC_ATTR0(sid), (llcc_gpu_slices[i].res & 0xfff) | (llcc_gpu_slices[i].bonus << 16));
++			llcc_wr(llcc_bva, LLCC_PCB_ACT, llcc_rd(llcc_va, LLCC_PCB_ACT) | (1u << sid));
++		}
++		int rc = llcc_act(sid, on ? LLCC_OP_ACTIVATE : LLCC_OP_DEACTIVATE, on ? LLCC_ST_DEACTIVE : LLCC_ST_ACTIVE);
++		llcc_status[i] = llcc_rd(llcc_va, LLCC_STATUS(sid));
++		printf("SWEET LLCC: slice %u %s%s (status %x, %u banks)\n", sid, on ? "activated" : "deactivated",
++		    rc ? " -- TIMED OUT" : "", llcc_status[i], llcc_banks);
++	}
++	llcc_slices_on = on;
++}
++
++/* GPU lock held (sweet_gpu.c): at power-up, after each recovery and from the sysctl. cb = the GPU's SMMU context bank. */
++void sweet_llcc_gpu_program(uint64_t cb);
++void
++sweet_llcc_gpu_program(uint64_t cb)
++{
++	if (!llcc_saved) {
++		llcc_gbif0 = a6_rd(GPU_GBIF_SCACHE_CNTL1);
++		llcc_mair0 = a6_rd(cb + 0x38);
++		llcc_saved = true;
++	}
++	if (sweet_gpu_llcc) {
++		llcc_slices(true);
++		uint32_t s = LLCC_GPU_SCID & 0x1f;
++		uint32_t v = s | (s << 5) | (s << 10) | (s << 15) | (s << 20);
++		a6_wr(GPU_GBIF_SCACHE_CNTL1, (a6_rd(GPU_GBIF_SCACHE_CNTL1) & ~0x1ffffffu) | v);
++		a6_wr(cb + 0x38, (a6_rd(cb + 0x38) & ~0xff0000u) | 0xf40000u);
++		a6_map_attridx = 2;
++	} else {
++		a6_map_attridx = 0;
++		if (llcc_saved) {
++			a6_wr(GPU_GBIF_SCACHE_CNTL1, llcc_gbif0);
++		}
++		llcc_slices(false);
++	}
++	llcc_programs++;
++}
++
++int sweet_llcc_info(char *buf, size_t len);
++int
++sweet_llcc_info(char *buf, size_t len)
++{
++	return snprintf(buf, len, "llcc %d: slices %s (status %x %x, %u banks), GBIF_SCACHE_CNTL1 %x (was %x), MAIR0 was %x, "
++	           "map attr %d, programmed %u times", sweet_gpu_llcc, llcc_slices_on ? "on" : "off", llcc_status[0], llcc_status[1],
++	           llcc_banks, a6_rd(GPU_GBIF_SCACHE_CNTL1), llcc_gbif0, llcc_mair0, a6_map_attridx, llcc_programs);
++}
