@@ -1,0 +1,37 @@
+From 09b1ec5de0059ca3bfd0e65ff484177e9789b123 Mon Sep 17 00:00:00 2001
+From: "Claude Opus 4.8" <noreply@anthropic.com>
+Date: Thu, 26 Nov 2026 14:13:21 +0100
+Subject: [PATCH] 1322 redfin: wake scanout on vsync when flipping + 250 us
+ latch poll
+
+---
+ iokit/Kernel/arm/SweetFramebuffer.cpp | 5 ++++-
+ 1 file changed, 4 insertions(+), 1 deletion(-)
+
+diff --git a/iokit/Kernel/arm/SweetFramebuffer.cpp b/iokit/Kernel/arm/SweetFramebuffer.cpp
+index dd0d5107..7c8b6559 100644
+--- a/iokit/Kernel/arm/SweetFramebuffer.cpp
++++ b/iokit/Kernel/arm/SweetFramebuffer.cpp
+@@ -1481,6 +1481,9 @@ AppleCLCD::vsyncFired(OSObject *owner, IOTimerEventSource *sender)
+ 		fb->sendVsync(count, now);
+ 		sweet_vlock_ticks++;    /* 1042 */
+ 	}
++	if (sweet_scan.on && sweet_scan.flipping != NULL) {
++		IOLockWakeup(fb->fLock, &sweet_scan, false);    /* 1322: catch INTF_FRAME_COUNT latch at vsync */
++	}
+ 	if (fb->fPowerOff) {
+ 		/* Fade out: halve every channel each vsync, then black, then idle. */
+ 		uint32_t step = fb->fFadeStep;
+@@ -5947,7 +5950,7 @@ sweet_scan_thread(void *arg)
+ 		}
+ 		SWEET_WHERE(SWEET_STALL_SCAN, "scan:sleep (or fLock)");  /* 1311 */
+ 		if (busy || sweet_scan.flipping != NULL || armed) {
+ 			uint64_t dl;
+-			clock_interval_to_deadline(sweet_scan.flipping != NULL && sweet_scan.next != NULL ? 500 : 1000, kMicrosecondScale, &dl);
++			clock_interval_to_deadline(sweet_scan.flipping != NULL ? 250 : 1000, kMicrosecondScale, &dl);
+ 			IOLockSleepDeadline(fb->fLock, &sweet_scan, dl, THREAD_UNINT);
+ 		} else {
+ 			uint64_t dl;
+-- 
+2.53.0
+
