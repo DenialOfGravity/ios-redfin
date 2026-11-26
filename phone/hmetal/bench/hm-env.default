@@ -8,7 +8,7 @@
 # backboardd: as on the phone since var12, HM_TRACE now off (1: on; the log rotates at 16 MB -> bbd-hm.log.1)
 HAKIOS_METAL_CA_PICK=exact
 HM_CB_PAD=2
-HM_UBWC_RT=0
+HM_UBWC_RT=1
 HM_GMEM=0
 # (ws-hm-ubwc) HM_UBWC_RT=1: CA's private BGRA8/RGBA8 render targets UBWC (the phone check first); HM_GMEM=auto: per pass
 # (light passes, UBWC targets and plans over 8 tiles sysmem, the rest measured); HM_BLEND_OPT=1: One/Zero blends as
@@ -16,7 +16,7 @@ HM_GMEM=0
 #HM_UBWC_RT=1
 #HM_GMEM=auto
 #*:HM_BLEND_OPT=1
-#HM_UBWC_DISPLAY=1
+HM_UBWC_DISPLAY=1
 # (ws-hm-ubwc2) with HM_UBWC_RT=1: HM_UBWC_MIN=WxH (default 512x512) smaller targets stay linear (CA's low-res blur
 # intermediates; Mesa's 16-wide floor always); HM_UBWC_ALIGN=1 whole 16x4 blocks only (default 0); HM_UBWC_FETCH=1
 # (default) a sysmem fetch from a UBWC target runs FLUSH_PER_OVERLAP_AND_OVERWRITE as turnip (0 int6's NO_FLUSH, 2 every
@@ -30,8 +30,8 @@ HM_HANG_BLAME=1
 
 # CoreAnimation prefs the dispatcher sets in every hakios-metal process (0 = set false, as SweetMetal2 does; 1 = CA's own)
 *:HM_CA_DEEP_FB=0
-*:HM_CA_FB_COMPRESSION=0
-*:HM_CA_IOSURFACE_COMPRESSION=0
+*:HM_CA_FB_COMPRESSION=1
+*:HM_CA_IOSURFACE_COMPRESSION=1
 
 # (hm-int3) the stage cache's check, for the first days on cache format 2: one stage or kernel in 20 read from the
 # cache, the memo or a seed compiled again in the background and compared ("hm-cache: verify ok N of M" / "STALE").
