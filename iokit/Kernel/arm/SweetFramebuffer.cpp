@@ -256,7 +256,7 @@ static uint64_t sweet_vlock_drift_abs, sweet_vlock_drift_max;
  * Line every 5 s while on: SWEET FB: vsync phase 5s: ... ticks .. | wake late avg/max.
  */
 extern "C" uint32_t sweet_vsyncphase, sweet_vsyncphase_grid;
-uint32_t sweet_vsyncphase = 5000, sweet_vsyncphase_grid;	/* default 5000 since 2026-11-05 (sweetvsyncphase=0 = off) */
+uint32_t sweet_vsyncphase = 7000, sweet_vsyncphase_grid;	/* default 5000 since 2026-11-05 (sweetvsyncphase=0 = off) */
 /* 1060: RD kern.sweet_fb_frames (frames that reached the panel: statShown + 1044 scanout latches), kern.sweet_fb_hz */
 extern "C" uint64_t sweet_fb_frames;
 extern "C" uint32_t sweet_fb_hz;

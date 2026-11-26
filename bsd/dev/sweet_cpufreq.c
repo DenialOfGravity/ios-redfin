@@ -165,7 +165,7 @@ sweet_cpufreq_boost(int why)
  * on both the 0963 rule and 0970's gold/prime policy; 0964's caps stay the ceiling. UniXNU sheng-cpufreq=4 holds
  * >= 60 %. Counted in the SWEET GOV 5s line as "hold N" (ticks with the hold raising a domain).
  */
-static int cf_framehold;
+static int cf_framehold = 65;
 static volatile uint64_t cf_frame_until;
 static uint32_t cf_hold_ticks;
 
