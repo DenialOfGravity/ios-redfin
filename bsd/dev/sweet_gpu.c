@@ -3524,6 +3524,11 @@ static uint32_t present_disp_idx;
 SYSCTL_INT(_kern, OID_AUTO, sweet_present_gate, CTLFLAG_RW | CTLFLAG_LOCKED, &sweet_present_gate, 0,
     "SWEET GPU: max backboardd display submits in flight on 2D present path (1325, default 1)");
 
+/* 1326: per-app GPU ring backlog gate: 0 off, 1 depth-1, 2 depth-2, 3 adaptive (1 if backboardd busy, else 2) */
+static int sweet_app_gpu_gate = 3;
+SYSCTL_INT(_kern, OID_AUTO, sweet_app_gpu_gate, CTLFLAG_RW | CTLFLAG_LOCKED, &sweet_app_gpu_gate, 0,
+    "SWEET GPU: non-backboardd app submit gate (1326: 0 off, 1 depth-1, 2 depth-2, 3 adaptive)");
+
 /*
  * 1105: kern.sweet_scangate_mode 0|1|2|3 (= p scanout gate N; boot default 1 = boot-arg sweetscangate): 0 SwapEnd back
  * pressure, 1 the swapper's GPU submits wait on the CPU for the last swap's latch, 2 the CP waits for it, 3 per surface:
@@ -3575,7 +3580,7 @@ sweet_gpu_scan_word(uint32_t v)
 	}
 }
 
-static struct { int pid; uint32_t fence; } pid_fence[8];
+static struct { int pid; uint32_t fence, prev; } pid_fence[8];
 uint32_t sweet_gpu_fence_of(int pid);
 uint32_t
 sweet_gpu_fence_of(int pid)
@@ -3583,6 +3588,16 @@ sweet_gpu_fence_of(int pid)
 	for (unsigned i = 0; i < 8; i++) {
 		if (pid_fence[i].pid == pid) {
 			return pid_fence[i].fence;
+		}
+	}
+	return 0;
+}
+static uint32_t
+sweet_gpu_prev_fence_of(int pid)
+{
+	for (unsigned i = 0; i < 8; i++) {
+		if (pid_fence[i].pid == pid) {
+			return pid_fence[i].prev;
 		}
 	}
 	return 0;
@@ -3652,6 +3667,23 @@ sweet_gpu_submit_v2(const uint64_t *iova, const uint32_t *dwords, unsigned n, ui
 		}
 	}
 	uint32_t wait_ref = sweet_scan_submit_gate(gf);
+	if (sweet_app_gpu_gate > 0 && !(gf & 2u)) {
+		uint32_t target = 0;
+		if (sweet_app_gpu_gate == 1) {
+			target = sweet_gpu_fence_of(pid);
+		} else if (sweet_app_gpu_gate == 2) {
+			target = sweet_gpu_prev_fence_of(pid);
+		} else {
+			uint32_t bb_pf = scangate_flag_pid ? sweet_gpu_fence_of(scangate_flag_pid) : 0;
+			bool bb_busy = (bb_pf != 0 && !a6_fence_done(&gpu, bb_pf));
+			target = bb_busy ? sweet_gpu_fence_of(pid) : sweet_gpu_prev_fence_of(pid);
+		}
+		if (target != 0 && !a6_fence_done(&gpu, target)) {
+			SWEET_TRACE_START(SWT_GPU_GATE, pid, target, (uint32_t)sweet_app_gpu_gate, 5);
+			sweet_gpu_fence_wait_soft(target, 50);
+			SWEET_TRACE_END(SWT_GPU_GATE, pid, target, (uint32_t)sweet_app_gpu_gate, 5);
+		}
+	}
 	if (sweet_present_gate > 0 && wait_ref == 0 && (gf & 1u) && !sweet_scan_geom_active()) {
 		/* 1325: bound backboardd's ring backlog on multi-layer 2D present path (Maps/Photos) */
 		uint32_t depth = (uint32_t)sweet_present_gate;
@@ -3700,6 +3732,7 @@ sweet_gpu_submit_v2(const uint64_t *iova, const uint32_t *dwords, unsigned n, ui
 				slot = i;
 			}
 		}
+		pid_fence[slot].prev = (pid_fence[slot].pid == pid) ? pid_fence[slot].fence : 0;
 		pid_fence[slot].pid = pid;
 		pid_fence[slot].fence = fence;
 		if ((gf & 1u)) {
