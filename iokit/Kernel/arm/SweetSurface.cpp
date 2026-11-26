@@ -132,9 +132,9 @@ uint32_t
 sweet_surface_ubwc_boot(void)
 {
 	if (sweet_ubwc_boot_v < 0) {
-		int m = 0;
+		int m = 2;
 		PE_parse_boot_argn("sweetubwc", &m, sizeof(m));
-		sweet_ubwc_boot_v = m < 0 || m > 2 ? 0 : m;
+		sweet_ubwc_boot_v = m < 0 || m > 2 ? 2 : m;
 	}
 	return (uint32_t)sweet_ubwc_boot_v;
 }

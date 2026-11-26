@@ -3396,6 +3396,9 @@ sweet_ubwc_mdss_setup(uint32_t ver)
 		want = cur;
 	} else if (sweet_ubwc_mdss != 0) {
 		want = (uint32_t)sweet_ubwc_mdss;
+	} else if (ver == 4) {
+		/* 1320: ABL leaves 0x102e (hbb 15, macrotile 1, enc3.0 0); A620 is swizzle 6, static 1, hbb 14, macrotile 0, enc 3.0 */
+		want = 0x41eu;
 	} else if (cur == 0) {
 		/* msm_mdss_setup_ubwc_dec_{20,30,40}: swizzle 6, ubwc_static 1, hbb 14 (1), UBWC 3.0 encoder (bit 10) */
 		want = ver == 4 ? (6u & 1) | 1u << 4 | 1u << 10 : ver == 2 ? (6u & 1) | 1u << 4 : 6u | 1u << 3 | 1u << 4 | 1u << 10;
@@ -3405,13 +3408,14 @@ sweet_ubwc_mdss_setup(uint32_t ver)
 	if (want != cur) {
 		sweet_mdp_wr(MDSS_UBWC_STATIC, want);
 	}
-	/* 1120: kern.sweet_ubwc_mdss2 0x1XY (bit 8 set): CTRL_2 = Y, PREDICTION_MODE = X; 0 never written */
+	/* 1120/1320: kern.sweet_ubwc_mdss2 0x1XY (bit 8 set): CTRL_2 = Y, PREDICTION_MODE = X; default dec 4.0 -> CTRL_2=1, PRED=0 */
 	uint32_t c2 = sweet_mdp_rd(MDSS_UBWC_CTRL_2), pm = sweet_mdp_rd(MDSS_UBWC_PRED_MODE);
-	bool w2 = (sweet_ubwc_mdss2 & 0x100) != 0 &&
-	    (c2 != ((uint32_t)sweet_ubwc_mdss2 & 0xf) || pm != (((uint32_t)sweet_ubwc_mdss2 >> 4) & 0xf));
+	uint32_t wantC2 = (sweet_ubwc_mdss2 & 0x100) != 0 ? ((uint32_t)sweet_ubwc_mdss2 & 0xf) : 1u;
+	uint32_t wantPm = (sweet_ubwc_mdss2 & 0x100) != 0 ? (((uint32_t)sweet_ubwc_mdss2 >> 4) & 0xf) : 0u;
+	bool w2 = ((sweet_ubwc_mdss2 & 0x100) != 0 || ver == 4) && (c2 != wantC2 || pm != wantPm);
 	if (w2) {
-		sweet_mdp_wr(MDSS_UBWC_CTRL_2, (uint32_t)sweet_ubwc_mdss2 & 0xf);
-		sweet_mdp_wr(MDSS_UBWC_PRED_MODE, ((uint32_t)sweet_ubwc_mdss2 >> 4) & 0xf);
+		sweet_mdp_wr(MDSS_UBWC_CTRL_2, wantC2);
+		sweet_mdp_wr(MDSS_UBWC_PRED_MODE, wantPm);
 	}
 	if (!sweet_ubwc_st.logged || want != cur || w2) {
 		sweet_ubwc_st.logged = true;
