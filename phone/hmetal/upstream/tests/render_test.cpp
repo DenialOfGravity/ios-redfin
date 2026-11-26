@@ -7109,7 +7109,7 @@ TEST(an_extended_range_target_is_written_back_by_the_gpu_in_the_same_buffer) {
 // (ui90 xrenc v3) a 'b3a8' target whose alpha rows are neither 4-aligned nor a multiple of 4 long (WebKit's 1125-wide
 // tiles) is written back by the GPU too (one dispatch, 4 pixels a thread, no processor write-back, no fault); the fake
 // runs no shaders, so the codes themselves are checked on the phone (HM_XR_VERIFY's "encode verify" lines)
-TEST(a_b3a8_target_of_an_odd_alpha_pitch_is_written_back_by_the_gpu) {
+TEST(a_b3a8_two_plane_surface_of_an_odd_alpha_pitch_is_written_back_by_the_gpu) {
     Texture::setXrWriteBackModeForTesting(2);
     struct Back { ~Back() { Texture::setXrWriteBackModeForTesting(-1); } } back;
     Rig r;
