@@ -578,6 +578,8 @@ struct GmemPlan {
     // the CCU's colour cache shared out by bytes a pixel. Fixed when the pass opens -- the draws are encoded with it --
     // while the bins' size waits for the render area at its end (gmemTiles).
     uint32_t base[kMaxColorOutputs] = {}, room[kMaxColorOutputs] = {}, bpp[kMaxColorOutputs] = {};
+    uint32_t depthBase = 0, depthRoom = 0, depthBpp = 0;
+    uint32_t stencilBase = 0, stencilRoom = 0, stencilBpp = 0;
     // the render area, X0 Y0 X1 Y1 inclusive (what the draws can touch), the grid's corner (aligned to the tile
     // alignment) and the bins over it
     uint32_t area[4] = {}, x0 = 0, y0 = 0;

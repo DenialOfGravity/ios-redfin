@@ -1094,11 +1094,11 @@ void stencilClearStream(pm4::Stream& stream, const Texture& t, uint32_t value, u
 }
 
 // the depth attachment's Clear and the stencil attachment's, each when asked for (tu_clear_sysmem_attachment, each aspect in turn)
-void zsClears(pm4::Stream& stream, const RenderPass& pass, uint64_t table) {
-    if (pass.depth != nullptr && pass.depthLoad == LoadAction::kClear) {
+void zsClears(pm4::Stream& stream, const RenderPass& pass, uint64_t table, uint32_t skip = 0) {
+    if (pass.depth != nullptr && pass.depthLoad == LoadAction::kClear && !((skip >> 8) & 1)) {
         depthClearStream(stream, *pass.depth, pass.clearDepth, table, pass.depthLevel, pass.depthSlice);
     }
-    if (pass.stencil != nullptr && pass.stencilLoad == LoadAction::kClear) {
+    if (pass.stencil != nullptr && pass.stencilLoad == LoadAction::kClear && !((skip >> 9) & 1)) {
         stencilClearStream(stream, *pass.stencil, pass.clearStencil, table);
     }
 }
@@ -1983,15 +1983,16 @@ bool encodeDraw(pm4::Stream& stream, const Program& program, const RenderPass& p
         const a6xx_depth_format depthFmt = d.format() == PixelFormat::kDepth16Unorm ? DEPTH6_16 : DEPTH6_32;
         regs(stream, REG_A6XX_RB_DEPTH_BUFFER_INFO,
              {A6XX_RB_DEPTH_BUFFER_INFO_DEPTH_FORMAT(depthFmt), A6XX_RB_DEPTH_BUFFER_PITCH(uint32_t(d.level(pass.depthLevel).pitch)),
-              A6XX_RB_DEPTH_BUFFER_ARRAY_PITCH(uint32_t(d.depthPlaneBytes())), uint32_t(depthAt), uint32_t(depthAt >> 32), 0});
+              A6XX_RB_DEPTH_BUFFER_ARRAY_PITCH(uint32_t(d.depthPlaneBytes())), uint32_t(depthAt), uint32_t(depthAt >> 32),
+              gmem != nullptr ? gmem->depthBase : 0u});
         reg(stream, REG_A6XX_GRAS_SU_DEPTH_BUFFER_INFO, A6XX_GRAS_SU_DEPTH_BUFFER_INFO_DEPTH_FORMAT(depthFmt));
         regs(stream, REG_A6XX_RB_DEPTH_FLAG_BUFFER_BASE, {0, 0, 0});
         if (pass.stencil != nullptr) {
             // the S8 plane as a separate stencil buffer (tu6_emit_zs's D32_SFLOAT_S8_UINT branch): SEPARATE_STENCIL, its
-            // pitch and layer, its base, BASE_GMEM 0; A6XX's RB_STENCIL_INFO has no tile field -- stencil is TILE6_3, as laid out
+            // pitch and layer, its base, BASE_GMEM; A6XX's RB_STENCIL_INFO has no tile field -- stencil is TILE6_3, as laid out
             const uint64_t sb = d.gpuAddress() + d.stencilOffset();
             regs(stream, REG_A6XX_RB_STENCIL_INFO, {A6XX_RB_STENCIL_INFO_SEPARATE_STENCIL, uint32_t(d.stencilPitch() >> 6), uint32_t(d.stencilPlaneBytes() >> 6),
-                                                    uint32_t(sb), uint32_t(sb >> 32), 0});
+                                                    uint32_t(sb), uint32_t(sb >> 32), gmem != nullptr ? gmem->stencilBase : 0u});
         } else {
             reg(stream, REG_A6XX_RB_STENCIL_INFO, 0);
         }
@@ -2754,7 +2755,7 @@ bool encodeBegin(pm4::Stream& stream, const RenderPass& pass, uint64_t table, ui
     tableStart(tableCpu);
     passStart(stream, windowOf(pass).first, windowOf(pass).second, table, o);
     clearAll(stream, pass, clears, table, skipClears);
-    zsClears(stream, pass, table);
+    zsClears(stream, pass, table, skipClears);
     return true;
 }
 
@@ -2815,9 +2816,18 @@ uint32_t alignUp(uint32_t v, uint32_t a) { return (v + a - 1) / a * a; }
 uint32_t divUp(uint32_t v, uint32_t d) { return (v + d - 1) / d; }
 }  // namespace
 
+static bool gmemDepthOn() {
+    static const bool on = [] { const char* e = getenv("HM_GMEM_DEPTH"); return e != nullptr && atoi(e) != 0; }();
+    return on;
+}
+
 bool gmemPlan(const RenderPass& pass, GmemPlan* plan, std::string* why) {
-    if (pass.color0 == nullptr || pass.depth != nullptr || pass.stencil != nullptr) {
+    const bool hasZs = pass.depth != nullptr || pass.stencil != nullptr;
+    if (pass.color0 == nullptr || (hasZs && !gmemDepthOn())) {
         return refuse(why, "a pass without colour attachment 0, or with depth or stencil: sysmem");
+    }
+    if (pass.stencil != nullptr && (pass.depth == nullptr || pass.stencil != pass.depth || !pass.depth->info().stencil)) {
+        return refuse(why, "stencil without paired Depth32Float_Stencil8 depth attachment: sysmem");
     }
     const auto [W, H] = windowOf(pass);
     if (W == 0 || H == 0 || W > 0x3fff || H > 0x3fff) return refuse(why, "an empty or oversized window");
@@ -2849,6 +2859,20 @@ bool gmemPlan(const RenderPass& pass, GmemPlan* plan, std::string* why) {
         }
         bytes += f.bytesPerPixel;
     }
+    uint32_t depthBpp = 0, stencilBpp = 0;
+    if (pass.depth != nullptr) {
+        const Texture& d = *pass.depth;
+        if (d.samples() != 1 || pass.depthLevel != 0 || pass.depthSlice != 0 || d.width() != W || d.height() != H ||
+            (d.format() != PixelFormat::kDepth32Float && d.format() != PixelFormat::kDepth32FloatStencil8 && d.format() != PixelFormat::kDepth16Unorm)) {
+            return refuse(why, "depth attachment shape/format unsupported in GMEM");
+        }
+        depthBpp = d.format() == PixelFormat::kDepth16Unorm ? 2u : 4u;
+        bytes += depthBpp;
+        if (pass.stencil != nullptr) {
+            stencilBpp = 1u;
+            bytes += stencilBpp;
+        }
+    }
     // GMEM below the colour cache in shares by bytes a pixel, each 16 KiB aligned (bins of whole 32 x 16 granules fit
     // their share whatever the bins' shape)
     GmemPlan p;
@@ -2860,6 +2884,18 @@ bool gmemPlan(const RenderPass& pass, GmemPlan* plan, std::string* why) {
         p.base[i] = uint32_t(uint64_t(gmemCcuColorOffset(chip())) * before / bytes) & ~0x3fffu;
         before += p.bpp[i];
         p.room[i] = (uint32_t(uint64_t(gmemCcuColorOffset(chip())) * before / bytes) & ~0x3fffu) - p.base[i];
+    }
+    if (depthBpp != 0) {
+        p.depthBpp = depthBpp;
+        p.depthBase = uint32_t(uint64_t(gmemCcuColorOffset(chip())) * before / bytes) & ~0x3fffu;
+        before += depthBpp;
+        p.depthRoom = (uint32_t(uint64_t(gmemCcuColorOffset(chip())) * before / bytes) & ~0x3fffu) - p.depthBase;
+    }
+    if (stencilBpp != 0) {
+        p.stencilBpp = stencilBpp;
+        p.stencilBase = uint32_t(uint64_t(gmemCcuColorOffset(chip())) * before / bytes) & ~0x3fffu;
+        before += stencilBpp;
+        p.stencilRoom = (uint32_t(uint64_t(gmemCcuColorOffset(chip())) * before / bytes) & ~0x3fffu) - p.stencilBase;
     }
     const uint32_t whole[4] = {0, 0, W - 1, H - 1};
     if (!gmemTiles(&p, whole)) return refuse(why, "a bin too wide for GMEM");
@@ -2885,6 +2921,8 @@ bool gmemTiles(GmemPlan* plan, const uint32_t area[4]) {
     for (uint32_t i = 0; i < kMaxColorOutputs; i++) {
         if (p.bpp[i] != 0) fit = std::min(fit, p.room[i] / (p.binW * p.bpp[i]) / chip().tileAlignH * chip().tileAlignH);
     }
+    if (p.depthBpp != 0) fit = std::min(fit, p.depthRoom / (p.binW * p.depthBpp) / chip().tileAlignH * chip().tileAlignH);
+    if (p.stencilBpp != 0) fit = std::min(fit, p.stencilRoom / (p.binW * p.stencilBpp) / chip().tileAlignH * chip().tileAlignH);
     if (fit < chip().tileAlignH) return false;
     p.rows = divUp(h, fit);
     p.binH = alignUp(divUp(h, p.rows), chip().tileAlignH);
@@ -2904,6 +2942,8 @@ uint64_t tuneKeyOf(const RenderPass& pass) {
         const Attachment a = attachmentOf(pass, i);
         mix(a.texture != nullptr ? uint64_t(a.texture->format()) + 1 : 0);
     }
+    mix(pass.depth != nullptr ? uint64_t(pass.depth->format()) + 1 : 0);
+    mix(pass.stencil != nullptr ? 1 : 0);
     return k | 1;   // (never 0, which says "not tuned")
 }
 
@@ -2977,6 +3017,9 @@ bool gmemDrawOk(const Program& program, const RenderPass& pass, const Draw& draw
                     return refuse(why, "a texture over colour attachment " + n(i) + "'s memory");
                 }
             }
+            if (t != nullptr && pass.depth != nullptr && t->buffer() == pass.depth->buffer()) {
+                return refuse(why, "a texture over depth attachment's memory");
+            }
         }
     }
     return true;
@@ -3007,6 +3050,27 @@ void encodeGmem(pm4::Stream& stream, const RenderPass& pass, const GmemPlan& pla
         regs(stream, REG_A6XX_RB_BLIT_FLAG_DST, {0, 0, 0});
         reg(stream, REG_A6XX_RB_BLIT_BASE_GMEM, plan.base[i]);
         reg(stream, REG_A6XX_RB_BLIT_INFO, rbBlitInfo(type, false));
+        event(stream, BLIT);
+    };
+    auto blitDepth = [&](a6xx_blit_event_type type) {
+        const Texture& d = *pass.depth;
+        const a6xx_format dfmt = d.format() == PixelFormat::kDepth16Unorm ? FMT6_16_UNORM : FMT6_32_FLOAT;
+        const uint64_t base = d.levelAddress(pass.depthLevel) + uint64_t(pass.depthSlice) * d.sliceBytes();
+        regs(stream, REG_A6XX_RB_BLIT_DST_INFO,
+             {rbBlitDstInfo(dfmt, TILE6_3, WZYX), uint32_t(base), uint32_t(base >> 32), uint32_t(d.level(pass.depthLevel).pitch) >> 6});
+        regs(stream, REG_A6XX_RB_BLIT_FLAG_DST, {0, 0, 0});
+        reg(stream, REG_A6XX_RB_BLIT_BASE_GMEM, plan.depthBase);
+        reg(stream, REG_A6XX_RB_BLIT_INFO, rbBlitInfo(type, true, 0, true));
+        event(stream, BLIT);
+    };
+    auto blitStencil = [&](a6xx_blit_event_type type) {
+        const Texture& d = *pass.depth;
+        const uint64_t base = d.gpuAddress() + d.stencilOffset();
+        regs(stream, REG_A6XX_RB_BLIT_DST_INFO,
+             {rbBlitDstInfo(FMT6_8_UINT, TILE6_3, WZYX), uint32_t(base), uint32_t(base >> 32), uint32_t(d.stencilPitch()) >> 6});
+        regs(stream, REG_A6XX_RB_BLIT_FLAG_DST, {0, 0, 0});
+        reg(stream, REG_A6XX_RB_BLIT_BASE_GMEM, plan.stencilBase);
+        reg(stream, REG_A6XX_RB_BLIT_INFO, rbBlitInfo(type, true, 0, true));
         event(stream, BLIT);
     };
     const bool lrzFeedback = o.binControlLrzFeedback && chip().hasLrzFeedback;   // (redfin) NONE without lrz feedback
@@ -3147,6 +3211,32 @@ void encodeGmem(pm4::Stream& stream, const RenderPass& pass, const GmemPlan& pla
                 regs(stream, REG_A6XX_RB_BLIT_CLEAR_COLOR_DW0, {clearWords[i][0], clearWords[i][1], clearWords[i][2], clearWords[i][3]});
                 event(stream, BLIT);
             }
+            if (pass.depth != nullptr) {
+                if (o.gmemLoad && !((clear >> 8) & 1) && pass.depthLoad == LoadAction::kLoad) blitDepth(BLIT_EVENT_LOAD);
+                if ((clear >> 8) & 1) {
+                    const a6xx_format dfmt = pass.depth->format() == PixelFormat::kDepth16Unorm ? FMT6_16_UNORM : FMT6_32_FLOAT;
+                    const uint32_t dw = pass.depth->format() == PixelFormat::kDepth16Unorm
+                                            ? uint32_t(std::lround(std::clamp(pass.clearDepth, 0.0, 1.0) * 65535.0))
+                                            : fui(float(pass.clearDepth));
+                    reg(stream, REG_A6XX_RB_BLIT_DST_INFO, rbBlitDstInfo(dfmt, TILE6_3, WZYX));
+                    reg(stream, REG_A6XX_RB_BLIT_INFO, rbBlitInfo(BLIT_EVENT_CLEAR, true, 0xf, true));
+                    reg(stream, REG_A6XX_RB_BLIT_BASE_GMEM, plan.depthBase);
+                    reg(stream, REG_A6XX_RB_UNKNOWN_88D0, 0);
+                    regs(stream, REG_A6XX_RB_BLIT_CLEAR_COLOR_DW0, {dw, 0, 0, 0});
+                    event(stream, BLIT);
+                }
+            }
+            if (pass.stencil != nullptr) {
+                if (o.gmemLoad && !((clear >> 9) & 1) && pass.stencilLoad == LoadAction::kLoad) blitStencil(BLIT_EVENT_LOAD);
+                if ((clear >> 9) & 1) {
+                    reg(stream, REG_A6XX_RB_BLIT_DST_INFO, rbBlitDstInfo(FMT6_8_UINT, TILE6_3, WZYX));
+                    reg(stream, REG_A6XX_RB_BLIT_INFO, rbBlitInfo(BLIT_EVENT_CLEAR, true, 0xf, true));
+                    reg(stream, REG_A6XX_RB_BLIT_BASE_GMEM, plan.stencilBase);
+                    reg(stream, REG_A6XX_RB_UNKNOWN_88D0, 0);
+                    regs(stream, REG_A6XX_RB_BLIT_CLEAR_COLOR_DW0, {pass.clearStencil & 0xffu, 0, 0, 0});
+                    event(stream, BLIT);
+                }
+            }
             // A framebuffer fetch reads GMEM through the texture caches, which still hold what the last tile's fetches
             // read at the same GMEM addresses (probe "GMEM: framebuffer fetch": 9221 pixels of 24 tiles from the tile
             // before): dropped once a tile, the loads waited for first
@@ -3165,6 +3255,8 @@ void encodeGmem(pm4::Stream& stream, const RenderPass& pass, const GmemPlan& pla
             for (uint32_t i = 0; i < kMaxColorOutputs; i++) {
                 if ((store >> i) & 1) blit(i, BLIT_EVENT_STORE);
             }
+            if (pass.depth != nullptr && pass.depthStore == StoreAction::kStore) blitDepth(BLIT_EVENT_STORE);
+            if (pass.stencil != nullptr && pass.stencilStore == StoreAction::kStore) blitStencil(BLIT_EVENT_STORE);
             if (o.gmemTileWfi) stream.waitForIdle();
             command1(stream, CP_SET_MARKER, setMarker0(RM6_BIN_RENDER_END));
             crumb(0x400 + ty * plan.cols + tx);
@@ -4764,6 +4856,8 @@ bool CommandBuffer::draw(const Program& program, const RenderPass& passGiven, co
                 const double* cc = i == 0 ? pass.clearColor : pass.more[i - 1].clearColor;
                 if (t != nullptr && la == LoadAction::kClear && render::gmemClearWords(t->info(), cc, gmemClearWords_[i])) gmemClears_ |= 1u << i;
             }
+            if (pass.depth != nullptr && pass.depthLoad == LoadAction::kClear) gmemClears_ |= 1u << 8;
+            if (pass.stencil != nullptr && pass.stencilLoad == LoadAction::kClear) gmemClears_ |= 1u << 9;
         }
         // (ws-hm-perf2) HM_PASS_STATIC: going on from the sysmem pass just closed, the batch start (the invalidates, the
         // static tables, the draw-state reset, the VFD sizes, the border colour bases) and the CCU's sysmem set-up with

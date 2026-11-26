@@ -2012,7 +2012,7 @@ bool FakeGpu::execDraw(const uint32_t* p, uint32_t count) {
                       text("%llu rows: not 4096-aligned, not a multiple of 128, narrower than the window, or outside every buffer", rows));
                 return false;
             }
-            if (stencilTest) drawsWithoutDepthFlush_++;
+            if (stencilTest && !inTile_) drawsWithoutDepthFlush_++;
         }
         if (depthFormat == DEPTH6_NONE) {
             if (test || write) {
@@ -2052,7 +2052,7 @@ bool FakeGpu::execDraw(const uint32_t* p, uint32_t count) {
                            reg(REG_A6XX_GRAS_SU_DEPTH_CNTL)));
                 return false;
             }
-            if (write) drawsWithoutDepthFlush_++;
+            if (write && !inTile_) drawsWithoutDepthFlush_++;
             d.depthBase = base;
         }
         d.depthCntl = depthCntl;
