@@ -1636,15 +1636,20 @@ bool encodeDraw(pm4::Stream& stream, const Program& program, const RenderPass& p
                 mix(tex->gpuAddress());
                 mix((uint64_t(tex->width()) << 32) | (uint64_t(tex->height()) << 16) | (uint64_t(tex->info().fmt6) << 2) |
                     (tex->compressed() ? 2ull : 0ull) | (isNull ? 1ull : 0ull));
-                if (!isNull) {
-                    if (kt.samp >= fsBindings.samplers.size() || fsBindings.samplers[kt.samp] == nullptr) { ok = false; break; }
-                    const Sampler* sp = fsBindings.samplers[kt.samp];
-                    mix(uint64_t(sp->dword[0]) | (uint64_t(sp->dword[1]) << 32));
-                    mix(uint64_t(sp->dword[2]) | (uint64_t(sp->dword[3]) << 32));
-                }
+                if (!tex->isShaped(kt) || kt.element != tex->info().element || (tex->usage() & kTextureUsageRead) == 0) { ok = false; break; }
             }
         }
         if (ok) {
+            for (uint32_t m = 0; m < kMaxTextureSlots; m++) {
+                if (((fs.k.samplerMask >> m) & 1) == 0) continue;
+                if (m >= fsBindings.samplers.size() || fsBindings.samplers[m] == nullptr) {
+                    mix(0x200000000ull | m);
+                } else {
+                    const Sampler* sp = fsBindings.samplers[m];
+                    mix(uint64_t(sp->words[0]) | (uint64_t(sp->words[1]) << 32));
+                    mix(uint64_t(sp->words[2]) | (uint64_t(sp->words[3]) << 32));
+                }
+            }
             std::lock_guard<std::mutex> g(memo->m);
             for (const ProgramMemo::TexCacheEntry& e : memo->texCache) {
                 if (e.key == tcKey) {
