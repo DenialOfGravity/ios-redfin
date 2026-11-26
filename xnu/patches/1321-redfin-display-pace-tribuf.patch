@@ -106,7 +106,7 @@ index e9ba3d32..43ac6729 100644
  			sweet_scan_word_locked((uint32_t)sweet_scan.nextSeq);     /* 0991: its CP waiters go on */
  			sweet_scan_drop(&sweet_scan.next);
  			sweet_scan_pop_locked();
-@@ -5948,7 +5970,7 @@ sweet_scan_thread(void *arg)
+@@ -5948,8 +5970,8 @@ sweet_scan_thread(void *arg)
  		}
  		SWEET_WHERE(SWEET_STALL_SCAN, "scan:sleep (or fLock)");  /* 1311 */
  		if (busy || sweet_scan.flipping != NULL || armed) {
