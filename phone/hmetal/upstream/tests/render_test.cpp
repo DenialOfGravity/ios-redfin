@@ -7113,13 +7113,13 @@ TEST(a_b3a8_target_of_an_odd_alpha_pitch_is_written_back_by_the_gpu) {
     Texture::setXrWriteBackModeForTesting(2);
     struct Back { ~Back() { Texture::setXrWriteBackModeForTesting(-1); } } back;
     Rig r;
-    r.fake->addSurface(45, 37, 8, 148, 0x62336138u, 0, 2);   // 'b3a8', two planes (2368 bytes)
+    r.fake->addSurface(45, 37, 8, 192, 0x62336138u, 0, 2);   // 'b3a8', two planes
     TextureDesc d;
     d.format = PixelFormat::kRGB10A8_2P_XR10;
     d.width = 37;
     d.height = 8;
     d.usage = kTextureUsageRead | kTextureUsageRenderTarget;
-    const Texture::SurfacePlane ap{1187, 41};   // start 3 mod 4, pitch 1 mod 4: every row a different phase
+    const Texture::SurfacePlane ap{1539, 41};   // start 3 mod 4, pitch 1 mod 4: every row a different phase
     std::string why;
     auto x = Texture::wrapSurface(*r.gpu, 45, d, &why, &ap);
     CHECK(x != nullptr);
