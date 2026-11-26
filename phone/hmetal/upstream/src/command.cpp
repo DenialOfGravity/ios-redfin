@@ -189,7 +189,11 @@ std::shared_ptr<Buffer> newBuffer(Gpu& gpu, uint64_t length, std::string* why, P
         // (ws-hm-pool) HM_RT_CACHE: a released render target's memory, when the cache holds one of the size
         if (std::unique_ptr<Bo> bo = gpu.cacheTake(length); bo != nullptr) {
             const uint64_t zero = gpu.boCache().zeroBytes;
-            if (zero != 0 && bo->size() <= zero && bo->cpu() != nullptr) std::memset(bo->cpu(), 0, bo->size());
+            if (kind == kPoolApp && bo->cpu() != nullptr) {
+                std::memset(bo->cpu(), 0, length);
+            } else if (zero != 0 && bo->size() <= zero && bo->cpu() != nullptr) {
+                std::memset(bo->cpu(), 0, bo->size());
+            }
             std::shared_ptr<Buffer> b = addressed(new Buffer(std::move(bo), length));
             b->recyclable_ = true;
             b->reused_ = true;

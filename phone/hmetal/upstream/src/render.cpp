@@ -1388,11 +1388,11 @@ bool sysmemFetchFlush(bool sysmemFetch, const RenderPass& pass) {
 }
 
 // (redfin ui90) HM_STATE_BLOCK (default 1; 0: rebuild VPC/FS state per draw)
-// (redfin ui90) HM_TEX_CACHE (default 1; 0: rebuild FS texture descriptors per draw)
+// (redfin ui90) HM_TEX_CACHE (default 0; 1: cache FS texture descriptors across draws)
 bool texCacheOn() {
     static const int v = [] {
         const char* e = getenv("HM_TEX_CACHE");
-        return e == nullptr || e[0] == 0 ? 1 : (atoi(e) != 0 ? 1 : 0);
+        return e == nullptr || e[0] == 0 ? 0 : (atoi(e) != 0 ? 1 : 0);
     }();
     return v != 0;
 }
@@ -1629,6 +1629,10 @@ bool encodeDraw(pm4::Stream& stream, const Program& program, const RenderPass& p
                 mix(0x100000000ull | kt.fbTarget);
                 mix(a.texture->gpuAddress());
                 mix(a.level);
+                mix((uint64_t(a.texture->width()) << 32) | (uint64_t(a.texture->height()) << 16) |
+                    (uint64_t(a.texture->info().fmt6) << 2) | (a.texture->compressed() ? 2ull : 0ull));
+                mix(a.texture->bytesPerRow());
+                mix(a.texture->levels());
             } else {
                 if (t >= fsBindings.textures.size() || fsBindings.textures[t] == nullptr) { ok = false; break; }
                 const Texture* tex = fsBindings.textures[t];
@@ -1636,6 +1640,8 @@ bool encodeDraw(pm4::Stream& stream, const Program& program, const RenderPass& p
                 mix(tex->gpuAddress());
                 mix((uint64_t(tex->width()) << 32) | (uint64_t(tex->height()) << 16) | (uint64_t(tex->info().fmt6) << 2) |
                     (tex->compressed() ? 2ull : 0ull) | (isNull ? 1ull : 0ull));
+                mix(tex->bytesPerRow());
+                mix(tex->levels());
                 if (!tex->isShaped(kt) || kt.element != tex->info().element || (tex->usage() & kTextureUsageRead) == 0) { ok = false; break; }
             }
         }

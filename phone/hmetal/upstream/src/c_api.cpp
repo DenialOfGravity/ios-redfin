@@ -687,8 +687,9 @@ unsigned hakios_metal_kernel_execution_width(hakios_metal_kernel* k) { return k-
 unsigned hakios_metal_kernel_threadgroup_memory(hakios_metal_kernel* k) { return k->kernel->threadgroupBytes; }
 
 hakios_metal_buffer* hakios_metal_buffer_new(hakios_metal_device* d, uint64_t length) {
+    static const bool bufCache = [] { const char* e = getenv("HM_BUF_CACHE"); return e != nullptr && atoi(e) != 0; }();
     std::string why;
-    auto b = newBuffer(*d->gpu, length ? length : 1, &why);
+    auto b = newBuffer(*d->gpu, length ? length : 1, &why, kPoolApp, bufCache);
     if (b == nullptr) {
         failed(why);
         return nullptr;
