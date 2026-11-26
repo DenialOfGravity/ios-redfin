@@ -1402,7 +1402,8 @@ HM_DEFER=1
 *:HM_PASS_STATIC=1
 *:HM_PASS_MERGE=1
 *:HM_FETCH_ORDER=1
-HM_GMEM=auto
+# 2026-11-26: HM_GMEM=0 (HM_GMEM=auto caused expanded volume slider / speaker icon striping & dock flicker)
+HM_GMEM=0
 HM_GATE_FLAG=1
 *:HM_SCRATCH_FOLD=1
 
