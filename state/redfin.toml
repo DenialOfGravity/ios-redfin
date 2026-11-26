@@ -41,13 +41,13 @@ note_1116 = "Re-baselined from claude/redfin-handover-2026-11-16.md sections 1 a
 # 2026-11-19: the phone runs a private camera kernel (priv-ife-<sha>, local only, not in git) as a TEMP boot for camera/display work: same public patches (1258 surf_inuse, 1260/1261 present fix) + the private camera patch. Its kern.sweet_ife* / kern.sweet_surf_inuse are temp sysctls, not kept here. This [boot] entry stays the baseline to return to.
 # 2026-11-18 (owner-confirmed Touch ID baseline): kernel ws-tid-k ec02376 (Touch ID line + sweettouchid=1), image r5tid17 = base mesa-a1 + cmdline ...-tid2 (keepsyms=1 dropped, sweetfbx=263)
 # Paths state.py may write (roots) and how the dump is read. Outside roots or under firmware: apply refuses.
-image = "rui90p"
-base = "rui90n"
-kernel_dir = "builds/xnu/ui90-9e965e4b61"
+image = "rui90q"
+base = "rui90p"
+kernel_dir = "builds/xnu/ui90-appgate-ca10c4fd95"
 kernel_branch = "ui90"
-kernel_sha = "9e965e4b61"
-kernel_uuid = "77E772D0-B86F-3985-87FA-BBB0B3378FE8"
-cmdline_file = "rui90p/rui90p.cmdline"
+kernel_sha = "ca10c4fd95"
+kernel_uuid = "9484C3F0-12AB-3D8F-8A94-B367B9C3C1D6"
+cmdline_file = "rui90q/rui90q.cmdline"
 bootargs = "debug=0xc serial=3 cpus=8 rd=ufsroot0 ufsrw=1 rootrw=1 unentitled_ios_sim_launch=1 ignition_level=1 launchd_unsecure_cache=1 wdt=-1 sweetfb_noconsole=1 sweetfb_hz=90 sweetusb=2 sweetgpufreq=4 sweetbattery=1 sweetgpu=1 sweetmtl=2 sectouch=1 sweethaptic=2 sweetbl=1 sweetnull=backboardd sweettorch=2 sweetcam=2 sweetcamdev=1 flamecpufreq=2 sweetbig=2 adsp=2 adsp_sleep=1 sndgpio=1 sound=4 mic=1 micgain=51 sweetbtnub=7 btbridge=1 sweetfbx=263 sectouchx=0xd sweetfbflip=1 sweetgov=4060 sweetrtcoff=1792779327 xram=15 sweetabp=15 sweetbb=31 sweetufs=15 sweetubwc=2 sweettouchid=1 sweetui90=29"
 
 [managed]
@@ -1036,15 +1036,15 @@ note = "AirFair moved aside (FairPlay off; KNOWN-GOOD rk3a notes)"
 
 [[bundle]]
 path = "/var/local/hmetal/lib/HakiosMetal.bundle"
-source = "builds/hmetal-mesa/ui90-4a9d5cd855/bench/HakiosMetal.bundle"
+source = "builds/hmetal-mesa/ui90-xrenc-454ed8787b/bench/HakiosMetal.bundle"
 target = "hmetal-mesa"
 ref = "ui90"
-sha = "4a9d5cd855"
-note = "2026-11-26 (evening, adopted from the phone): ui90 4a9d5cd8 = merge of ui90-hmstate (5u heap sub-allocation, HM_HEAP) into ui90 on top of hm-perf d8119bd5. CodeResources differs from the build folder (re-signed on install); hashes are the phone's. Previous d8119bd5ea (sha eae507a0)."
+sha = "454ed8787b"
+note = "2026-11-26 (Phase 2.1+2.3): pure-ALU xr_encode + GPU xr_decode on XR render target loads + HM_TEX_CACHE fbTarget hash fix & default off (fixes CC slider striping/dock flicker) + opt-in HM_TEX_CACHE_ALL=1 and HM_BUF_CACHE=1. Previous 4a9d5cd855."
 restart = "backboardd"
 CFBundleIdentifier = "org.redfin.hakios-metal-bench"
 CFBundleVersion = "1"
-files = { HakiosMetal = "627c22a6c59dfa81795c2702a3e7b45fd47e7935fd7668bcbbc15f293a877cdc", "Info.plist" = "4e5e31dbeee1dddbe8cee3b74cbe495dd24ffeb0849aeca21fc9b0405417aebe", "_CodeSignature/CodeResources" = "fb8574a249a0530901da6adb9168abb16330034719fb68d6bbac3bb9af7253f1" }
+files = { HakiosMetal = "cd9a1a4829bb3278176ade3b27ca3067b008a1d25fa15acc2c8119c614523cd0", "Info.plist" = "4e5e31dbeee1dddbe8cee3b74cbe495dd24ffeb0849aeca21fc9b0405417aebe", "_CodeSignature/CodeResources" = "ceb300186b94ec9e9f3b2431a3c64788f9eb25ed4dc3dfe892ae68eeb50f4299" }
 
 [[bundle]]
 path = "/var/local/hmetal/lib/SweetMetal2.bundle"
@@ -1329,7 +1329,6 @@ content = """
 HAKIOS_METAL_CA_PICK=exact
 HM_CB_PAD=2
 HM_UBWC_RT=0
-HM_GMEM=0
 HM_TRACE=0
 HM_DENY=A2Xghfc
 HM_HANG_BLAME=1
@@ -1340,7 +1339,7 @@ HM_HANG_BLAME=1
 *:HM_CA_IOSURFACE_COMPRESSION=0
 
 # (hm-int3) the stage cache's check, for the first days on cache format 2: one stage or kernel in 20 read from the
-# cache, the memo or a seed compiled again in the background and compared (\"hm-cache: verify ok N of M\" / \"STALE\").
+# cache, the memo or a seed compiled again in the background and compared ("hm-cache: verify ok N of M" / "STALE").
 # Back to 0 (the compiled default, off) once no STALE line has shown for a few days.
 *:HM_CACHE_VERIFY=20
 
@@ -1357,7 +1356,7 @@ HM_PREWARM=1
 #HM_SPEC_ASYNC=1
 # fold CA's constant scratch config struct (default 0). Part of the cache key: turning it on compiles every stage again
 #HM_SCRATCH_FOLD=1
-# the \"compile: pipeline ...\" wall/CPU lines (default: on with HM_PROF>=1)
+# the "compile: pipeline ..." wall/CPU lines (default: on with HM_PROF>=1)
 #HM_COMPILE_LOG=1
 # the pre-warm's start, seconds after QuartzCore's library is loaded (default 60)
 #HM_PREWARM_DELAY=60
@@ -1402,8 +1401,7 @@ HM_DEFER=1
 *:HM_PASS_STATIC=1
 *:HM_PASS_MERGE=1
 *:HM_FETCH_ORDER=1
-# 2026-11-26: HM_GMEM=0 (HM_GMEM=auto caused expanded volume slider / speaker icon striping & dock flicker)
-HM_GMEM=0
+HM_GMEM=auto
 HM_GATE_FLAG=1
 *:HM_SCRATCH_FOLD=1
 
@@ -1417,6 +1415,24 @@ com.apple.WebKit.GPU:HM_XR_REUSE=1
 com.apple.WebKit.GPU:HM_RT_CACHE=24
 com.apple.WebKit.GPU:HM_RT_CACHE_SLACK=100
 com.apple.WebKit.GPU:HM_POOL_KEEP_MB=8
+
+# ui90-xrenc: Maps all-texture recycling + lean CPU opts
+Maps:HM_TEX_CACHE_ALL=1
+Maps:HM_RT_CACHE=24
+Maps:HM_RT_CACHE_SLACK=100
+Maps:HM_POOL_KEEP_MB=8
+Maps:HM_PLUG_FAST=1
+Maps:HM_NOUC=1
+Maps:HM_DEFER=1
+
+
+HM_UBWC_DISPLAY=1
+
+# Fix CC slider striping + missing bottom + dock flicker: 0fc5f591 HM_TEX_CACHE omits width/height/rowBytes on fbTarget
+*:HM_TEX_CACHE=0
+
+# Phase 2.3: recycle Maps MTLBuffers safely in HM_RT_CACHE (zeroed on reuse)
+Maps:HM_BUF_CACHE=1
 """
 mode = "755"
 
