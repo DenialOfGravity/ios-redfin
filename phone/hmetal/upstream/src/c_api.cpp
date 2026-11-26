@@ -105,15 +105,17 @@ public:
         gDeferPosts.fetch_add(1, std::memory_order_relaxed);
         if (commit || !st_->schedSeen.load(std::memory_order_relaxed)) follow();
         size_t depth;
+        bool wasEmpty;
         {
             std::lock_guard<std::mutex> g(st_->m);
+            wasEmpty = st_->q.empty();
             st_->q.push_back(Job{t, std::move(f)});
             depth = st_->q.size() + (st_->busy ? 1 : 0);
         }
         if (commit) t->depthAtCommit.store(uint32_t(depth), std::memory_order_relaxed);
         uint64_t seen = gDeferMaxDepth.load(std::memory_order_relaxed);
         while (depth > seen && !gDeferMaxDepth.compare_exchange_weak(seen, depth)) {}
-        st_->more.notify_one();
+        if (wasEmpty) st_->more.notify_one();
     }
     // until the jobs posted for one command buffer are done
     void drain(const std::shared_ptr<DeferTally>& t) {
@@ -189,6 +191,7 @@ private:
 #elif defined(__linux__)
         pthread_setname_np(pthread_self(), st.name.substr(0, 15).c_str());   // (Linux: 15 bytes at most)
 #endif
+        std::deque<Job> batch;
         std::unique_lock<std::mutex> g(st.m);
         for (;;) {
             st.more.wait(g, [&] { return st.quit || !st.q.empty(); });
@@ -197,20 +200,27 @@ private:
                 st.schedChanged = false;
                 apply(st, st.want);
             }
-            Job j = std::move(st.q.front());
-            st.q.pop_front();
+            batch.swap(st.q);
             st.busy = true;
             g.unlock();
-            const int64_t t0 = deferNowNs();
-            j.f();
-            const int64_t d = deferNowNs() - t0;
-            std::shared_ptr<DeferTally> t = std::move(j.t);
-            j = Job{};   // the job's captures let go before the lock is taken (their destructors may take others)
-            t->workNs.fetch_add(d, std::memory_order_relaxed);
-            gDeferBusyNs.fetch_add(uint64_t(d), std::memory_order_relaxed);
-            gDeferJobs.fetch_add(1, std::memory_order_relaxed);
+            uint64_t batchNs = 0;
+            uint64_t batchJobs = 0;
+            while (!batch.empty()) {
+                Job j = std::move(batch.front());
+                batch.pop_front();
+                const int64_t t0 = deferNowNs();
+                j.f();
+                const int64_t d = deferNowNs() - t0;
+                std::shared_ptr<DeferTally> t = std::move(j.t);
+                j = Job{};
+                t->workNs.fetch_add(d, std::memory_order_relaxed);
+                t->pending.fetch_sub(1, std::memory_order_release);
+                batchNs += uint64_t(d);
+                batchJobs++;
+            }
+            gDeferBusyNs.fetch_add(batchNs, std::memory_order_relaxed);
+            gDeferJobs.fetch_add(batchJobs, std::memory_order_relaxed);
             g.lock();
-            t->pending.fetch_sub(1);
             st.busy = false;
             st.done.notify_all();
         }
