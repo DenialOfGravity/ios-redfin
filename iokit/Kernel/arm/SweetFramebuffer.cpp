@@ -5021,6 +5021,13 @@ sweet_scan_surf_busy_locked(uint32_t id)
  * flags its display submissions. A bare submission (bit 1 without bit 0) of the swapper is not gated: offscreen passes,
  * compute, pre-buffers. Counted in the 5 s gate line (flag display / bare / unflagged).
  */
+extern "C" bool sweet_scan_geom_active(void);
+bool
+sweet_scan_geom_active(void)
+{
+	return sweet_scan.on && sweet_scan.geom;
+}
+
 extern "C" uint32_t sweet_scan_submit_gate(uint32_t gf);
 uint32_t
 sweet_scan_submit_gate(uint32_t gf)

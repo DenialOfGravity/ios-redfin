@@ -204,6 +204,9 @@ struct a6_blit {
 	uint32_t ubwc_data, ubwc_data_pitch;
 };
 #define A6_BLIT_MAX_DW	256
+uint32_t a6_blit_begin(const struct a6_gpu *g, uint32_t *dw);
+uint32_t a6_blit_one(const struct a6_gpu *g, const struct a6_blit *b, uint32_t *dw, bool barrier);
+uint32_t a6_blit_end(const struct a6_gpu *g, uint32_t *dw);
 uint32_t a6_blit_ib(const struct a6_gpu *g, const struct a6_blit *b, uint32_t *dw);
 
 #define A6_CP_NOP		0x10

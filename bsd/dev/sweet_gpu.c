@@ -2083,7 +2083,8 @@ sweet_gpu_present_layers(const struct sweet_gpu_layer *ly, uint32_t nl, uint32_t
 	}
 	draw_buf = bb;
 	uint64_t fb_gva = BUF_GVA(bb);
-	uint32_t n = 0;
+	/* 1325: single A2D init + single end flush across all layers and corner mattes */
+	uint32_t n = a6_blit_begin(&gpu, ib);
 	for (uint32_t i = 0; i < nl; i++) {
 		const struct sweet_gpu_layer *l = &ly[i];
 		struct a6_blit b = {
@@ -2094,10 +2095,10 @@ sweet_gpu_present_layers(const struct sweet_gpu_layer *ly, uint32_t nl, uint32_t
 			.ubwc = l->ubwc != 0,
 			.ubwc_meta = l->ubwc_meta, .ubwc_meta_pitch = l->ubwc_meta_pitch,
 			.ubwc_data = l->ubwc_data, .ubwc_data_pitch = l->ubwc_data_pitch,
-			.filter = true, .blend = l->blend != 0,
+			.filter = (l->sw != l->dw || l->sh != l->dh), .blend = l->blend != 0,
 			.premul = (sweet_present_layers & SWEET_LAYERS_PREMUL) != 0,     /* 1263 */
 		};
-		n += a6_blit_ib(&gpu, &b, ib + n);
+		n += a6_blit_one(&gpu, &b, ib + n, i > 0);
 	}
 	if (ext) {
 		if (display_mask_radius != corner_radius) {
@@ -2114,9 +2115,10 @@ sweet_gpu_present_layers(const struct sweet_gpu_layer *ly, uint32_t nl, uint32_t
 				.dx = (corner & 1) ? PANEL_W - ext : 0, .dy = (corner & 2) ? PANEL_H - ext : 0,
 				.dw = ext, .dh = ext, .blend = true,
 			};
-			n += a6_blit_ib(&gpu, &matte, ib + n);
+			n += a6_blit_one(&gpu, &matte, ib + n, corner == 0);
 		}
 	}
+	n += a6_blit_end(&gpu, ib + n);
 	return present_submit_unlock(ib, n, t0, t1, 1);
 }
 
@@ -3347,6 +3349,7 @@ SYSCTL_PROC(_kern, OID_AUTO, sweet_gpu_tlbva_stats, CTLTYPE_STRING | CTLFLAG_RD 
     sysctl_sweet_gpu_tlbva_stats, "A", "SWEET GPU: 1316 mapping / TLB counters");
 
 uint32_t sweet_scan_submit_gate(uint32_t gf);  /* 0985: SweetFramebuffer.cpp; 0989: a GPU-side wait's reference; 1104: gf */
+bool sweet_scan_geom_active(void);             /* 1325: SweetFramebuffer.cpp: true when direct scanout is live */
 
 /*
  * 1104: kern.sweet_scangate_flag 0|1 (default 1). A v2 submission may carry NativeAdrenoAbiSubmit.flags bit 0
@@ -3514,6 +3517,13 @@ static volatile int scangate_flag_pid = -1;
 SYSCTL_INT(_kern, OID_AUTO, sweet_scangate_flag, CTLFLAG_RW | CTLFLAG_LOCKED, &sweet_scangate_flag, 0,
     "SWEET SCANOUT: gate only display-writing submits of processes that flag them (1104, default 1)");
 
+/* 1325: present-path GPU ring gate (0 off, 1..3 max display submits in flight when !sweet_scan_geom_active()) */
+static int sweet_present_gate = 1;
+static uint32_t present_disp_fences[4];
+static uint32_t present_disp_idx;
+SYSCTL_INT(_kern, OID_AUTO, sweet_present_gate, CTLFLAG_RW | CTLFLAG_LOCKED, &sweet_present_gate, 0,
+    "SWEET GPU: max backboardd display submits in flight on 2D present path (1325, default 1)");
+
 /*
  * 1105: kern.sweet_scangate_mode 0|1|2|3 (= p scanout gate N; boot default 1 = boot-arg sweetscangate): 0 SwapEnd back
  * pressure, 1 the swapper's GPU submits wait on the CPU for the last swap's latch, 2 the CP waits for it, 3 per surface:
@@ -3642,6 +3652,22 @@ sweet_gpu_submit_v2(const uint64_t *iova, const uint32_t *dwords, unsigned n, ui
 		}
 	}
 	uint32_t wait_ref = sweet_scan_submit_gate(gf);
+	if (sweet_present_gate > 0 && wait_ref == 0 && (gf & 1u) && !sweet_scan_geom_active()) {
+		/* 1325: bound backboardd's ring backlog on multi-layer 2D present path (Maps/Photos) */
+		uint32_t depth = (uint32_t)sweet_present_gate;
+		if (depth > 3) {
+			depth = 3;
+		}
+		uint32_t idx = present_disp_idx;
+		if (idx >= depth) {
+			uint32_t wf = present_disp_fences[(idx - depth) & 3];
+			if (wf != 0 && !a6_fence_done(&gpu, wf)) {
+				SWEET_TRACE_START(SWT_GPU_GATE, pid, wf, depth, 4);
+				sweet_gpu_fence_wait_soft(wf, 50);
+				SWEET_TRACE_END(SWT_GPU_GATE, pid, wf, depth, 4);
+			}
+		}
+	}
 	if (__improbable(pt_abs != 0)) {
 		sweet_pace_trace_submit(pid, gf, pt_abs, mach_absolute_time());       /* 1113: entry, gate released */
 	}
@@ -3676,6 +3702,9 @@ sweet_gpu_submit_v2(const uint64_t *iova, const uint32_t *dwords, unsigned n, ui
 		}
 		pid_fence[slot].pid = pid;
 		pid_fence[slot].fence = fence;
+		if ((gf & 1u)) {
+			present_disp_fences[present_disp_idx++ & 3] = fence;
+		}
 	}
 	lck_mtx_unlock(&sweet_gpu_lock);
 	*busy = fence == 0 && n > 0 && n <= a6_submit_max;     /* 1038 */

@@ -1869,7 +1869,7 @@ static const uint32_t blit_init[][2] = {
 #define EV_PC_CCU_FLUSH_COLOR_TS 0x1d
 #define EV_CACHE_INVALIDATE	0x31
 
-uint32_t a6_blit_ib(const struct a6_gpu *g, const struct a6_blit *b, uint32_t *dw)
+uint32_t a6_blit_begin(const struct a6_gpu *g, uint32_t *dw)
 {
 	(void)g;
 	uint32_t n = 0;
@@ -1893,6 +1893,18 @@ uint32_t a6_blit_ib(const struct a6_gpu *g, const struct a6_blit *b, uint32_t *d
 	EV(EV_PC_CCU_INVALIDATE_COLOR);
 	EV(EV_CACHE_INVALIDATE);
 	dw[n++] = a6_pkt7(A6_CP_WAIT_FOR_IDLE, 0);
+	return n;
+}
+
+uint32_t a6_blit_one(const struct a6_gpu *g, const struct a6_blit *b, uint32_t *dw, bool barrier)
+{
+	(void)g;
+	uint32_t n = 0;
+	uint64_t ts = a6_pool_va(A6_OFF_SCRATCH + 0x900);
+	if (barrier) {
+		EV_TS(EV_PC_CCU_FLUSH_COLOR_TS);
+		dw[n++] = a6_pkt7(A6_CP_WAIT_FOR_IDLE, 0);
+	}
 
 	/*
 	 * Blend: colour src * SRC_ALPHA + dst * ONE_MINUS_SRC_ALPHA, alpha src + dst * (1 - src alpha). RB_A2D_PIXEL_CNTL
@@ -1954,12 +1966,27 @@ uint32_t a6_blit_ib(const struct a6_gpu *g, const struct a6_blit *b, uint32_t *d
 	dw[n++] = 0;
 	dw[n++] = a6_pkt7(A6_CP_BLIT, 1);
 	dw[n++] = 3;			/* BLIT_OP_SCALE */
+	return n;
+}
+
+uint32_t a6_blit_end(const struct a6_gpu *g, uint32_t *dw)
+{
+	(void)g;
+	uint32_t n = 0;
+	uint64_t ts = a6_pool_va(A6_OFF_SCRATCH + 0x900);
 	EV_TS(EV_PC_CCU_FLUSH_COLOR_TS);
-	EV_TS(EV_PC_CCU_FLUSH_DEPTH_TS);
 	EV_TS(EV_CACHE_FLUSH_TS);
 #undef EV
 #undef EV_TS
 #undef REG
+	return n;
+}
+
+uint32_t a6_blit_ib(const struct a6_gpu *g, const struct a6_blit *b, uint32_t *dw)
+{
+	uint32_t n = a6_blit_begin(g, dw);
+	n += a6_blit_one(g, b, dw + n, false);
+	n += a6_blit_end(g, dw + n);
 	return n;
 }
 #endif
