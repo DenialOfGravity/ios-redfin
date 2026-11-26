@@ -72,6 +72,7 @@ bool sweet_gpu_lost_spare(uint64_t *epoch, uint32_t last_fence, int self_pid, ui
 uint64_t sweet_gpu_recoveries(void);
 uint64_t sweet_gpu_timestamp(void);
 int sweet_gpu_pool_alloc(uint64_t bytes, uint64_t *pa);
+int sweet_gpu_pool_alloc_owned(uint64_t bytes, uint64_t *pa, int owner, int *zeroed);   /* 1315 */
 uint64_t sweet_gpu_pool_avail(void);
 void sweet_gpu_pool_free(uint64_t pa, uint64_t bytes);
 uint64_t sweet_gpu_pool_largest(void);                                  /* 1097 */
@@ -1001,14 +1002,15 @@ SweetAcceleratorUserClient::v2Method(uint32_t method, const void *in, uint32_t i
 		}
 		IOLockUnlock(fLock);
 		if (md == NULL) {
-			if (sweet_gpu_pool_alloc(len, &pa)) {
+			int zeroed = 0;         /* 1315: the buddy pool zeroed it (or it holds only this process's old bytes) */
+			if (sweet_gpu_pool_alloc_owned(len, &pa, fPid, &zeroed)) {
 				IOLockLock(fLock);
 				v2ReuseDrain();		/* give the cache back and try once more */
 				IOLockUnlock(fLock);
-				if (sweet_gpu_pool_alloc(len, &pa)) {
+				if (sweet_gpu_pool_alloc_owned(len, &pa, fPid, &zeroed)) {
 					/* 1097: then every other client's cache (kern.sweet_gpu_pool_drainall), once more */
 					uint64_t back = sweet_mtl_drainall != 0 ? sweet_mtl_reuse_drain_all() : 0;
-					if (back == 0 || sweet_gpu_pool_alloc(len, &pa)) {
+					if (back == 0 || sweet_gpu_pool_alloc_owned(len, &pa, fPid, &zeroed)) {
 						fRefused++;
 						if (fRefused <= 4 || (fRefused & 31) == 0) {
 							IOLog("SWEET MTL: v2 %s: no pool block of %llu bytes #%u (holds %llu MB, %llu MB of the pool free, "
@@ -1020,15 +1022,17 @@ SweetAcceleratorUserClient::v2Method(uint32_t method, const void *in, uint32_t i
 				}
 			}
 			md = IOMemoryDescriptor::withPhysicalAddress(pa, len, kIODirectionInOut);
-			IOMemoryMap *km = md != NULL ? md->map(kIOMapWriteCombineCache) : NULL;
-			if (km == NULL) {
+			IOMemoryMap *km = md != NULL && !zeroed ? md->map(kIOMapWriteCombineCache) : NULL;
+			if (md == NULL || (km == NULL && !zeroed)) {
 				OSSafeReleaseNULL(md);
 				sweet_gpu_pool_free(pa, len);
 				return kIOReturnNoMemory;
 			}
-			bzero((void *)km->getVirtualAddress(), len);
-			__asm__ volatile ("dsb sy" ::: "memory");
-			km->release();
+			if (km != NULL) {
+				bzero((void *)km->getVirtualAddress(), len);
+				__asm__ volatile ("dsb sy" ::: "memory");
+				km->release();
+			}
 		}
 		IOLockLock(fLock);
 		uint64_t h = 0;

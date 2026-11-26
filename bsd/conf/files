@@ -133,6 +133,7 @@ bsd/dev/sweet_vmmu.c			standard
 bsd/dev/sweet_a6xx.c			standard
 bsd/dev/sweet_gpu.c			standard
 bsd/dev/sweet_mem.c			standard
+bsd/dev/sweet_gpool.c			standard
 bsd/dev/sweet_rpmh.c			standard
 bsd/dev/sweet_spmi.c			standard
 bsd/dev/sweet_charger.c			standard
