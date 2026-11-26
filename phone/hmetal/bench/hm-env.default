@@ -30,8 +30,8 @@ HM_HANG_BLAME=1
 
 # CoreAnimation prefs the dispatcher sets in every hakios-metal process (0 = set false, as SweetMetal2 does; 1 = CA's own)
 *:HM_CA_DEEP_FB=0
-*:HM_CA_FB_COMPRESSION=1
-*:HM_CA_IOSURFACE_COMPRESSION=1
+*:HM_CA_FB_COMPRESSION=0
+*:HM_CA_IOSURFACE_COMPRESSION=0
 
 # (hm-int3) the stage cache's check, for the first days on cache format 2: one stage or kernel in 20 read from the
 # cache, the memo or a seed compiled again in the background and compared ("hm-cache: verify ok N of M" / "STALE").
