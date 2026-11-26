@@ -1409,7 +1409,6 @@ HM_GATE_FLAG=1
 # 2026-11-26: Safari / WebKit.GPU smoothness (safari-nob3a8: bbd GPU 13.99->12.65 ms, mean interval 19.7->16.1 ms, swipe 4+v 15->10, 56-67 fps).
 # Keep HM_CA_B3A8=1 in backboardd/SpringBoard for App Library; disable in WebKit.GPU and set UBWC_RT=0 globally.
 *:HM_UBWC_RT=0
-com.apple.WebKit.GPU:HM_CA_B3A8=0
 com.apple.WebKit.GPU:HM_PLUG_FAST=1
 com.apple.WebKit.GPU:HM_NOUC=1
 com.apple.WebKit.GPU:HM_DEFER=1
