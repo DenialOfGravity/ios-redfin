@@ -20,6 +20,7 @@ note_1116 = "Re-baselined from claude/redfin-handover-2026-11-16.md sections 1 a
 
 # What runs: image/kernel/cmdline. Never applied by state.py (no reboots): `cycle` / `boot` do that; diff checks kern.uuid and kern.bootargs.
 [boot]
+# 2026-11-26 (evening, adopted from the phone): DEFAULT = ui90 kernel 9e965e4b61 (branch ui90, local) = ui90 items 2+5 (1314-1319) + hm-state + 1321 display pace/tribuf + 1323 vsync/bigcore pace (sweet_vsyncphase 7000, ui_bigcore 127, vsync_lock 1) + 1325 2D present-path GPU ring gate + batched A2D blits; image rui90p (base rui90n, cmdline = ui90-m29: sweetui90=29 = GPU pool v2 off, no keepsyms). Docs: claude/redfin-status-2026-11-26-rui90p-safari.md. Previous default: stall-det / rstall6.
 # 2026-11-26 (owner: new default): DEFAULT = private kernel stall-det 7f8ef8f7d9 (local only, branch hm-perf/stall-det, bundle agent/stage/stall-det.bundle) = wake-combo a990617b (1309 sweet_wlan poll tuning act_mode=1 hold_ms=50, 1310 wakeup profiler + idle gates off) + 1311 stall detector, 1312 WDT bark dump (+ lastlog mirror, does not survive resets), 1313 kernel NETLOG to 192.168.7.1:6666 (tools-claude/netlog-rx.py); image rstall6 (base rwake1 -> raud28, cmdline.raud7). HakiosMetal hm-perf c3c19f90 (HM_DRAW_DIRECT) + 12 env perf switches. Previous default: privr-pm 6cf7951afc / raud28.
 # 2026-11-25 (xnu-bridges): DEFAULT = private kernel privr-pm 6cf7951afc (local only, bundle agent/stage/pm-p1.bundle) = e6287c14b4 + 1305..1308 XNU kernel hardware bridges (1305 WCN3998 Bluetooth H4 bridge, 1306 ADSP SEE sensors sweet_sensors, 1307 GNSS sweet_loc + PDS relay, 1308 WCN3990 Wi-Fi sweet_wlan + wifi_sig=35 default) and sweetfpcd wakeup fix (6fe11097); image raud28 (base raud27 -> ... -> raud21/raud16 -> rsms1, cmdline.raud7). Previous default: privr-pm e6287c14b4 / raud21.
 # 2026-11-25 (deep-pm): DEFAULT = private kernel privr-pm e6287c14b4 (local only, bundle agent/stage/pm-p1.bundle) = privr-audit1 2172618d2e + 1299..1304 Deep PM & Sleep (vsync pause, OLED DCS 0x28 sleep-blank default on, DWC3/IPCC/FPC IRQs + MPSS/LPASS split, silent audio feeder pause, Silver 576/300 MHz DVFS floor, default sweetidle=2 rail-pc 0x40000004 + GICR resume, display-off non-prox sensor quiesce); image raud21 (base raud16 -> rsms1, cmdline.raud7). Previous default: privr-audit1 / raud16.
@@ -35,20 +36,20 @@ note_1116 = "Re-baselined from claude/redfin-handover-2026-11-16.md sections 1 a
 # 2026-11-19 (owner decision): DEFAULT = private kernel priv-simhold-4b20304d13 (local branch priv-ife 4b20304 = camera private line + redfin-int 60097d6: 1265 SIM PIN hold, 1266 bind slots), image rsim5 = base r5tid17 + that kernel, cmdline unchanged (tid2). Local only, never pushed; bundle private/camera/build/priv-simhold3.bundle. Public equivalent: builds/xnu/60097d6e2f7c9e8d4a65f544fde1cd05365e4354-60097d6e2f (no private camera code). Previous default: ws-tid-k ec02376b5c / r5tid17.
 # 2026-11-17: promoted ws-int-k27-perf = ws-int-k27 (dbd0752e6f, cell data) + 1159 gpustats, 1160 perf counters, 1161 hang dump, 1162 p disp on|off (all off by default). Branch head 29b7f4c is NOTES only.
 # 2026-11-17 (night): promoted the native two-cluster kernel ws-amp-p3 83548e279b = ws-int-k27-uirebal (k27-perf + 1163 ui_rebal + 1164 appmain, both off) + 1180 AMP topology/Edge + 1181 kern.sweet_edge_pref (1) + 1182 SweetCLPC (kern.sweet_clpc 15 below). Image rclpc2. Fallback: the SMP kernel builds/xnu/ws-int-k27-perf-9b6aa022d6 (image rk27p). Docs: claude/redfin-status-2026-11-17-amp-promoted.md.
-image = "rstall6"
-base = "rwake1"
-kernel_dir = "builds/xnu/stall-det-7f8ef8f7d9"
-kernel_branch = "stall-det"
-kernel_sha = "7f8ef8f7d9"
-kernel_uuid = "4A4B2EFE-0234-3C55-A72A-7C462F5D1C08"
-cmdline_file = "agent/stage/cmdline.raud7"
 # 2026-11-19 (simfix): TEMP boot = builds/xnu/priv-simhold-4b20304d13 (image rsim5) = priv-ife 1e19e5b + redfin-int ws-k-simhold (1265 kern.sweet_uim_pin_hold_ms default 45000: CommCenter cached-PIN unlock held 45 s after modem READY, fixes the modem ps_rm crash / cellular "Searching"; 1266 bind retry slots 8->32: cellular data). Local only, never pushed. Public equivalent: redfin-int 60097d6 (not built/booted). Every [boot] kernel without 1265 crashes the modem when the PIN cache is valid.
 # 2026-11-19 (final): TEMP boot = private camera kernel builds/xnu/priv-ife-1e19e5b16d (image r75all; priv-ife 1e19e5b = redfin-int 3f95250 + private 1257 r5 per-mode IFE clocks; local only, never pushed); temp sysctls kern.sweet_ife=1, kern.sweet_surf_inuse=1.
 # 2026-11-19: the phone runs a private camera kernel (priv-ife-<sha>, local only, not in git) as a TEMP boot for camera/display work: same public patches (1258 surf_inuse, 1260/1261 present fix) + the private camera patch. Its kern.sweet_ife* / kern.sweet_surf_inuse are temp sysctls, not kept here. This [boot] entry stays the baseline to return to.
 # 2026-11-18 (owner-confirmed Touch ID baseline): kernel ws-tid-k ec02376 (Touch ID line + sweettouchid=1), image r5tid17 = base mesa-a1 + cmdline ...-tid2 (keepsyms=1 dropped, sweetfbx=263)
-bootargs = "debug=0xc serial=3 cpus=8 keepsyms=1 rd=ufsroot0 ufsrw=1 rootrw=1 unentitled_ios_sim_launch=1 ignition_level=1 launchd_unsecure_cache=1 wdt=-1 sweetfb_noconsole=1 sweetfb_hz=90 sweetusb=2 sweetgpufreq=4 sweetbattery=1 sweetgpu=1 sweetmtl=2 sectouch=1 sweethaptic=2 sweetbl=1 sweetnull=backboardd sweettorch=2 sweetcam=2 sweetcamdev=1 flamecpufreq=2 sweetbig=2 adsp=2 adsp_sleep=1 sndgpio=1 sound=4 mic=1 micgain=51 sweetbtnub=7 btbridge=1 sweetfbx=263 sectouchx=0xd sweetfbflip=1 sweetgov=4060 sweetrtcoff=1792779327 xram=15 sweetabp=15 sweetbb=31 sweetufs=15 sweetubwc=2 sweettouchid=1"
-
 # Paths state.py may write (roots) and how the dump is read. Outside roots or under firmware: apply refuses.
+image = "rui90p"
+base = "rui90n"
+kernel_dir = "builds/xnu/ui90-9e965e4b61"
+kernel_branch = "ui90"
+kernel_sha = "9e965e4b61"
+kernel_uuid = "77E772D0-B86F-3985-87FA-BBB0B3378FE8"
+cmdline_file = "rui90p/rui90p.cmdline"
+bootargs = "debug=0xc serial=3 cpus=8 rd=ufsroot0 ufsrw=1 rootrw=1 unentitled_ios_sim_launch=1 ignition_level=1 launchd_unsecure_cache=1 wdt=-1 sweetfb_noconsole=1 sweetfb_hz=90 sweetusb=2 sweetgpufreq=4 sweetbattery=1 sweetgpu=1 sweetmtl=2 sectouch=1 sweethaptic=2 sweetbl=1 sweetnull=backboardd sweettorch=2 sweetcam=2 sweetcamdev=1 flamecpufreq=2 sweetbig=2 adsp=2 adsp_sleep=1 sndgpio=1 sound=4 mic=1 micgain=51 sweetbtnub=7 btbridge=1 sweetfbx=263 sectouchx=0xd sweetfbflip=1 sweetgov=4060 sweetrtcoff=1792779327 xram=15 sweetabp=15 sweetbb=31 sweetufs=15 sweetubwc=2 sweettouchid=1 sweetui90=29"
+
 [managed]
 roots = [
   "/var/local",
@@ -62,6 +63,10 @@ roots = [
   "/System/Library/LaunchDaemons/com.apple.biometrickitd.mesa.plist",
 ]
 ignore = [
+  # 2026-11-26: pa put/revert's own rollback copies, and the live HakiosMetal seed cache (read by m2shim/plugin, like cache/*)
+  "*.st-prev",
+  "*.st-reverted",
+  "/var/local/hmetal/cache-seed/*",
   "/var/local/scratch/*",
   "/var/local/tmp/*",
   "/var/local/m2v-cache/*",
@@ -71,6 +76,19 @@ ignore = [
   "/var/local/fw/rmtfs/*",
 ]
 volatile = [
+  # 2026-11-26: runtime state written by daemons / hakios-metal (markers, locks, trip records, live status)
+  "/var/local/hmetal/intent/*",
+  "/var/local/hmetal/trips/*",
+  "/var/local/hmetal/ca/bbd-hm.tripped*",
+  "/var/local/hmetal/ca/trace-go",
+  "/var/local/hmetal/ca/dd-go",
+  "/var/local/loc.status",
+  "/var/local/locd.lock-kept",
+  "/var/local/tz/qsee.lock",
+  "/var/local/tz/gk/*",
+  "/var/local/keystore/*",
+  "*.log.old",
+  "*.out",
   "*.log",
   "/var/local/wland.log.prev",
   "/var/local/cell.status",
@@ -180,7 +198,7 @@ scratch = "/var/local/scratch"
 "kern.sweet_data_opts" = 4
 "kern.sweet_fb_early_retire" = 0
 "kern.sweet_fb_hz" = 90
-"kern.sweet_gov_framehold" = 0
+"kern.sweet_gov_framehold" = 65
 "kern.sweet_gpu_cap_mb" = 256
 "kern.sweet_gpu_dcvs" = 0
 "kern.sweet_gpu_dcvs_boost_ms" = 1000
@@ -191,8 +209,6 @@ scratch = "/var/local/scratch"
 "kern.sweet_gpu_pool_fit" = 1
 "kern.sweet_gpu_reserve_mb" = 160
 "kern.sweet_gpu_tlb" = 0
-"kern.sweet_haptic" = 12
-"kern.sweet_ipa_arm" = 0
 "kern.sweet_ipa_drv" = 1
 "kern.sweet_ipa_ee1" = 0
 "kern.sweet_ipa_join_s" = 40
@@ -257,7 +273,6 @@ scratch = "/var/local/scratch"
 "kern.sweet_surfalign_limits" = 1
 "kern.sweet_surfkeep" = 2
 "kern.sweet_surfpad" = 1
-"kern.sweet_surfpad_grew" = 0
 "kern.sweet_swapdone" = 1
 "kern.sweet_torch" = 0
 "kern.sweet_torch_alarm" = 1
@@ -273,7 +288,7 @@ scratch = "/var/local/scratch"
 "kern.sweet_ufs_guard" = 1
 "kern.sweet_ufs_recover" = 0
 "kern.sweet_ufs_recover_test" = 0
-"kern.sweet_ui_bigcore" = 1
+"kern.sweet_ui_bigcore" = 127
 "kern.sweet_usb_poll_us" = 100
 "kern.sweet_usb_recover" = 1
 "kern.sweet_venus" = 0
@@ -287,10 +302,9 @@ scratch = "/var/local/scratch"
 "kern.sweet_voice_proxy_opts" = 0
 "kern.sweet_voice_proxy_pace" = 1
 "kern.sweet_voice_route" = 2
-"kern.sweet_vsync_lock" = 0
-"kern.sweet_vsyncphase" = 5000
+"kern.sweet_vsync_lock" = 1
+"kern.sweet_vsyncphase" = 7000
 "kern.sweet_vsyncphase_grid" = 0
-"kern.sweet_wds_profiles_ack" = 0
 
 # Processes expected up. restart = the command apply runs after installing something that names this process.
 [[process]]
@@ -1022,15 +1036,15 @@ note = "AirFair moved aside (FairPlay off; KNOWN-GOOD rk3a notes)"
 
 [[bundle]]
 path = "/var/local/hmetal/lib/HakiosMetal.bundle"
-source = "builds/hmetal-mesa/hm-perf-r2p4-d8119bd5ea/bench/HakiosMetal.bundle"
+source = "builds/hmetal-mesa/ui90-4a9d5cd855/bench/HakiosMetal.bundle"
 target = "hmetal-mesa"
-ref = "hm-perf"
-sha = "d8119bd5ea"
-note = "2026-11-26 (owner: promote if round 2 improves perf): hm-perf d8119bd5 = c3c19f90 + draw CPU round 2 (cf552a0c HM_GROUP_SKIP, 89e32e2a HM_DEFER_POOL, f96ef768 HM_LINK_MEMO, d8119bd5 HM_ENV_CACHE; all default 1, 0 = old path, byte-identical). Host drawbench 3.80 -> 3.43 us/draw; phone fpsbench 39.5/40.8 vs c3c19f90 38.8/41.0, blurcheck 0/4; HM_PROF post cost 4-5 us vs 6-8 with switches off. Doc claude/redfin-hm-drawcpu-round2-2026-11-26.md. Previous c3c19f903e (sha f28696b4)."
+ref = "ui90"
+sha = "4a9d5cd855"
+note = "2026-11-26 (evening, adopted from the phone): ui90 4a9d5cd8 = merge of ui90-hmstate (5u heap sub-allocation, HM_HEAP) into ui90 on top of hm-perf d8119bd5. CodeResources differs from the build folder (re-signed on install); hashes are the phone's. Previous d8119bd5ea (sha eae507a0)."
 restart = "backboardd"
 CFBundleIdentifier = "org.redfin.hakios-metal-bench"
 CFBundleVersion = "1"
-files = { HakiosMetal = "eae507a028eb028a013a627b12fd3017341c2b7f014405a969f5d1fa062453e2", "Info.plist" = "4e5e31dbeee1dddbe8cee3b74cbe495dd24ffeb0849aeca21fc9b0405417aebe", "_CodeSignature/CodeResources" = "f5a4b03ae21014fc8b190da34c65d058dfda3987f87a4164dd455a5fe28a10c3" }
+files = { HakiosMetal = "627c22a6c59dfa81795c2702a3e7b45fd47e7935fd7668bcbbc15f293a877cdc", "Info.plist" = "4e5e31dbeee1dddbe8cee3b74cbe495dd24ffeb0849aeca21fc9b0405417aebe", "_CodeSignature/CodeResources" = "fb8574a249a0530901da6adb9168abb16330034719fb68d6bbac3bb9af7253f1" }
 
 [[bundle]]
 path = "/var/local/hmetal/lib/SweetMetal2.bundle"
@@ -3942,7 +3956,7 @@ note = "the stock FPC fingerprint TA from the phone's own vendor partition: neve
 [[flag]]
 path = "/var/local/fpc/gk-test.pw"
 secret = true
-sha256 = "<adopt from the phone: secret, never printed>"
+sha256 = "b1eefae198b3a7e1e8313f10263f48223082cec709bb0127a61d23f61604ccbb"
 mode = "600"
 note = "STOP-GAP enrol credential (gk-test-file) until the kernel-derived GK password (audit 5.4); not needed for matching"
 
@@ -4072,3 +4086,477 @@ sha256 = "6fa03144ff1b7bc9b2b30d140d0c083d74ab27d945c87bd5f3f50f0bc6a1dbed"
 mode = "644"
 owner = "0:0"
 note = "2026-11-19 locreset fix: pds=1 = sweetlocd (ws-gnss-pdsfix 653d3d4) answers locationd's PDS via the kernel relay (kern.sweet_qmux_pds 1, kern.sweet_mqrtr_aux 1). locationd's PDS ping needs reported (GPS_SERVICE_STATE_IND 0x0020) and queried (GET 0x0020 TLV1 byte1) tracking state == 2 while tracking; the canned policy answered 1 and sent no indication -> 'wrong state track' TIMEOUT -> CommCenter HardReset 'AP-triggered: locationd PDS - wrong tracking state' ~2-3 min after every boot. 2026-11-19 evening: + unlock=mi-keep (GNSS engine lock 0x3 -> 0x2, MI open, NI/E911 locked, kept in modem EFS; original in /var/local/locd.lock-kept; undo with the word unlock=restore), time=1, xtra=. sweetlocd ws-gnss-fix 1348045."
+
+# 2026-11-26 (manifest adopted from the phone): stale copies and test leftovers found by state diff; cleanup = pa state apply --retire (owner OK first)
+[[retired]]
+path = "/var/local/hmetal/SweetMetal2-shim.bundle.int2-knowngood"
+reason = "old hakios-metal stage/seed/bundle copy: the git manifest history is the backup now"
+
+[[retired]]
+path = "/var/local/hmetal/cache-seed.off-y1114"
+reason = "old hakios-metal stage/seed/bundle copy: the git manifest history is the backup now"
+
+[[retired]]
+path = "/var/local/hmetal/cache-seed.pre-int6"
+reason = "old hakios-metal stage/seed/bundle copy: the git manifest history is the backup now"
+
+[[retired]]
+path = "/var/local/hmetal/cache-seed.pre-ubwc2"
+reason = "old hakios-metal stage/seed/bundle copy: the git manifest history is the backup now"
+
+[[retired]]
+path = "/var/local/hmetal/lib/HakiosMetal.bundle.int2-knowngood"
+reason = "old hakios-metal stage/seed/bundle copy: the git manifest history is the backup now"
+
+[[retired]]
+path = "/var/local/hmetal/stage-alib"
+reason = "old hakios-metal stage/seed/bundle copy: the git manifest history is the backup now"
+
+[[retired]]
+path = "/var/local/hmetal/stage-alib2"
+reason = "old hakios-metal stage/seed/bundle copy: the git manifest history is the backup now"
+
+[[retired]]
+path = "/var/local/hmetal/stage-defer"
+reason = "old hakios-metal stage/seed/bundle copy: the git manifest history is the backup now"
+
+[[retired]]
+path = "/var/local/hmetal/stage-int10"
+reason = "old hakios-metal stage/seed/bundle copy: the git manifest history is the backup now"
+
+[[retired]]
+path = "/var/local/hmetal/stage-int12"
+reason = "old hakios-metal stage/seed/bundle copy: the git manifest history is the backup now"
+
+[[retired]]
+path = "/var/local/hmetal/stage-int14"
+reason = "old hakios-metal stage/seed/bundle copy: the git manifest history is the backup now"
+
+[[retired]]
+path = "/var/local/hmetal/stage-int4"
+reason = "old hakios-metal stage/seed/bundle copy: the git manifest history is the backup now"
+
+[[retired]]
+path = "/var/local/hmetal/stage-int5"
+reason = "old hakios-metal stage/seed/bundle copy: the git manifest history is the backup now"
+
+[[retired]]
+path = "/var/local/hmetal/stage-int5b"
+reason = "old hakios-metal stage/seed/bundle copy: the git manifest history is the backup now"
+
+[[retired]]
+path = "/var/local/hmetal/stage-int6"
+reason = "old hakios-metal stage/seed/bundle copy: the git manifest history is the backup now"
+
+[[retired]]
+path = "/var/local/hmetal/stage-int7"
+reason = "old hakios-metal stage/seed/bundle copy: the git manifest history is the backup now"
+
+[[retired]]
+path = "/var/local/hmetal/stage-int9"
+reason = "old hakios-metal stage/seed/bundle copy: the git manifest history is the backup now"
+
+[[retired]]
+path = "/var/local/hmetal/stage-ubwc2"
+reason = "old hakios-metal stage/seed/bundle copy: the git manifest history is the backup now"
+
+[[retired]]
+path = "/var/local/bin/sweetlocd.lk1"
+reason = "pre-change backup / old experiment copy: the git manifest history is the backup now"
+
+[[retired]]
+path = "/var/local/bin/sweetlocd.pre-g2"
+reason = "pre-change backup / old experiment copy: the git manifest history is the backup now"
+
+[[retired]]
+path = "/var/local/bin/sweetlocd.pre-g3"
+reason = "pre-change backup / old experiment copy: the git manifest history is the backup now"
+
+[[retired]]
+path = "/var/local/bin/sweetlocd.pre-g4"
+reason = "pre-change backup / old experiment copy: the git manifest history is the backup now"
+
+[[retired]]
+path = "/var/local/bin/sweetlocd.pre-h"
+reason = "pre-change backup / old experiment copy: the git manifest history is the backup now"
+
+[[retired]]
+path = "/var/local/bin/sweetlocd.pre-j"
+reason = "pre-change backup / old experiment copy: the git manifest history is the backup now"
+
+[[retired]]
+path = "/var/local/bin/sweetlocd.pre-k"
+reason = "pre-change backup / old experiment copy: the git manifest history is the backup now"
+
+[[retired]]
+path = "/var/local/bin/venusctl.pre-dec"
+reason = "pre-change backup / old experiment copy: the git manifest history is the backup now"
+
+[[retired]]
+path = "/var/local/bin/venusctl.pre-p0c"
+reason = "pre-change backup / old experiment copy: the git manifest history is the backup now"
+
+[[retired]]
+path = "/var/local/bin/venusctl.pre-p0d"
+reason = "pre-change backup / old experiment copy: the git manifest history is the backup now"
+
+[[retired]]
+path = "/var/local/bin/venusctl.pre-v14"
+reason = "pre-change backup / old experiment copy: the git manifest history is the backup now"
+
+[[retired]]
+path = "/var/local/bin/venusctl.pre-v15"
+reason = "pre-change backup / old experiment copy: the git manifest history is the backup now"
+
+[[retired]]
+path = "/var/local/bin/venusd.pre-v14"
+reason = "pre-change backup / old experiment copy: the git manifest history is the backup now"
+
+[[retired]]
+path = "/var/local/camera-log"
+reason = "one-off test output or marker from an old experiment"
+
+[[retired]]
+path = "/var/local/camera_test.raw"
+reason = "one-off test output or marker from an old experiment"
+
+[[retired]]
+path = "/var/local/fpc/fpcd.off.pre-sweetctl-absent"
+reason = "pre-change backup / old experiment copy: the git manifest history is the backup now"
+
+[[retired]]
+path = "/var/local/hmetal/ca/a2-osl1.txt"
+reason = "one-off test output or marker from an old experiment"
+
+[[retired]]
+path = "/var/local/hmetal/ca/a2-osl1all.txt"
+reason = "one-off test output or marker from an old experiment"
+
+[[retired]]
+path = "/var/local/hmetal/ca/bbd-hm.k4bench"
+reason = "one-off test output or marker from an old experiment"
+
+[[retired]]
+path = "/var/local/hmetal/ca/bbd-hm.k4dd"
+reason = "one-off test output or marker from an old experiment"
+
+[[retired]]
+path = "/var/local/hmetal/env.default.pre-alib"
+reason = "pre-change backup / old experiment copy: the git manifest history is the backup now"
+
+[[retired]]
+path = "/var/local/hmetal/env.default.pre-alib2"
+reason = "pre-change backup / old experiment copy: the git manifest history is the backup now"
+
+[[retired]]
+path = "/var/local/hmetal/env.default.pre-defer"
+reason = "pre-change backup / old experiment copy: the git manifest history is the backup now"
+
+[[retired]]
+path = "/var/local/hmetal/env.default.pre-int10"
+reason = "pre-change backup / old experiment copy: the git manifest history is the backup now"
+
+[[retired]]
+path = "/var/local/hmetal/env.default.pre-int12"
+reason = "pre-change backup / old experiment copy: the git manifest history is the backup now"
+
+[[retired]]
+path = "/var/local/hmetal/env.default.pre-int14"
+reason = "pre-change backup / old experiment copy: the git manifest history is the backup now"
+
+[[retired]]
+path = "/var/local/hmetal/env.default.pre-int5"
+reason = "pre-change backup / old experiment copy: the git manifest history is the backup now"
+
+[[retired]]
+path = "/var/local/hmetal/env.default.pre-int5b"
+reason = "pre-change backup / old experiment copy: the git manifest history is the backup now"
+
+[[retired]]
+path = "/var/local/hmetal/env.default.pre-int6"
+reason = "pre-change backup / old experiment copy: the git manifest history is the backup now"
+
+[[retired]]
+path = "/var/local/hmetal/env.default.pre-int7"
+reason = "pre-change backup / old experiment copy: the git manifest history is the backup now"
+
+[[retired]]
+path = "/var/local/hmetal/env.default.pre-int9"
+reason = "pre-change backup / old experiment copy: the git manifest history is the backup now"
+
+[[retired]]
+path = "/var/local/hmetal/env.default.pre-ubwc2"
+reason = "pre-change backup / old experiment copy: the git manifest history is the backup now"
+
+[[retired]]
+path = "/var/local/hmetal/env.df-a"
+reason = "pre-change backup / old experiment copy: the git manifest history is the backup now"
+
+[[retired]]
+path = "/var/local/hmetal/env.df-b"
+reason = "pre-change backup / old experiment copy: the git manifest history is the backup now"
+
+[[retired]]
+path = "/var/local/hmetal/env.df-b1"
+reason = "pre-change backup / old experiment copy: the git manifest history is the backup now"
+
+[[retired]]
+path = "/var/local/hmetal/env.df-c2"
+reason = "pre-change backup / old experiment copy: the git manifest history is the backup now"
+
+[[retired]]
+path = "/var/local/hmetal/env.df-c2t"
+reason = "pre-change backup / old experiment copy: the git manifest history is the backup now"
+
+[[retired]]
+path = "/var/local/hmetal/env.df-c3"
+reason = "pre-change backup / old experiment copy: the git manifest history is the backup now"
+
+[[retired]]
+path = "/var/local/hmetal/env.df-d0"
+reason = "pre-change backup / old experiment copy: the git manifest history is the backup now"
+
+[[retired]]
+path = "/var/local/hmetal/env.df-d1"
+reason = "pre-change backup / old experiment copy: the git manifest history is the backup now"
+
+[[retired]]
+path = "/var/local/hmetal/env.df-da"
+reason = "pre-change backup / old experiment copy: the git manifest history is the backup now"
+
+[[retired]]
+path = "/var/local/hmetal/env.df-db"
+reason = "pre-change backup / old experiment copy: the git manifest history is the backup now"
+
+[[retired]]
+path = "/var/local/hmetal/env.df-dp"
+reason = "pre-change backup / old experiment copy: the git manifest history is the backup now"
+
+[[retired]]
+path = "/var/local/hmetal/env.df-dt"
+reason = "pre-change backup / old experiment copy: the git manifest history is the backup now"
+
+[[retired]]
+path = "/var/local/hmetal/env.df-dtt"
+reason = "pre-change backup / old experiment copy: the git manifest history is the backup now"
+
+[[retired]]
+path = "/var/local/hmetal/env.df-f14"
+reason = "pre-change backup / old experiment copy: the git manifest history is the backup now"
+
+[[retired]]
+path = "/var/local/hmetal/env.df-f14n"
+reason = "pre-change backup / old experiment copy: the git manifest history is the backup now"
+
+[[retired]]
+path = "/var/local/hmetal/env.df-f14o"
+reason = "pre-change backup / old experiment copy: the git manifest history is the backup now"
+
+[[retired]]
+path = "/var/local/hmetal/env.df-f14o0"
+reason = "pre-change backup / old experiment copy: the git manifest history is the backup now"
+
+[[retired]]
+path = "/var/local/hmetal/env.df-final"
+reason = "pre-change backup / old experiment copy: the git manifest history is the backup now"
+
+[[retired]]
+path = "/var/local/hmetal/env.df-i12a"
+reason = "pre-change backup / old experiment copy: the git manifest history is the backup now"
+
+[[retired]]
+path = "/var/local/hmetal/env.df-i12b"
+reason = "pre-change backup / old experiment copy: the git manifest history is the backup now"
+
+[[retired]]
+path = "/var/local/hmetal/env.df-i12c"
+reason = "pre-change backup / old experiment copy: the git manifest history is the backup now"
+
+[[retired]]
+path = "/var/local/hmetal/env.df-i12d"
+reason = "pre-change backup / old experiment copy: the git manifest history is the backup now"
+
+[[retired]]
+path = "/var/local/hmetal/env.df-i12e"
+reason = "pre-change backup / old experiment copy: the git manifest history is the backup now"
+
+[[retired]]
+path = "/var/local/hmetal/env.df-n1"
+reason = "pre-change backup / old experiment copy: the git manifest history is the backup now"
+
+[[retired]]
+path = "/var/local/hmetal/env.df-p2"
+reason = "pre-change backup / old experiment copy: the git manifest history is the backup now"
+
+[[retired]]
+path = "/var/local/hmetal/env.df-pf"
+reason = "pre-change backup / old experiment copy: the git manifest history is the backup now"
+
+[[retired]]
+path = "/var/local/hmetal/env.df-trATR"
+reason = "pre-change backup / old experiment copy: the git manifest history is the backup now"
+
+[[retired]]
+path = "/var/local/hmetal/env.df-trDAT"
+reason = "pre-change backup / old experiment copy: the git manifest history is the backup now"
+
+[[retired]]
+path = "/var/local/hmetal/env.df-trFT"
+reason = "pre-change backup / old experiment copy: the git manifest history is the backup now"
+
+[[retired]]
+path = "/var/local/hmetal/env.df-trN0T"
+reason = "pre-change backup / old experiment copy: the git manifest history is the backup now"
+
+[[retired]]
+path = "/var/local/hmetal/env.df-trN0T2"
+reason = "pre-change backup / old experiment copy: the git manifest history is the backup now"
+
+[[retired]]
+path = "/var/local/hmetal/env.df-trN1T"
+reason = "pre-change backup / old experiment copy: the git manifest history is the backup now"
+
+[[retired]]
+path = "/var/local/hmetal/env.df-trPFT"
+reason = "pre-change backup / old experiment copy: the git manifest history is the backup now"
+
+[[retired]]
+path = "/var/local/hmetal/env.df-trTTT"
+reason = "pre-change backup / old experiment copy: the git manifest history is the backup now"
+
+[[retired]]
+path = "/var/local/hmetal/env.df-trace"
+reason = "pre-change backup / old experiment copy: the git manifest history is the backup now"
+
+[[retired]]
+path = "/var/local/hmetal/env.df-trace2"
+reason = "pre-change backup / old experiment copy: the git manifest history is the backup now"
+
+[[retired]]
+path = "/var/local/hmetal/env.df-u"
+reason = "pre-change backup / old experiment copy: the git manifest history is the backup now"
+
+[[retired]]
+path = "/var/local/hmetal/env.df-u1"
+reason = "pre-change backup / old experiment copy: the git manifest history is the backup now"
+
+[[retired]]
+path = "/var/local/hmetal/env.fo0"
+reason = "pre-change backup / old experiment copy: the git manifest history is the backup now"
+
+[[retired]]
+path = "/var/local/hmetal/env.fo1"
+reason = "pre-change backup / old experiment copy: the git manifest history is the backup now"
+
+[[retired]]
+path = "/var/local/hmetal/env.fo2"
+reason = "pre-change backup / old experiment copy: the git manifest history is the backup now"
+
+[[retired]]
+path = "/var/local/hmetal/env.int2-knowngood"
+reason = "pre-change backup / old experiment copy: the git manifest history is the backup now"
+
+[[retired]]
+path = "/var/local/hmetal/env.k5-b3a8on"
+reason = "pre-change backup / old experiment copy: the git manifest history is the backup now"
+
+[[retired]]
+path = "/var/local/hmetal/env.knowngood-p16"
+reason = "pre-change backup / old experiment copy: the git manifest history is the backup now"
+
+[[retired]]
+path = "/var/local/hmetal/env.pre-alib"
+reason = "pre-change backup / old experiment copy: the git manifest history is the backup now"
+
+[[retired]]
+path = "/var/local/hmetal/env.pre-alib2"
+reason = "pre-change backup / old experiment copy: the git manifest history is the backup now"
+
+[[retired]]
+path = "/var/local/hmetal/env.pre-df"
+reason = "pre-change backup / old experiment copy: the git manifest history is the backup now"
+
+[[retired]]
+path = "/var/local/hmetal/env.pre-fo"
+reason = "pre-change backup / old experiment copy: the git manifest history is the backup now"
+
+[[retired]]
+path = "/var/local/hmetal/env.pre-g1114"
+reason = "pre-change backup / old experiment copy: the git manifest history is the backup now"
+
+[[retired]]
+path = "/var/local/hmetal/env.pre-g1115"
+reason = "pre-change backup / old experiment copy: the git manifest history is the backup now"
+
+[[retired]]
+path = "/var/local/hmetal/env.pre-i9"
+reason = "pre-change backup / old experiment copy: the git manifest history is the backup now"
+
+[[retired]]
+path = "/var/local/hmetal/env.pre-j1115"
+reason = "pre-change backup / old experiment copy: the git manifest history is the backup now"
+
+[[retired]]
+path = "/var/local/hmetal/env.pre-k10"
+reason = "pre-change backup / old experiment copy: the git manifest history is the backup now"
+
+[[retired]]
+path = "/var/local/hmetal/env.pre-k4"
+reason = "pre-change backup / old experiment copy: the git manifest history is the backup now"
+
+[[retired]]
+path = "/var/local/hmetal/env.pre-k5"
+reason = "pre-change backup / old experiment copy: the git manifest history is the backup now"
+
+[[retired]]
+path = "/var/local/hmetal/env.pre-ub"
+reason = "pre-change backup / old experiment copy: the git manifest history is the backup now"
+
+[[retired]]
+path = "/var/local/hmetal/env.pre-y1114"
+reason = "pre-change backup / old experiment copy: the git manifest history is the backup now"
+
+[[retired]]
+path = "/var/local/hmetal/m2-fallback.pre-untrip"
+reason = "pre-change backup / old experiment copy: the git manifest history is the backup now"
+
+[[retired]]
+path = "/var/local/hmetal/m2-procs.pre-blackfix"
+reason = "pre-change backup / old experiment copy: the git manifest history is the backup now"
+
+[[retired]]
+path = "/var/local/hmetal/m2-procs.pre-g1114"
+reason = "pre-change backup / old experiment copy: the git manifest history is the backup now"
+
+[[retired]]
+path = "/var/local/hmetal/m2-procs.pre-g1115"
+reason = "pre-change backup / old experiment copy: the git manifest history is the backup now"
+
+[[retired]]
+path = "/var/local/hmetal/trip-test"
+reason = "one-off test output or marker from an old experiment"
+
+[[retired]]
+path = "/var/local/locd.v14"
+reason = "pre-change backup / old experiment copy: the git manifest history is the backup now"
+
+[[retired]]
+path = "/var/local/sensd.off.pre-sweetctl-absent"
+reason = "pre-change backup / old experiment copy: the git manifest history is the backup now"
+
+[[retired]]
+path = "/var/local/sweetctl/boot.conf.pre-n12"
+reason = "pre-change backup / old experiment copy: the git manifest history is the backup now"
+
+[[retired]]
+path = "/var/local/sweetctl/boot.conf.pre-p16-absent"
+reason = "pre-change backup / old experiment copy: the git manifest history is the backup now"
+
+[[retired]]
+path = "/var/local/sweetctl/boot.conf.pre-sweetctl-absent"
+reason = "pre-change backup / old experiment copy: the git manifest history is the backup now"
+
+[[retired]]
+path = "/var/local/sweetctl/knobs.json.pre-n12"
+reason = "pre-change backup / old experiment copy: the git manifest history is the backup now"
+
