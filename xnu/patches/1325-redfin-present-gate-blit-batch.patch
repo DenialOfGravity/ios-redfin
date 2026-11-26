@@ -1,0 +1,200 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Antigravity <antigravity@google.com>
+Date: Thu, 26 Nov 2026 16:48:00 +0100
+Subject: [PATCH] redfin 1325: 2D present-path GPU ring gate and batched A2D blits
+
+1. On the multi-layer 2D present path (Maps/Photos, where sweet_scan.geom is
+   false), sweet_scan_submit_gate() returned 0 immediately, allowing backboardd
+   to flood the GPU ring 8-10 frames deep (qwait 70-115 ms, starving Maps and
+   wasting ~75% of backboardd GPU/CPU on dropped frames). Add a runtime-tunable
+   kern.sweet_present_gate (default 1) that bounds backboardd display submits
+   in flight on the non-scanout path via sweet_gpu_fence_wait_soft(wf, 50).
+   Direct scanout (sweet_scan_geom_active() == true) is untouched.
+2. Batch A2D blits in sweet_gpu_present_layers(): emit blit_init/prologue once
+   and cache flush/epilogue once per present IB instead of 6x (2 layers + 4
+   corners), with a lightweight color CCU flush + WFI only between overlapping
+   layers and skip bilinear filtering on 1:1 blits.
+---
+diff -ruN a/bsd/dev/sweet_a6xx.c b/bsd/dev/sweet_a6xx.c
+--- a/bsd/dev/sweet_a6xx.c	2026-11-26 15:32:04.380874299 +0100
++++ b/bsd/dev/sweet_a6xx.c	2026-11-26 16:49:33.524984208 +0100
+@@ -1869,7 +1869,7 @@
+ #define EV_PC_CCU_FLUSH_COLOR_TS 0x1d
+ #define EV_CACHE_INVALIDATE	0x31
+ 
+-uint32_t a6_blit_ib(const struct a6_gpu *g, const struct a6_blit *b, uint32_t *dw)
++uint32_t a6_blit_begin(const struct a6_gpu *g, uint32_t *dw)
+ {
+ 	(void)g;
+ 	uint32_t n = 0;
+@@ -1893,6 +1893,18 @@
+ 	EV(EV_PC_CCU_INVALIDATE_COLOR);
+ 	EV(EV_CACHE_INVALIDATE);
+ 	dw[n++] = a6_pkt7(A6_CP_WAIT_FOR_IDLE, 0);
++	return n;
++}
++
++uint32_t a6_blit_one(const struct a6_gpu *g, const struct a6_blit *b, uint32_t *dw, bool barrier)
++{
++	(void)g;
++	uint32_t n = 0;
++	uint64_t ts = a6_pool_va(A6_OFF_SCRATCH + 0x900);
++	if (barrier) {
++		EV_TS(EV_PC_CCU_FLUSH_COLOR_TS);
++		dw[n++] = a6_pkt7(A6_CP_WAIT_FOR_IDLE, 0);
++	}
+ 
+ 	/*
+ 	 * Blend: colour src * SRC_ALPHA + dst * ONE_MINUS_SRC_ALPHA, alpha src + dst * (1 - src alpha). RB_A2D_PIXEL_CNTL
+@@ -1954,12 +1966,27 @@
+ 	dw[n++] = 0;
+ 	dw[n++] = a6_pkt7(A6_CP_BLIT, 1);
+ 	dw[n++] = 3;			/* BLIT_OP_SCALE */
++	return n;
++}
++
++uint32_t a6_blit_end(const struct a6_gpu *g, uint32_t *dw)
++{
++	(void)g;
++	uint32_t n = 0;
++	uint64_t ts = a6_pool_va(A6_OFF_SCRATCH + 0x900);
+ 	EV_TS(EV_PC_CCU_FLUSH_COLOR_TS);
+-	EV_TS(EV_PC_CCU_FLUSH_DEPTH_TS);
+ 	EV_TS(EV_CACHE_FLUSH_TS);
+ #undef EV
+ #undef EV_TS
+ #undef REG
+ 	return n;
+ }
++
++uint32_t a6_blit_ib(const struct a6_gpu *g, const struct a6_blit *b, uint32_t *dw)
++{
++	uint32_t n = a6_blit_begin(g, dw);
++	n += a6_blit_one(g, b, dw + n, false);
++	n += a6_blit_end(g, dw + n);
++	return n;
++}
+ #endif
+diff -ruN a/bsd/dev/sweet_a6xx.h b/bsd/dev/sweet_a6xx.h
+--- a/bsd/dev/sweet_a6xx.h	2026-11-26 15:32:04.387263709 +0100
++++ b/bsd/dev/sweet_a6xx.h	2026-11-26 16:49:33.524275692 +0100
+@@ -204,6 +204,9 @@
+ 	uint32_t ubwc_data, ubwc_data_pitch;
+ };
+ #define A6_BLIT_MAX_DW	256
++uint32_t a6_blit_begin(const struct a6_gpu *g, uint32_t *dw);
++uint32_t a6_blit_one(const struct a6_gpu *g, const struct a6_blit *b, uint32_t *dw, bool barrier);
++uint32_t a6_blit_end(const struct a6_gpu *g, uint32_t *dw);
+ uint32_t a6_blit_ib(const struct a6_gpu *g, const struct a6_blit *b, uint32_t *dw);
+ 
+ #define A6_CP_NOP		0x10
+diff -ruN a/bsd/dev/sweet_gpu.c b/bsd/dev/sweet_gpu.c
+--- a/bsd/dev/sweet_gpu.c	2026-11-26 15:42:59.066027455 +0100
++++ b/bsd/dev/sweet_gpu.c	2026-11-26 16:49:33.528315324 +0100
+@@ -2083,7 +2083,8 @@
+ 	}
+ 	draw_buf = bb;
+ 	uint64_t fb_gva = BUF_GVA(bb);
+-	uint32_t n = 0;
++	/* 1325: single A2D init + single end flush across all layers and corner mattes */
++	uint32_t n = a6_blit_begin(&gpu, ib);
+ 	for (uint32_t i = 0; i < nl; i++) {
+ 		const struct sweet_gpu_layer *l = &ly[i];
+ 		struct a6_blit b = {
+@@ -2094,10 +2095,10 @@
+ 			.ubwc = l->ubwc != 0,
+ 			.ubwc_meta = l->ubwc_meta, .ubwc_meta_pitch = l->ubwc_meta_pitch,
+ 			.ubwc_data = l->ubwc_data, .ubwc_data_pitch = l->ubwc_data_pitch,
+-			.filter = true, .blend = l->blend != 0,
++			.filter = (l->sw != l->dw || l->sh != l->dh), .blend = l->blend != 0,
+ 			.premul = (sweet_present_layers & SWEET_LAYERS_PREMUL) != 0,     /* 1263 */
+ 		};
+-		n += a6_blit_ib(&gpu, &b, ib + n);
++		n += a6_blit_one(&gpu, &b, ib + n, i > 0);
+ 	}
+ 	if (ext) {
+ 		if (display_mask_radius != corner_radius) {
+@@ -2114,9 +2115,10 @@
+ 				.dx = (corner & 1) ? PANEL_W - ext : 0, .dy = (corner & 2) ? PANEL_H - ext : 0,
+ 				.dw = ext, .dh = ext, .blend = true,
+ 			};
+-			n += a6_blit_ib(&gpu, &matte, ib + n);
++			n += a6_blit_one(&gpu, &matte, ib + n, corner == 0);
+ 		}
+ 	}
++	n += a6_blit_end(&gpu, ib + n);
+ 	return present_submit_unlock(ib, n, t0, t1, 1);
+ }
+ 
+@@ -3347,6 +3349,7 @@
+     sysctl_sweet_gpu_tlbva_stats, "A", "SWEET GPU: 1316 mapping / TLB counters");
+ 
+ uint32_t sweet_scan_submit_gate(uint32_t gf);  /* 0985: SweetFramebuffer.cpp; 0989: a GPU-side wait's reference; 1104: gf */
++bool sweet_scan_geom_active(void);             /* 1325: SweetFramebuffer.cpp: true when direct scanout is live */
+ 
+ /*
+  * 1104: kern.sweet_scangate_flag 0|1 (default 1). A v2 submission may carry NativeAdrenoAbiSubmit.flags bit 0
+@@ -3514,6 +3517,13 @@
+ SYSCTL_INT(_kern, OID_AUTO, sweet_scangate_flag, CTLFLAG_RW | CTLFLAG_LOCKED, &sweet_scangate_flag, 0,
+     "SWEET SCANOUT: gate only display-writing submits of processes that flag them (1104, default 1)");
+ 
++/* 1325: present-path GPU ring gate (0 off, 1..3 max display submits in flight when !sweet_scan_geom_active()) */
++static int sweet_present_gate = 1;
++static uint32_t present_disp_fences[4];
++static uint32_t present_disp_idx;
++SYSCTL_INT(_kern, OID_AUTO, sweet_present_gate, CTLFLAG_RW | CTLFLAG_LOCKED, &sweet_present_gate, 0,
++    "SWEET GPU: max backboardd display submits in flight on 2D present path (1325, default 1)");
++
+ /*
+  * 1105: kern.sweet_scangate_mode 0|1|2|3 (= p scanout gate N; boot default 1 = boot-arg sweetscangate): 0 SwapEnd back
+  * pressure, 1 the swapper's GPU submits wait on the CPU for the last swap's latch, 2 the CP waits for it, 3 per surface:
+@@ -3642,6 +3652,22 @@
+ 		}
+ 	}
+ 	uint32_t wait_ref = sweet_scan_submit_gate(gf);
++	if (sweet_present_gate > 0 && wait_ref == 0 && (gf & 1u) && !sweet_scan_geom_active()) {
++		/* 1325: bound backboardd's ring backlog on multi-layer 2D present path (Maps/Photos) */
++		uint32_t depth = (uint32_t)sweet_present_gate;
++		if (depth > 3) {
++			depth = 3;
++		}
++		uint32_t idx = present_disp_idx;
++		if (idx >= depth) {
++			uint32_t wf = present_disp_fences[(idx - depth) & 3];
++			if (wf != 0 && !a6_fence_done(&gpu, wf)) {
++				SWEET_TRACE_START(SWT_GPU_GATE, pid, wf, depth, 4);
++				sweet_gpu_fence_wait_soft(wf, 50);
++				SWEET_TRACE_END(SWT_GPU_GATE, pid, wf, depth, 4);
++			}
++		}
++	}
+ 	if (__improbable(pt_abs != 0)) {
+ 		sweet_pace_trace_submit(pid, gf, pt_abs, mach_absolute_time());       /* 1113: entry, gate released */
+ 	}
+@@ -3676,6 +3702,9 @@
+ 		}
+ 		pid_fence[slot].pid = pid;
+ 		pid_fence[slot].fence = fence;
++		if ((gf & 1u)) {
++			present_disp_fences[present_disp_idx++ & 3] = fence;
++		}
+ 	}
+ 	lck_mtx_unlock(&sweet_gpu_lock);
+ 	*busy = fence == 0 && n > 0 && n <= a6_submit_max;     /* 1038 */
+diff -ruN a/iokit/Kernel/arm/SweetFramebuffer.cpp b/iokit/Kernel/arm/SweetFramebuffer.cpp
+--- a/iokit/Kernel/arm/SweetFramebuffer.cpp	2026-11-26 15:42:59.406028054 +0100
++++ b/iokit/Kernel/arm/SweetFramebuffer.cpp	2026-11-26 16:49:33.529068339 +0100
+@@ -5021,6 +5021,13 @@
+  * flags its display submissions. A bare submission (bit 1 without bit 0) of the swapper is not gated: offscreen passes,
+  * compute, pre-buffers. Counted in the 5 s gate line (flag display / bare / unflagged).
+  */
++extern "C" bool sweet_scan_geom_active(void);
++bool
++sweet_scan_geom_active(void)
++{
++	return sweet_scan.on && sweet_scan.geom;
++}
++
+ extern "C" uint32_t sweet_scan_submit_gate(uint32_t gf);
+ uint32_t
+ sweet_scan_submit_gate(uint32_t gf)
