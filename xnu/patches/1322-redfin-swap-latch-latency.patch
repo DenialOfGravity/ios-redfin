@@ -28,7 +28,7 @@ index dd0d5107..7c8b6559 100644
  	if (fb->fPowerOff) {
  		/* Fade out: halve every channel each vsync, then black, then idle. */
  		uint32_t step = fb->fFadeStep;
-@@ -5678,4 +5680,12 @@
+@@ -5678,5 +5680,13 @@
  }
  
 +static void
