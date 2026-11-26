@@ -54,6 +54,7 @@ bool sweet_gpu_present_busy(void);
 /* bsd/dev/sweet_gpu.c: the Adreno 640's 2D engine scales each frame onto the panel (boot-arg sweetgpu=1). */
 extern "C" {
 bool sweet_gpu_ready(void);
+bool sweet_gpu_is_fb_pa(uint64_t pa);
 int sweet_gpu_surface_slot(uint64_t key);
 int sweet_gpu_map_surface(uint64_t key, const uint64_t *pages, uint32_t npages, uint32_t page_size);
 void sweet_gpu_drop_surface(uint64_t key);
@@ -69,6 +70,9 @@ struct sweet_gpu_layer {
 	uint32_t  sx, sy, sw, sh;
 	uint32_t  dx, dy, dw, dh;
 	uint32_t  blend;
+	uint32_t  ubwc;
+	uint32_t  ubwc_meta, ubwc_meta_pitch;
+	uint32_t  ubwc_data, ubwc_data_pitch;
 };
 int sweet_gpu_present_layers(const struct sweet_gpu_layer *ly, uint32_t nl, uint32_t fb_pitch, uint32_t corner_radius);
 void sweet_gpu_layers_stats(uint32_t *landed, uint32_t *gpu_us, uint32_t *land_us, uint32_t *flipwait, uint32_t *slotbusy,
@@ -3645,7 +3649,7 @@ sweet_mdp_take(AppleCLCD *fb, const char *what)
 	}
 	for (uint32_t p = 0; p < 2; p++) {
 		uint32_t a = sweet_mdp_rd(MDP_VIG(p) + SSPP_SRC0), out = sweet_mdp_rd(MDP_VIG(p) + SSPP_OUT_SIZE);
-		if (a < SWEET_SPLASH_PA || a >= SWEET_SPLASH_PA + SWEET_SPLASH_LEN || (out & 0xffff) == 0 || (out >> 16) == 0 ||
+		if (((a < SWEET_SPLASH_PA || a >= SWEET_SPLASH_PA + SWEET_SPLASH_LEN) && !sweet_gpu_is_fb_pa(a)) || (out & 0xffff) == 0 || (out >> 16) == 0 ||
 		    sweet_mdp_rd(MDP_VIG(p) + SSPP_SRC_SIZE) == 0) {
 			IOLog("SWEET MDP: %s: vig%u (addr %x out %x) is not ABL's set-up: left alone\n", what, p, a, out);
 			return false;
@@ -7642,6 +7646,10 @@ AppleCLCD::presentGPU(const uint8_t *rec)
 		OSSafeReleaseNULL(s);
 		return gpu_fallback(2, "no surface (or the panel's own)");
 	}
+	if (s->ubwcLive) {
+		s->release();
+		return presentGPULayers(rec, mask);
+	}
 	if (s->pixelFormat != SWEET_FB_FORMAT_BGRA || s->elementWidth != 1 || s->elementHeight != 1 ||
 	    (s->bytesPerRow & 63) || s->width == 0 || s->height == 0 ||
 	    (uint64_t)s->offset + (uint64_t)s->bytesPerRow * s->height > s->memory->getLength()) {
@@ -7787,7 +7795,23 @@ AppleCLCD::presentGPULayers(const uint8_t *rec, uint32_t mask)
 		g->h = s->height;
 		g->pitch = s->bytesPerRow;
 		g->blend = nl > 1;      /* layer 0 (the lowest live one) is copied, the ones above blended over it */
-		g->kva = (sweet_fbx & SWEET_FBX_NOCLEAN) && !cpuWrote(s) ? 0 : s->kernelAddress();
+		if (s->ubwcLive) {
+			if (s->ubwcDataPitch == 0 || (s->ubwcDataPitch & 63) ||
+			    s->ubwcMetaPitch == 0 || (s->ubwcMetaPitch & 63) ||
+			    (uint64_t)s->ubwcData + (uint64_t)s->ubwcDataPitch * ((s->height + 15) & ~15u) > s->memory->getLength()) {
+				why = 18;
+				what = "layers: UBWC geometry";
+				break;
+			}
+			g->ubwc = 1;
+			g->ubwc_meta = s->ubwcMeta;
+			g->ubwc_meta_pitch = s->ubwcMetaPitch;
+			g->ubwc_data = s->ubwcData;
+			g->ubwc_data_pitch = s->ubwcDataPitch;
+			g->kva = 0;
+		} else {
+			g->kva = (sweet_fbx & SWEET_FBX_NOCLEAN) && !cpuWrote(s) ? 0 : s->kernelAddress();
+		}
 	}
 	if (why == 0 && nl == 0) {
 		why = 16;
@@ -7938,21 +7962,23 @@ AppleCLCD::presentInner(const uint8_t *rec)
 	 * (CPU copy, GPU blit, crop copy) and would put its compressed bytes on the panel. Such a frame is not presented
 	 * (the last one stays); the direct path shows the next.
 	 */
-	for (uint32_t l = 0; sweet_surface_ubwc_boot() != 0 && mask != 0 && l < SWEET_FB_LAYERS; l++) {
-		uint32_t id = (mask & (1u << l)) ? get32(rec, 0x54 + 4 * l) : 0;
-		SweetSurface *u = id != 0 ? sweet_surface_copy(id) : NULL;
-		bool live = u != NULL && u->ubwcLive;
-		OSSafeReleaseNULL(u);
-		if (live) {
-			static uint32_t logs;
-			sweet_ubwc_st.skipped++;
-			if (logs < 4) {
-				logs++;
-				IOLog("SWEET FB: swap %u: surface %u is UBWC-compressed: not presented (only the direct scanout shows it)\n",
-				    get32(rec, 0x50), id);
+	if (!sweet_gpu_ready()) {
+		for (uint32_t l = 0; sweet_surface_ubwc_boot() != 0 && mask != 0 && l < SWEET_FB_LAYERS; l++) {
+			uint32_t id = (mask & (1u << l)) ? get32(rec, 0x54 + 4 * l) : 0;
+			SweetSurface *u = id != 0 ? sweet_surface_copy(id) : NULL;
+			bool live = u != NULL && u->ubwcLive;
+			OSSafeReleaseNULL(u);
+			if (live) {
+				static uint32_t logs;
+				sweet_ubwc_st.skipped++;
+				if (logs < 4) {
+					logs++;
+					IOLog("SWEET FB: swap %u: surface %u is UBWC-compressed: not presented (only the direct scanout shows it)\n",
+					    get32(rec, 0x50), id);
+				}
+				fPresentOut = SWEET_PO_UBWC;
+				return;
 			}
-			fPresentOut = SWEET_PO_UBWC;
-			return;
 		}
 	}
 

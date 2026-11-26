@@ -199,6 +199,9 @@ struct a6_blit {
 	bool premul;				/* 1263: with blend, the source is premultiplied: ONE, ONE_MINUS_SRC_ALPHA */
 	bool clip;				/* write only inside the scissor: */
 	uint32_t cx0, cy0, cx1, cy1;		/* destination, inclusive */
+	bool ubwc;				/* 1324: UBWC BGRA8 source (WZYX + TILE6_3 + FLAGS) */
+	uint32_t ubwc_meta, ubwc_meta_pitch;
+	uint32_t ubwc_data, ubwc_data_pitch;
 };
 #define A6_BLIT_MAX_DW	256
 uint32_t a6_blit_ib(const struct a6_gpu *g, const struct a6_blit *b, uint32_t *dw);

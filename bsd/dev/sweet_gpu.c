@@ -1197,6 +1197,16 @@ buf_pa(uint32_t b)
 	return b < 2 ? A6_FB_PA + b * A6_FB_BUF_OFF : fb3_pa;
 }
 
+bool sweet_gpu_is_fb_pa(uint64_t pa);
+bool
+sweet_gpu_is_fb_pa(uint64_t pa)
+{
+	if (fb3_pa != 0 && pa >= fb3_pa && pa < fb3_pa + A6_FB_BUF_OFF) {
+		return true;
+	}
+	return pa >= A6_FB_PA && pa < A6_FB_PA + 2 * A6_FB_BUF_OFF;
+}
+
 static bool
 fb3_ready_locked(void)
 {
@@ -2025,6 +2035,9 @@ struct sweet_gpu_layer {
 	uint32_t  sx, sy, sw, sh;       /* source rectangle, surface pixels */
 	uint32_t  dx, dy, dw, dh;       /* destination rectangle, panel pixels */
 	uint32_t  blend;                /* 0 copy, 1 source-over */
+	uint32_t  ubwc;                 /* 1324: UBWC compressed source */
+	uint32_t  ubwc_meta, ubwc_meta_pitch;
+	uint32_t  ubwc_data, ubwc_data_pitch;
 };
 int sweet_gpu_present_layers(const struct sweet_gpu_layer *ly, uint32_t nl, uint32_t fb_pitch, uint32_t corner_radius);
 int
@@ -2037,7 +2050,9 @@ sweet_gpu_present_layers(const struct sweet_gpu_layer *ly, uint32_t nl, uint32_t
 		const struct sweet_gpu_layer *l = &ly[i];
 		if (l->slot < 0 || l->slot >= SLOTS || !slot[l->slot].npages || l->w == 0 || l->h == 0 || (l->pitch & 63) ||
 		    l->sw == 0 || l->sh == 0 || l->sx + l->sw > l->w || l->sy + l->sh > l->h ||
-		    l->dw == 0 || l->dh == 0 || l->dx + l->dw > PANEL_W || l->dy + l->dh > PANEL_H) {
+		    l->dw == 0 || l->dh == 0 || l->dx + l->dw > PANEL_W || l->dy + l->dh > PANEL_H ||
+		    (l->ubwc && (l->ubwc_data_pitch == 0 || (l->ubwc_data_pitch & 63) ||
+		    l->ubwc_meta_pitch == 0 || (l->ubwc_meta_pitch & 63)))) {
 			return -1;
 		}
 	}
@@ -2072,10 +2087,13 @@ sweet_gpu_present_layers(const struct sweet_gpu_layer *ly, uint32_t nl, uint32_t
 	for (uint32_t i = 0; i < nl; i++) {
 		const struct sweet_gpu_layer *l = &ly[i];
 		struct a6_blit b = {
-			.src_iova = SLOT_IOVA(l->slot) + l->offset, .src_w = l->w, .src_h = l->h, .src_pitch = l->pitch,
+			.src_iova = SLOT_IOVA(l->slot) + (l->ubwc ? 0 : l->offset), .src_w = l->w, .src_h = l->h, .src_pitch = l->pitch,
 			.sx = l->sx, .sy = l->sy, .sw = l->sw, .sh = l->sh,
 			.dst_iova = fb_gva, .dst_pitch = fb_pitch,
 			.dx = l->dx, .dy = l->dy, .dw = l->dw, .dh = l->dh,
+			.ubwc = l->ubwc != 0,
+			.ubwc_meta = l->ubwc_meta, .ubwc_meta_pitch = l->ubwc_meta_pitch,
+			.ubwc_data = l->ubwc_data, .ubwc_data_pitch = l->ubwc_data_pitch,
 			.filter = true, .blend = l->blend != 0,
 			.premul = (sweet_present_layers & SWEET_LAYERS_PREMUL) != 0,     /* 1263 */
 		};

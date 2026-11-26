@@ -1919,15 +1919,30 @@ uint32_t a6_blit_ib(const struct a6_gpu *g, const struct a6_blit *b, uint32_t *d
 	dw[n++] = b->sy << 8;
 	dw[n++] = (b->sy + b->sh - 1) << 8;
 	dw[n++] = a6_pkt4(0xb4c0, 5);	/* TPL1_A2D_SRC_TEXTURE_INFO, SIZE, BASE, PITCH */
-	dw[n++] = 0x00500430 | (b->filter ? 0x10000 : 0);	/* 8888, linear, WXYZ, UNK20|UNK22 */
-	dw[n++] = b->src_w | (b->src_h << 15);
-	dw[n++] = (uint32_t)b->src_iova;
-	dw[n++] = (uint32_t)(b->src_iova >> 32);
-	dw[n++] = b->src_pitch << 3;
-	dw[n++] = a6_pkt4(0xb4ca, 3);	/* TPL1_A2D_SRC_TEXTURE_FLAG_BASE, _PITCH */
-	dw[n++] = (uint32_t)b->src_iova;
-	dw[n++] = (uint32_t)(b->src_iova >> 32);
-	dw[n++] = 0;
+	if (b->ubwc) {
+		uint64_t data = b->src_iova + b->ubwc_data;
+		uint64_t flag = b->src_iova + b->ubwc_meta;
+		/* 1324: 8888, TILE6_3 (0x300), WZYX (0), FLAGS (0x1000), UNK20|UNK22 */
+		dw[n++] = 0x00501330 | (b->filter ? 0x10000 : 0);
+		dw[n++] = b->src_w | (b->src_h << 15);
+		dw[n++] = (uint32_t)data;
+		dw[n++] = (uint32_t)(data >> 32);
+		dw[n++] = b->ubwc_data_pitch << 3;
+		dw[n++] = a6_pkt4(0xb4ca, 3);	/* TPL1_A2D_SRC_TEXTURE_FLAG_BASE, _PITCH */
+		dw[n++] = (uint32_t)flag;
+		dw[n++] = (uint32_t)(flag >> 32);
+		dw[n++] = (b->ubwc_meta_pitch >> 6) & 0xffu;
+	} else {
+		dw[n++] = 0x00500430 | (b->filter ? 0x10000 : 0);	/* 8888, linear, WXYZ, UNK20|UNK22 */
+		dw[n++] = b->src_w | (b->src_h << 15);
+		dw[n++] = (uint32_t)b->src_iova;
+		dw[n++] = (uint32_t)(b->src_iova >> 32);
+		dw[n++] = b->src_pitch << 3;
+		dw[n++] = a6_pkt4(0xb4ca, 3);	/* TPL1_A2D_SRC_TEXTURE_FLAG_BASE, _PITCH */
+		dw[n++] = (uint32_t)b->src_iova;
+		dw[n++] = (uint32_t)(b->src_iova >> 32);
+		dw[n++] = 0;
+	}
 	dw[n++] = a6_pkt4(0x8c17, 4);	/* RB_A2D_DEST_BUFFER_INFO, BASE, PITCH (64 B units) */
 	dw[n++] = 0x430;
 	dw[n++] = (uint32_t)b->dst_iova;
