@@ -1,0 +1,323 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Thu, 26 Nov 2026 10:15:57 +0100
+Subject: [PATCH] 1319 redfin: sweetui90 boot-arg mask for the ui90-mem switches; IOSurfaceLock no longer waits for a running GPU job by default
+
+- boot-arg sweetui90=MASK (default 0x1f) sets the start value of: bit0 kern.sweet_surf_coh, bit1 kern.sweet_gpu_pool_v2
+  (sweetgpupool2 still wins), bit2 kern.sweet_gpu_bigmap, bit3 kern.sweet_gpu_tlbva, bit4 kern.sweet_gpu_llcc.
+- kern.sweet_surf_coh 0|1|2: 1 (default) a lock of a surface a flagged GPU job is still writing goes ahead without
+  waiting, as before 1314 (rui90c: 44 waits = 395 ms in a minute after a backboardd restart); its invalidate stays
+  pending for the first lock after the job. 2 = iOS behaviour: the lock waits (<= 1 s) unless kIOSurfaceLockAvoidSync.
+  hakios-metal takes 1 and 2 as "kernel-coherent".
+- kern.sweet_surf_coh_stats: + locks of a running job not waited, the last 8 such lockers (process, WxH, r/w = no
+  wait, W = waited us).
+---
+diff --git a/bsd/dev/sweet_gpu.c b/bsd/dev/sweet_gpu.c
+index 6c4a986..e604426 100644
+--- a/bsd/dev/sweet_gpu.c
++++ b/bsd/dev/sweet_gpu.c
+@@ -2556,6 +2556,7 @@ gpool_fit_mode(void)
+  * Switched live: the free blocks move from one to the other under the pool lock.
+  */
+ extern int sweet_gbud_on;
++int sweet_ui90_on(int bit);     /* 1318: bsd/dev/sweet_mem.c, boot-arg sweetui90 */
+ void sweet_gbud_init(const uint64_t *pa, const uint64_t *size, uint32_t n);
+ void sweet_gbud_reset(void);
+ void sweet_gbud_free_import(uint64_t pa, uint64_t size);
+@@ -2568,7 +2569,7 @@ static bool
+ gpool_v2(void)
+ {
+ 	if (sweet_gbud_on < 0) {
+-		int v = 1;
++		int v = sweet_ui90_on(2);      /* 1318: boot-arg sweetui90 bit 1 */
+ 		PE_parse_boot_argn("sweetgpupool2", &v, sizeof(v));
+ 		sweet_gbud_on = v ? 1 : 0;
+ 	}
+@@ -3075,7 +3076,18 @@ sweet_gpu_window_free(uint64_t base)
+  *   full flush. 0 = kern.sweet_gpu_tlb's behaviour exactly (default: the full flush after every map and unmap).
+  * kern.sweet_gpu_tlbva_stats: maps by kind, invalidates, full flushes, blocks / contiguous groups mapped, CPRE state.
+  */
+-static int sweet_gpu_bigmap = 1, tlbva_mode = 1;
++static int sweet_gpu_bigmap = -1, tlbva_mode = -1;  /* 1318: start values from boot-arg sweetui90 bits 2, 3 */
++
++static void
++ui90_switches_locked(void)
++{
++	if (sweet_gpu_bigmap < 0) {
++		sweet_gpu_bigmap = sweet_ui90_on(4);
++	}
++	if (tlbva_mode < 0) {
++		tlbva_mode = sweet_ui90_on(8);
++	}
++}
+ static int tlbva_cpre = -1;     /* -1 not looked at, 1 CPRE off (per-VA unmaps ok), 0 it stays on */
+ static uint32_t tlbva_actlr0;
+ static uint64_t tlbva_skip, tlbva_mapinv, tlbva_unmapinv, tlbva_ops, tlbva_full;
+@@ -3184,6 +3196,7 @@ sweet_gpu_map_at(uint64_t iova, const uint64_t *pages, uint32_t npages)
+ 		return -1;
+ 	}
+ 	lck_mtx_lock(&sweet_gpu_lock);
++	ui90_switches_locked();
+ 	int saved_check = a6_map_check;
+ 	if (tlbva_mode) {
+ 		a6_map_check = 1;
+@@ -3211,6 +3224,7 @@ sweet_gpu_unmap_at(uint64_t iova, uint64_t len)
+ 	}
+ 	lck_mtx_lock(&sweet_gpu_lock);
+ 	if (gpu_ready) {
++		ui90_switches_locked();
+ 		a6_unmap(&gpu, iova, len);
+ 		if (tlbva_mode) {
+ 			tlbva_after_unmap_locked(iova, len);    /* 1316 */
+@@ -3226,6 +3240,9 @@ sysctl_sweet_gpu_tlbva SYSCTL_HANDLER_ARGS
+ {
+ 	int *var = (int *)arg1;
+ 	int value = 0, changed = 0;
++	lck_mtx_lock(&sweet_gpu_lock);
++	ui90_switches_locked();
++	lck_mtx_unlock(&sweet_gpu_lock);
+ 	int error = sysctl_io_number(req, *var, sizeof(value), &value, &changed);
+ 	if (error || !changed) {
+ 		return error;
+@@ -3266,6 +3283,9 @@ sysctl_sweet_gpu_llcc SYSCTL_HANDLER_ARGS
+ {
+ #pragma unused(oidp, arg1, arg2)
+ 	int value = 0, changed = 0;
++	if (sweet_gpu_llcc < 0) {
++		sweet_gpu_llcc = sweet_ui90_on(16);     /* 1318 */
++	}
+ 	int error = sysctl_io_number(req, sweet_gpu_llcc, sizeof(value), &value, &changed);
+ 	if (error || !changed) {
+ 		return error;
+diff --git a/bsd/dev/sweet_llcc.c b/bsd/dev/sweet_llcc.c
+index a045d67..995a360 100644
+--- a/bsd/dev/sweet_llcc.c
++++ b/bsd/dev/sweet_llcc.c
+@@ -52,7 +52,8 @@ static const struct { uint32_t sid, kb, prio, fixed, bonus, res; } llcc_gpu_slic
+ };
+ #define LLCC_GPU_SCID           12u
+ 
+-int sweet_gpu_llcc = 1;
++int sweet_gpu_llcc = -1;                        /* 1318: start value from boot-arg sweetui90 bit 4 */
++int sweet_ui90_on(int bit);
+ static vm_offset_t llcc_va, llcc_bva;
+ static uint32_t llcc_banks, llcc_gbif0, llcc_mair0, llcc_status[2];
+ static bool llcc_saved, llcc_slices_on;
+@@ -127,6 +128,9 @@ void sweet_llcc_gpu_program(uint64_t cb);
+ void
+ sweet_llcc_gpu_program(uint64_t cb)
+ {
++	if (sweet_gpu_llcc < 0) {
++		sweet_gpu_llcc = sweet_ui90_on(16);
++	}
+ 	if (!llcc_saved) {
+ 		llcc_gbif0 = a6_rd(GPU_GBIF_SCACHE_CNTL1);
+ 		llcc_mair0 = a6_rd(cb + 0x38);
+diff --git a/bsd/dev/sweet_mem.c b/bsd/dev/sweet_mem.c
+index 3f1a3dc..09accee 100644
+--- a/bsd/dev/sweet_mem.c
++++ b/bsd/dev/sweet_mem.c
+@@ -5,14 +5,43 @@
+  *                              it flags its submissions NativeAdrenoAbiSubmitKernelCoherent and leaves the dc civac of
+  *                              the flagged surfaces to the kernel; 0 = it does all of it itself, as before. Flagged
+  *                              submissions are honoured whatever the value (a process opened under 1 keeps working).
+- *   kern.sweet_surf_coh_stats  RD string: cleans before jobs, write marks, invalidates at IOSurfaceLock, lock waits.
++ *                              1318: 1 = an IOSurfaceLock of a surface a flagged job is still writing does not wait
++ *                              (as before 1314; the invalidate waits for a later lock), 2 = it waits for the job (iOS).
++ *   kern.sweet_surf_coh_stats  RD string: cleans before jobs, write marks, invalidates at IOSurfaceLock, lock waits,
++ *                              the last 8 lockers of running jobs' surfaces.
++ * 1318: boot-arg sweetui90=MASK sets the start value of every ui90-mem switch (default 0x1f, all on):
++ *   bit 0 (1)  kern.sweet_surf_coh       bit 1 (2)  kern.sweet_gpu_pool_v2 (sweetgpupool2 still wins)
++ *   bit 2 (4)  kern.sweet_gpu_bigmap     bit 3 (8)  kern.sweet_gpu_tlbva      bit 4 (16) kern.sweet_gpu_llcc
+  */
+ #include <sys/param.h>
+ #include <sys/systm.h>
+ #include <sys/errno.h>
+ #include <sys/sysctl.h>
++#include <pexpert/pexpert.h>
+ 
+-int sweet_surf_coh = 1;
++static int sweet_ui90_mask = -1;
++int sweet_ui90_on(int bit);
++int
++sweet_ui90_on(int bit)
++{
++	if (sweet_ui90_mask < 0) {
++		int m = 0x1f;
++		PE_parse_boot_argn("sweetui90", &m, sizeof(m));
++		sweet_ui90_mask = m & 0x1f;
++	}
++	return (sweet_ui90_mask & bit) != 0;
++}
++
++int sweet_surf_coh = -1;
++int sweet_surf_coh_get(void);
++int
++sweet_surf_coh_get(void)
++{
++	if (sweet_surf_coh < 0) {
++		sweet_surf_coh = sweet_ui90_on(1);
++	}
++	return sweet_surf_coh;
++}
+ extern int sweet_surf_coh_stats(char *buf, size_t len);         /* SweetSurfaceCoh.cpp */
+ 
+ static int
+@@ -20,11 +49,11 @@ sysctl_sweet_surf_coh SYSCTL_HANDLER_ARGS
+ {
+ #pragma unused(oidp, arg1, arg2)
+ 	int value = 0, changed = 0;
+-	int error = sysctl_io_number(req, sweet_surf_coh, sizeof(value), &value, &changed);
++	int error = sysctl_io_number(req, sweet_surf_coh_get(), sizeof(value), &value, &changed);
+ 	if (error || !changed) {
+ 		return error;
+ 	}
+-	if (value != 0 && value != 1) {
++	if (value < 0 || value > 2) {
+ 		return EINVAL;
+ 	}
+ 	sweet_surf_coh = value;
+@@ -33,13 +62,13 @@ sysctl_sweet_surf_coh SYSCTL_HANDLER_ARGS
+ 	return 0;
+ }
+ SYSCTL_PROC(_kern, OID_AUTO, sweet_surf_coh, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, 0, 0, sysctl_sweet_surf_coh,
+-    "I", "redfin 1314: kernel-owned IOSurface cache coherency (1 default, 0 = userland does it, as before)");
++    "I", "redfin 1314: kernel-owned IOSurface cache coherency (1 default, 2 + locks wait for the GPU, 0 = userland's, as before)");
+ 
+ static int
+ sysctl_sweet_surf_coh_stats SYSCTL_HANDLER_ARGS
+ {
+ #pragma unused(oidp, arg1, arg2)
+-	char buf[256];
++	char buf[768];
+ 	sweet_surf_coh_stats(buf, sizeof(buf));
+ 	return SYSCTL_OUT(req, buf, strlen(buf) + 1);
+ }
+diff --git a/iokit/Kernel/arm/SweetAccelerator.cpp b/iokit/Kernel/arm/SweetAccelerator.cpp
+index 4b3d1de..ed004f2 100644
+--- a/iokit/Kernel/arm/SweetAccelerator.cpp
++++ b/iokit/Kernel/arm/SweetAccelerator.cpp
+@@ -1169,7 +1169,7 @@ SweetAcceleratorUserClient::v2Method(uint32_t method, const void *in, uint32_t i
+ 				NativeAdrenoAbiBoMapReply2 *r2 = (NativeAdrenoAbiBoMapReply2 *)out;
+ 				r2->surface_id = 0;
+ 				r2->flags = 0;
+-				if (bo->imported && sweet_surf_coh != 0 && v2BoSurface(bo)) {
++				if (bo->imported && sweet_surf_coh_get() != 0 && v2BoSurface(bo)) {
+ 					r2->surface_id = bo->surfId;
+ 					r2->flags = NativeAdrenoAbiMapKernelCoherent;
+ 				}
+diff --git a/iokit/Kernel/arm/SweetSurface.cpp b/iokit/Kernel/arm/SweetSurface.cpp
+index 1c7e6b2..baf4a9a 100644
+--- a/iokit/Kernel/arm/SweetSurface.cpp
++++ b/iokit/Kernel/arm/SweetSurface.cpp
+@@ -2122,7 +2122,7 @@ IOSurfaceRootUserClient::trapLock(void *id, void *options, void *seedOut,
+ 		return kIOReturnNotFound;
+ 	}
+ 	sweet_inuse_lock_wait(s, ((uintptr_t)options & kIOSurfaceLockReadOnly) != 0);     /* 1258 bit 3 */
+-	sweet_surface_coh_lock(s, ((uintptr_t)options & kIOSurfaceLockReadOnly) != 0);   /* 1314 */
++	sweet_surface_coh_lock(s, (uint32_t)(uintptr_t)options);   /* 1314 */
+ 	IOReturn ret = sweet_surface_seed_out(s, seedOut, false);
+ 	s->release();
+ 	return ret;
+diff --git a/iokit/Kernel/arm/SweetSurface.h b/iokit/Kernel/arm/SweetSurface.h
+index cbbc332..be5ed92 100644
+--- a/iokit/Kernel/arm/SweetSurface.h
++++ b/iokit/Kernel/arm/SweetSurface.h
+@@ -134,10 +134,10 @@ IOMemoryDescriptor *sweet_surface_scan_md(uint32_t slot, uint64_t *pa);
+  * the surfaces a CPU wrote since their last clean are cleaned + invalidated; after it: the written ones are marked
+  * with the fence (the next IOSurfaceLock waits for it and invalidates). trapLock/trapUnlock call the lock hooks.
+  */
+-extern "C" int sweet_surf_coh;
++extern "C" int sweet_surf_coh_get(void);    /* 1318: kern.sweet_surf_coh, start value from boot-arg sweetui90 bit 0 */
+ void sweet_surface_coh_before(const uint32_t *ids, const uint64_t *pas, uint32_t n);
+ void sweet_surface_coh_after(const uint32_t *ids, const uint64_t *pas, const uint8_t *writes, uint32_t n, uint32_t fence);
+-void sweet_surface_coh_lock(SweetSurface *s, bool readOnly);
++void sweet_surface_coh_lock(SweetSurface *s, uint32_t options);   /* IOSurfaceLock's options */
+ void sweet_surface_coh_unlock(SweetSurface *s, bool readOnly);
+ 
+ /*
+diff --git a/iokit/Kernel/arm/SweetSurfaceCoh.cpp b/iokit/Kernel/arm/SweetSurfaceCoh.cpp
+index 0878705..88d4281 100644
+--- a/iokit/Kernel/arm/SweetSurfaceCoh.cpp
++++ b/iokit/Kernel/arm/SweetSurfaceCoh.cpp
+@@ -28,7 +28,7 @@ int sweet_surf_coh_stats(char *buf, size_t len);
+ }
+ 
+ static struct {
+-	volatile uint64_t cleans, cleanBytes, cleanSkips, marks, invals, invalBytes, lockWaits, lockLate, lockWaitNs;
++	volatile uint64_t cleans, cleanBytes, cleanSkips, marks, invals, invalBytes, lockWaits, lockLate, lockWaitNs, lockBusy;
+ } coh_st;
+ 
+ static void
+@@ -93,14 +93,41 @@ sweet_surface_coh_after(const uint32_t *ids, const uint64_t *pas, const uint8_t
+ 	}
+ }
+ 
++/*
++ * 1318: who locks surfaces a flagged GPU job is still writing (the last 8: process, size, wait or skip). With
++ * kern.sweet_surf_coh 1 (default) such a lock does not wait: it goes ahead as before 1314 (the CPU sees what memory
++ * holds now) and the invalidate stays pending for the first lock after the job. 2: it waits for the job (<= 1 s) as
++ * IOSurfaceLock does on iOS, unless the lock asks kIOSurfaceLockAvoidSync.
++ */
++#define kSweetLockAvoidSync     0x2u
++static struct { char name[16]; uint32_t w, h, us, how; } coh_who[8];
++static uint32_t coh_who_n;
++extern "C" void proc_selfname(char *buf, int size);
++
++static void
++coh_note(SweetSurface *s, uint32_t us, uint32_t how)
++{
++	uint32_t i = __atomic_fetch_add(&coh_who_n, 1, __ATOMIC_RELAXED) & 7;
++	proc_selfname(coh_who[i].name, sizeof(coh_who[i].name));
++	coh_who[i].w = s->width;
++	coh_who[i].h = s->height;
++	coh_who[i].us = us;
++	coh_who[i].how = how;
++}
++
+ void
+-sweet_surface_coh_lock(SweetSurface *s, bool readOnly __unused)
++sweet_surface_coh_lock(SweetSurface *s, uint32_t options)
+ {
+ 	uint32_t f = __atomic_load_n(&s->cohWriteFence, __ATOMIC_ACQUIRE);
+ 	if (f == 0) {
+ 		return;
+ 	}
+ 	if (!sweet_gpu_fence_done(f)) {
++		if (sweet_surf_coh_get() != 2 || (options & kSweetLockAvoidSync) != 0) {
++			__atomic_fetch_add(&coh_st.lockBusy, 1, __ATOMIC_RELAXED);
++			coh_note(s, 0, (options & 1) ? 'r' : 'w');
++			return;         /* the job is still running: no wait, the invalidate stays for a lock after it */
++		}
+ 		uint64_t t0 = mach_absolute_time(), ns = 0;
+ 		bool late = sweet_gpu_wait_fence_ns(f, 1000000000ULL) != 0;
+ 		absolutetime_to_nanoseconds(mach_absolute_time() - t0, &ns);
+@@ -109,6 +136,7 @@ sweet_surface_coh_lock(SweetSurface *s, bool readOnly __unused)
+ 		if (late) {
+ 			__atomic_fetch_add(&coh_st.lockLate, 1, __ATOMIC_RELAXED);
+ 		}
++		coh_note(s, (uint32_t)(ns / 1000), 'W');
+ 	}
+ 	/* cleared before the invalidate (unless a newer job that writes it was queued meanwhile: its fence stays) */
+ 	(void)__atomic_compare_exchange_n(&s->cohWriteFence, &f, 0, false, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED);
+@@ -126,9 +154,16 @@ sweet_surface_coh_unlock(SweetSurface *s, bool readOnly)
+ int
+ sweet_surf_coh_stats(char *buf, size_t len)
+ {
+-	return snprintf(buf, len, "cleans %llu (%llu MB) skipped %llu | write marks %llu | lock invalidates %llu (%llu MB), "
+-	           "waits %llu (%llu us, late %llu)",
+-	           coh_st.cleans, coh_st.cleanBytes >> 20, coh_st.cleanSkips, coh_st.marks, coh_st.invals, coh_st.invalBytes >> 20,
+-	           coh_st.lockWaits, coh_st.lockWaitNs / 1000, coh_st.lockLate);
++	int n = snprintf(buf, len, "mode %d: cleans %llu (%llu MB) skipped %llu | write marks %llu | lock invalidates %llu (%llu MB), "
++	    "waits %llu (%llu us, late %llu), locks of a running job not waited %llu | last (r/w no wait, W waited us):",
++	    sweet_surf_coh_get(), coh_st.cleans, coh_st.cleanBytes >> 20, coh_st.cleanSkips, coh_st.marks, coh_st.invals,
++	    coh_st.invalBytes >> 20, coh_st.lockWaits, coh_st.lockWaitNs / 1000, coh_st.lockLate, coh_st.lockBusy);
++	uint32_t last = coh_who_n;
++	for (uint32_t k = 0; k < 8 && k < last && n > 0 && (size_t)n < len; k++) {
++		uint32_t i = (last - 1 - k) & 7;
++		n += snprintf(buf + n, len - (size_t)n, " %.15s %ux%u %c%u", coh_who[i].name, coh_who[i].w, coh_who[i].h,
++		    (char)coh_who[i].how, coh_who[i].us);
++	}
++	return n;
+ }
+ #endif /* SWEET */
