@@ -870,6 +870,7 @@ TEST(c_api_the_device_counts_what_it_has_allocated) {
     hakios_metal_device* d = hakios_metal_open_fake();
     CHECK(d != nullptr);
     if (d == nullptr) return;
+    hakios_metal_heap_set(d, 0, 0);   // (redfin ui90) GEM objects of their own; HM_HEAP's slabs: below
     const uint64_t before = hakios_metal_device_allocated_bytes(d);
     hakios_metal_buffer* a = hakios_metal_buffer_new(d, 5000);
     CHECK_EQ(hakios_metal_device_allocated_bytes(d) - before, 16384ull);
@@ -879,6 +880,17 @@ TEST(c_api_the_device_counts_what_it_has_allocated) {
     CHECK_EQ(hakios_metal_device_allocated_bytes(d) - before, 32768ull);
     hakios_metal_buffer_free(b);
     CHECK_EQ(hakios_metal_device_allocated_bytes(d), before);
+    // (redfin ui90) HM_HEAP: what the device holds is its slabs, whatever the blocks in them
+    hakios_metal_heap_set(d, 1, 0);
+    a = hakios_metal_buffer_new(d, 5000);
+    b = hakios_metal_buffer_new(d, 20000);
+    unsigned long long hs[10];
+    hakios_metal_heap_stats(d, hs);
+    CHECK_EQ(hs[0], 1ull);
+    CHECK_EQ(hs[3], 2ull);
+    CHECK_EQ(hakios_metal_device_allocated_bytes(d) - before, hs[1]);
+    hakios_metal_buffer_free(a);
+    hakios_metal_buffer_free(b);
     hakios_metal_close(d);
 }
 

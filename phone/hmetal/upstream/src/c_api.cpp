@@ -1721,6 +1721,17 @@ void hakios_metal_rt_cache_set(hakios_metal_device* d, unsigned long long limitB
     c.zeroBytes = zeroBytes;
     d->gpu->setBoCache(c);
 }
+void hakios_metal_heap_set(hakios_metal_device* d, int on, unsigned maxKb) {   // (redfin ui90) HM_HEAP
+    Gpu::HeapConfig c = d->gpu->heap();
+    c.on = on != 0;
+    if (maxKb != 0) c.maxBlock = uint64_t(maxKb) << 10;
+    d->gpu->setHeap(c);
+}
+void hakios_metal_heap_stats(hakios_metal_device* d, unsigned long long out[10]) {
+    const Gpu::HeapStats s = d->gpu->heapStats();
+    const uint64_t v[10] = {s.slabs, s.slabBytes, s.usedBytes, s.blocks, s.takes, s.gives, s.slabsMade, s.slabsClosed, s.fresh, s.refused};
+    for (int i = 0; i < 10; i++) out[i] = v[i];
+}
 
 int hakios_metal_known_read_mask(const void* fsBitcode, size_t fsSize, const hakios_metal_constant* fsConstants, unsigned fsCount,
                                  unsigned binding, unsigned char* mask, size_t length) {

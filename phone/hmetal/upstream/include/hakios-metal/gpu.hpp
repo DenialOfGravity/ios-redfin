@@ -131,6 +131,9 @@ public:
     virtual void unmap(uint32_t handle, void* address) = 0;
     // now, in nanoseconds of the clock the driver's deadlines are in (mach_continuous_time on the phone)
     virtual int64_t nowNs() = 0;
+    // (redfin ui90) HM_HEAP: bytes [OFFSET, OFFSET + SIZE) of GEM object HANDLE handed out as a buffer of their own
+    // (LIVE) or given back. Nothing to the kernel; the fake GPU holds a slab's accesses to its live blocks
+    virtual void noteBlock(uint32_t handle, uint64_t offset, uint64_t size, bool live) { (void)handle, (void)offset, (void)size, (void)live; }
 };
 
 // HakiosGPU's user client (Darwin only: src/iokit_transport.cpp). nullptr when there is no such service: no gpu=1,
@@ -157,6 +160,10 @@ public:
     void* cpu() const { return cpu_; }      // write-combined: write it in order, read it rarely
     void cpuAccess() const;                 // (ws-hm-int6) Gpu::cpuAccess for this buffer: before a CPU access of an import
     Gpu& gpu() const { return gpu_; }       // (ws-hm-pool) the Gpu it came from (its reuse cache)
+    // (redfin ui90 HM_HEAP) a block of a heap slab: the slab's handle, this block's address and mapping, offset() bytes
+    // into the slab (0 for a GEM object of its own); baseAddress() the GEM object's own address (what a submit names)
+    uint64_t offset() const { return offset_; }
+    uint64_t baseAddress() const { return iova_ - offset_; }
 
 private:
     friend class Gpu;
@@ -169,6 +176,7 @@ private:
     void* cpu_;
     bool owned_ = true;   // false: another Bo owns the handle (Gpu::disown)
     bool counted_ = false;   // in Gpu::allocatedBytes: memory this driver asked for (not an IOSurface's)
+    uint64_t offset_ = 0;    // (redfin ui90 HM_HEAP) into the slab whose handle this is (owned_ false then)
 };
 
 struct BoUse {
@@ -261,6 +269,41 @@ public:
     // what has waited longer than OLDER_THAN_NS let go (0: all of it): the bytes
     uint64_t cacheDrop(int64_t olderThanNs = 0);
     BoCacheStats cacheStats();
+
+    // (redfin ui90) HM_HEAP=1 (default; 0: every buffer a GEM object of its own, as before): small buffers -- render
+    // targets, textures, the application's buffers, the draw tables -- sub-allocated from 2-4 MB slabs (plain GEM
+    // objects of this driver), MTLHeap-style, so that making one is not a GEM_NEW and a map. A request is rounded to a
+    // size class (4 KB granules to 16 KB, then four steps a doubling: at most 25 % over) and placed best-fit in any slab;
+    // a freed block is merged with its free neighbours and taken again at once (a Buffer goes only when no command
+    // buffer holds it: its fence has passed). HM_HEAP_MAX_KB (default 1024): bigger ones are GEM objects of their own
+    // (and HM_RT_CACHE's); HM_HEAP_SLAB_KB (default 2048; 4096 for a block over 512 KB). Empty slabs: HM_HEAP_KEEP
+    // (default 1) kept on an idle trim, any beyond 2 closed as they empty, all of them on a forced trim (the kernel's
+    // pool short, HM_POOL_SOFT_MB) and before newBo's retry.
+    struct HeapConfig {
+        bool on = true;
+        uint64_t maxBlock = 1ull << 20;
+        uint64_t slabBytes = 2ull << 20;
+        uint32_t keepEmpty = 1;
+    };
+    struct HeapStats {
+        uint64_t slabs = 0, slabBytes = 0, usedBytes = 0, blocks = 0, takes = 0, gives = 0, slabsMade = 0, slabsClosed = 0, fresh = 0,
+                 refused = 0;
+    };
+    struct HeapBlock {
+        uint32_t slab = 0;   // 0: none (slab ids start at 1)
+        uint64_t offset = 0, size = 0;
+    };
+    void setHeap(const HeapConfig& c);   // (tests; otherwise read from the environment when the Gpu is made)
+    HeapConfig heap() const;
+    // a block of at least SIZE bytes as a Bo (its handle the slab's, not owned), *BLOCK what heapGive needs back, *FRESH
+    // whether its bytes were never handed out before (a new slab's, zero as the kernel gave them); nullptr when the
+    // heap is off, SIZE over its largest block, or no slab could be made
+    std::unique_ptr<Bo> heapTake(uint64_t size, HeapBlock* block, bool* fresh);
+    void heapGive(const HeapBlock& block);
+    // empty slabs closed: all of them (FORCE), or all but HeapConfig::keepEmpty; the bytes
+    uint64_t heapTrim(bool force);
+    HeapStats heapStats();
+    static uint64_t heapClass(uint64_t size);   // the size class SIZE is rounded up to
     ~Gpu();
 
 private:
@@ -280,6 +323,22 @@ private:
     std::multimap<uint64_t, std::list<Cached>::iterator> cacheBySize_;
     BoCacheStats cacheStats_;
     std::atomic<uint64_t> gemNew_{0}, gemNewNs_{0}, gemRetries_{0};
+    // (redfin ui90) HM_HEAP: the slabs by id (a closed one's slot empty), each one's free ranges by offset; every free
+    // range of every slab by (size, slab << 32 | offset / 4096) for the best fit
+    struct Slab {
+        std::unique_ptr<Bo> bo;
+        std::map<uint64_t, uint64_t> free;   // offset -> size
+        uint64_t used = 0;
+        uint64_t dirtyEnd = 0;               // bytes below this were handed out at some time
+    };
+    mutable std::mutex heapLock_;
+    HeapConfig heapCfg_;
+    std::vector<std::unique_ptr<Slab>> slabs_;   // [id - 1]
+    std::multimap<uint64_t, uint64_t> heapFree_;
+    HeapStats heapStats_;
+    void heapInsertFree(uint32_t id, uint64_t offset, uint64_t size);
+    void heapEraseFree(uint32_t id, uint64_t offset, uint64_t size);
+    uint64_t heapTrimLocked(bool force, std::vector<std::unique_ptr<Bo>>* close);
 };
 
 }  // namespace hakios::metal

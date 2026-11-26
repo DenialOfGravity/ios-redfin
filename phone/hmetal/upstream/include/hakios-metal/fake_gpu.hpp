@@ -198,6 +198,8 @@ public:
     void* map(uint32_t handle, uint64_t size) override;
     void unmap(uint32_t handle, void* address) override;
     int64_t nowNs() override;
+    // (redfin ui90) HM_HEAP: a slab with live blocks is reached only inside one of them ("outside every buffer" else)
+    void noteBlock(uint32_t handle, uint64_t offset, uint64_t size, bool live) override;
 
     Stats stats();
     // (ws-hm-int11) the vertex and fragment stages' CP_LOAD_STATE6 loads queued until the next draw consumes them, an
@@ -307,6 +309,8 @@ private:
 
     std::mutex lock_;
     std::condition_variable changed_;
+    std::mutex blocksLock_;                                    // (redfin ui90) HM_HEAP
+    std::map<uint32_t, std::map<uint64_t, uint64_t>> blocks_;  // slab handle -> its live blocks, offset -> size
     std::map<uint32_t, Buffer> buffers_;
     struct Surface {
         uint32_t width, height, rowBytes, pixelFormat, offset, planes;

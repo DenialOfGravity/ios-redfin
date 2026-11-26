@@ -414,6 +414,11 @@ void hakios_metal_rt_cache_stats(unsigned long long out[12]);
  * (a reused object of ZERO_BYTES or less zeroed), as HM_RT_CACHE / _SLACK / _ZERO_KB set them when the device opens */
 void hakios_metal_rt_cache_set(hakios_metal_device *device, unsigned long long limit_bytes, unsigned slack_pct,
     unsigned long long zero_bytes);
+/* (redfin ui90) HM_HEAP: small buffers and textures as blocks of 2-4 MB slabs. ON 0: every buffer a GEM object of its own
+ * (the slabs held let go), 1 on; MAX_KB the largest block (0: as it was). Stats OUT[10]: slabs, slab bytes, bytes in live
+ * blocks, live blocks, blocks taken, given back, slabs made, closed, blocks never handed out before, slabs refused */
+void hakios_metal_heap_set(hakios_metal_device *device, int on, unsigned max_kb);
+void hakios_metal_heap_stats(hakios_metal_device *device, unsigned long long out[10]);
 /* (redfin hm-int4) HM_DEADFILL: the draws taken back in this process so far (a pass's draw that the next draw of the
  * same geometry overwrote opaquely) */
 unsigned long long hakios_metal_fills_dropped(void);
