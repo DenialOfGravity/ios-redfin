@@ -82,7 +82,8 @@ index e9ba3d32..43ac6729 100644
  			sweet_scan.stLatchMax = l;
  		}
 +		if (sweet_scan_adapt && !sweet_scan.tribuf) {
-+			uint64_t per = fb->fFcPeriod != 0 ? fb->fFcPeriod : fb->fVsyncAbs;
++			uint64_t per = fb->fFcPeriod;
++			if (per == 0) nanoseconds_to_absolutetime(fb->fHz == 90 ? 11111111ULL : 16666667ULL, &per);
 +			bool miss = frames >= 2 || sweet_scan.laterN > 0 || (per != 0 && l > per + (per >> 2));
 +			if (miss) {
 +				sweet_scan.adaptActive = true;
