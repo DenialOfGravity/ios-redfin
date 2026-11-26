@@ -1877,7 +1877,7 @@ std::shared_ptr<Texture> Texture::wrapSurfacePlane(Gpu& gpu, uint32_t surfaceId,
 // (redfin ws-hm-ubwc) HM_UBWC_DISPLAY: 0 (default) a UBWC surface is refused; 1 it is drawn compressed
 bool ubwcDisplayOn() {
     const char* e = getenv("HM_UBWC_DISPLAY");   // (read at each compressed surface's wrap: a few a second at most)
-    return e != nullptr && atoi(e) != 0;
+    return e == nullptr || atoi(e) != 0;
 }
 
 // (redfin ws-hm-ubwc) a UBWC surface (wrapSurface): the kernel's layout checked against the one fdl6 gives this chip for

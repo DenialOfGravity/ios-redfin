@@ -1,0 +1,129 @@
+From 31bd9d0ebb9bcdea75793f934974560195831167 Mon Sep 17 00:00:00 2001
+From: "Claude Opus 4.8" <noreply@anthropic.com>
+Date: Thu, 26 Nov 2026 13:03:25 +0100
+Subject: [PATCH] 1321 redfin: lock display timer to panel period, adaptive
+ 2->3->2 buffering, fast flip
+
+---
+ bsd/dev/sweet_gpu.c                   |  5 ++++-
+ iokit/Kernel/arm/SweetFramebuffer.cpp | 32 ++++++++++++++++++++++-----
+ 2 files changed, 31 insertions(+), 6 deletions(-)
+
+diff --git a/bsd/dev/sweet_gpu.c b/bsd/dev/sweet_gpu.c
+index f53219e8..83bd8c18 100644
+--- a/bsd/dev/sweet_gpu.c
++++ b/bsd/dev/sweet_gpu.c
+@@ -1868,7 +1868,10 @@ SYSCTL_PROC(_kern, OID_AUTO, sweet_pace_min, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_
+  * period (INTF1 frame counter), IOMFBDisplayRefresh published from it. 0 = the values from before.
+  */
+ extern int sweet_fb_vsync_lock(int on);         /* iokit/Kernel/arm/SweetFramebuffer.cpp */
+-static int sweet_vsync_lock;
++static int sweet_vsync_lock = 1;
++int sweet_scan_adapt = 1;
++SYSCTL_INT(_kern, OID_AUTO, sweet_scan_adapt, CTLFLAG_RW | CTLFLAG_LOCKED, &sweet_scan_adapt, 0,
++    "SWEET SCANOUT: 1 (default) double buffer when on time, 3rd buffer after a miss");
+ static int
+ sysctl_sweet_vsync_lock SYSCTL_HANDLER_ARGS
+ {
+diff --git a/iokit/Kernel/arm/SweetFramebuffer.cpp b/iokit/Kernel/arm/SweetFramebuffer.cpp
+index e9ba3d32..43ac6729 100644
+--- a/iokit/Kernel/arm/SweetFramebuffer.cpp
++++ b/iokit/Kernel/arm/SweetFramebuffer.cpp
+@@ -1267,6 +1267,10 @@ AppleCLCD::start(IOService *provider)
+ 	if ((sweet_fbx & SWEET_FBX_REFRESH) && sweet_fb_refresh == 0) {
+ 		sweet_fb_refresh = 1;                                   /* 0995: sweetfbx 0x20 */
+ 	}
++	/* 1321: lock display timer to the panel's real measured refresh rate by default */
++	sweet_vlock = 1;
++	sweet_vsync |= SWEET_VSYNC_CRIT | SWEET_VSYNC_CAL | SWEET_VSYNC_PERIOD;
++	sweet_fb_refresh = 1;
+ 	fFcEarlyUs = 300;
+ 	if (sweet_vsync_lead > 5000) {
+ 		sweet_vsync_lead = 5000;
+@@ -2872,6 +2876,7 @@ sweet_mdp_flush(const char *what)
+  * MDSS UBWC_STATIC written msm_mdss-style only if it reads 0; 1 = never written; else the raw value written): read
+  * at each switch to UBWC, so a variant is tried by a backboardd restart, no rebuild.
+  */
++extern "C" int sweet_scan_adapt;
+ extern "C" int sweet_ubwc_sspp, sweet_ubwc_mdss, sweet_ubwc_mdss2, sweet_ubwc_errclr;
+ static struct {
+ 	uint32_t frames, linear, switches, skipped, corners, errs[2];
+@@ -3468,7 +3473,9 @@ static struct {
+ 	uint64_t      armedAbs;         /* ... when that was armed */
+ 	uint32_t      stGpuWait, stGpuRelease;
+ 	bool          corners;          /* 0986: p scanout corners 1: the corner mattes drawn into each frame */
+-	bool          tribuf;           /* 0996: p scanout tribuf 1 / sweetfbx 0x40: honest SwapWait polls, gate by depth */
++	bool          tribuf;
++	bool          adaptActive;      /* 1321: 3rd buffer armed after a missed frame */
++	uint32_t      adaptOnTime;      /* 1321: consecutive on-time latches since last miss */           /* 0996: p scanout tribuf 1 / sweetfbx 0x40: honest SwapWait polls, gate by depth */
+ 	uint32_t      gateDepth;        /* 0996: the chain depth the pending gate was set for (2 = K on screen) */
+ 	uint32_t      stTbBusy, stTbDone, stTbStale, stTbShort, stTbGate3;
+ 	/* 1109: tribuf 2 = SwapWait polls answer "complete" only once the swap is off screen (a later one latched) */
+@@ -4387,7 +4394,7 @@ sweet_scan_swap(AppleCLCD *fb, const uint8_t *rec, uint64_t now, uint32_t fence)
+ 		sweet_scan.gatePid = proc_selfpid();
+ 		sweet_scan.gateSeq = sweet_scan.later[i].seq;
+ 		sweet_scan.gateDepth = 2;
+-		if (sweet_scan.tribuf && sweet_scan.depth >= 3) {
++		if ((sweet_scan.tribuf || (sweet_scan_adapt && sweet_scan.adaptActive)) && sweet_scan.depth >= 3) {
+ 			sweet_scan.gateSeq = sweet_scan.later[i].seq - 1;      /* 0996: as below */
+ 			sweet_scan.gateDepth = 3;
+ 			sweet_scan.stTbGate3++;
+@@ -4455,7 +4462,7 @@ sweet_scan_swap(AppleCLCD *fb, const uint8_t *rec, uint64_t now, uint32_t fence)
+ 		sweet_scan.gatePid = proc_selfpid();
+ 		sweet_scan.gateSeq = seq;
+ 		sweet_scan.gateDepth = 2;
+-		if (sweet_scan.tribuf && depth >= 3) {
++		if ((sweet_scan.tribuf || (sweet_scan_adapt && sweet_scan.adaptActive)) && depth >= 3) {
+ 			/*
+ 			 * 0996: CA rotates 3 surfaces: K+1 writes the one of K-2 (if it keeps the rotation), which is free once
+ 			 * K-1 is on screen. CA itself only reuses a surface after SwapWait said the swap after it is on screen
+@@ -5721,6 +5728,17 @@ sweet_scan_step_locked(AppleCLCD *fb, uint64_t now)
+ 		if (l > sweet_scan.stLatchMax) {
+ 			sweet_scan.stLatchMax = l;
+ 		}
++		if (sweet_scan_adapt && !sweet_scan.tribuf) {
++			uint64_t per = fb->fFcPeriod != 0 ? fb->fFcPeriod : fb->fVsyncAbs;
++			bool miss = frames >= 2 || sweet_scan.laterN > 0 || (per != 0 && l > per + (per >> 2));
++			if (miss) {
++				sweet_scan.adaptActive = true;
++				sweet_scan.adaptOnTime = 0;
++			} else if (sweet_scan.adaptActive && ++sweet_scan.adaptOnTime >= 10) {
++				sweet_scan.adaptActive = false;
++				sweet_scan.adaptOnTime = 0;
++			}
++		}
+ 		IOLockWakeup(fb->fLock, &sweet_scan.shownSeq, false);
+ 	}
+ 	SweetSurface *s = sweet_scan.next;
+@@ -5732,6 +5750,10 @@ sweet_scan_step_locked(AppleCLCD *fb, uint64_t now)
+ 		absolutetime_to_nanoseconds(now - sweet_scan.nextAbs, &ns);
+ 		if (ns > 200 * NSEC_PER_MSEC) {
+ 			sweet_scan.stLate++;            /* the GPU never got there: not shown */
++			if (sweet_scan_adapt && !sweet_scan.tribuf) {
++				sweet_scan.adaptActive = true;
++				sweet_scan.adaptOnTime = 0;
++			}
+ 			sweet_scan_word_locked((uint32_t)sweet_scan.nextSeq);     /* 0991: its CP waiters go on */
+ 			sweet_scan_drop(&sweet_scan.next);
+ 			sweet_scan_pop_locked();
+@@ -5948,7 +5970,7 @@ sweet_scan_thread(void *arg)
+ 		}
+ 		if (busy || sweet_scan.flipping != NULL || armed) {
+ 			uint64_t dl;
+-			clock_interval_to_deadline(1, kMillisecondScale, &dl);
++			clock_interval_to_deadline(sweet_scan.flipping != NULL && sweet_scan.next != NULL ? 500 : 1000, kMicrosecondScale, &dl);
+ 			IOLockSleepDeadline(fb->fLock, &sweet_scan, dl, THREAD_UNINT);
+ 		} else {
+ 			uint64_t dl;
+@@ -7396,7 +7418,7 @@ IOMobileFramebufferUserClient::externalMethod(uint32_t selector, IOExternalMetho
+ 				    args->scalarInput[0], args->scalarInputCount > 1 ? args->scalarInput[1] : 0, last);
+ 			}
+ 			if ((uint32_t)(last - id) < 16) {
+-				if (sweet_scan.tribuf && args->scalarInputCount >= 2 && (args->scalarInput[1] & 0x80000000ULL)) {
++				if ((sweet_scan.tribuf || (sweet_scan_adapt && sweet_scan.adaptActive)) && args->scalarInputCount >= 2 && (args->scalarInput[1] & 0x80000000ULL)) {
+ 					ret = sweet_scan_poll(fFB, id);         /* 0996 */
+ 				} else {
+ 					sweet_scan_wait(fFB, id);
+-- 
+2.53.0
+
