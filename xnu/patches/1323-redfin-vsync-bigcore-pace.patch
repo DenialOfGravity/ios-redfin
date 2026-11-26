@@ -1,0 +1,54 @@
+From edb9370f8842635bf20412c5bc7593f7776b6fad Mon Sep 17 00:00:00 2001
+From: "Claude Opus 4.8" <noreply@anthropic.com>
+Date: Thu, 26 Nov 2026 14:54:42 +0100
+Subject: [PATCH] 1323 redfin: vsyncphase 7000 us, bigcore 127, gov_framehold
+ 65%
+
+---
+ bsd/dev/sweet_cpufreq.c               | 2 +-
+ iokit/Kernel/arm/SweetFramebuffer.cpp | 2 +-
+ osfmk/kern/sched_prim.c               | 2 +-
+ 3 files changed, 3 insertions(+), 3 deletions(-)
+
+diff --git a/bsd/dev/sweet_cpufreq.c b/bsd/dev/sweet_cpufreq.c
+index e317262b..36db7fe9 100644
+--- a/bsd/dev/sweet_cpufreq.c
++++ b/bsd/dev/sweet_cpufreq.c
+@@ -162,7 +162,7 @@ sweet_cpufreq_boost(int why)
+  * on both the 0963 rule and 0970's gold/prime policy; 0964's caps stay the ceiling. UniXNU sheng-cpufreq=4 holds
+  * >= 60 %. Counted in the SWEET GOV 5s line as "hold N" (ticks with the hold raising a domain).
+  */
+-static int cf_framehold;
++static int cf_framehold = 65;
+ static volatile uint64_t cf_frame_until;
+ static uint32_t cf_hold_ticks;
+ 
+diff --git a/iokit/Kernel/arm/SweetFramebuffer.cpp b/iokit/Kernel/arm/SweetFramebuffer.cpp
+index dd0d5107..5fd74fb0 100644
+--- a/iokit/Kernel/arm/SweetFramebuffer.cpp
++++ b/iokit/Kernel/arm/SweetFramebuffer.cpp
+@@ -231,7 +231,7 @@ static uint64_t sweet_vlock_drift_abs, sweet_vlock_drift_max;
+  * Line every 5 s while on: SWEET FB: vsync phase 5s: ... ticks .. | wake late avg/max.
+  */
+ extern "C" uint32_t sweet_vsyncphase, sweet_vsyncphase_grid;
+-uint32_t sweet_vsyncphase = 5000, sweet_vsyncphase_grid;	/* default 5000 since 2026-11-05 (sweetvsyncphase=0 = off) */
++uint32_t sweet_vsyncphase = 7000, sweet_vsyncphase_grid;	/* default 5000 since 2026-11-05 (sweetvsyncphase=0 = off) */
+ /* 1060: RD kern.sweet_fb_frames (frames that reached the panel: statShown + 1044 scanout latches), kern.sweet_fb_hz */
+ extern "C" uint64_t sweet_fb_frames;
+ extern "C" uint32_t sweet_fb_hz;
+diff --git a/osfmk/kern/sched_prim.c b/osfmk/kern/sched_prim.c
+index 9678787c..abf33825 100644
+--- a/osfmk/kern/sched_prim.c
++++ b/osfmk/kern/sched_prim.c
+@@ -5065,7 +5065,7 @@ uint64_t sweet_cpu_idle_abs(int cpu);
+  * Stats always (cheap): runs and on-CPU ms of tagged threads on big (CPU6/7) and little cores, counted when they go off
+  * core; line every 5 s while tagged threads run: SWEET UI: bigcore 5s: ... (sweet_thermal.c's 5 s tick).
+  */
+-int sweet_ui_bigcore = 1;      /* 1046: default 1 (CA display threads; was 0); sysctl kern.sweet_ui_bigcore changes it live */
++int sweet_ui_bigcore = 127;      /* 1046: default 1 (CA display threads; was 0); sysctl kern.sweet_ui_bigcore changes it live */
+ static uint32_t sweet_ui_tagged;
+ static uint32_t sweet_ui_st_idle, sweet_ui_st_preempt, sweet_ui_st_fallback;
+ static uint64_t sweet_ui_runs[2][2], sweet_ui_abs[2][2];     /* [class display, render-server][big, little] */
+-- 
+2.53.0
+
