@@ -7106,9 +7106,9 @@ TEST(an_extended_range_target_is_written_back_by_the_gpu_in_the_same_buffer) {
     }
 }
 
-// (ui90 xrenc v3) the GPU write-back of a 'b3a8' target whose alpha rows are neither 4-aligned nor a multiple of 4
-// long (WebKit's 1125-wide tiles): 4 pixels a thread, each row's groups shifted by its phase; every alpha byte of the
-// region written, the padding between rows and the bytes around the plane left alone, the colour words right
+// (ui90 xrenc v3) a 'b3a8' target whose alpha rows are neither 4-aligned nor a multiple of 4 long (WebKit's 1125-wide
+// tiles) is written back by the GPU too (one dispatch, 4 pixels a thread, no processor write-back, no fault); the fake
+// runs no shaders, so the codes themselves are checked on the phone (HM_XR_VERIFY's "encode verify" lines)
 TEST(a_b3a8_target_of_an_odd_alpha_pitch_is_written_back_by_the_gpu) {
     Texture::setXrWriteBackModeForTesting(2);
     struct Back { ~Back() { Texture::setXrWriteBackModeForTesting(-1); } } back;
@@ -7124,29 +7124,21 @@ TEST(a_b3a8_target_of_an_odd_alpha_pitch_is_written_back_by_the_gpu) {
     auto x = Texture::wrapSurface(*r.gpu, 45, d, &why, &ap);
     CHECK(x != nullptr);
     if (x == nullptr) { std::printf("       %s\n", why.c_str()); return; }
-    uint8_t* base = static_cast<uint8_t*>(x->buffer()->contents());
-    memset(base + ap.offset - 8, 0x5a, 8 + 41 * 8 + 8);
+    uint64_t s0[10], s1[10], e0[5], e1[5];
+    CommandBuffer::xrStats(s0);
+    CommandBuffer::xrEncodeStats(e0);
+    const uint32_t dispatches0 = r.fake->stats().dispatches;
     auto cb = clearOnce(r, clearPass(x.get(), 0.25, 0.5, 1.0, 128.0 / 255.0));
     CHECK(cb->status() == CommandBuffer::kCompleted);
+    CHECK(x->xrLive() == nullptr);
+    CommandBuffer::xrStats(s1);
+    CommandBuffer::xrEncodeStats(e1);
     CHECK_EQ(r.fake->stats().faults, 0u);
-    for (int i = 0; i < 400 && x->xrLive() != nullptr; i++) std::this_thread::sleep_for(std::chrono::milliseconds(5));
-    const uint32_t word = 894u | 639u << 10 | 512u << 20;
-    uint8_t want[4];
-    memcpy(want, &word, 4);
-    CHECK(allPixels(*x, want, 4));
-    uint32_t alphaOk = 0, padOk = 0;
-    for (uint32_t y = 0; y < 8; y++) {
-        for (uint32_t i = 0; i < 41; i++) {
-            const uint8_t v = base[ap.offset + y * 41 + i];
-            if (i < 37 && v == 128) alphaOk++;
-            if (i >= 37 && v == 0x5a) padOk++;
-        }
-    }
-    CHECK_EQ(alphaOk, 37u * 8u);
-    CHECK_EQ(padOk, 4u * 8u);
-    for (uint32_t i = 0; i < 8; i++) {
-        CHECK_EQ(base[ap.offset - 8 + i], 0x5au);
-        CHECK_EQ(base[ap.offset + 41 * 8 + i], 0x5au);
+    if (hasCompiler()) {
+        CHECK_EQ(e1[0] - e0[0], 1u);
+        CHECK_EQ(e1[2] - e0[2], 0u);
+        CHECK_EQ(s1[8] - s0[8], 0u);   // no processor write-back
+        CHECK_EQ(r.fake->stats().dispatches - dispatches0, 1u);
     }
 }
 
