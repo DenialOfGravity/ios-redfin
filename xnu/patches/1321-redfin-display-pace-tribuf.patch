@@ -77,7 +77,7 @@ index e9ba3d32..43ac6729 100644
  			/*
  			 * 0996: CA rotates 3 surfaces: K+1 writes the one of K-2 (if it keeps the rotation), which is free once
  			 * K-1 is on screen. CA itself only reuses a surface after SwapWait said the swap after it is on screen
-@@ -5721,6 +5728,17 @@ sweet_scan_step_locked(AppleCLCD *fb, uint64_t now)
+@@ -5721,6 +5728,18 @@ sweet_scan_step_locked(AppleCLCD *fb, uint64_t now)
  		if (l > sweet_scan.stLatchMax) {
  			sweet_scan.stLatchMax = l;
  		}
