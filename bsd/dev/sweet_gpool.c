@@ -28,6 +28,7 @@
 #include <kern/clock.h>
 #include <kern/sched_prim.h>
 #include <machine/machine_routines.h>
+#include <vm/pmap.h>
 #include <pexpert/pexpert.h>
 
 #define GB_SHIFT        14                      /* 16 KB units (GPOOL_UNIT) */
@@ -38,7 +39,14 @@
 #define GB_MAXR         4
 #define GB_NIL          0xffffffffu
 
-extern vm_offset_t ml_io_map_wcomb(vm_offset_t phys_addr, vm_size_t size);
+/*
+ * 1318: NOT ml_io_map_wcomb: that allocates KMA_PERMANENT in the 32 MB io_submap (osfmk/arm/io_map.c IO_MAP_SIZE) with
+ * KMA_NOFAIL. 1315's 920 MB map of the whole pool panicked at the first pool allocation (AppleCLCD::start), and 1318's
+ * per-piece maps used up the submap (and ml_io_unmap kmem_frees from kernel_map: the wrong map). ui90 never booted
+ * with pool v2 on. ml_io_map_unmappable maps in kernel_map (KMA_DATA), which ml_io_unmap gives back.
+ */
+extern vm_offset_t ml_io_map_unmappable(vm_offset_t phys_addr, vm_size_t size, unsigned int flags);
+extern void ml_io_unmap(vm_offset_t addr, vm_size_t sz);
 extern kern_return_t kernel_thread_start_priority(thread_continue_t continuation, void *parameter, integer_t priority,
     thread_t *new_thread);
 extern void thread_bind_cluster_type(thread_t, char cluster_type, bool soft_bind);
@@ -53,6 +61,15 @@ static struct { uint32_t u, n; } gb_run[GB_MAXRUN];     /* free runs, sorted by 
 static uint32_t gb_nrun;
 static int32_t gb_owner[GB_MAXU];               /* whose bytes the unit holds: pid, -1 unknown, -2 the kernel's */
 static uint64_t gb_freebm[GB_MAXU / 64], gb_zerobm[GB_MAXU / 64];
+/*
+ * 1318: units the pool has handed out since boot (or since the switch to v2). Only these are ever zeroed in the
+ * background. The first v2 boot (ui90) died before USB networking with no lastlog: v2 then wrote zeros over every
+ * free unit of all three ranges from boot on, through a permanent write-combined map of the whole pool (a Normal
+ * alias the CPU may read speculatively, also over blocks drivers later hand to the modem/ADSP/WLAN), and placed
+ * allocations at the top of a range. The old list never wrote memory it had not handed out, mapped only the blocks
+ * it gave and allocated bottom-up; v2 now does the same (per-piece maps, touched units only, from the run's start).
+ */
+static uint64_t gb_touchbm[GB_MAXU / 64];
 static bool gb_zthread, gb_zbusy;
 static uint32_t gb_zchan;
 int sweet_gbud_on = -1;                         /* kern.sweet_gpu_pool_v2 (sweet_gpu.c), -1 = not read yet */
@@ -175,8 +192,8 @@ gb_take(uint32_t i, uint32_t at, uint32_t n)
 }
 
 /*
- * Where in run i an allocation of n units goes: naturally aligned when the run allows it at no cost or a gap smaller
- * than the alignment (2 MB for >= 2 MB, 64 KB for >= 64 KB: the GPU's big mappings, 1316), else the run's start.
+ * Where in run i an allocation of n units goes: from the run's start, as the free list did (1318: no longer from its
+ * end), aligned up when that leaves a gap smaller than the alignment (2 MB for >= 2 MB, 64 KB for >= 64 KB: the GPU's big mappings, 1316), else the run's start.
  */
 static uint32_t
 gb_place(uint32_t i, uint32_t n)
@@ -186,9 +203,6 @@ gb_place(uint32_t i, uint32_t n)
 	uint64_t ps = gb_pa(s), pe = ps + ((uint64_t)(e - s) << GB_SHIFT);
 	if ((ps & (A - 1)) == 0) {
 		return s;
-	}
-	if (((pe - ((uint64_t)n << GB_SHIFT)) & (A - 1)) == 0) {
-		return e - n;
 	}
 	uint64_t a = (ps + A - 1) & ~(A - 1);
 	if (a + ((uint64_t)n << GB_SHIFT) <= pe) {
@@ -210,6 +224,20 @@ gb_dirty_for(uint32_t u, uint32_t n, int owner)
 	return d;
 }
 
+/* [pa, pa + len) zeroed through a write-combined map made for it (the old allocation path's way). false: no map. */
+static bool
+gb_zero_pa(uint64_t pa, uint64_t len)
+{
+	vm_offset_t va = ml_io_map_unmappable((vm_offset_t)pa, (vm_size_t)len, VM_WIMG_WCOMB);
+	if (va == 0) {
+		return false;
+	}
+	bzero((void *)va, (size_t)len);
+	__asm__ volatile ("dsb sy" ::: "memory");
+	ml_io_unmap(va, (vm_size_t)len);
+	return true;
+}
+
 /* ---- the API (sweet_gpu.c) ---- */
 
 /* The ranges (once; each mapped write-combined for the zeroing). Every unit starts in use (gb_free_import adds). */
@@ -229,7 +257,7 @@ sweet_gbud_init(const uint64_t *pa, const uint64_t *size, uint32_t n)
 			gb_r[gb_nr].size = (uint64_t)nu << GB_SHIFT;
 			gb_r[gb_nr].u0 = gb_nu;
 			gb_r[gb_nr].nu = nu;
-			gb_r[gb_nr].kva = ml_io_map_wcomb((vm_offset_t)pa[i], (vm_size_t)gb_r[gb_nr].size);
+			gb_r[gb_nr].kva = 0;    /* no permanent map: a Normal alias of the whole pool could be read speculatively */
 			gb_nu += nu;
 			gb_nr++;
 		}
@@ -267,6 +295,7 @@ sweet_gbud_free_import(uint64_t pa, uint64_t size)
 	if (gb_unit(pa, &u) && size != 0) {
 		uint32_t n = (uint32_t)(size >> GB_SHIFT);
 		gb_setrange(gb_zerobm, u, n, false);
+		gb_setrange(gb_touchbm, u, n, false);
 		for (uint32_t i = 0; i < n; i++) {
 			gb_owner[u + i] = -1;
 		}
@@ -373,6 +402,7 @@ sweet_gbud_alloc(uint64_t bytes, uint64_t *pa, int owner, int *zeroed)
 		}
 	}
 	gb_setrange(gb_zerobm, at, n, false);
+	gb_setrange(gb_touchbm, at, n, true);
 	for (uint32_t i = 0; i < n; i++) {
 		gb_owner[at + i] = owner;
 	}
@@ -383,25 +413,25 @@ sweet_gbud_alloc(uint64_t bytes, uint64_t *pa, int owner, int *zeroed)
 	} else {
 		gb_st.allocDirty++;
 	}
-	int rgn = gb_range_of(at);
-	vm_offset_t kva = rgn >= 0 ? gb_r[rgn].kva : 0;
-	uint64_t base = rgn >= 0 ? gb_r[rgn].pa : 0;
 	*pa = gb_pa(at);
+	uint64_t zpa[16];
+	for (uint32_t i = 0; i < nz; i++) {
+		zpa[i] = gb_pa(zs[i]);
+	}
 	lck_mtx_unlock(&gb_lock);
-	if (kern || kva == 0) {
-		return 0;       /* the kernel's own, or no map of the pool: the caller zeroes */
+	if (kern) {
+		return 0;       /* the kernel's own: the caller zeroes what it needs */
 	}
 	if (zall) {
 		nz = 1;
-		zs[0] = at;
+		zpa[0] = *pa;
 		zn[0] = n;
 	}
 	for (uint32_t i = 0; i < nz; i++) {
-		bzero((void *)(kva + (gb_pa(zs[i]) - base)), (size_t)zn[i] << GB_SHIFT);
+		if (!gb_zero_pa(zpa[i], (uint64_t)zn[i] << GB_SHIFT)) {
+			return 0;       /* no map: *zeroed stays 0, the caller zeroes */
+		}
 		__atomic_fetch_add(&gb_st.syncZeroBytes, (uint64_t)zn[i] << GB_SHIFT, __ATOMIC_RELAXED);
-	}
-	if (nz) {
-		__asm__ volatile ("dsb sy" ::: "memory");
 	}
 	if (zeroed) {
 		*zeroed = 1;
@@ -474,7 +504,7 @@ static uint32_t
 gb_first_dirty(void)
 {
 	for (uint32_t w = 0; w < (gb_nu + 63) / 64; w++) {
-		uint64_t d = gb_freebm[w] & ~gb_zerobm[w];
+		uint64_t d = gb_freebm[w] & gb_touchbm[w] & ~gb_zerobm[w];
 		if (d != 0) {
 			uint32_t u = w * 64 + (uint32_t)__builtin_ctzll(d);
 			return u < gb_nu ? u : GB_NIL;
@@ -490,7 +520,7 @@ gb_zero_one(void)
 	lck_mtx_lock(&gb_lock);
 	uint32_t u = sweet_gbud_on == 1 ? gb_first_dirty() : GB_NIL;
 	int rgn = u != GB_NIL ? gb_range_of(u) : -1;
-	if (u == GB_NIL || rgn < 0 || gb_r[rgn].kva == 0) {
+	if (u == GB_NIL || rgn < 0) {
 		assert_wait((event_t)&gb_zchan, THREAD_UNINT);
 		lck_mtx_unlock(&gb_lock);
 		return false;
@@ -507,25 +537,37 @@ gb_zero_one(void)
 	uint32_t n = e - s;
 	gb_take(i, s, n);
 	gb_zbusy = true;
-	vm_offset_t kva = gb_r[rgn].kva;
-	uint64_t off = gb_pa(s) - gb_r[rgn].pa;
+	/* the units to zero, taken under the lock (the bitmaps' words are shared with other units) */
+	static uint64_t want[GB_CHUNK / 64];
+	for (uint32_t k = 0; k < GB_CHUNK / 64; k++) {
+		want[k] = 0;
+	}
+	for (uint32_t k = 0; k < n; k++) {
+		if (!gb_bit(gb_zerobm, s + k) && gb_bit(gb_touchbm, s + k)) {
+			want[k >> 6] |= 1ULL << (k & 63);
+		}
+	}
 	lck_mtx_unlock(&gb_lock);
 	uint64_t done = 0;
-	for (uint32_t k = 0; k < n;) {
-		if (gb_bit(gb_zerobm, s + k)) {
+	bool ok = true;
+	for (uint32_t k = 0; k < n && ok;) {
+		if (!gb_bit(want, k)) {
 			k++;
 			continue;
 		}
 		uint32_t k0 = k;
-		while (k < n && !gb_bit(gb_zerobm, s + k)) {
+		while (k < n && gb_bit(want, k)) {
 			k++;
 		}
-		bzero((void *)(kva + off + ((uint64_t)k0 << GB_SHIFT)), (size_t)(k - k0) << GB_SHIFT);
-		done += (uint64_t)(k - k0) << GB_SHIFT;
+		ok = gb_zero_pa(gb_pa(s + k0), (uint64_t)(k - k0) << GB_SHIFT);
+		done += ok ? (uint64_t)(k - k0) << GB_SHIFT : 0;
 	}
-	__asm__ volatile ("dsb sy" ::: "memory");
 	lck_mtx_lock(&gb_lock);
-	gb_setrange(gb_zerobm, s, n, true);
+	for (uint32_t k = 0; k < n && ok; k++) {
+		if (gb_bit(want, k)) {
+			gb_set(gb_zerobm, s + k);
+		}
+	}
 	gb_release(s, n);
 	gb_zbusy = false;
 	gb_st.bgZeroBytes += done;
