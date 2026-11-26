@@ -5513,8 +5513,13 @@ const XrEncKernel* xrEncodeKernel(Gpu& gpu) {
     std::lock_guard<std::mutex> g(m);
     if (tried) {
         if (made != nullptr && madeGpuId != gpu.id()) {
+            // (a new Gpu, e.g. the host tests' next rig: the table rebuilt whole on it; it is read up to 512 KB)
             std::string why;
-            made->table = newBuffer(gpu, 64, &why, kPoolTable);
+            const std::vector<uint32_t>& t = Texture::xrEncodeTable();
+            std::shared_ptr<Buffer> tb = newBuffer(gpu, 4 * t.size(), &why, kPoolTable);
+            if (tb == nullptr || tb->contents() == nullptr) return nullptr;
+            memcpy(tb->contents(), t.data(), 4 * t.size());
+            made->table = std::move(tb);
             madeGpuId = gpu.id();
         }
         return made;
