@@ -153,6 +153,10 @@ uint64_t trimAllQueues(bool force) {
     return freed;
 }
 
+void clearPoolGpu(const Gpu* g) {
+    Gpu* expected = const_cast<Gpu*>(g);
+    gPoolGpu.compare_exchange_strong(expected, nullptr);
+}
 void rtCacheStats(uint64_t out[12]) {
     Gpu* gpu = gPoolGpu.load();
     const Gpu::BoCacheStats s = gpu != nullptr ? gpu->cacheStats() : Gpu::BoCacheStats{};

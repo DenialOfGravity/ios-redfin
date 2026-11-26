@@ -457,7 +457,10 @@ hakios_metal_device* hakios_metal_open(void) {
 
 hakios_metal_device* hakios_metal_open_fake(void) { return deviceOn(std::make_unique<FakeGpu>(true)); }
 
-void hakios_metal_close(hakios_metal_device* d) { delete d; }
+void hakios_metal_close(hakios_metal_device* d) {
+    if (d != nullptr) clearPoolGpu(d->gpu.get());
+    delete d;
+}
 
 uint64_t hakios_metal_gpu_id(hakios_metal_device* d) { return d->gpu->chipId(); }
 int hakios_metal_ubwc(hakios_metal_device* d, unsigned* hbb, unsigned* swizzle, unsigned* macrotile) {

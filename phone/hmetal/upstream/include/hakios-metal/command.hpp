@@ -125,6 +125,7 @@ uint64_t poolKeepBytes();
 // the reuse cache's counters for the process's Gpu (Gpu::BoCacheStats in this order: hits, misses, hit bytes, held
 // bytes, entries, evicted, dropped, refused, gem-new calls, gem-new ns, retries after a refused allocation, the limit)
 void rtCacheStats(uint64_t out[12]);
+void clearPoolGpu(const Gpu* g);
 // the live Buffer whose memory holds GPU address ADDRESS, and *OFFSET its offset in it; nullptr when none does. An
 // argument buffer names a buffer member by the address it was encoded with (setBuffer:offset:atIndex:, or the
 // gpuAddress an application writes itself), and this is how the draw finds the Buffer to bind and keep.
