@@ -1268,7 +1268,8 @@ std::shared_ptr<Texture> Texture::make(Gpu& gpu, const TextureDesc& desc, std::s
 #endif
     }
     // (ws-hm-pool) HM_RT_CACHE: a render target's memory may be a released one's (its contents undefined, as Metal's are)
-    std::shared_ptr<Buffer> buffer = newBuffer(gpu, bytes, why, kPoolTexture, (desc.usage & kTextureUsageRenderTarget) != 0);
+    static const bool allTex = [] { const char* e = getenv("HM_TEX_CACHE_ALL"); return e != nullptr && atoi(e) != 0; }();
+    std::shared_ptr<Buffer> buffer = newBuffer(gpu, bytes, why, kPoolTexture, allTex || (desc.usage & kTextureUsageRenderTarget) != 0);
     if (buffer == nullptr) {
         return nullptr;
     }
