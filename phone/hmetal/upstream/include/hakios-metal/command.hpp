@@ -598,9 +598,11 @@ private:
             // (the dedup state from before it: REGS marked, RegShadow::mark / rollback, ws-hm-int13)
             StaticKey staticKey;
             render::DrawCache cache;   // (ws-hm-drawcpu)
+            render::GroupKeys groups;   // (redfin hm-perf) HM_GROUP_SKIP
             bool lastFetched = false;
             std::vector<uint8_t> key;
         } df;
+        render::GroupKeys groups;   // (redfin hm-perf) HM_GROUP_SKIP: the register groups the pass's last draw wrote (render::GroupKeys)
         render::DrawCache cache;   // (ws-hm-drawcpu) HM_DRAW_SKIP: what the pass's last draw left loaded (render::DrawCache)
         bool lastFetched = false;   // the last draw read its attachments (render::encodeInPass's AFTER_FETCH for the next)
         // (ws-hm-cull) HM_DEADFILL=2: the held draw's attachments written, and whether it may be taken back by a cover

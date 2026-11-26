@@ -104,9 +104,19 @@ struct Scene {
     // draw I of the scene: 7 of 8 the attribute pipeline over its own quad, 1 of 8 the textured one (its texture
     // changing every other time)
     bool allTex = false;   // (every draw the textured pipeline, its texture changing every fourth draw: one pipeline as CA's)
+    // (redfin hm-perf) the register groups' inputs changing now and then (scissor, viewport, cull mode, blend colour), and
+    // every sixth draw the one before it again (HM_DEADFILL's keyed take-back of an opaque draw)
+    bool vary = false;
     bool draw(CommandBuffer& cb, uint32_t i) {
         Draw d;
         d.viewport = Viewport{0, 0, 64, 64, 0, 1};
+        if (vary) {
+            if (i % 6 == 1) i--;
+            if (i % 5 == 0) d.scissor = Scissor{8, 8, 40, 40};
+            if (i % 9 == 0) d.viewport = Viewport{0, 0, 32, 64, 0, 1};
+            if (i % 7 == 3) d.cullMode = 1;
+            if (i % 4 == 2) d.blendColor[0] = 0.5f;
+        }
         if (allTex) {
             d.vertexCount = 3;
             d.vertexStart = 3 * (i % quads);   // (each its own vertices: like draws are not taken back, HM_DEADFILL)
@@ -132,10 +142,11 @@ struct Scene {
 double nowNs() { return double(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count()); }
 
 // the words one command buffer of N scene draws records (before the commit's own)
-std::vector<uint32_t> sceneWords(uint32_t n, bool allTex = false) {
+std::vector<uint32_t> sceneWords(uint32_t n, bool allTex = false, bool vary = false) {
     const uint32_t from = 0;
     Scene s(64);
     s.allTex = allTex;
+    s.vary = vary;
     auto cb = s.r.queue->commandBuffer();
     for (uint32_t i = 0; i < n; i++) CHECK(s.draw(*cb, from + i));
     std::vector<uint32_t> w = cb->streamForTesting();
@@ -503,6 +514,43 @@ TEST(drawcpu_direct_is_byte_identical) {
             CHECK(!a.empty());
             CHECK(a == b);
             CHECK(a2 == b2);
+        }
+    }
+    if (old[0]) setenv("HM_CULL", keep[0].c_str(), 1); else unsetenv("HM_CULL");
+    if (old[1]) setenv("HM_DEADFILL", keep[1].c_str(), 1); else unsetenv("HM_DEADFILL");
+}
+
+// (redfin hm-perf) HM_GROUP_SKIP: the same words on and off -- the register groups left out are exactly the ones the
+// deduplication dropped -- with HM_DRAW_SKIP 0/all, HM_DEADFILL 1/2 (take-backs included), HM_CULL 0/2, HM_DRAW_DIRECT 0/1,
+// the groups' inputs changing now and then
+TEST(drawcpu_groups_are_byte_identical) {
+    const char* old[2] = {getenv("HM_CULL"), getenv("HM_DEADFILL")};
+    const std::string keep[2] = {old[0] ? old[0] : "", old[1] ? old[1] : ""};
+    for (const char* skip : {"0", "all"}) {
+        for (const char* df : {"1", "2"}) {
+            for (const char* cull : {"0", "2"}) {
+                for (int direct : {0, 1}) {
+                    SkipEnv e(skip);
+                    setenv("HM_CULL", cull, 1);
+                    setenv("HM_DEADFILL", df, 1);
+                    CommandBuffer::setDrawDirectForTesting(direct);
+                    std::vector<uint32_t> w[2][4];
+                    for (int on = 0; on < 2; on++) {
+                        render::setGroupSkipForTesting(on);
+                        w[on][0] = sceneWords(200);
+                        w[on][1] = sceneWords(200, true);
+                        w[on][2] = sceneWords(200, false, true);
+                        w[on][3] = sceneWords(200, true, true);
+                    }
+                    render::setGroupSkipForTesting(-1);
+                    CommandBuffer::setDrawDirectForTesting(-1);
+                    for (int k = 0; k < 4; k++) {
+                        CHECK(!w[0][k].empty());
+                        if (w[0][k] != w[1][k]) std::printf("       differs: HM_DRAW_SKIP=%s HM_DEADFILL=%s HM_CULL=%s direct %d scene %d\n", skip, df, cull, direct, k);
+                        CHECK(w[0][k] == w[1][k]);
+                    }
+                }
+            }
         }
     }
     if (old[0]) setenv("HM_CULL", keep[0].c_str(), 1); else unsetenv("HM_CULL");

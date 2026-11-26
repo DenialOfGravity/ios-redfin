@@ -610,6 +610,28 @@ struct DrawCache {
     int32_t progLoader = -1, texLoader = -1;
     bool skippedProg = false, skippedTex = false;
 };
+// (redfin hm-perf) HM_GROUP_SKIP (default 1; 0: every group written, as before): the five register groups of a draw
+// whose words depend on the draw (rast, viewportScissor, vfd's static part, blendZsa, programConfig's registers) are
+// left out when what decides them is what the last draw of the same open sysmem pass wrote and the deduplication has
+// not forgotten since (the pass's staticKey not emptied): every word of them would have been dropped as a duplicate.
+// The same words as writing them (drawcpu_groups_are_byte_identical). CommandBuffer::draw keeps one a pass, taken back
+// with HM_DEADFILL's take-back. KNOWN: the groups whose key here is what the registers hold. Not in GMEM or dual passes.
+struct GroupKeys {
+    enum : uint32_t { kRast = 1, kViewport = 2, kVfd = 4, kBlendZsa = 8, kProgramConfig = 16 };
+    uint32_t known = 0;
+    uint32_t rast[6] = {};
+    struct Vp {
+        double v[6];
+        uint32_t s[4], w, h;
+    } vp{};
+    uint32_t vfdN = 0;                 // 2 + 3 * attributes
+    uint32_t vfd[2 + 3 * 31] = {};     // count, VFD_CONTROL_1, then decode / step rate / dest of each attribute
+    uint32_t bzN = 0;
+    uint32_t bz[48] = {};
+    uint32_t pc[5] = {};
+};
+bool groupSkipOn();
+void setGroupSkipForTesting(int on);   // 1 on, 0 off, -1 the environment's again
 // (ws-hm-drawcpu) HM_DRAW_SKIP=table: the draw's table taken once its size is known: bytes LO to HI of the table's
 // layout, LO 256-aligned; TAKE returns the piece's GPU address and its processor mapping (for bytes LO on)
 struct TableTaker {
@@ -619,7 +641,7 @@ struct TableTaker {
 bool encodeInPass(pm4::Stream& stream, const Program& program, const RenderPass& pass, const Draw& draw,
                   const Bindings& vsBindings, const Bindings& fsBindings, uint64_t vsProgram, uint64_t fsProgram,
                   uint64_t table, uint8_t* tableCpu, std::string* why, const Options& options = Options{}, const GmemPlan* gmem = nullptr,
-                  bool afterFetch = false, DrawCache* cache = nullptr, const TableTaker* taker = nullptr);
+                  bool afterFetch = false, DrawCache* cache = nullptr, const TableTaker* taker = nullptr, GroupKeys* groups = nullptr);
 void encodeEnd(pm4::Stream& stream, const RenderPass& pass, uint64_t table, const Options& options = Options{});
 // (ws-hm-perf2) encodeEnd's tail without a pass: DEPTH flushes the depth CCU too. What the command buffer puts down
 // when a lazily ended pass's colour must reach memory (HM_PASS_FLUSH=lazy) before anything but another draw pass

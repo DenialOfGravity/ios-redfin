@@ -1388,7 +1388,7 @@ bool sysmemFetchFlush(bool sysmemFetch, const RenderPass& pass) {
 bool encodeDraw(pm4::Stream& stream, const Program& program, const RenderPass& pass, const Draw& draw, const Bindings& vsBindings,
                 const Bindings& fsBindings, uint64_t vsProgram, uint64_t fsProgram, uint64_t table, uint8_t* tableCpu, std::string* why,
                 const Options& o, bool whole, const GmemPlan* gmem = nullptr, bool afterFetch = false, DrawCache* cache = nullptr,
-                const TableTaker* taker = nullptr) {
+                const TableTaker* taker = nullptr, GroupKeys* groups = nullptr) {
     const Stage& vs = program.vs;
     // A [[color(n)]] the pass has no attachment n for is written nowhere: Metal leaves that pipeline slot's format Invalid
     // and discards the output (CoreAnimation's fixed_frag_lph_cpf writes three into passes of one). The stage is drawn
@@ -1898,30 +1898,47 @@ bool encodeDraw(pm4::Stream& stream, const Program& program, const RenderPass& p
     // stage with HS, DS and GS off (NTEX = NSAMP = num_samp = 0; CONSTLEN in the field's units of 4 vec4, the FS's 0 is
     // ENABLED alone), SP_IBO_COUNT 0 (fd6's nibo(fs))
     const uint32_t skipMode = skipProg ? drawSkip() : 0;   // (ws-hm-int13b) HM_SKIP_PROG
+    // (redfin hm-perf) HM_GROUP_SKIP: whether group BIT's key K (N words) is what the last draw wrote; KEY is kept for the next
+    auto groupSame = [groups](uint32_t bit, uint32_t* key, const uint32_t* k, size_t n) {
+        if (groups == nullptr) return false;
+        const bool same = (groups->known & bit) != 0 && std::memcmp(key, k, n * 4) == 0;
+        if (!same) std::memcpy(key, k, n * 4);
+        groups->known |= bit;
+        return same;
+    };
+    auto groupForget = [groups](uint32_t bit) {
+        if (groups != nullptr) groups->known &= ~bit;
+    };
     if (o.programConfig) {
         if (!(skipMode & kSkipProgInv)) reg(stream, REG_A6XX_HLSQ_INVALIDATE_CMD,
             A6XX_HLSQ_INVALIDATE_CMD_VS_STATE | A6XX_HLSQ_INVALIDATE_CMD_HS_STATE | A6XX_HLSQ_INVALIDATE_CMD_DS_STATE |
                 A6XX_HLSQ_INVALIDATE_CMD_GS_STATE | A6XX_HLSQ_INVALIDATE_CMD_FS_STATE | A6XX_HLSQ_INVALIDATE_CMD_GFX_IBO);
-        reg(stream, REG_A6XX_SP_VS_CONFIG, spXsConfig(vs.k.numSamp, vs.k.numSamp, vs.k.numSsbos));
-        reg(stream, REG_A6XX_HLSQ_VS_CNTL, hlsqVsCntl(vs.k.constlen));
+        const uint32_t pc[5] = {spXsConfig(vs.k.numSamp, vs.k.numSamp, vs.k.numSsbos), hlsqVsCntl(vs.k.constlen),
+                                spXsConfig(fs.k.numSamp, fs.k.numSamp, fs.k.numSsbos), hlsqFsCntl(fs.k.constlen), ibos.count};
+        if (!groupSame(GroupKeys::kProgramConfig, groups != nullptr ? groups->pc : nullptr, pc, 5)) {
+        reg(stream, REG_A6XX_SP_VS_CONFIG, pc[0]);
+        reg(stream, REG_A6XX_HLSQ_VS_CNTL, pc[1]);
         reg(stream, REG_A6XX_SP_HS_CONFIG, 0);
         reg(stream, REG_A6XX_HLSQ_HS_CNTL, 0);
         reg(stream, REG_A6XX_SP_DS_CONFIG, 0);
         reg(stream, REG_A6XX_HLSQ_DS_CNTL, 0);
         reg(stream, REG_A6XX_SP_GS_CONFIG, 0);
         reg(stream, REG_A6XX_HLSQ_GS_CNTL, 0);
-        reg(stream, REG_A6XX_SP_FS_CONFIG, spXsConfig(fs.k.numSamp, fs.k.numSamp, fs.k.numSsbos));
-        reg(stream, REG_A6XX_HLSQ_FS_CNTL, hlsqFsCntl(fs.k.constlen));
+        reg(stream, REG_A6XX_SP_FS_CONFIG, pc[2]);
+        reg(stream, REG_A6XX_HLSQ_FS_CNTL, pc[3]);
         // the 3D IBO table's count (fd6's nibo(fs); here the larger of the two stages', the table being one), and the table
         // itself: CP_LOAD_STATE6 (the plain opcode) of ST6_SHADER into SB6_IBO, as both witnesses load it (tu_pipeline.cc:
         // 183, fd6_image.cc:308-335 -- bindless there, from the table here, the SP_CS_IBO way), then SP_IBO at it
         reg(stream, REG_A6XX_SP_IBO_COUNT, ibos.count);
+        }
         if (ibos.count != 0) {
             uint32_t w[3] = {loadState6_0(0, ST6_SHADER, SS6_INDIRECT, SB6_IBO, ibos.count), CP_LOAD_STATE6_1_EXT_SRC_ADDR(uint32_t(table + kGfxIboAt)),
                              CP_LOAD_STATE6_2_EXT_SRC_ADDR_HI(uint32_t((table + kGfxIboAt) >> 32))};
             stream.packet(CP_LOAD_STATE6, w, 3);
             reg64(stream, REG_A6XX_SP_IBO, table + kGfxIboAt);
         }
+    } else {
+        groupForget(GroupKeys::kProgramConfig);
     }
     // 10. the two programs (tu6_emit_xs, tu_shader.cc:1238-1356; fd6_emit_shader, fd6_program.cc:100-245): CTRL_REG0 (the
     // VS's MERGEDREGS is bit 20 and it has no THREADSIZE; the FS's has THREADSIZE, VARYING, UNK24 always, MERGEDREGS bit
@@ -2041,15 +2058,31 @@ bool encodeDraw(pm4::Stream& stream, const Program& program, const RenderPass& p
     // each used fetch by Metal buffer index (BASE, SIZE to the bound end, STRIDE); the 32 fetch sizes were zeroed at the
     // batch start, so an unused fetch reads nothing (fd6_emit.cc:1056-1059).
     if (o.vfd) {
+        // (redfin hm-perf) HM_GROUP_SKIP: the part decided by the program and its vertex descriptor (the multiview, control,
+        // decode and destination registers); the fetches' bases and the offsets, the draw's own, are written every draw
+        const uint32_t nf = std::min<uint32_t>(fetch.count, kMaxVertexAttributes);
+        const uint32_t ctrl1 = vfdControl1(vs.vertexIdRegid, vs.instanceIdRegid, kRegidNone, kRegidNone);
+        bool vfdSame = false;
+        if (groups != nullptr) {
+            uint32_t k[2 + 3 * kMaxVertexAttributes];
+            k[0] = fetch.count, k[1] = ctrl1;
+            for (uint32_t loc = 0; loc < nf; loc++) k[2 + 3 * loc] = fetch.decode[loc], k[3 + 3 * loc] = fetch.stepRate[loc], k[4 + 3 * loc] = fetch.dest[loc];
+            const uint32_t n = 2 + 3 * nf;
+            vfdSame = (groups->known & GroupKeys::kVfd) && groups->vfdN == n && std::memcmp(groups->vfd, k, 4ull * n) == 0;
+            if (!vfdSame) std::memcpy(groups->vfd, k, 4ull * n), groups->vfdN = n;
+            groups->known |= GroupKeys::kVfd;
+        }
+        if (!vfdSame) {
         reg(stream, REG_A6XX_PC_MULTIVIEW_CNTL, 0);
         reg(stream, REG_A6XX_VFD_MULTIVIEW_CNTL, 0);
         regs(stream, REG_A6XX_VFD_CONTROL_0,
              {A6XX_VFD_CONTROL_0_FETCH_CNT(fetch.count) | A6XX_VFD_CONTROL_0_DECODE_CNT(fetch.count),
-              vfdControl1(vs.vertexIdRegid, vs.instanceIdRegid, kRegidNone, kRegidNone), vfdControl2None(), vfdControl3None(), vfdControl4None(),
+              ctrl1, vfdControl2None(), vfdControl3None(), vfdControl4None(),
               vfdControl5None(), 0});
+        }
         if (fetch.count != 0) {
+            if (!vfdSame) {
             uint32_t dec[2 * kMaxVertexAttributes], dst[kMaxVertexAttributes];   // (ws-hm-int13: were two vectors grown a word at a time)
-            const uint32_t nf = std::min<uint32_t>(fetch.count, kMaxVertexAttributes);
             for (uint32_t loc = 0; loc < nf; loc++) {
                 dec[2 * loc] = fetch.decode[loc];
                 dec[2 * loc + 1] = fetch.stepRate[loc];
@@ -2057,6 +2090,7 @@ bool encodeDraw(pm4::Stream& stream, const Program& program, const RenderPass& p
             }
             stream.registers(REG_A6XX_VFD_DECODE_INSTR, dec, 2 * nf);
             stream.registers(REG_A6XX_VFD_DEST_CNTL_INSTR, dst, nf);
+            }
             for (uint32_t bi = 0; bi < kMaxVertexBuffers; bi++) {
                 if (!fetch.used[bi]) continue;
                 regs(stream, regVfdFetchBase(bi), {uint32_t(fetch.base[bi]), uint32_t(fetch.base[bi] >> 32), fetch.size[bi], fetch.stride[bi]});
@@ -2068,6 +2102,8 @@ bool encodeDraw(pm4::Stream& stream, const Program& program, const RenderPass& p
         // index type's all-ones (vk_index_to_restart: 0xffff for 16-bit indices, tu_cmd_buffer.cc:2840-2862)
         regs(stream, REG_A6XX_VFD_INDEX_OFFSET, {draw.indexBuffer != nullptr ? uint32_t(draw.baseVertex) : draw.vertexStart, draw.baseInstance});
         reg(stream, REG_A6XX_PC_RESTART_INDEX, draw.indexBuffer != nullptr && draw.indexType == 0 ? 0xffffu : 0xffffffffu);
+    } else {
+        groupForget(GroupKeys::kVfd);
     }
     // 12. the VPC link (tu6_emit_vpc, tu_pipeline.cc:890-1070; fd6 emit_vpc, fd6_program.cc:558-908) from render::link's
     // result: SP_VS_OUT_REG two entries a register, SP_VS_VPC_DST_REG four locations a register, VPC_VS_PACK (stride,
@@ -2176,18 +2212,28 @@ bool encodeDraw(pm4::Stream& stream, const Program& program, const RenderPass& p
     // registers 0 (has_legacy_pipeline_shading_rate); GRAS_SC_CNTL for sysmem (:3351-3380); PC_PRIMITIVE_CNTL_0 0 (the
     // first vertex provokes, no restart)
     if (o.rast) {
-        reg(stream, REG_A6XX_GRAS_CL_CNTL, grasClCntl());
         // (redfin hm-int5) the draw's depth bias (DepthBias), with a depth attachment and HM_DEPTH_BIAS (default 1)
         static const bool biasOn = [] { const char* e = getenv("HM_DEPTH_BIAS"); return e == nullptr || e[0] == 0 || atoi(e) != 0; }();
         const bool bias = biasOn && pass.depth != nullptr && draw.depthBias.any();
-        reg(stream, REG_A6XX_GRAS_SU_CNTL, grasSuCntl(draw.cullMode == 1, draw.cullMode == 2, draw.winding == 0, 2, RECTANGULAR, bias));
+        const uint32_t rk[6] = {
+            grasSuCntl(draw.cullMode == 1, draw.cullMode == 2, draw.winding == 0, 2, RECTANGULAR, bias),
+            bias ? fui(draw.depthBias.slope) : 0u, bias ? fui(draw.depthBias.constant) : 0u, bias ? fui(draw.depthBias.clamp) : 0u,
+            ordered && gmem == nullptr   // (ws-hm-sbar) HM_FETCH_ORDER in sysmem
+                ? A6XX_GRAS_SC_CNTL_CCUSINGLECACHELINESIZE(2) | A6XX_GRAS_SC_CNTL_SINGLE_PRIM_MODE(FLUSH_PER_OVERLAP_AND_OVERWRITE)
+            : ordered ? A6XX_GRAS_SC_CNTL_CCUSINGLECACHELINESIZE(2) | A6XX_GRAS_SC_CNTL_SINGLE_PRIM_MODE(FLUSH_PER_OVERLAP)
+            : sysmemFetchFlush(fs.fbRead != 0 && gmem == nullptr, pass)
+                ? A6XX_GRAS_SC_CNTL_CCUSINGLECACHELINESIZE(2) | A6XX_GRAS_SC_CNTL_SINGLE_PRIM_MODE(FLUSH_PER_OVERLAP_AND_OVERWRITE)
+                : grasScCntlSysmem(),
+            draw.indexBuffer != nullptr ? A6XX_PC_PRIMITIVE_CNTL_0_PRIMITIVE_RESTART : 0u};
+        if (!groupSame(GroupKeys::kRast, groups != nullptr ? groups->rast : nullptr, rk, 6)) {
+        reg(stream, REG_A6XX_GRAS_CL_CNTL, grasClCntl());
+        reg(stream, REG_A6XX_GRAS_SU_CNTL, rk[0]);
         reg(stream, REG_A6XX_VPC_POLYGON_MODE, A6XX_VPC_POLYGON_MODE_MODE(POLYMODE6_TRIANGLES));
         reg(stream, REG_A6XX_PC_POLYGON_MODE, A6XX_PC_POLYGON_MODE_MODE(POLYMODE6_TRIANGLES));
         reg(stream, REG_A6XX_PC_RASTER_CNTL, 0);
         reg(stream, REG_A6XX_VPC_UNKNOWN_9107, 0);
         regs(stream, REG_A6XX_GRAS_SU_POINT_MINMAX, {grasSuPointMinmax(1, 0xffc0), grasSuPointSize(16)});
-        regs(stream, REG_A6XX_GRAS_SU_POLY_OFFSET_SCALE,
-             {bias ? fui(draw.depthBias.slope) : 0u, bias ? fui(draw.depthBias.constant) : 0u, bias ? fui(draw.depthBias.clamp) : 0u});
+        regs(stream, REG_A6XX_GRAS_SU_POLY_OFFSET_SCALE, {rk[1], rk[2], rk[3]});
         reg(stream, REG_A6XX_RB_UNKNOWN_8A00, 0);
         reg(stream, REG_A6XX_RB_UNKNOWN_8A10, 0);
         reg(stream, REG_A6XX_RB_UNKNOWN_8A20, 0);
@@ -2202,16 +2248,13 @@ bool encodeDraw(pm4::Stream& stream, const Program& program, const RenderPass& p
         // another pixel of that block through the TP can read new flags over old data or the reverse -- a few texels
         // decoded as garbage (hm-ubwc's folder backdrop: white texels in a low-resolution blur intermediate). A linear
         // target has no such pairing (its pixels are independent), so int6's NO_FLUSH stays there
-        reg(stream, REG_A6XX_GRAS_SC_CNTL,
-            ordered && gmem == nullptr   // (ws-hm-sbar) HM_FETCH_ORDER in sysmem
-                ? A6XX_GRAS_SC_CNTL_CCUSINGLECACHELINESIZE(2) | A6XX_GRAS_SC_CNTL_SINGLE_PRIM_MODE(FLUSH_PER_OVERLAP_AND_OVERWRITE)
-            : ordered ? A6XX_GRAS_SC_CNTL_CCUSINGLECACHELINESIZE(2) | A6XX_GRAS_SC_CNTL_SINGLE_PRIM_MODE(FLUSH_PER_OVERLAP)
-            : sysmemFetchFlush(fs.fbRead != 0 && gmem == nullptr, pass)
-                ? A6XX_GRAS_SC_CNTL_CCUSINGLECACHELINESIZE(2) | A6XX_GRAS_SC_CNTL_SINGLE_PRIM_MODE(FLUSH_PER_OVERLAP_AND_OVERWRITE)
-                : grasScCntlSysmem());
+        reg(stream, REG_A6XX_GRAS_SC_CNTL, rk[4]);
         // primitive restart on for an indexed draw (Metal restarts at the all-ones index; tu6_draw_common's primitive_restart,
         // :5851-5862, which is off for a draw without indices, where the index register would be stale)
-        reg(stream, REG_A6XX_PC_PRIMITIVE_CNTL_0, draw.indexBuffer != nullptr ? A6XX_PC_PRIMITIVE_CNTL_0_PRIMITIVE_RESTART : 0u);
+        reg(stream, REG_A6XX_PC_PRIMITIVE_CNTL_0, rk[5]);
+        }
+    } else {
+        groupForget(GroupKeys::kRast);
     }
     // 16. the viewport and the scissors (tu6_emit_viewport, tu_pipeline.cc:2432-2540; tu6_emit_scissor :2657-2688):
     // GRAS_CL_VPORT[0]'s six floats with Metal's NEGATIVE y scale (viewportWords: NDC y up, row 0 at the top -- reasoning
@@ -2219,7 +2262,19 @@ bool encodeDraw(pm4::Stream& stream, const Program& program, const RenderPass& p
     // rectangle with BR inclusive, the Z clamps znear..zfar in both GRAS and RB, the guardband from the offsets and scales
     // (fd_calc_guardband; MAX_GB for a 64x64 viewport), the screen scissor as Metal's scissor rectangle (the whole target
     // when none), BR inclusive (both witnesses: the fd6 'off by one' in a6xx-draw.md was spurious)
-    if (o.viewportScissor) {
+    bool vpSame = false;
+    if (o.viewportScissor && groups != nullptr) {
+        // (redfin hm-perf) HM_GROUP_SKIP: by what decides the words (the viewport, the scissor, the window)
+        GroupKeys::Vp k{};
+        k.v[0] = vp.x, k.v[1] = vp.y, k.v[2] = vp.width, k.v[3] = vp.height, k.v[4] = vp.znear, k.v[5] = vp.zfar;
+        k.s[0] = sc.x, k.s[1] = sc.y, k.s[2] = sc.width, k.s[3] = sc.height, k.w = W, k.h = H;
+        vpSame = (groups->known & GroupKeys::kViewport) && std::memcmp(&groups->vp, &k, sizeof k) == 0;
+        if (!vpSame) groups->vp = k;
+        groups->known |= GroupKeys::kViewport;
+    } else if (!o.viewportScissor) {
+        groupForget(GroupKeys::kViewport);
+    }
+    if (o.viewportScissor && !vpSame) {
         const ViewportWords v = viewportWords(vp.x, vp.y, vp.width, vp.height, vp.znear, vp.zfar);
         regs(stream, regGrasClVport(REG_A6XX_GRAS_CL_VPORT_XOFFSET, 0), {v.xoffset, v.xscale, v.yoffset, v.yscale, v.zoffset, v.zscale});
         const uint32_t vx0 = uint32_t(std::max(0.0, std::floor(vp.x))), vy0 = uint32_t(std::max(0.0, std::floor(vp.y)));   // (clamped to the window)
@@ -2237,6 +2292,41 @@ bool encodeDraw(pm4::Stream& stream, const Program& program, const RenderPass& p
     // fd6's ROP_COPY), RB_MRT_BLEND_CONTROL[0] 0, the blend constant 0, the alpha test off, the depth and stencil
     // registers 0 (EARLY_Z depth plane as r3d; pipelines with depth off write LATE_Z), Z bounds 0..1
     if (o.blendZsa) {
+        // (redfin hm-perf) HM_GROUP_SKIP: by the words themselves (cheap to make; writing them through the deduplication is not)
+        const StencilFace &stf = st.front, &stb = st.back;
+        const bool stencilWrites = st.enabled && (stf.writeMask != 0 || stb.writeMask != 0);
+        const a6xx_ztest_mode zmode = pass.depth == nullptr ? A6XX_EARLY_Z
+                                      : (!depthTest && !st.enabled) || (fs.hasKill && (draw.depth.write || stencilWrites)) || fs.depthRegid != kRegidNone
+                                          ? A6XX_LATE_Z
+                                          : A6XX_EARLY_Z;
+        const uint32_t depthCntl = pass.depth == nullptr ? 0u
+                                   : (depthTest ? A6XX_RB_DEPTH_CNTL_Z_TEST_ENABLE | A6XX_RB_DEPTH_CNTL_Z_READ_ENABLE : 0u) |
+                                         (depthTest && draw.depth.write ? A6XX_RB_DEPTH_CNTL_Z_WRITE_ENABLE : 0u) |
+                                         A6XX_RB_DEPTH_CNTL_ZFUNC(adreno_compare_func(draw.depth.compare));
+        uint32_t bz[48];
+        uint32_t nbz = 0;
+        bz[nbz++] = A6XX_SP_BLEND_CNTL_ENABLE_BLEND(blendMask) | A6XX_SP_BLEND_CNTL_UNK8 | (dual ? A6XX_SP_BLEND_CNTL_DUAL_COLOR_IN_ENABLE : 0u);
+        bz[nbz++] = rbBlendCntl(true) | A6XX_RB_BLEND_CNTL_ENABLE_BLEND(blendMask) | (dual ? A6XX_RB_BLEND_CNTL_DUAL_COLOR_IN_ENABLE : 0u);
+        bz[nbz++] = numRt;
+        for (uint32_t i = 0; i < numRt && i < kMaxColorOutputs; i++) bz[nbz++] = blends[i].mrtControl, bz[nbz++] = blends[i].mrtBlendControl;
+        for (int i = 0; i < 4; i++) bz[nbz++] = fui(draw.blendColor[i]);
+        bz[nbz++] = uint32_t(zmode);
+        bz[nbz++] = depthCntl;
+        bz[nbz++] = depthTest && pass.depth != nullptr ? 1u : 0u;
+        bz[nbz++] = st.enabled ? 1u : 0u;
+        if (st.enabled) {
+            const uint32_t sf[11] = {stf.compare, stf.stencilFail, stf.pass, stf.depthFail, stb.compare, stb.stencilFail, stb.pass, stb.depthFail,
+                                     (st.frontReference & 0xffu) | (st.backReference & 0xffu) << 8, (stf.readMask & 0xffu) | (stb.readMask & 0xffu) << 8,
+                                     (stf.writeMask & 0xffu) | (stb.writeMask & 0xffu) << 8};
+            for (uint32_t w : sf) bz[nbz++] = w;
+        }
+        bool bzSame = false;
+        if (groups != nullptr) {
+            bzSame = (groups->known & GroupKeys::kBlendZsa) && groups->bzN == nbz && std::memcmp(groups->bz, bz, 4ull * nbz) == 0;
+            if (!bzSame) std::memcpy(groups->bz, bz, 4ull * nbz), groups->bzN = nbz;
+            groups->known |= GroupKeys::kBlendZsa;
+        }
+        if (!bzSame) {
         // (ENABLE_BLEND is a mask of the targets that blend, one bit each; RB_MRT_CONTROL / BLEND_CONTROL per target)
         reg(stream, REG_A6XX_SP_BLEND_CNTL,
             A6XX_SP_BLEND_CNTL_ENABLE_BLEND(blendMask) | A6XX_SP_BLEND_CNTL_UNK8 | (dual ? A6XX_SP_BLEND_CNTL_DUAL_COLOR_IN_ENABLE : 0u));
@@ -2250,15 +2340,6 @@ bool encodeDraw(pm4::Stream& stream, const Program& program, const RenderPass& p
         // the depth test (tu6_emit_depth_stencil, tu_pipeline.cc:3300-3332: Z_READ with the test, Z_WRITE only with it)
         // and the Z mode (tu6_build_depth_plane_z_mode, tu_cmd_buffer.cc:5538-5583: LATE_Z with the test off or a kill
         // that writes depth, EARLY_Z otherwise); with no depth attachment r3d's zeros and EARLY_Z, as measured
-        const bool stencilWrites = st.enabled && (st.front.writeMask != 0 || st.back.writeMask != 0);
-        const a6xx_ztest_mode zmode = pass.depth == nullptr ? A6XX_EARLY_Z
-                                      : (!depthTest && !st.enabled) || (fs.hasKill && (draw.depth.write || stencilWrites)) || fs.depthRegid != kRegidNone
-                                          ? A6XX_LATE_Z
-                                          : A6XX_EARLY_Z;
-        const uint32_t depthCntl = pass.depth == nullptr ? 0u
-                                   : (depthTest ? A6XX_RB_DEPTH_CNTL_Z_TEST_ENABLE | A6XX_RB_DEPTH_CNTL_Z_READ_ENABLE : 0u) |
-                                         (depthTest && draw.depth.write ? A6XX_RB_DEPTH_CNTL_Z_WRITE_ENABLE : 0u) |
-                                         A6XX_RB_DEPTH_CNTL_ZFUNC(adreno_compare_func(draw.depth.compare));
         regs(stream, REG_A6XX_RB_DEPTH_PLANE_CNTL, {A6XX_RB_DEPTH_PLANE_CNTL_Z_MODE(zmode), depthCntl});   // ..., RB_DEPTH_CNTL
         regs(stream, REG_A6XX_GRAS_SU_DEPTH_CNTL, {depthTest && pass.depth != nullptr ? A6XX_GRAS_SU_DEPTH_CNTL_Z_TEST_ENABLE : 0u,
                                                   st.enabled ? A6XX_GRAS_SU_STENCIL_CNTL_STENCIL_ENABLE : 0u});   // ..., GRAS_SU_STENCIL_CNTL
@@ -2280,6 +2361,9 @@ bool encodeDraw(pm4::Stream& stream, const Program& program, const RenderPass& p
             regs(stream, REG_A6XX_RB_STENCILREF, {0, 0, 0});   // ..., RB_STENCILMASK, RB_STENCILWRMASK
         }
         regs(stream, REG_A6XX_RB_Z_BOUNDS_MIN, {fui(0.0f), fui(1.0f)});
+        }
+    } else {
+        groupForget(GroupKeys::kBlendZsa);
     }
     // 18. the draw (r3d_run, tu_clear_blit.cc:1661-1670; tu_CmdDraw :6209-6227; fd6 draw_emit, fd6_draw.cc:170-180):
     // CP_DRAW_INDX_OFFSET's 3-word form, the indices generated (AUTO_INDEX), IGNORE_VISIBILITY as r3d (the pipelines'
@@ -2380,9 +2464,9 @@ bool encode(pm4::Stream& stream, const Program& program, const RenderPass& pass,
 
 bool encodeInPass(pm4::Stream& stream, const Program& program, const RenderPass& pass, const Draw& draw, const Bindings& vsBindings,
                   const Bindings& fsBindings, uint64_t vsProgram, uint64_t fsProgram, uint64_t table, uint8_t* tableCpu, std::string* why,
-                  const Options& o, const GmemPlan* gmem, bool afterFetch, DrawCache* cache, const TableTaker* taker) {
+                  const Options& o, const GmemPlan* gmem, bool afterFetch, DrawCache* cache, const TableTaker* taker, GroupKeys* groups) {
     return encodeDraw(stream, program, pass, draw, vsBindings, fsBindings, vsProgram, fsProgram, table, tableCpu, why, o, false, gmem, afterFetch, cache,
-                      taker);
+                      taker, gmem == nullptr ? groups : nullptr);
 }
 
 bool encodeBegin(pm4::Stream& stream, const RenderPass& pass, uint64_t table, uint8_t* tableCpu, std::string* why, const Options& o, uint32_t skipClears) {
@@ -3162,6 +3246,17 @@ uint32_t parseDrawSkip() {
 }
 std::atomic<uint32_t> gDrawSkip{parseDrawSkip()};
 }  // namespace
+
+// (redfin hm-perf) HM_GROUP_SKIP (default 1)
+namespace {
+bool parseGroupSkip() {
+    const char* e = getenv("HM_GROUP_SKIP");
+    return e == nullptr || e[0] == 0 || atoi(e) != 0;
+}
+std::atomic<bool> gGroupSkip{parseGroupSkip()};
+}  // namespace
+bool groupSkipOn() { return gGroupSkip.load(std::memory_order_relaxed); }
+void setGroupSkipForTesting(int on) { gGroupSkip.store(on < 0 ? parseGroupSkip() : on != 0); }
 
 uint32_t drawSkip() { return gDrawSkip.load(std::memory_order_relaxed); }
 void reloadDrawSkipForTesting() { gDrawSkip.store(parseDrawSkip()); }
@@ -4385,6 +4480,7 @@ bool CommandBuffer::draw(const Program& program, const RenderPass& passGiven, co
         open_->regs.rollback();   // (ws-hm-int13: was a copy of the table saved as the draw was armed)
         open_->staticKey = open_->df.staticKey;
         open_->cache = open_->df.cache;   // (ws-hm-drawcpu)
+        open_->groups = open_->df.groups;   // (redfin hm-perf) HM_GROUP_SKIP
         open_->lastFetched = open_->df.lastFetched;
         open_->draws--;
         counts_.draws--;
@@ -4432,6 +4528,14 @@ bool CommandBuffer::draw(const Program& program, const RenderPass& passGiven, co
         if (!(skip & render::kSkipTextures)) nextCache.fsTexKnown = false;
         cache = &nextCache;
     }
+    // (redfin hm-perf) HM_GROUP_SKIP: in a sysmem pass going on from a draw whose deduplication forgot nothing (staticKey),
+    // the keys of the register groups that draw wrote; a draw of a new pass starts with none
+    render::GroupKeys nextGroups;
+    render::GroupKeys* groups = nullptr;
+    if (render::groupSkipOn() && !gmem && !dual && options.dedupRegs) {
+        if (joins && !open_->gmem && !open_->dual && open_->options.dedupRegs && !open_->staticKey.empty()) nextGroups = open_->groups;
+        groups = &nextGroups;
+    }
     struct TakeCtx {
         CommandBuffer* cb;
         Piece* piece;
@@ -4468,7 +4572,7 @@ bool CommandBuffer::draw(const Program& program, const RenderPass& passGiven, co
     }
     const bool encoded = render::encodeInPass(direct ? stream_ : body, program, pass, d, *vsb, *fsb, vsProgram, fsProgram, compact ? 0 : table.gpuAddress(),
                                               compact ? nullptr : table.contents(), &why, encodeOptions, gmem ? &plan : nullptr,
-                                              joins && (open_->lastFetched || render::fetchOrderMode() >= 2), cache, compact ? &taker : nullptr);
+                                              joins && (open_->lastFetched || render::fetchOrderMode() >= 2), cache, compact ? &taker : nullptr, groups);
     if (direct) stream_.setFilter(nullptr);
     if (!encoded) {
         if (direct) {
@@ -4625,21 +4729,27 @@ bool CommandBuffer::draw(const Program& program, const RenderPass& passGiven, co
         if (!direct) open_->regs.mark();   // (ws-hm-int13: was open_->df.regs = open_->regs, the whole table copied every draw; HM_DRAW_DIRECT: marked before its writes)
         open_->df.staticKey = open_->staticKey;
         open_->df.cache = open_->cache;   // (ws-hm-drawcpu)
+        open_->df.groups = open_->groups;   // (redfin hm-perf) HM_GROUP_SKIP
         open_->df.lastFetched = open_->lastFetched;
     }
     if (direct) {
         if (!dfArm) open_->regs.unmark();
         open_->staticKey = directDedup.forgot ? StaticKey() : staticKey;
         open_->cache = (cache != nullptr && !directDedup.forgot) ? nextCache : render::DrawCache{};
+        if (groups != nullptr && !directDedup.forgot) open_->groups = nextGroups;
+        else open_->groups.known = 0;
     } else if (options.dedupRegs && open_->options.dedupRegs) {
         bool forgot = appendDeduped(into, body, open_->gmem ? open_->bodyRegs : open_->regs);
         if (open_->dual) forgot = appendDeduped(open_->sysStream, bodySys, open_->regs) || forgot;
         open_->staticKey = forgot ? StaticKey() : staticKey;
         open_->cache = (cache != nullptr && !forgot) ? nextCache : render::DrawCache{};   // (ws-hm-drawcpu)
+        if (groups != nullptr && !forgot && !open_->gmem && !open_->dual) open_->groups = nextGroups;   // (redfin hm-perf)
+        else open_->groups.known = 0;
     } else {
         appendStream(into, body);
         if (open_->dual) appendStream(open_->sysStream, bodySys);
         open_->cache = render::DrawCache{};   // (ws-hm-drawcpu)
+        open_->groups.known = 0;
     }
     if (open_->cullOk && &into == &stream_) {
         // (ws-hm-cull) HM_CULL: this draw noted, with where its draw packets are (before any stamp after it)
