@@ -13,7 +13,19 @@ diff --git a/iokit/Kernel/arm/SweetFramebuffer.cpp b/iokit/Kernel/arm/SweetFrame
 index dd0d5107..e9ba3d32 100644
 --- a/iokit/Kernel/arm/SweetFramebuffer.cpp
 +++ b/iokit/Kernel/arm/SweetFramebuffer.cpp
-@@ -2918,13 +2918,14 @@ sweet_ubwc_mdss_setup(uint32_t ver)
+@@ -2910,8 +2910,11 @@ sweet_ubwc_mdss_setup(uint32_t ver)
+ 	} else if (sweet_ubwc_mdss != 0) {
+ 		want = (uint32_t)sweet_ubwc_mdss;
++	} else if (ver == 4) {
++		/* 1320: ABL leaves 0x102e (hbb 15, macrotile 1, enc3.0 0); A620 is swizzle 6, static 1, hbb 14, macrotile 0, enc 3.0 */
++		want = 0x41eu;
+ 	} else if (cur == 0) {
+ 		/* msm_mdss_setup_ubwc_dec_{20,30,40}: swizzle 6, ubwc_static 1, hbb 14 (1), UBWC 3.0 encoder (bit 10) */
+ 		want = ver == 4 ? (6u & 1) | 1u << 4 | 1u << 10 : ver == 2 ? (6u & 1) | 1u << 4 : 6u | 1u << 3 | 1u << 4 | 1u << 10;
+ 	} else {
+ 		want = cur;
+ 	}
+@@ -2918,13 +2921,14 @@ sweet_ubwc_mdss_setup(uint32_t ver)
  	if (want != cur) {
  		sweet_mdp_wr(MDSS_UBWC_STATIC, want);
  	}
