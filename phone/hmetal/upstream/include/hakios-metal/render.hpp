@@ -255,6 +255,15 @@ struct ProgramMemo {
         std::vector<uint32_t> words;
     };
     std::deque<StateBlock> stateBlocks;
+    // (redfin ui90) HM_TEX_CACHE (default 1): cross-frame StageTextures descriptor cache per Program
+    struct TexCacheEntry {
+        uint64_t key = 0;
+        uint32_t numTex = 0;
+        uint32_t numSamp = 0;
+        uint32_t texWords[kMaxTextureSlots * 16] = {};
+        uint32_t sampWords[kMaxTextureSlots * 4] = {};
+    };
+    std::deque<TexCacheEntry> texCache;
 };
 // a Program's memo: made once (the first to publish one wins), let go with the Program; a copy of the Program starts
 // without one (a copy changed before it is drawn makes its own). A Program changed after it was drawn: forget() first.

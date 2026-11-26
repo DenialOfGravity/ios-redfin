@@ -1388,6 +1388,14 @@ bool sysmemFetchFlush(bool sysmemFetch, const RenderPass& pass) {
 }
 
 // (redfin ui90) HM_STATE_BLOCK (default 1; 0: rebuild VPC/FS state per draw)
+// (redfin ui90) HM_TEX_CACHE (default 1; 0: rebuild FS texture descriptors per draw)
+bool texCacheOn() {
+    static const int v = [] {
+        const char* e = getenv("HM_TEX_CACHE");
+        return e == nullptr || e[0] == 0 ? 1 : (atoi(e) != 0 ? 1 : 0);
+    }();
+    return v != 0;
+}
 bool stateBlockOn() {
     static const int v = [] {
         const char* e = getenv("HM_STATE_BLOCK");
@@ -1601,8 +1609,84 @@ bool encodeDraw(pm4::Stream& stream, const Program& program, const RenderPass& p
         if (blends[i].enabled) blendMask |= 1u << i;
     }
     StageTextures vsTex, fsTex;
-    if (!stageTextures(vs, vsBindings, pass, &vsTex, why, gmem) || !stageTextures(fs, fsBindings, pass, &fsTex, why, gmem)) {
+    if (!stageTextures(vs, vsBindings, pass, &vsTex, why, gmem)) {
         return false;
+    }
+    bool fsTexCached = false;
+    uint64_t tcKey = 0;
+    if (memo != nullptr && texCacheOn() && gmem == nullptr && fs.k.numTextureSlots != 0 && fs.numSamplerPrefetch == 0) {
+        tcKey = 14695981039346656037ull;
+        auto mix = [&](uint64_t v) { tcKey ^= v; tcKey *= 1099511628211ull; };
+        mix(fs.k.numTextureSlots);
+        mix(fsBindings.nullMask);
+        bool ok = true;
+        for (uint32_t t = 0; t < fs.k.numTextureSlots; t++) {
+            const KernelTexture& kt = fs.k.textures[t];
+            if (kt.kind != kTexSampled) continue;
+            if (kt.fbTarget != 0) {
+                const Attachment a = attachmentOf(pass, kt.fbTarget - 1u);
+                if (a.texture == nullptr || a.slice != 0) { ok = false; break; }
+                mix(0x100000000ull | kt.fbTarget);
+                mix(a.texture->gpuAddress());
+                mix(a.level);
+            } else {
+                if (t >= fsBindings.textures.size() || fsBindings.textures[t] == nullptr) { ok = false; break; }
+                const Texture* tex = fsBindings.textures[t];
+                const bool isNull = kt.isNull || ((fsBindings.nullMask >> t) & 1) != 0;
+                mix(tex->gpuAddress());
+                mix((uint64_t(tex->width()) << 32) | (uint64_t(tex->height()) << 16) | (uint64_t(tex->info().fmt6) << 2) |
+                    (tex->compressed() ? 2ull : 0ull) | (isNull ? 1ull : 0ull));
+                if (!isNull) {
+                    if (kt.samp >= fsBindings.samplers.size() || fsBindings.samplers[kt.samp] == nullptr) { ok = false; break; }
+                    const Sampler* sp = fsBindings.samplers[kt.samp];
+                    mix(uint64_t(sp->dword[0]) | (uint64_t(sp->dword[1]) << 32));
+                    mix(uint64_t(sp->dword[2]) | (uint64_t(sp->dword[3]) << 32));
+                }
+            }
+        }
+        if (ok) {
+            std::lock_guard<std::mutex> g(memo->m);
+            for (const ProgramMemo::TexCacheEntry& e : memo->texCache) {
+                if (e.key == tcKey) {
+                    fsTex.numTex = e.numTex;
+                    fsTex.numSamp = e.numSamp;
+                    if (e.numTex != 0) memcpy(fsTex.texWords, e.texWords, 64ull * e.numTex);
+                    if (e.numSamp != 0) memcpy(fsTex.sampWords, e.sampWords, 16ull * e.numSamp);
+                    for (uint32_t t = 0; t < fs.k.numTextureSlots; t++) {
+                        const KernelTexture& kt = fs.k.textures[t];
+                        if (kt.kind == kTexSampled && kt.fbTarget == 0 && t < fsBindings.textures.size() && fsBindings.textures[t] != nullptr) {
+                            fsTex.used.push_back(fsBindings.textures[t]);
+                        }
+                    }
+                    fsTexCached = true;
+                    break;
+                }
+            }
+        } else {
+            tcKey = 0;
+        }
+    }
+    if (!fsTexCached) {
+        if (!stageTextures(fs, fsBindings, pass, &fsTex, why, gmem)) {
+            return false;
+        }
+        if (tcKey != 0 && fsTex.numTex <= kMaxTextureSlots && fsTex.numSamp <= kMaxTextureSlots) {
+            std::lock_guard<std::mutex> g(memo->m);
+            bool dup = false;
+            for (const ProgramMemo::TexCacheEntry& e : memo->texCache) {
+                if (e.key == tcKey) { dup = true; break; }
+            }
+            if (!dup) {
+                if (memo->texCache.size() >= 16) memo->texCache.pop_front();
+                ProgramMemo::TexCacheEntry e;
+                e.key = tcKey;
+                e.numTex = fsTex.numTex;
+                e.numSamp = fsTex.numSamp;
+                if (e.numTex != 0) memcpy(e.texWords, fsTex.texWords, 64ull * e.numTex);
+                if (e.numSamp != 0) memcpy(e.sampWords, fsTex.sampWords, 16ull * e.numSamp);
+                memo->texCache.push_back(e);
+            }
+        }
     }
     static thread_local std::vector<uint32_t> tlsVsUbos, tlsFsUbos;
     std::vector<uint32_t>& vsUbos = tlsVsUbos;
