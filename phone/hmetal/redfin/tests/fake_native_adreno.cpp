@@ -35,6 +35,8 @@ struct Bo {
     uint64_t iova = 0;
     bool imported = false;
     uint8_t* importAddress = nullptr;   // the CPU's pages
+    uint32_t kcohSurface = 0;           // (xnu 1314) BoMap answered kernel-coherent for this IOSurface
+    bool kcohWritten = false;           // a flagged job wrote it: the surface's next lock invalidates
 };
 
 struct Service {
@@ -47,6 +49,7 @@ struct Service {
 
 std::recursive_mutex gLock;
 bool gFlagsAccepted = false;   // (redfin hm-int5) setSubmitFlagsAccepted
+bool gKcoh = false;            // (redfin xnu 1314) setKernelCoherent
 // one service per installed FakeGpu (tests make several rigs at once); the newest is what IOServiceOpen opens, and a
 // connection is the service's index + 0x4147 << 8
 std::vector<std::unique_ptr<Service>> gServices;
@@ -179,6 +182,7 @@ IOReturn method(Service& s, uint32_t m, const void* in, size_t inSize, void* out
     }
     case NativeAdrenoMethodBoMap: {
         IN(NativeAdrenoAbiBoMap);
+        const size_t cap = *outSize;
         OUT(NativeAdrenoAbiBoMapReply);
         if (!(rq->permissions & 1) || (rq->permissions & ~3u) || (rq->iova & 4095) || rq->reserved || rq->writeback > 1 ||
             (rq->shareability != 2 && rq->shareability != 3)) {
@@ -192,6 +196,16 @@ IOReturn method(Service& s, uint32_t m, const void* in, size_t inSize, void* out
         b->second.iova = rq->iova;
         rp->iova = rq->iova;
         s.counts.maps++;
+        if (gKcoh && cap >= 16 && b->second.imported) {
+            // (xnu 1314) NativeAdrenoAbiBoMapReply2: an import at byte 0 of a surface is kernel-coherent
+            for (const auto& [id, sf] : gSurfaces) {
+                if (sf->s.base != b->second.importAddress) continue;
+                b->second.kcohSurface = id;
+                const uint32_t w[2] = {id, 1u};
+                memcpy(static_cast<uint8_t*>(out) + 8, w, 8);
+                *outSize = 16;
+            }
+        }
         return kIOReturnSuccess;
     }
     case NativeAdrenoMethodBoFree: {
@@ -216,11 +230,36 @@ IOReturn method(Service& s, uint32_t m, const void* in, size_t inSize, void* out
     }
     case NativeAdrenoMethodBoCpuUnmap: return kIOReturnSuccess;
     case NativeAdrenoMethodSubmit: {
-        IN(NativeAdrenoAbiSubmit);
+        // (xnu 1258/1314, with setKernelCoherent) bit 1 the BO list after the struct, bit 2 the kernel's cache maintenance
+        const bool listed = gKcoh && in != nullptr && inSize > sizeof(NativeAdrenoAbiSubmit) &&
+                            (static_cast<const NativeAdrenoAbiSubmit*>(in)->reserved & 2u);
+        if (!listed) {
+            IN(NativeAdrenoAbiSubmit);
+            (void)rq;
+        }
+        const NativeAdrenoAbiSubmit* rq = static_cast<const NativeAdrenoAbiSubmit*>(in);
+        uint32_t lflags = 0;
+        if (listed) {
+            const auto* l = reinterpret_cast<const NativeAdrenoAbiSubmitBoList*>(rq + 1);
+            const auto* lb = reinterpret_cast<const NativeAdrenoAbiSubmitBo*>(l + 1);
+            if (inSize != sizeof(*rq) + sizeof(*l) + l->count * sizeof(*lb) || (rq->reserved & 4u) == 0) return kIOReturnBadArgument;
+            lflags = rq->reserved & 6u;
+            s.counts.kcohSubmits++;
+            for (uint32_t i = 0; i < l->count; i++) {
+                auto b = s.bos.find(lb[i].handle);
+                if (b == s.bos.end() || b->second.kcohSurface == 0) continue;
+                // the kernel's clean (always here: the real one only after a CPU write)
+                auto* gpuView = static_cast<uint8_t*>(gpu.map(b->second.fakeHandle, b->second.bytes));
+                memcpy(gpuView, b->second.importAddress, b->second.bytes);
+                s.counts.kernelCleans++;
+                if (lb[i].flags & NativeAdrenoAbiSubmitBoWrite) b->second.kcohWritten = true;
+            }
+        }
         OUT(NativeAdrenoAbiSubmitReply);
         // (redfin hm-int5) flags: refused as every kernel so far does, unless setSubmitFlagsAccepted (HM_GATE_FLAG's kernel)
         // (ws-hm-int6) as redfin xnu 1105 (ws-int-k2): bit 0, and the surface id in bits 8-31; bits 1-7 refused
-        if (rq->buffer_count == 0 || rq->buffer_count > NativeAdrenoAbiMaxBuffers || (rq->reserved && !gFlagsAccepted) || (rq->reserved & 0xfeu)) return kIOReturnBadArgument;
+        if (rq->buffer_count == 0 || rq->buffer_count > NativeAdrenoAbiMaxBuffers || ((rq->reserved & ~lflags) && !gFlagsAccepted) ||
+            (rq->reserved & 0xfeu & ~lflags)) return kIOReturnBadArgument;
         if (rq->reserved & 1u) s.counts.flaggedSubmits++;
         s.counts.lastSubmitFlags = rq->reserved;
         if (rq->buffer_count != 1) return kIOReturnUnsupported;   // (this fake: one IB, as the transport sends)
@@ -331,6 +370,7 @@ uint8_t* addSurface(uint32_t id, uint32_t width, uint32_t height, uint32_t rowBy
 }
 
 void setSubmitFlagsAccepted(bool on) { gFlagsAccepted = on; }
+void setKernelCoherent(bool on) { gKcoh = on; }
 
 void setSurfaceSeed(uint32_t id, uint32_t seed) {
     std::lock_guard<std::recursive_mutex> g(gLock);
@@ -450,6 +490,39 @@ uint32_t IOSurfaceGetPixelFormat(IOSurfaceRef s) { return s->s.pixelFormat; }
 size_t IOSurfaceGetPlaneCount(IOSurfaceRef) { return 0; }   // IOSurface's answer for a surface without planes
 void* IOSurfaceGetBaseAddressOfPlane(IOSurfaceRef s, size_t) { return s->s.base; }
 size_t IOSurfaceGetBytesPerRowOfPlane(IOSurfaceRef s, size_t) { return s->s.rowBytes; }
+int sysctlbyname(const char* name, void* oldp, size_t* oldlenp, void*, size_t) {
+    if (!fakena::gKcoh || strcmp(name, "kern.sweet_surf_coh") != 0 || oldp == nullptr || oldlenp == nullptr || *oldlenp < sizeof(int)) {
+        errno = ENOENT;
+        return -1;
+    }
+    *static_cast<int*>(oldp) = 1;
+    *oldlenp = sizeof(int);
+    return 0;
+}
+// (xnu 1314) the kernel's IOSurfaceLock: what a flagged job wrote is invalidated (GPU -> CPU) once
+int IOSurfaceLock(IOSurfaceRef s, uint32_t, uint32_t*) {
+    std::lock_guard<std::recursive_mutex> g(fakena::gLock);
+    for (auto& sv : fakena::gServices) {
+        if (!sv) continue;
+        for (auto& [h, b] : sv->bos) {
+            if (b.kcohSurface != s->s.id || !b.kcohWritten) continue;
+            b.kcohWritten = false;
+            const auto* gpuView = static_cast<const uint8_t*>(sv->gpu->map(b.fakeHandle, b.bytes));
+            memcpy(b.importAddress, gpuView, b.bytes);
+            sv->counts.kernelInvalidates++;
+        }
+    }
+    return 0;
+}
+int IOSurfaceUnlock(IOSurfaceRef s, uint32_t options, uint32_t*) {
+    std::lock_guard<std::recursive_mutex> g(fakena::gLock);
+    if (!(options & kIOSurfaceLockReadOnly) && !s->fixedSeed) s->seed++;
+    return 0;
+}
+void CFRetain(CFTypeRef ref) {
+    std::lock_guard<std::recursive_mutex> g(fakena::gLock);
+    static_cast<FakeIOSurface*>(const_cast<void*>(ref))->refs++;
+}
 uint32_t IOSurfaceGetSeed(IOSurfaceRef s) {
     std::lock_guard<std::recursive_mutex> g(fakena::gLock);
     return s->fixedSeed ? s->seed : ++s->seed;

@@ -1,0 +1,412 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Thu, 26 Nov 2026 09:20:46 +0100
+Subject: [PATCH] 1314 redfin: kernel-owned IOSurface cache coherency (kern.sweet_surf_coh)
+
+The A620 does not snoop: hakios-metal did dc civac of every imported surface itself, after every fence that covers a
+GPU write too (0.85-1.9 ms for the 11 MB display surface, also when no CPU ever reads it). Now as on iOS:
+- iokit/Kernel/arm/SweetSurfaceCoh.cpp: a CPU write (IOSurfaceUnlock without ReadOnly; a new surface) marks the
+  surface CPU-dirty, the next flagged submission that names it cleans + invalidates it before the job is queued; a
+  flagged submission that writes it stores its fence in the surface, the next IOSurfaceLock (any process) waits for
+  that fence (<= 1 s) and invalidates. Nobody locks the display surface: its invalidate is gone.
+- ABI (SweetGPUABI.h, compatible): NativeAdrenoAbiSubmit.flags bit 2 NativeAdrenoAbiSubmitKernelCoherent (needs bit 1,
+  the BO list; older kernels refuse it). BoMap answers NativeAdrenoAbiBoMapReply2 {iova, surface_id, flags} when the
+  caller's output has room (16 bytes): flags bit 0 NativeAdrenoAbiMapKernelCoherent = an import at byte 0 of IOSurface
+  surface_id whose maintenance the kernel owns in flagged submissions. Older kernels write 8 bytes (flags stay 0).
+- kern.sweet_surf_coh (bsd/dev/sweet_mem.c) RW, default 1: advertised to hakios-metal (read at device open); 0 = it
+  does all maintenance itself as before. kern.sweet_surf_coh_stats: counters.
+- Unflagged submissions (older userland): nothing changes.
+---
+diff --git a/bsd/conf/files b/bsd/conf/files
+index 311aa89..5bd673f 100644
+--- a/bsd/conf/files
++++ b/bsd/conf/files
+@@ -132,6 +132,7 @@ bsd/dev/sweet_pmem.c			standard
+ bsd/dev/sweet_vmmu.c			standard
+ bsd/dev/sweet_a6xx.c			standard
+ bsd/dev/sweet_gpu.c			standard
++bsd/dev/sweet_mem.c			standard
+ bsd/dev/sweet_rpmh.c			standard
+ bsd/dev/sweet_spmi.c			standard
+ bsd/dev/sweet_charger.c			standard
+diff --git a/bsd/dev/sweet_mem.c b/bsd/dev/sweet_mem.c
+new file mode 100644
+index 0000000..3f1a3dc
+--- /dev/null
++++ b/bsd/dev/sweet_mem.c
+@@ -0,0 +1,47 @@
++/*
++ * redfin 1314-1317 (ui90-mem): switches of the GPU memory work. Each defaults to on; 0 is the behaviour before it.
++ *   kern.sweet_surf_coh        RW int, default 1 (1314): kernel-owned CPU cache coherency for IOSurfaces the GPU uses
++ *                              (iokit/Kernel/arm/SweetSurfaceCoh.cpp). Read by hakios-metal at its device open: 1 =
++ *                              it flags its submissions NativeAdrenoAbiSubmitKernelCoherent and leaves the dc civac of
++ *                              the flagged surfaces to the kernel; 0 = it does all of it itself, as before. Flagged
++ *                              submissions are honoured whatever the value (a process opened under 1 keeps working).
++ *   kern.sweet_surf_coh_stats  RD string: cleans before jobs, write marks, invalidates at IOSurfaceLock, lock waits.
++ */
++#include <sys/param.h>
++#include <sys/systm.h>
++#include <sys/errno.h>
++#include <sys/sysctl.h>
++
++int sweet_surf_coh = 1;
++extern int sweet_surf_coh_stats(char *buf, size_t len);         /* SweetSurfaceCoh.cpp */
++
++static int
++sysctl_sweet_surf_coh SYSCTL_HANDLER_ARGS
++{
++#pragma unused(oidp, arg1, arg2)
++	int value = 0, changed = 0;
++	int error = sysctl_io_number(req, sweet_surf_coh, sizeof(value), &value, &changed);
++	if (error || !changed) {
++		return error;
++	}
++	if (value != 0 && value != 1) {
++		return EINVAL;
++	}
++	sweet_surf_coh = value;
++	printf("SWEET MEM: surf_coh %d (1314: 1 kernel-owned IOSurface cache coherency for hakios-metal opened from now)\n",
++	    value);
++	return 0;
++}
++SYSCTL_PROC(_kern, OID_AUTO, sweet_surf_coh, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, 0, 0, sysctl_sweet_surf_coh,
++    "I", "redfin 1314: kernel-owned IOSurface cache coherency (1 default, 0 = userland does it, as before)");
++
++static int
++sysctl_sweet_surf_coh_stats SYSCTL_HANDLER_ARGS
++{
++#pragma unused(oidp, arg1, arg2)
++	char buf[256];
++	sweet_surf_coh_stats(buf, sizeof(buf));
++	return SYSCTL_OUT(req, buf, strlen(buf) + 1);
++}
++SYSCTL_PROC(_kern, OID_AUTO, sweet_surf_coh_stats, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, 0, 0,
++    sysctl_sweet_surf_coh_stats, "A", "redfin 1314: kernel IOSurface coherency counters");
+diff --git a/iokit/Kernel/arm/SweetAccelerator.cpp b/iokit/Kernel/arm/SweetAccelerator.cpp
+index c51cf24..7efdb53 100644
+--- a/iokit/Kernel/arm/SweetAccelerator.cpp
++++ b/iokit/Kernel/arm/SweetAccelerator.cpp
+@@ -45,7 +45,7 @@
+ #include "SweetGPUABI.h"
+ #include "SweetTrace.h"     /* 0994 */
+ #define SWEET_V2_SUBMIT_FLAGS   (NativeAdrenoAbiSubmitWritesDisplay | NativeAdrenoAbiSubmitSurfaceMask | \
+-                                 NativeAdrenoAbiSubmitBoListFlag)  /* 1104; 1105: + surface id; 1258: + BO list */
++                                 NativeAdrenoAbiSubmitBoListFlag | NativeAdrenoAbiSubmitKernelCoherent)  /* 1104; 1105: + surface id; 1258: + BO list; 1314 */
+ #define SWEET_V2_HOLD_MAX       128     /* 1258: surfaces held per submission (more: counted, not held) */
+ #define SWEET_V2_IB_HW  128     /* 1038: = A6_SUBMIT_MAX_HW (bsd/dev/sweet_a6xx.h) */
+ 
+@@ -1125,6 +1125,7 @@ SweetAcceleratorUserClient::v2Method(uint32_t method, const void *in, uint32_t i
+ 	}
+ 	case NativeAdrenoMethodBoMap: {
+ 		V2_IN(NativeAdrenoAbiBoMap);
++		const uint32_t outCap = (out != NULL && outSize != NULL) ? *outSize : 0;     /* 1314: room for the reply2 */
+ 		V2_OUT(NativeAdrenoAbiBoMapReply);
+ 		if (!(rq->permissions & 1) || (rq->permissions & ~3u) || (rq->iova & 4095) || rq->reserved) {
+ 			return kIOReturnBadArgument;
+@@ -1159,6 +1160,17 @@ SweetAcceleratorUserClient::v2Method(uint32_t method, const void *in, uint32_t i
+ 		if (r == kIOReturnSuccess) {
+ 			bo->iova = rq->iova;
+ 			rp->iova = rq->iova;
++			if (outCap >= sizeof(NativeAdrenoAbiBoMapReply2)) {
++				/* 1314: an import that is an IOSurface: the kernel owns its cache maintenance in flagged submissions */
++				NativeAdrenoAbiBoMapReply2 *r2 = (NativeAdrenoAbiBoMapReply2 *)out;
++				r2->surface_id = 0;
++				r2->flags = 0;
++				if (bo->imported && sweet_surf_coh != 0 && v2BoSurface(bo)) {
++					r2->surface_id = bo->surfId;
++					r2->flags = NativeAdrenoAbiMapKernelCoherent;
++				}
++				*outSize = sizeof(NativeAdrenoAbiBoMapReply2);
++			}
+ 		} else if (bo != NULL && bo->iova == 0 && r != kIOReturnBadArgument && r != kIOReturnBusy) {
+ 			sweet_gpu_unmap_at(rq->iova, bo->bytes);
+ 		}
+@@ -1226,9 +1238,10 @@ SweetAcceleratorUserClient::v2Method(uint32_t method, const void *in, uint32_t i
+ 			return kIOReturnBadArgument;
+ 		}
+ 		if (nbuf == 0 || nbuf > nmax || nbuf > SWEET_V2_IB_HW || (rq->flags & ~SWEET_V2_SUBMIT_FLAGS) ||
+-		    inSize != base) {
++		    inSize != base || ((rq->flags & NativeAdrenoAbiSubmitKernelCoherent) != 0 && bl == NULL)) {
+ 			return kIOReturnBadArgument;
+ 		}
++		const bool coh = (rq->flags & NativeAdrenoAbiSubmitKernelCoherent) != 0;      /* 1314 */
+ 		V2_OUT(NativeAdrenoAbiSubmitReply);
+ 		uint64_t iova[SWEET_V2_IB_HW];
+ 		uint32_t dw[SWEET_V2_IB_HW];
+@@ -1254,13 +1267,20 @@ SweetAcceleratorUserClient::v2Method(uint32_t method, const void *in, uint32_t i
+ 		uint8_t hwr[SWEET_V2_HOLD_MAX];
+ 		uint8_t hpend[SWEET_V2_HOLD_MAX];
+ 		uint32_t nhold = 0;
+-		if (sweet_surface_inuse_mode() != 0) {
+-			bzero(hpend, sizeof(hpend));
++		const bool inuse = sweet_surface_inuse_mode() != 0;
++		bzero(hpend, sizeof(hpend));
++		if (inuse || coh) {
+ 			nhold = v2CollectSurfaces(bos, bl != NULL ? bl->count : 0, bl != NULL, hids, hpas, hwr);
++		}
++		if (inuse) {
+ 			sweet_surface_gpu_hold(hids, hpas, hwr, nhold, SWEET_SURF_FENCE_PENDING, hpend);
+ 		}
++		if (coh) {
++			sweet_surface_coh_before(hids, hpas, nhold);    /* 1314: CPU-written surfaces cleaned before the job */
++		}
+ 		bool busy = false;
+-		uint32_t fence = sweet_gpu_submit_v2(iova, dw, nbuf, rq->flags & ~NativeAdrenoAbiSubmitBoListFlag, &busy);
++		uint32_t fence = sweet_gpu_submit_v2(iova, dw, nbuf,
++		    rq->flags & ~(NativeAdrenoAbiSubmitBoListFlag | NativeAdrenoAbiSubmitKernelCoherent), &busy);
+ 		if (fence == 0) {
+ 			sweet_surface_gpu_hold(hids, hpas, hwr, nhold, SWEET_SURF_FENCE_CANCEL, hpend);
+ 			v2_err_log("submit", busy ? "busy (ring full)" : "not ready (GPU down)");
+@@ -1268,6 +1288,9 @@ SweetAcceleratorUserClient::v2Method(uint32_t method, const void *in, uint32_t i
+ 		}
+ 		fLastFence = fence;
+ 		rp->fence = fence;
++		if (coh) {
++			sweet_surface_coh_after(hids, hpas, hwr, nhold, fence);   /* 1314: the next IOSurfaceLock invalidates */
++		}
+ 		sweet_surface_gpu_hold(hids, hpas, hwr, nhold, fence, hpend);
+ 		if (fSystem && fName[0] == 'b') {
+ 			sweet_swaptrace('S', fence);    /* 0987: SweetFramebuffer.cpp (p swapdone trace) */
+diff --git a/iokit/Kernel/arm/SweetGPUABI.h b/iokit/Kernel/arm/SweetGPUABI.h
+index cc4f023..180e52a 100644
+--- a/iokit/Kernel/arm/SweetGPUABI.h
++++ b/iokit/Kernel/arm/SweetGPUABI.h
+@@ -71,6 +71,18 @@ struct NativeAdrenoAbiBoMap {
+ struct NativeAdrenoAbiBoMapReply {
+     uint64_t iova;
+ };
++/*
++ * redfin 1314: BoMap's reply grows to this when the caller's output buffer has room for it (an older kernel writes the
++ * 8-byte NativeAdrenoAbiBoMapReply only and leaves the rest as the caller set it: zero). flags bit 0
++ * (NativeAdrenoAbiMapKernelCoherent): the BO is an import that starts at byte 0 of IOSurface surface_id and the kernel
++ * owns its cache maintenance in submissions flagged NativeAdrenoAbiSubmitKernelCoherent (kern.sweet_surf_coh = 1).
++ */
++#define NativeAdrenoAbiMapKernelCoherent 1u
++struct NativeAdrenoAbiBoMapReply2 {
++    uint64_t iova;
++    uint32_t surface_id;          /* the IOSurface behind an import (0: none known) */
++    uint32_t flags;               /* NativeAdrenoAbiMapKernelCoherent */
++};
+ struct NativeAdrenoAbiBoFree {
+     uint64_t handle;
+ };
+@@ -107,6 +119,16 @@ struct NativeAdrenoAbiSubmit {
+  */
+ #define NativeAdrenoAbiSubmitBoListFlag    2u
+ #define NativeAdrenoAbiSubmitBoWrite       1u  /* NativeAdrenoAbiSubmitBo.flags: the job writes it */
++/*
++ * redfin 1314: flags bit 2 (with bit 1, NativeAdrenoAbiSubmitBoListFlag): kernel-owned cache coherency for the IOSurfaces
++ * behind the named imports that BoMap reported as NativeAdrenoAbiMapKernelCoherent. Before the job is queued the
++ * kernel cleans + invalidates each such surface a CPU may have written since its last GPU use (IOSurfaceUnlock without
++ * kIOSurfaceLockReadOnly, or never cleaned since it was made); for each one the job writes (NativeAdrenoAbiSubmitBoWrite)
++ * the next IOSurfaceLock in any process waits for the job's fence and invalidates the surface's CPU caches. The
++ * client then does no dc civac of its own for those BOs (it still does for imports BoMap did not flag). Advertised by
++ * sysctl kern.sweet_surf_coh = 1; kernels before 1314 refuse the bit (kIOReturnBadArgument).
++ */
++#define NativeAdrenoAbiSubmitKernelCoherent 4u
+ struct NativeAdrenoAbiSubmitBoList {
+     uint32_t count;
+     uint32_t reserved;            /* zero */
+diff --git a/iokit/Kernel/arm/SweetSurface.cpp b/iokit/Kernel/arm/SweetSurface.cpp
+index 8ee84d6..1c7e6b2 100644
+--- a/iokit/Kernel/arm/SweetSurface.cpp
++++ b/iokit/Kernel/arm/SweetSurface.cpp
+@@ -2122,6 +2122,7 @@ IOSurfaceRootUserClient::trapLock(void *id, void *options, void *seedOut,
+ 		return kIOReturnNotFound;
+ 	}
+ 	sweet_inuse_lock_wait(s, ((uintptr_t)options & kIOSurfaceLockReadOnly) != 0);     /* 1258 bit 3 */
++	sweet_surface_coh_lock(s, ((uintptr_t)options & kIOSurfaceLockReadOnly) != 0);   /* 1314 */
+ 	IOReturn ret = sweet_surface_seed_out(s, seedOut, false);
+ 	s->release();
+ 	return ret;
+@@ -2135,6 +2136,7 @@ IOSurfaceRootUserClient::trapUnlock(void *id, void *options, void *seedOut,
+ 	if (s == NULL) {
+ 		return kIOReturnNotFound;
+ 	}
++	sweet_surface_coh_unlock(s, ((uintptr_t)options & kIOSurfaceLockReadOnly) != 0); /* 1314 */
+ 	IOReturn ret = sweet_surface_seed_out(s, seedOut,
+ 	    !((uintptr_t)options & kIOSurfaceLockReadOnly));
+ 	s->release();
+diff --git a/iokit/Kernel/arm/SweetSurface.h b/iokit/Kernel/arm/SweetSurface.h
+index 59374ae..cbbc332 100644
+--- a/iokit/Kernel/arm/SweetSurface.h
++++ b/iokit/Kernel/arm/SweetSurface.h
+@@ -63,6 +63,9 @@ public:
+ 	uint32_t                  gpuFence;     /* the newest such job's fence (0: none yet) */
+ 	uint32_t                  gpuWriteFence; /* the newest job that writes it (0: none known) */
+ 	uint64_t                  gpuHoldAbs;   /* when the hold began or was last moved on */
++	/* 1314 (kern.sweet_surf_coh, SweetSurfaceCoh.cpp): kernel-owned CPU cache coherency */
++	volatile uint32_t         cohWriteFence; /* a flagged GPU job writes it: the next IOSurfaceLock waits + invalidates */
++	volatile uint8_t          cohClean;     /* 1: no CPU write since the last clean (0 at creation: clean first) */
+ 
+ 	bool init() APPLE_KEXT_OVERRIDE { return OSObject::init(); }
+ 	void free() APPLE_KEXT_OVERRIDE;
+@@ -126,6 +129,16 @@ void sweet_surface_gpu_hold(const uint32_t *ids, const uint64_t *pas, const uint
+ void sweet_surface_import_stat(bool matched);
+ void sweet_surface_submit_stat(bool listed, uint32_t named, uint32_t held, bool overflow);
+ IOMemoryDescriptor *sweet_surface_scan_md(uint32_t slot, uint64_t *pa);
++/*
++ * 1314: kern.sweet_surf_coh (SweetSurfaceCoh.cpp). Before a flagged submission (NativeAdrenoAbiSubmitKernelCoherent):
++ * the surfaces a CPU wrote since their last clean are cleaned + invalidated; after it: the written ones are marked
++ * with the fence (the next IOSurfaceLock waits for it and invalidates). trapLock/trapUnlock call the lock hooks.
++ */
++extern "C" int sweet_surf_coh;
++void sweet_surface_coh_before(const uint32_t *ids, const uint64_t *pas, uint32_t n);
++void sweet_surface_coh_after(const uint32_t *ids, const uint64_t *pas, const uint8_t *writes, uint32_t n, uint32_t fence);
++void sweet_surface_coh_lock(SweetSurface *s, bool readOnly);
++void sweet_surface_coh_unlock(SweetSurface *s, bool readOnly);
+ 
+ /*
+  * Publish physical memory (the panel framebuffer) as a surface. Returns a
+diff --git a/iokit/Kernel/arm/SweetSurfaceCoh.cpp b/iokit/Kernel/arm/SweetSurfaceCoh.cpp
+new file mode 100644
+index 0000000..0878705
+--- /dev/null
++++ b/iokit/Kernel/arm/SweetSurfaceCoh.cpp
+@@ -0,0 +1,134 @@
++/*
++ * redfin 1314: kernel-owned CPU cache coherency for IOSurfaces the GPU uses (kern.sweet_surf_coh, bsd/dev/sweet_mem.c).
++ *
++ * The A620 does not snoop the CPU caches: the GPU reads and writes memory. Until 1314 hakios-metal did all the
++ * maintenance itself (dc civac of every imported surface it named before a submission whose seed had moved, and of
++ * every written import after each fence: 0.85-1.9 ms for the 11 MB display surface, also when no CPU ever reads it).
++ * With 1314, as an IOSurface behaves on iOS (Apple GPUs are coherent, IOSurfaceLock syncs with the GPU):
++ *   - a CPU write (IOSurfaceUnlock without kIOSurfaceLockReadOnly: the seed moves) marks the surface CPU-dirty; a
++ *     surface starts CPU-dirty. The next flagged submission that names it cleans + invalidates it before the job runs.
++ *   - a flagged submission that writes it stores its fence in the surface. The next IOSurfaceLock (any process) waits
++ *     for that fence (at most 1 s) and invalidates the surface's CPU caches; a surface nobody locks costs nothing.
++ * Flagged submissions: NativeAdrenoAbiSubmitKernelCoherent (SweetGPUABI.h), only for imports BoMap reported as
++ * NativeAdrenoAbiMapKernelCoherent. Unflagged submissions (older userland): nothing here, as before.
++ * Maintenance by VA through the surface's kernel view (its buffer's own mapping, or the write-combined map of a
++ * physical surface): ARMv8 cache maintenance by VA acts on the physical line whatever the VA's attributes.
++ */
++#include <pexpert/arm64/board_config.h>
++#if defined(SWEET)
++#include <IOKit/IOLib.h>
++#include <kern/clock.h>
++#include "SweetSurface.h"
++
++extern "C" {
++void FlushPoC_DcacheRegion(vm_offset_t va, unsigned length);
++bool sweet_gpu_fence_done(uint32_t fence);
++int sweet_gpu_wait_fence_ns(uint32_t fence, uint64_t timeout_ns);
++int sweet_surf_coh_stats(char *buf, size_t len);
++}
++
++static struct {
++	volatile uint64_t cleans, cleanBytes, cleanSkips, marks, invals, invalBytes, lockWaits, lockLate, lockWaitNs;
++} coh_st;
++
++static void
++coh_flush(SweetSurface *s, volatile uint64_t *nops, volatile uint64_t *nbytes)
++{
++	uintptr_t va = s->kernelAddress();
++	uint64_t len = s->memory != NULL ? s->memory->getLength() : 0;
++	if (va == 0 || len == 0) {
++		return;
++	}
++	for (uint64_t off = 0; off < len;) {
++		uint64_t n = len - off > (1ULL << 30) ? (1ULL << 30) : len - off;
++		FlushPoC_DcacheRegion((vm_offset_t)(va + off), (unsigned)n);
++		off += n;
++	}
++	__atomic_fetch_add(nops, 1, __ATOMIC_RELAXED);
++	__atomic_fetch_add(nbytes, len, __ATOMIC_RELAXED);
++}
++
++void
++sweet_surface_coh_before(const uint32_t *ids, const uint64_t *pas, uint32_t n)
++{
++	for (uint32_t i = 0; i < n; i++) {
++		SweetSurface *s = sweet_surface_copy(ids[i]);
++		if (s == NULL) {
++			continue;
++		}
++		if (s->pa0 == pas[i]) {
++			if (__atomic_exchange_n(&s->cohClean, 1, __ATOMIC_ACQ_REL) == 0) {
++				coh_flush(s, &coh_st.cleans, &coh_st.cleanBytes);
++			} else {
++				__atomic_fetch_add(&coh_st.cleanSkips, 1, __ATOMIC_RELAXED);
++			}
++		}
++		s->release();
++	}
++}
++
++void
++sweet_surface_coh_after(const uint32_t *ids, const uint64_t *pas, const uint8_t *writes, uint32_t n, uint32_t fence)
++{
++	if (fence == 0 || fence == 0xffffffffu) {
++		return;
++	}
++	for (uint32_t i = 0; i < n; i++) {
++		if (!writes[i]) {
++			continue;
++		}
++		SweetSurface *s = sweet_surface_copy(ids[i]);
++		if (s == NULL) {
++			continue;
++		}
++		if (s->pa0 == pas[i]) {
++			/* one ring: the newest fence covers every older job */
++			uint32_t old = __atomic_load_n(&s->cohWriteFence, __ATOMIC_RELAXED);
++			while ((old == 0 || (int32_t)(fence - old) > 0) &&
++			    !__atomic_compare_exchange_n(&s->cohWriteFence, &old, fence, false, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED)) {
++			}
++			__atomic_fetch_add(&coh_st.marks, 1, __ATOMIC_RELAXED);
++		}
++		s->release();
++	}
++}
++
++void
++sweet_surface_coh_lock(SweetSurface *s, bool readOnly __unused)
++{
++	uint32_t f = __atomic_load_n(&s->cohWriteFence, __ATOMIC_ACQUIRE);
++	if (f == 0) {
++		return;
++	}
++	if (!sweet_gpu_fence_done(f)) {
++		uint64_t t0 = mach_absolute_time(), ns = 0;
++		bool late = sweet_gpu_wait_fence_ns(f, 1000000000ULL) != 0;
++		absolutetime_to_nanoseconds(mach_absolute_time() - t0, &ns);
++		__atomic_fetch_add(&coh_st.lockWaits, 1, __ATOMIC_RELAXED);
++		__atomic_fetch_add(&coh_st.lockWaitNs, ns, __ATOMIC_RELAXED);
++		if (late) {
++			__atomic_fetch_add(&coh_st.lockLate, 1, __ATOMIC_RELAXED);
++		}
++	}
++	/* cleared before the invalidate (unless a newer job that writes it was queued meanwhile: its fence stays) */
++	(void)__atomic_compare_exchange_n(&s->cohWriteFence, &f, 0, false, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED);
++	coh_flush(s, &coh_st.invals, &coh_st.invalBytes);
++}
++
++void
++sweet_surface_coh_unlock(SweetSurface *s, bool readOnly)
++{
++	if (!readOnly) {
++		__atomic_store_n(&s->cohClean, 0, __ATOMIC_RELEASE);
++	}
++}
++
++int
++sweet_surf_coh_stats(char *buf, size_t len)
++{
++	return snprintf(buf, len, "cleans %llu (%llu MB) skipped %llu | write marks %llu | lock invalidates %llu (%llu MB), "
++	           "waits %llu (%llu us, late %llu)",
++	           coh_st.cleans, coh_st.cleanBytes >> 20, coh_st.cleanSkips, coh_st.marks, coh_st.invals, coh_st.invalBytes >> 20,
++	           coh_st.lockWaits, coh_st.lockWaitNs / 1000, coh_st.lockLate);
++}
++#endif /* SWEET */
+diff --git a/iokit/conf/files.arm64 b/iokit/conf/files.arm64
+index 612e81e..aea0cc2 100644
+--- a/iokit/conf/files.arm64
++++ b/iokit/conf/files.arm64
+@@ -14,6 +14,7 @@ iokit/Kernel/arm/SweetEntitlements.cpp                           optional iokitc
+ iokit/Kernel/arm/SweetKeyStore.cpp                               optional iokitcpp
+ iokit/Kernel/arm/SweetWatchdog.cpp                               optional iokitcpp
+ iokit/Kernel/arm/SweetSurface.cpp                                optional iokitcpp
++iokit/Kernel/arm/SweetSurfaceCoh.cpp                             optional iokitcpp
+ iokit/Kernel/arm/SweetFramebuffer.cpp                            optional iokitcpp
+ iokit/Kernel/arm/SweetBattery.cpp                                optional iokitcpp
+ iokit/Kernel/arm/SweetAccelerator.cpp                            optional iokitcpp

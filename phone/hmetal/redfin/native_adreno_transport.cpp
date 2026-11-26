@@ -37,6 +37,7 @@
 
 #include <fcntl.h>
 #include <sys/stat.h>
+#include <sys/sysctl.h>
 #include <unistd.h>
 
 #include "NativeAdrenoABI.h"
@@ -103,6 +104,34 @@ void displaySurfaceSize(const char* first, uint32_t* w, uint32_t* h) {
             return;
         }
     }
+}
+
+// (redfin xnu 1314) kernel-owned IOSurface cache coherency. kern.sweet_surf_coh = 1 (read once per process; absent on
+// older kernels: off) and HM_KCOH not 0: BoMap asks for the 16-byte reply; an import the kernel answers with
+// kMapKernelCoherent (an IOSurface's, the same id as ours) is "kcoh": in a submission flagged kSubmitKernelCoherent (sent
+// with the BO list only) the kernel cleans it when a CPU wrote it and the next IOSurfaceLock (any process) waits for the
+// job and invalidates it. We then do no dc civac for it: no clean before, no invalidate after the fence (the display
+// surface's 0.85-1.9 ms); a CPU access of ours (kHakiosCpuAccess) is an IOSurfaceLock/Unlock read-only round trip
+// instead. Userptr imports, unmatched imports and every submission without the list: our own dc civac, as before.
+constexpr uint32_t kSubmitKernelCoherent = 4u;   // NativeAdrenoAbiSubmitKernelCoherent (xnu 1314)
+constexpr uint32_t kMapKernelCoherent = 1u;      // NativeAdrenoAbiMapKernelCoherent
+struct BoMapReply2 {                             // NativeAdrenoAbiBoMapReply2
+    uint64_t iova;
+    uint32_t surface_id;
+    uint32_t flags;
+};
+bool kernelCoherentProbe() {   // (once per device: NativeAdrenoTransport::kernelCoherent)
+    const char* e = getenv("HM_KCOH");
+    if (e != nullptr && atoi(e) == 0) return false;
+    int v = 0;
+    size_t n = sizeof(v);
+    const bool k = sysctlbyname("kern.sweet_surf_coh", &v, &n, nullptr, 0) == 0 && v == 1;
+    static bool said = false;
+    if (k && !said) {
+        said = true;
+        fprintf(stderr, "hakios-metal: kern.sweet_surf_coh=1: IOSurface cache maintenance left to the kernel (HM_KCOH=0: ours)\n");
+    }
+    return k;
 }
 
 int errnoOf(kern_return_t r, uint32_t method) {
@@ -325,6 +354,7 @@ private:
         uint32_t cleanSeed = 0;  // a surface's: its seed at the last clean/invalidate here (seedKnown)
         bool seedKnown = false;
         bool invalPending = false;   // (ws-hm-int6) HM_FLUSH_AFTER=lazy: the fence's invalidate left for a CPU access
+        bool kcoh = false;           // (xnu 1314) the kernel owns this import's cache maintenance (kernelCoherent())
     };
 
     kern_return_t method(uint32_t m, const void* in, size_t inSize, void* out, size_t outSize) {
@@ -377,8 +407,9 @@ private:
         }
         // read|write, normal non-coherent (writeback 0), outer shareable (2): v2test's and the darwin backend's values
         NativeAdrenoAbiBoMap m{kernelHandle, va, 3, 0, 2, 0};
-        NativeAdrenoAbiBoMapReply r{};
-        if (kern_return_t k = method(NativeAdrenoMethodBoMap, &m, sizeof(m), &r, sizeof(r))) {
+        BoMapReply2 r{};   // (xnu 1314) the 8-byte NativeAdrenoAbiBoMapReply, + surface_id/flags when kernelCoherent()
+        const size_t rsize = bo.imported && bo.surface != nullptr && kernelCoherent() ? sizeof(BoMapReply2) : sizeof(NativeAdrenoAbiBoMapReply);
+        if (kern_return_t k = method(NativeAdrenoMethodBoMap, &m, sizeof(m), &r, rsize)) {
             vaGive(va, bytes);
             NativeAdrenoAbiBoFree f{kernelHandle};
             method(NativeAdrenoMethodBoFree, &f, sizeof(f), nullptr, 0);
@@ -387,6 +418,8 @@ private:
         bo.handle = kernelHandle;
         bo.bytes = bytes;
         bo.iova = r.iova != 0 ? r.iova : va;
+        bo.kcoh = rsize == sizeof(BoMapReply2) && (r.flags & kMapKernelCoherent) && r.surface_id == bo.surfaceId;
+        if (bo.kcoh && kcohBos_++ == 0) fprintf(stderr, "hakios-metal: kernel-coherent import (IOSurface %u, %llu KB)\n", bo.surfaceId, (unsigned long long)(bytes >> 10));
         bo.vaBytes = bytes;
         const uint32_t h = nextHandle_++;
         bos_[h] = bo;
@@ -491,16 +524,39 @@ private:
     // (ws-hm-int6) the pending invalidates of the buffer HANDLE (non-zero) or of every buffer over IOSurface SURFACE,
     // done now (outside the lock as waitFence's are; the buffers held by flushing_ meanwhile)
     uint32_t lazySkipped_ = 0, lazyOnDemand_ = 0;
+    uint32_t kcohBos_ = 0, kcohLocks_ = 0, kcohSubmits_ = 0;   // (xnu 1314)
+    bool kcohRefused_ = false;
+    int kcoh_ = -1;
+    bool kernelCoherent() {
+        if (kcoh_ < 0) kcoh_ = kernelCoherentProbe() ? 1 : 0;
+        return kcoh_ != 0;
+    }
     uint64_t lazySkippedBytes_ = 0;
     int cpuAccess(std::unique_lock<std::mutex>& g, uint32_t handle, uint32_t surface) {
         std::vector<std::pair<void*, uint64_t>> ranges;
+        std::vector<IOSurfaceRef> locks;   // (xnu 1314) kcoh: the kernel's invalidate, through IOSurfaceLock
         bool found = false;
         for (auto& [h, b] : bos_) {
             if (!(handle != 0 ? h == handle : (surface != 0 && b.surfaceId == surface))) continue;
             found = true;
             if (!b.invalPending) continue;
             b.invalPending = false;
+            if (b.kcoh) {
+                locks.push_back(b.surface);
+                CFRetain(b.surface);
+                continue;
+            }
             ranges.emplace_back(b.importBase, b.bytes);
+        }
+        if (!locks.empty()) {
+            g.unlock();
+            for (IOSurfaceRef sf : locks) {
+                IOSurfaceLock(sf, kIOSurfaceLockReadOnly, nullptr);   // waits for the job, then the kernel invalidates
+                IOSurfaceUnlock(sf, kIOSurfaceLockReadOnly, nullptr);
+                CFRelease(sf);
+            }
+            g.lock();
+            kcohLocks_ += uint32_t(locks.size());
         }
         if (!ranges.empty()) {
             prof::Scope t(prof::kFlushAfter);
@@ -528,7 +584,7 @@ private:
         bos_.erase(b);
         // (ws-hm-int6) a pending invalidate is done before the import goes: the surface outlives this buffer, and a CPU
         // that reads it later (here or elsewhere) must not find lines cached before the GPU wrote it
-        if (bo.invalPending && bo.importBase != nullptr) {
+        if (bo.invalPending && bo.importBase != nullptr && !bo.kcoh) {   // (xnu 1314: kcoh, the surface's next lock does it)
             dcacheFlush(bo.importBase, bo.bytes, false);
             lazyOnDemand_++;
         }
@@ -644,10 +700,14 @@ private:
         }
         const Bo& ib = *named[cmd->submit_idx];
         if (uint64_t(cmd->submit_offset) + cmd->size > ib.bytes) return EINVAL;
+        // (xnu 1314) the BO list first: a kernel-coherent submission needs it
+        SubmitWithBos m{};
+        const uint32_t nl = listBos(bos, named, s.nr_bos, m.bos);
+        bool kc = nl != UINT32_MAX && !kcohRefused_ && kernelCoherent();
         // imported pages the GPU reads (or overwrites in part): what the CPU wrote goes to memory first
         const bool all = flushAll();
         for (Bo* b : named) {
-            if (!b->imported) continue;
+            if (!b->imported || (kc && b->kcoh)) continue;   // (xnu 1314) kcoh: the kernel's
             if (b->surface != nullptr && !all) {
                 const uint32_t seed = IOSurfaceGetSeed(b->surface);   // before the flush: a write after it moves it on
                 if (b->seedKnown && b->cleanSeed == seed) continue;
@@ -658,7 +718,6 @@ private:
             b->invalPending = false;   // (ws-hm-int6) dc civac: cleaned and invalidated
         }
         if (!rd_.dir.empty() && rdArmed() != 0) rdDump(s, bos, named, ib, *cmd);   // (ws-hm-csdiff) HM_RD_DUMP
-        SubmitWithBos m{};
         NativeAdrenoAbiSubmit& q = m.q;
         q.buffer_count = 1;
         q.queue = 0;   // one ring (xnu 0115: every queue is queue 0)
@@ -670,11 +729,24 @@ private:
         kern_return_t k;
         {
             prof::Scope t(prof::kIoSubmit);
-            const uint32_t nl = listBos(bos, named, s.nr_bos, m.bos);
             if (nl != UINT32_MAX) {
-                q.flags |= NativeAdrenoAbiSubmitBoListFlag;
+                q.flags |= NativeAdrenoAbiSubmitBoListFlag | (kc ? kSubmitKernelCoherent : 0u);
                 m.list.count = nl;
                 k = method(NativeAdrenoMethodSubmit, &m, sizeof(q) + sizeof(m.list) + nl * sizeof(NativeAdrenoAbiSubmitBo), &r, sizeof(r));
+                if (k == kIOReturnBadArgument && kc) {
+                    // (xnu 1314) a kernel without it: off for this process; the cleans it would have done, here, and again
+                    kcohRefused_ = true;
+                    kc = false;
+                    fprintf(stderr, "hakios-metal: the kernel refuses kernel-coherent submissions (before redfin xnu 1314); our own cache maintenance from now\n");
+                    for (Bo* b : named) {
+                        if (!b->imported || !b->kcoh) continue;
+                        dcacheFlush(b->importBase, b->bytes, true);
+                        b->invalPending = false;
+                        b->seedKnown = false;
+                    }
+                    q.flags &= ~kSubmitKernelCoherent;
+                    k = method(NativeAdrenoMethodSubmit, &m, sizeof(q) + sizeof(m.list) + nl * sizeof(NativeAdrenoAbiSubmitBo), &r, sizeof(r));
+                }
                 if (k == kIOReturnBadArgument) {
                     // a kernel before 1258: off for this process, sent again without the list
                     boListRefused_ = true;
@@ -698,9 +770,16 @@ private:
         }
         if (k != KERN_SUCCESS) return errnoOf(k, NativeAdrenoMethodSubmit);
         const uint32_t fence = uint32_t(r.fence);
+        if (kc && kcohSubmits_++ == 0) fprintf(stderr, "hakios-metal: first kernel-coherent submission (xnu 1314)\n");
         for (uint32_t i = 0; i < s.nr_bos; i++) {
             named[i]->lastFence = fence;
-            if ((bos[i].flags & kSubmitBoWrite) && named[i]->imported) named[i]->writeFence = fence;
+            if ((bos[i].flags & kSubmitBoWrite) && named[i]->imported) {
+                if (kc && named[i]->kcoh) {
+                    named[i]->invalPending = true;   // (xnu 1314) a CPU access of ours: the kernel's invalidate (IOSurfaceLock)
+                } else {
+                    named[i]->writeFence = fence;
+                }
+            }
         }
         s.fence = fence;
         if (fence != 0 && fenceAfter(fence, highestFence_)) highestFence_ = fence;

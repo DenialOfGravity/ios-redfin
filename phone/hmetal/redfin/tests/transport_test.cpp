@@ -326,6 +326,43 @@ TEST(transport_surface_import_cleans_and_invalidates) {
     CHECK_EQ(fakena::surfaceRefs(id), 0);   // released with its buffer
 }
 
+// (redfin xnu 1314) kern.sweet_surf_coh = 1: a surface import is kernel-coherent. The transport sends the BO list with
+// the kernel-coherent flag and does no dc civac of its own for it (no clean before, no invalidate after the fence); a
+// CPU access (cpuAccess) is an IOSurfaceLock, whose kernel invalidates what the job wrote. HM_KCOH=0: as before.
+TEST(transport_kernel_coherent_surface_leaves_maintenance_to_the_kernel) {
+    fakena::setKernelCoherent(true);
+    struct Back { ~Back() { fakena::setKernelCoherent(false); } } back;
+    Rig r;
+    const uint32_t id = 78, rowBytes = 256, w = 64, h = 16;
+    uint8_t* pixels = fakena::addSurface(id, w, h, rowBytes, 0x42475241);
+    memset(pixels, 0x22, rowBytes * h);
+    SurfaceInfo info;
+    int e = 0;
+    auto bo = r.gpu->surfaceBo(id, &info, &e);
+    CHECK(bo != nullptr);
+    if (bo == nullptr) return;
+    auto ib = r.gpu->newBo(4096, 0, &e);
+    const auto c0 = fakena::counts();
+    uint32_t fence = 0;
+    CHECK_EQ(run(r, *ib, memWrite(bo->gpuAddress() + 64, {0xfeedf00d}), {{bo.get(), true}}, &fence), 0);
+    CHECK_EQ(fakena::counts().kcohSubmits, c0.kcohSubmits + 1);
+    CHECK_EQ(fakena::counts().cleans, c0.cleans);               // not ours
+    CHECK_EQ(fakena::counts().kernelCleans, c0.kernelCleans + 1);
+    CHECK(fakena::gpuViewOfImport(pixels, 4)[0] == 0x22);
+    CHECK_EQ(r.gpu->wait(0, fence, 1000000000), 0);
+    CHECK_EQ(fakena::counts().invalidates, c0.invalidates);     // no invalidate after the fence
+    uint32_t got = 0;
+    memcpy(&got, pixels + 64, 4);
+    CHECK_EQ(got, 0x22222222u);                                 // not yet: nobody locked it
+    r.gpu->cpuAccess(0, id);
+    CHECK_EQ(fakena::counts().kernelInvalidates, c0.kernelInvalidates + 1);
+    memcpy(&got, pixels + 64, 4);
+    CHECK_EQ(got, 0xfeedf00du);                                 // the kernel's invalidate at the lock
+    r.gpu->cpuAccess(0, id);                                    // nothing pending: no second lock work
+    CHECK_EQ(fakena::counts().kernelInvalidates, c0.kernelInvalidates + 1);
+    CHECK_EQ(fakena::counts().invalidates, c0.invalidates);
+}
+
 TEST(transport_userptr_is_an_import) {
     Rig r;
     alignas(16384) static uint8_t mine[16384];
