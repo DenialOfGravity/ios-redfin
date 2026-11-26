@@ -45,6 +45,14 @@ std::shared_ptr<Buffer> addressed(Buffer* raw) {
         }
         // (ws-hm-pool) HM_RT_CACHE: the last owner gone -- no command buffer holds it (they keep() what they use until
         // they finish) -- so its memory may serve the next render target; refused, it closes here
+        if (x->heaped()) {
+            // (redfin ui90) HM_HEAP: its block back to the slab, free for the next (no command buffer holds the Buffer)
+            const Gpu::HeapBlock block = x->heapBlock();
+            Gpu& g = x->bo().gpu();
+            delete x;
+            g.heapGive(block);
+            return;
+        }
         if (x->recyclable()) {
             if (std::unique_ptr<Bo> bo = x->takeBo(); bo != nullptr) {
                 Gpu& g = bo->gpu();
@@ -140,6 +148,8 @@ uint64_t trimAllQueues(bool force) {
     if (force) {
         for (Gpu* gpu : gpus) freed += gpu->cacheDrop(0);
     }
+    // (redfin ui90) HM_HEAP's empty slabs: all of them forced, all but HM_HEAP_KEEP otherwise
+    for (Gpu* gpu : gpus) freed += gpu->heapTrim(force);
     return freed;
 }
 
@@ -154,6 +164,23 @@ std::shared_ptr<Buffer> newBuffer(Gpu& gpu, uint64_t length, std::string* why, P
     gBuffersMade++;
     gBytesMade += length;
     gPoolGpu.store(&gpu);
+    // (redfin ui90) HM_HEAP: a render target, a texture, an application's buffer or a draw table up to HM_HEAP_MAX_KB
+    // is a block of a slab (the rest, and HM_HEAP=0, as before). An application's buffer and a table read zero where
+    // their bytes were handed out before (as a new GEM object reads); a texture's contents are undefined, as Metal's
+    if (kind == kPoolApp || kind == kPoolTexture || kind == kPoolTable) {
+        Gpu::HeapBlock block;
+        bool fresh = false;
+        if (std::unique_ptr<Bo> bo = gpu.heapTake(length, &block, &fresh); bo != nullptr) {
+            if (!fresh && kind != kPoolTexture && bo->cpu() != nullptr) std::memset(bo->cpu(), 0, bo->size());
+            Buffer* raw = new Buffer(std::move(bo), length);
+            raw->heap_ = block;
+            std::shared_ptr<Buffer> b = addressed(raw);
+            b->recyclable_ = false;
+            b->reused_ = !fresh;
+            b->countAs(kind);
+            return b;
+        }
+    }
     if (recyclable) {
         // (ws-hm-pool) HM_RT_CACHE: a released render target's memory, when the cache holds one of the size
         if (std::unique_ptr<Bo> bo = gpu.cacheTake(length); bo != nullptr) {
@@ -290,6 +317,7 @@ void CommandQueue::maybeTrim() {
     lastTrimNs_.store(now);
     trim(false);
     if (const int64_t age = rtCacheIdleNs(); age != 0) gpu_.cacheDrop(age);   // (ws-hm-pool) HM_RT_CACHE_IDLE_S
+    if (poolTrimOn() && now - lastPoolUseNs_.load() > poolIdleNs()) gpu_.heapTrim(false);   // (redfin ui90) HM_HEAP: idle, its empty slabs but HM_HEAP_KEEP
 }
 
 uint64_t CommandQueue::trim(bool force) {

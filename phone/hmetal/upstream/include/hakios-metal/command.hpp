@@ -92,6 +92,9 @@ public:
     // whether it came from there
     bool recyclable() const { return recyclable_; }
     bool reused() const { return reused_; }
+    // (redfin ui90) HM_HEAP: a block of one of the Gpu's slabs (given back to it when the Buffer goes), not a GEM object of its own
+    bool heaped() const { return heap_.slab != 0; }
+    const Gpu::HeapBlock& heapBlock() const { return heap_; }
     // (ws-hm-int12) HM_NOUC: a cacheable copy of the buffer's first N bytes, for a buffer whose bytes the CPU writes once
     // as it is made and never again (the plug-in's -setVertexBytes:/-setFragmentBytes: scratch): the caller has written
     // the same N bytes into contents(). The core's CPU reads of the buffer (render::cpuRead) take them from here instead
@@ -109,6 +112,7 @@ private:
     bool recyclable_ = false;
     bool reused_ = false;
     std::vector<uint8_t> shadow_;   // (ws-hm-int12) HM_NOUC
+    Gpu::HeapBlock heap_{};         // (redfin ui90) HM_HEAP
 };
 
 // RECYCLABLE (ws-hm-pool): memory whose old contents nobody may read (a render target's, undefined when made, as

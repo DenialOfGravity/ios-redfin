@@ -184,5 +184,43 @@ int main(int argc, char** argv) {
     std::printf("drawbench: %s, %u frames x %llu draws: %.0f ns/draw (best of %d), %.1f words/draw\n", chip, frames,
                 (unsigned long long)(draws / frames), best, runs, double(words) / double(draws));
     if (hash) std::printf("drawbench: words hash %016llx\n", (unsigned long long)h);
+    // (redfin ui90) HM_HEAP: what a frame's transient objects cost to make and let go -- six render targets of CA's
+    // layer sizes and eight setBytes-sized buffers a frame, the textures drawn into once (so that a command buffer holds
+    // them until its fence), all let go after it. ns an object (making it alone), GEM objects made a frame
+    if (getenv("DRAWBENCH_ALLOC") == nullptr || atoi(getenv("DRAWBENCH_ALLOC")) != 0) {
+        static const uint32_t rt[6][2] = {{64, 64}, {128, 128}, {180, 180}, {256, 128}, {320, 320}, {512, 256}};
+        static const uint64_t bufs[8] = {256, 512, 1024, 4096, 8192, 16384, 32768, 65536};
+        double bestA = 1e30;
+        uint64_t gem0 = b.gpu->cacheStats().gemNew, objects = 0;
+        for (int r = 0; r < runs; r++) {
+            double ns = 0;
+            uint64_t made = 0;
+            for (uint32_t f = 0; f < frames; f++) {
+                std::vector<std::shared_ptr<Texture>> ts;
+                std::vector<std::shared_ptr<Buffer>> bs;
+                auto cb = b.queue->commandBuffer();
+                std::string why;
+                const double t0 = nowNs();
+                for (auto& s : rt) ts.push_back(tex(*b.gpu, s[0], s[1], kTextureUsageRenderTarget | kTextureUsageRead));
+                for (uint64_t n : bufs) bs.push_back(newBuffer(*b.gpu, n, &why));
+                ns += nowNs() - t0;
+                made += 14;
+                for (auto& t : ts) {
+                    RenderPass p;
+                    p.color0 = t.get();
+                    p.load = LoadAction::kClear;
+                    b.quadDraw(*cb, b.blended, p, t->width(), t->height(), ++b.quad);
+                }
+                cb->commit();
+                cb->waitUntilCompleted();
+            }
+            objects = made;
+            bestA = std::min(bestA, ns / double(made));
+        }
+        const Gpu::HeapStats hs = b.gpu->heapStats();
+        std::printf("alloc: %.0f ns an object (best of %d), %.2f GEM objects made a frame (%llu objects a run); heap %llu slabs %llu KB, %llu blocks live\n",
+                    bestA, runs, double(b.gpu->cacheStats().gemNew - gem0) / double(frames) / runs, (unsigned long long)objects,
+                    (unsigned long long)hs.slabs, (unsigned long long)(hs.slabBytes >> 10), (unsigned long long)hs.blocks);
+    }
     return 0;
 }

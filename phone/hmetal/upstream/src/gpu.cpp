@@ -8,6 +8,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <vector>
+#include <algorithm>
 
 namespace hakios::metal {
 
@@ -52,6 +53,11 @@ Gpu::Gpu(std::unique_ptr<Transport> transport) : t_(std::move(transport)) {
     if (const char* e = getenv("HM_RT_CACHE_SLACK"); e != nullptr && e[0] != 0) cc.slackPct = uint32_t(atoi(e));
     if (const char* e = getenv("HM_RT_CACHE_ZERO_KB"); e != nullptr && e[0] != 0) cc.zeroBytes = uint64_t(strtoull(e, nullptr, 10)) << 10;
     cacheCfg_ = cc;
+    // (redfin ui90) HM_HEAP / HM_HEAP_MAX_KB / HM_HEAP_SLAB_KB / HM_HEAP_KEEP
+    if (const char* e = getenv("HM_HEAP"); e != nullptr && e[0] != 0) heapCfg_.on = atoi(e) != 0;
+    if (const char* e = getenv("HM_HEAP_MAX_KB"); e != nullptr && e[0] != 0) heapCfg_.maxBlock = uint64_t(strtoull(e, nullptr, 10)) << 10;
+    if (const char* e = getenv("HM_HEAP_SLAB_KB"); e != nullptr && e[0] != 0) heapCfg_.slabBytes = std::max<uint64_t>(uint64_t(strtoull(e, nullptr, 10)) << 10, 64 << 10);
+    if (const char* e = getenv("HM_HEAP_KEEP"); e != nullptr && e[0] != 0) heapCfg_.keepEmpty = uint32_t(atoi(e));
     if (const char* e = getenv("HM_RT_PREWARM"); e != nullptr && e[0] != 0 && cc.limitBytes != 0) {
         // "KB[xN],KB[xN],...": made now, into the cache, so that the first render targets of those sizes cost nothing
         const char* p = e;
@@ -85,7 +91,184 @@ int64_t cacheNowNs() {
 }
 }  // namespace
 
-Gpu::~Gpu() { cacheDrop(0); }   // (the cached Bos close through this Gpu's transport: before it goes)
+Gpu::~Gpu() {
+    cacheDrop(0);   // (the cached Bos close through this Gpu's transport: before it goes)
+    std::lock_guard<std::mutex> g(heapLock_);
+    heapFree_.clear();
+    slabs_.clear();   // (redfin ui90) HM_HEAP's slabs, the same
+}
+
+// (redfin ui90) HM_HEAP
+void Gpu::setHeap(const HeapConfig& c) {
+    std::vector<std::unique_ptr<Bo>> close;
+    {
+        std::lock_guard<std::mutex> g(heapLock_);
+        heapCfg_ = c;
+        heapTrimLocked(true, &close);
+    }
+}
+Gpu::HeapConfig Gpu::heap() const {
+    std::lock_guard<std::mutex> g(heapLock_);
+    return heapCfg_;
+}
+uint64_t Gpu::heapClass(uint64_t size) {
+    if (size == 0) size = 1;
+    size = (size + kPage - 1) & ~(kPage - 1);
+    if (size <= 4 * kPage) return size;   // (64 KB and under: in pages)
+    uint32_t b = 63;
+    while (((size - 1) >> b) == 0) b--;
+    const uint64_t step = (1ull << b) / 4;   // (SIZE in (2^b, 2^(b+1)]: four classes)
+    return (size + step - 1) / step * step;
+}
+void Gpu::heapInsertFree(uint32_t id, uint64_t offset, uint64_t size) {
+    slabs_[id - 1]->free[offset] = size;
+    heapFree_.emplace(size, uint64_t(id) << 32 | offset / kPage);
+}
+void Gpu::heapEraseFree(uint32_t id, uint64_t offset, uint64_t size) {
+    slabs_[id - 1]->free.erase(offset);
+    const uint64_t key = uint64_t(id) << 32 | offset / kPage;
+    auto [a, b] = heapFree_.equal_range(size);
+    for (auto it = a; it != b; ++it) {
+        if (it->second == key) {
+            heapFree_.erase(it);
+            return;
+        }
+    }
+}
+std::unique_ptr<Bo> Gpu::heapTake(uint64_t size, HeapBlock* block, bool* fresh) {
+    const uint64_t cls = heapClass(size);
+    HeapConfig cfg = heap();
+    if (!cfg.on || cls > cfg.maxBlock) return nullptr;
+    auto carve = [&](uint32_t id, uint64_t offset, uint64_t have) -> std::unique_ptr<Bo> {
+        Slab& s = *slabs_[id - 1];
+        heapEraseFree(id, offset, have);
+        if (have > cls) heapInsertFree(id, offset + cls, have - cls);
+        s.used += cls;
+        *fresh = offset >= s.dirtyEnd;
+        s.dirtyEnd = std::max(s.dirtyEnd, offset + cls);
+        std::unique_ptr<Bo> bo(new Bo(*this, s.bo->handle_, cls, s.bo->iova_ + offset, s.bo->cpu_ != nullptr ? static_cast<uint8_t*>(s.bo->cpu_) + offset : nullptr));
+        bo->owned_ = false;
+        bo->offset_ = offset;
+        *block = HeapBlock{id, offset, cls};
+        t_->noteBlock(s.bo->handle_, offset, cls, true);
+        heapStats_.takes++;
+        heapStats_.usedBytes += cls;
+        heapStats_.blocks++;
+        if (*fresh) heapStats_.fresh++;
+        return bo;
+    };
+    {
+        std::lock_guard<std::mutex> g(heapLock_);
+        auto it = heapFree_.lower_bound(cls);
+        if (it != heapFree_.end()) {
+            const uint64_t have = it->first, key = it->second;
+            return carve(uint32_t(key >> 32), (key & 0xffffffffull) * kPage, have);
+        }
+    }
+    // a new slab, made outside the lock (newBo's retry trims this heap)
+    const uint64_t slabBytes = std::max<uint64_t>(cls > (512ull << 10) ? (4ull << 20) : cfg.slabBytes, cls);
+    int error = 0;
+    std::unique_ptr<Bo> slab = newBo(slabBytes, kBoWriteCombined, &error);
+    std::lock_guard<std::mutex> g(heapLock_);
+    if (slab == nullptr) {
+        heapStats_.refused++;
+        return nullptr;
+    }
+    uint32_t id = 0;
+    for (uint32_t i = 0; i < slabs_.size(); i++) {
+        if (slabs_[i] == nullptr) {
+            id = i + 1;
+            break;
+        }
+    }
+    if (id == 0) {
+        slabs_.emplace_back();
+        id = uint32_t(slabs_.size());
+    }
+    slabs_[id - 1] = std::make_unique<Slab>();
+    const uint64_t bytes = slab->size();
+    slabs_[id - 1]->bo = std::move(slab);
+    heapStats_.slabs++;
+    heapStats_.slabBytes += bytes;
+    heapStats_.slabsMade++;
+    heapInsertFree(id, 0, bytes);
+    return carve(id, 0, bytes);
+}
+void Gpu::heapGive(const HeapBlock& block) {
+    if (block.slab == 0) return;
+    std::vector<std::unique_ptr<Bo>> close;   // (closed outside the lock)
+    {
+        std::lock_guard<std::mutex> g(heapLock_);
+        if (block.slab > slabs_.size() || slabs_[block.slab - 1] == nullptr) return;
+        Slab& s = *slabs_[block.slab - 1];
+        uint64_t offset = block.offset, size = block.size;
+        t_->noteBlock(s.bo->handle_, offset, size, false);
+        s.used -= size;
+        heapStats_.gives++;
+        heapStats_.usedBytes -= size;
+        heapStats_.blocks--;
+        auto next = s.free.lower_bound(offset);
+        if (next != s.free.end() && next->first == offset + size) {
+            const uint64_t no = next->first, ns = next->second;
+            heapEraseFree(block.slab, no, ns);
+            size += ns;
+        }
+        auto prev = s.free.lower_bound(offset);
+        if (prev != s.free.begin()) {
+            --prev;
+            if (prev->first + prev->second == offset) {
+                const uint64_t po = prev->first, ps = prev->second;
+                heapEraseFree(block.slab, po, ps);
+                offset = po, size += ps;
+            }
+        }
+        heapInsertFree(block.slab, offset, size);
+        if (s.used == 0) {
+            // an empty slab: kept for the next blocks, but not more than two of them past a trim
+            uint32_t empty = 0;
+            for (const auto& x : slabs_) empty += x != nullptr && x->used == 0 ? 1 : 0;
+            if (empty > 2) {
+                heapEraseFree(block.slab, 0, s.bo->size());
+                heapStats_.slabs--;
+                heapStats_.slabBytes -= s.bo->size();
+                heapStats_.slabsClosed++;
+                close.push_back(std::move(s.bo));
+                slabs_[block.slab - 1].reset();
+            }
+        }
+    }
+}
+uint64_t Gpu::heapTrimLocked(bool force, std::vector<std::unique_ptr<Bo>>* close) {
+    uint64_t freed = 0;
+    uint32_t kept = 0;
+    for (auto& x : slabs_) {
+        if (x == nullptr || x->used != 0) continue;
+        if (!force && kept < heapCfg_.keepEmpty) {
+            kept++;
+            continue;
+        }
+        const uint64_t bytes = x->bo->size();
+        const uint32_t id = uint32_t(&x - &slabs_[0]) + 1;
+        heapEraseFree(id, 0, bytes);
+        heapStats_.slabs--;
+        heapStats_.slabBytes -= bytes;
+        heapStats_.slabsClosed++;
+        freed += bytes;
+        close->push_back(std::move(x->bo));
+        x.reset();
+    }
+    return freed;
+}
+uint64_t Gpu::heapTrim(bool force) {
+    std::vector<std::unique_ptr<Bo>> close;
+    std::lock_guard<std::mutex> g(heapLock_);
+    const uint64_t freed = heapTrimLocked(force, &close);
+    return freed;   // (CLOSE goes after the lock: declared before the guard)
+}
+Gpu::HeapStats Gpu::heapStats() {
+    std::lock_guard<std::mutex> g(heapLock_);
+    return heapStats_;
+}
 
 void Gpu::setBoCache(const BoCacheConfig& c) {
     {
@@ -237,7 +420,7 @@ std::unique_ptr<Bo> Gpu::newBo(uint64_t size, uint32_t flags, int* error) {
     } timeNew{gemNewNs_, cacheNowNs()};
     if ((*error = t_->call(kGemNew, &n, sizeof(n))) != 0) {
         // (ws-hm-pool) the kernel's pool short: what the reuse cache holds given back, and asked once more
-        if (cacheDrop(0) == 0) return nullptr;
+        if (cacheDrop(0) + heapTrim(true) == 0) return nullptr;   // ((redfin ui90) and HM_HEAP's empty slabs)
         gemRetries_.fetch_add(1, std::memory_order_relaxed);
         n = MsmGemNew{};
         n.size = (size + kPage - 1) & ~(kPage - 1);
@@ -352,7 +535,7 @@ int Gpu::submit(uint32_t queue, const Bo& commands, uint32_t offsetBytes, uint32
     }
     // the command buffer is the first of the buffers; the others follow it once each, read or written
     std::vector<MsmSubmitBo> bos;
-    bos.push_back(MsmSubmitBo{kSubmitBoRead, commands.handle(), commands.gpuAddress()});
+    bos.push_back(MsmSubmitBo{kSubmitBoRead, commands.handle(), commands.baseAddress()});
     for (const BoUse& u : uses) {
         if (u.bo == &commands) {
             continue;
@@ -365,7 +548,7 @@ int Gpu::submit(uint32_t queue, const Bo& commands, uint32_t offsetBytes, uint32
             }
         }
         if (!seen) {
-            bos.push_back(MsmSubmitBo{u.write ? kSubmitBoWrite : kSubmitBoRead, u.bo->handle(), u.bo->gpuAddress()});
+            bos.push_back(MsmSubmitBo{u.write ? kSubmitBoWrite : kSubmitBoRead, u.bo->handle(), u.bo->baseAddress()});   // ((redfin ui90) a heap block's: its slab's
         }
     }
     MsmSubmitCmd cmd{};

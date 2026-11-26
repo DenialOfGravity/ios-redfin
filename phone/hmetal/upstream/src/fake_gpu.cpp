@@ -295,10 +295,42 @@ bool FakeGpu::placeAt(uint32_t handle, uint64_t iova) {
 uint8_t* FakeGpu::at(uint64_t iova, uint64_t length) {
     for (auto& [handle, b] : buffers_) {
         if (iova >= b.iova && length <= b.bytes.size() && iova - b.iova <= b.bytes.size() - length) {
+            // (redfin ui90) HM_HEAP: a slab's bytes only inside one live block -- as a GEM object of its own would be
+            std::lock_guard<std::mutex> g(blocksLock_);
+            auto sl = blocks_.find(handle);
+            if (sl != blocks_.end()) {
+                const uint64_t off = iova - b.iova;
+                auto it = sl->second.upper_bound(off);
+                if (it == sl->second.begin()) return nullptr;
+                --it;
+                if (off + length > it->first + it->second) return nullptr;
+            }
             return b.bytes.data() + (iova - b.iova);
         }
     }
     return nullptr;
+}
+
+void FakeGpu::noteBlock(uint32_t handle, uint64_t offset, uint64_t size, bool live) {
+    std::lock_guard<std::mutex> l(lock_);
+    if (!live) {
+        // what was known of UBWC images inside the block goes with it, as with a GEM object closed (kGemClose)
+        auto b = buffers_.find(handle);
+        if (b != buffers_.end()) {
+            const uint64_t lo = b->second.iova + offset, hi = lo + size;
+            for (auto it = ubwcWritten_.begin(); it != ubwcWritten_.end();) it = (*it >= lo && *it < hi) ? ubwcWritten_.erase(it) : std::next(it);
+            for (auto it = ubwcFlags_.begin(); it != ubwcFlags_.end();) it = (it->first >= lo && it->first < hi) ? ubwcFlags_.erase(it) : std::next(it);
+        }
+    }
+    std::lock_guard<std::mutex> g(blocksLock_);
+    if (live) {
+        blocks_[handle][offset] = size;
+        return;
+    }
+    auto sl = blocks_.find(handle);
+    if (sl == blocks_.end()) return;
+    sl->second.erase(offset);
+    // (an empty slab keeps an empty table: nothing in it may be reached until a block is handed out again)
 }
 
 void FakeGpu::fault(const std::string& why) {
@@ -2846,6 +2878,10 @@ int FakeGpu::call(uint32_t request, void* data, size_t size) {
     case kGemClose: {
         if (size != sizeof(DrmGemClose)) return EINVAL;
         const uint32_t handle = static_cast<DrmGemClose*>(data)->handle;
+        {
+            std::lock_guard<std::mutex> g(blocksLock_);   // (redfin ui90) HM_HEAP: a closed slab's table with it
+            blocks_.erase(handle);
+        }
         auto sb = bufferSurface_.find(handle);
         if (sb != bufferSurface_.end()) {
             // the surface keeps its pixels: the buffer was a view of them

@@ -269,8 +269,9 @@ TEST(buffers_are_given_back) {
     {
         auto a = buffer(r, 1 << 16);
         auto b = buffer(r, 1 << 16);
-        CHECK(r.fake->liveBuffers() >= 2);
+        CHECK(r.fake->liveBuffers() >= 1);   // ((redfin ui90) HM_HEAP: two blocks of one slab)
     }
+    r.gpu->heapTrim(true);   // (redfin ui90) HM_HEAP: the emptied slab, kept until a trim
     CHECK_EQ(r.fake->liveBuffers(), 0u);
 }
 

@@ -61,6 +61,7 @@ hakios_metal_render_pass clearOf(hakios_metal_texture* t, double r, double g, do
 // off (the default): nothing kept, every render target a GEM object of its own
 TEST(rt_cache_off_by_default_keeps_nothing) {
     hakios_metal_device* d = hakios_metal_open_fake();
+    hakios_metal_heap_set(d, 0, 0);   // (redfin ui90) the cache alone: HM_HEAP would take these render targets
     const Stats a;
     CHECK_EQ(a.s[11], 0ull);
     hakios_metal_texture_free(rt(d, 64, 64));
@@ -77,6 +78,7 @@ TEST(rt_cache_off_by_default_keeps_nothing) {
 // a bigger one, a texture that is no render target, and one past the slack are not served from it
 TEST(rt_cache_reuses_a_released_render_target) {
     hakios_metal_device* d = hakios_metal_open_fake();
+    hakios_metal_heap_set(d, 0, 0);   // (redfin ui90) the cache alone: HM_HEAP would take these render targets
     hakios_metal_rt_cache_set(d, 8ull << 20, 25, 0);
     hakios_metal_texture* t = rt(d, 64, 64);
     void* first = hakios_metal_texture_contents(t);
@@ -126,6 +128,7 @@ TEST(rt_cache_reuses_a_released_render_target) {
 // buffer is done; then that memory is there to reuse, and a pass that clears it draws what it should
 TEST(rt_cache_never_hands_out_one_in_flight) {
     hakios_metal_device* d = hakios_metal_open_fake();
+    hakios_metal_heap_set(d, 0, 0);   // (redfin ui90) the cache alone: HM_HEAP would take these render targets
     hakios_metal_rt_cache_set(d, 8ull << 20, 25, 0);
     hakios_metal_queue* q = hakios_metal_queue_new(d);
     hakios_metal_texture* t = rt(d, 64, 64);
@@ -161,6 +164,7 @@ TEST(rt_cache_never_hands_out_one_in_flight) {
 // HM_RT_CACHE_ZERO_KB: a reused one that small comes back zeroed
 TEST(rt_cache_zeroes_small_reused_ones_when_asked) {
     hakios_metal_device* d = hakios_metal_open_fake();
+    hakios_metal_heap_set(d, 0, 0);   // (redfin ui90) the cache alone: HM_HEAP would take these render targets
     hakios_metal_rt_cache_set(d, 8ull << 20, 25, 16 << 10);
     hakios_metal_texture* t = rt(d, 64, 64);
     memset(hakios_metal_texture_contents(t), 0x5a, 64 * 64 * 4);
@@ -174,6 +178,7 @@ TEST(rt_cache_zeroes_small_reused_ones_when_asked) {
 // past the limit the least recently released go; one bigger than the limit is not kept at all
 TEST(rt_cache_evicts_the_least_recent_past_its_limit) {
     hakios_metal_device* d = hakios_metal_open_fake();
+    hakios_metal_heap_set(d, 0, 0);   // (redfin ui90) the cache alone: HM_HEAP would take these render targets
     hakios_metal_rt_cache_set(d, 40 << 10, 0, 0);   // two 16 KB objects
     hakios_metal_texture* a = rt(d, 64, 64);
     hakios_metal_texture* b = rt(d, 64, 63);
@@ -206,6 +211,7 @@ TEST(rt_cache_evicts_the_least_recent_past_its_limit) {
 // a forced trim (hakios_metal_pool_trim(1): what HM_POOL_SOFT_MB and a refused allocation do) lets all of it go
 TEST(rt_cache_is_let_go_by_a_forced_trim) {
     hakios_metal_device* d = hakios_metal_open_fake();
+    hakios_metal_heap_set(d, 0, 0);   // (redfin ui90) the cache alone: HM_HEAP would take these render targets
     hakios_metal_rt_cache_set(d, 8ull << 20, 25, 0);
     hakios_metal_queue* q = hakios_metal_queue_new(d);
     hakios_metal_texture_free(rt(d, 64, 64));
@@ -266,6 +272,7 @@ TEST(rt_cache_is_given_back_when_an_allocation_is_refused) {
     auto t = std::make_unique<Budget>(std::make_unique<FakeGpu>(), 1ull << 20);
     Budget* budget = t.get();
     Gpu gpu(std::move(t));
+    gpu.setHeap(Gpu::HeapConfig{false, 1ull << 20, 2ull << 20, 1});   // (redfin ui90) the cache alone
     gpu.setBoCache(Gpu::BoCacheConfig{8ull << 20, 25, 0});
     std::string why;
     TextureDesc desc;

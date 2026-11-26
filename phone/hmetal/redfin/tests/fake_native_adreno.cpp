@@ -543,6 +543,8 @@ public:
     void* map(uint32_t h, uint64_t s) override { return t_->map(h, s); }
     void unmap(uint32_t h, void* a) override { t_->unmap(h, a); }
     int64_t nowNs() override { return t_->nowNs(); }
+    // (redfin ui90) HM_HEAP: the slab's blocks to the FakeGpu (the transport's handles are the fake service's, its own)
+    void noteBlock(uint32_t h, uint64_t o, uint64_t s, bool live) override { fake_->noteBlock(h, o, s, live); }
 
 private:
     std::unique_ptr<FakeGpu> fake_;
