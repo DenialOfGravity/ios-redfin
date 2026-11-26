@@ -302,9 +302,65 @@ struct Handles {
         }
     }
     H* const* get() const { return given ? ptrs.data() : nullptr; }
+    void release() {   // (redfin hm-perf) the copies' references let go, the storage kept
+        copies.clear();
+        ptrs.clear();
+        given = false;
+    }
 };
 template <class T>
 std::vector<T> copyOf(const T* a, unsigned n) { return a != nullptr ? std::vector<T>(a, a + n) : std::vector<T>(); }
+// (redfin hm-perf) into V, its storage kept (HM_DEFER_POOL's reused copies)
+template <class T>
+void copyInto(std::vector<T>& v, const T* a, unsigned n) {
+    if (a != nullptr) v.assign(a, a + n);
+    else v.clear();
+}
+// (redfin hm-perf) HM_DEFER_POOL (default 1; 0: a new copy a post, as ws-hm-defer): a deferred draw's copy of its
+// arguments (DrawCopy, the vertex-texture tables) taken from a free list and put back once the queue's thread has run
+// it, its vectors' storage kept; the job captures one pointer, so its std::function holds it in place. A draw post was
+// some 12 heap allocations (the shared copy, ten vectors, the std::function) on CoreAnimation's render thread.
+std::atomic<int> gDeferPoolSet{-1};
+bool deferPoolOn() {
+    int v = gDeferPoolSet.load(std::memory_order_relaxed);
+    if (v < 0) {
+        const char* e = getenv("HM_DEFER_POOL");
+        v = e == nullptr || e[0] == 0 || atoi(e) != 0;
+        gDeferPoolSet.store(v, std::memory_order_relaxed);
+    }
+    return v != 0;
+}
+template <class T>
+class PostPool {
+public:
+    T* get() {
+        {
+            std::lock_guard<std::mutex> g(m_);
+            if (!free_.empty()) {
+                T* t = free_.back();
+                free_.pop_back();
+                return t;
+            }
+        }
+        return new T;
+    }
+    // T's references let go (on the caller's thread, outside the lock), its storage kept for the next post
+    void put(T* t) {
+        t->release();
+        {
+            std::lock_guard<std::mutex> g(m_);
+            if (free_.size() < kKeep) {
+                free_.push_back(t);
+                return;
+            }
+        }
+        delete t;
+    }
+private:
+    static constexpr size_t kKeep = 256;
+    std::mutex m_;
+    std::vector<T*> free_;
+};
 template <class T>
 const T* ptrOf(const std::vector<T>& v, const T* original) { return original != nullptr ? v.data() : nullptr; }
 // a render pass and the textures and buffer it names (made in place: it points into itself)
@@ -326,6 +382,12 @@ struct PassCopy {
         if (p->visibility != nullptr) { visibility = *p->visibility; pass.visibility = &visibility; }
     }
     const hakios_metal_render_pass* get() const { return given ? &pass : nullptr; }
+    void release() {   // (redfin hm-perf)
+        color0 = depth = stencil = hakios_metal_texture{};
+        for (auto& m : more) m = hakios_metal_texture{};
+        visibility = hakios_metal_buffer{};
+        given = false;
+    }
 };
 // a draw done on the queue's thread is refused there: what the caller would have done with a refusal, done there
 void refusedThere(hakios_metal_cb* cb, int r) {
@@ -2013,8 +2075,31 @@ int drawCommon(hakios_metal_cb* cb, hakios_metal_program* p, const struct hakios
 }
 }  // namespace
 
+namespace {
+struct VsTexPost {   // (redfin hm-perf) HM_DEFER_POOL
+    Handles<hakios_metal_texture> t;
+    Handles<hakios_metal_sampler> m;
+    unsigned textureCount = 0, samplerCount = 0;
+    void release() {
+        t.release();
+        m.release();
+    }
+};
+PostPool<VsTexPost>& gVsTexPool = *new PostPool<VsTexPost>;   // (never destroyed: a queue's thread may put one back at exit)
+}  // namespace
+
 void hakios_metal_cb_set_vertex_textures(hakios_metal_cb* cb, hakios_metal_texture* const* textures, unsigned textureCount,
                                          hakios_metal_sampler* const* samplers, unsigned samplerCount) {
+    if (deferring(cb) && deferPoolOn()) {
+        VsTexPost* j = gVsTexPool.get();
+        j->t.take(textures, textureCount);
+        j->m.take(samplers, samplerCount);
+        j->textureCount = textureCount, j->samplerCount = samplerCount;
+        return cb->deferrer->post(cb->pending, [cb, j] {
+            hakios_metal_cb_set_vertex_textures(cb, j->t.get(), j->textureCount, j->m.get(), j->samplerCount);
+            gVsTexPool.put(j);
+        });
+    }
     if (deferring(cb)) {
         auto t = std::make_shared<Handles<hakios_metal_texture>>();
         auto m = std::make_shared<Handles<hakios_metal_sampler>>();
@@ -2055,10 +2140,12 @@ struct DrawCopy {
         pass.take(rp);
         if (v != nullptr) viewport = *v;
         if (sc != nullptr) scissor = *sc;
+        if (v == nullptr) viewport.reset();   // (redfin hm-perf: a reused copy)
+        if (sc == nullptr) scissor.reset();
         vs.take(vsb, vsn);
         fs.take(fsb, fsn);
-        vsOffsets = copyOf(vso, vsn);
-        fsOffsets = copyOf(fso, fsn);
+        copyInto(vsOffsets, vso, vsn);
+        copyInto(fsOffsets, fso, fsn);
         vsOffsetsGiven = vso;
         fsOffsetsGiven = fso;
         fsTextures.take(fst, fstn);
@@ -2068,7 +2155,36 @@ struct DrawCopy {
     const hakios_metal_scissor* sc() const { return scissor ? &*scissor : nullptr; }
     const uint64_t* vso() const { return ptrOf(vsOffsets, vsOffsetsGiven); }
     const uint64_t* fso() const { return ptrOf(fsOffsets, fsOffsetsGiven); }
+    void release() {   // (redfin hm-perf) HM_DEFER_POOL: the references let go, the vectors' storage kept
+        program = hakios_metal_program{};
+        pass.release();
+        vs.release();
+        fs.release();
+        fsTextures.release();
+        fsSamplers.release();
+        index = hakios_metal_buffer{};
+    }
 };
+// (redfin hm-perf) HM_DEFER_POOL: a posted draw (draw2 / draw3 / draw_indexed) with its own numbers
+struct DrawPost {
+    DrawCopy c;
+    unsigned primitive = 0, vertexStart = 0, vertexCount = 0, instanceCount = 0, baseInstance = 0, vsCount = 0, fsCount = 0, fsTextureCount = 0,
+             fsSamplerCount = 0, indexCount = 0, indexType = 0;
+    uint64_t indexOffset = 0;
+    int baseVertex = 0;
+    void release() { c.release(); }
+};
+PostPool<DrawPost>& gDrawPool = *new PostPool<DrawPost>;   // (never destroyed: a queue's thread may put one back at exit)
+DrawPost* drawPost(hakios_metal_program* p, const struct hakios_metal_render_pass* pass, const struct hakios_metal_viewport* viewport,
+                   const struct hakios_metal_scissor* scissor, unsigned primitive, unsigned instanceCount, hakios_metal_buffer* const* vsBuffers,
+                   const uint64_t* vsOffsets, unsigned vsCount, hakios_metal_buffer* const* fsBuffers, const uint64_t* fsOffsets, unsigned fsCount,
+                   hakios_metal_texture* const* fsTextures, unsigned fsTextureCount, hakios_metal_sampler* const* fsSamplers, unsigned fsSamplerCount) {
+    DrawPost* j = gDrawPool.get();
+    j->c.take(p, pass, viewport, scissor, vsBuffers, vsOffsets, vsCount, fsBuffers, fsOffsets, fsCount, fsTextures, fsTextureCount, fsSamplers, fsSamplerCount);
+    j->primitive = primitive, j->instanceCount = instanceCount, j->vsCount = vsCount, j->fsCount = fsCount, j->fsTextureCount = fsTextureCount,
+    j->fsSamplerCount = fsSamplerCount;
+    return j;
+}
 }  // namespace
 
 int hakios_metal_cb_draw2(hakios_metal_cb* cb, hakios_metal_program* p, const struct hakios_metal_render_pass* pass,
@@ -2077,6 +2193,19 @@ int hakios_metal_cb_draw2(hakios_metal_cb* cb, hakios_metal_program* p, const st
                           const uint64_t* vsOffsets, unsigned vsCount, hakios_metal_buffer* const* fsBuffers, const uint64_t* fsOffsets, unsigned fsCount,
                           hakios_metal_texture* const* fsTextures, unsigned fsTextureCount, hakios_metal_sampler* const* fsSamplers,
                           unsigned fsSamplerCount) {
+    if (deferring(cb) && deferPoolOn()) {
+        DrawPost* j = drawPost(p, pass, viewport, scissor, primitive, instanceCount, vsBuffers, vsOffsets, vsCount, fsBuffers, fsOffsets, fsCount, fsTextures,
+                               fsTextureCount, fsSamplers, fsSamplerCount);
+        j->vertexStart = vertexStart, j->vertexCount = vertexCount;
+        cb->deferrer->post(cb->pending, [cb, j] {
+            DrawCopy* c = &j->c;
+            refusedThere(cb, hakios_metal_cb_draw2(cb, &c->program, c->pass.get(), c->vp(), c->sc(), j->primitive, j->vertexStart, j->vertexCount,
+                                                   j->instanceCount, c->vs.get(), c->vso(), j->vsCount, c->fs.get(), c->fso(), j->fsCount,
+                                                   c->fsTextures.get(), j->fsTextureCount, c->fsSamplers.get(), j->fsSamplerCount));
+            gDrawPool.put(j);
+        });
+        return 0;
+    }
     if (deferring(cb)) {
         auto c = std::make_shared<DrawCopy>();
         c->take(p, pass, viewport, scissor, vsBuffers, vsOffsets, vsCount, fsBuffers, fsOffsets, fsCount, fsTextures, fsTextureCount, fsSamplers, fsSamplerCount);
@@ -2097,6 +2226,19 @@ int hakios_metal_cb_draw3(hakios_metal_cb* cb, hakios_metal_program* p, const st
                           const uint64_t* vsOffsets, unsigned vsCount, hakios_metal_buffer* const* fsBuffers, const uint64_t* fsOffsets, unsigned fsCount,
                           hakios_metal_texture* const* fsTextures, unsigned fsTextureCount, hakios_metal_sampler* const* fsSamplers,
                           unsigned fsSamplerCount) {
+    if (deferring(cb) && deferPoolOn()) {
+        DrawPost* j = drawPost(p, pass, viewport, scissor, primitive, instanceCount, vsBuffers, vsOffsets, vsCount, fsBuffers, fsOffsets, fsCount, fsTextures,
+                               fsTextureCount, fsSamplers, fsSamplerCount);
+        j->vertexStart = vertexStart, j->vertexCount = vertexCount, j->baseInstance = baseInstance;
+        cb->deferrer->post(cb->pending, [cb, j] {
+            DrawCopy* c = &j->c;
+            refusedThere(cb, hakios_metal_cb_draw3(cb, &c->program, c->pass.get(), c->vp(), c->sc(), j->primitive, j->vertexStart, j->vertexCount,
+                                                   j->instanceCount, j->baseInstance, c->vs.get(), c->vso(), j->vsCount, c->fs.get(), c->fso(), j->fsCount,
+                                                   c->fsTextures.get(), j->fsTextureCount, c->fsSamplers.get(), j->fsSamplerCount));
+            gDrawPool.put(j);
+        });
+        return 0;
+    }
     if (deferring(cb)) {
         auto c = std::make_shared<DrawCopy>();
         c->take(p, pass, viewport, scissor, vsBuffers, vsOffsets, vsCount, fsBuffers, fsOffsets, fsCount, fsTextures, fsTextureCount, fsSamplers, fsSamplerCount);
@@ -2117,6 +2259,21 @@ int hakios_metal_cb_draw_indexed(hakios_metal_cb* cb, hakios_metal_program* p, c
                                  int baseVertex, unsigned baseInstance, hakios_metal_buffer* const* vsBuffers, const uint64_t* vsOffsets, unsigned vsCount,
                                  hakios_metal_buffer* const* fsBuffers, const uint64_t* fsOffsets, unsigned fsCount, hakios_metal_texture* const* fsTextures,
                                  unsigned fsTextureCount, hakios_metal_sampler* const* fsSamplers, unsigned fsSamplerCount) {
+    if (deferring(cb) && indexBuffer != nullptr && deferPoolOn()) {
+        DrawPost* j = drawPost(p, pass, viewport, scissor, primitive, instanceCount, vsBuffers, vsOffsets, vsCount, fsBuffers, fsOffsets, fsCount, fsTextures,
+                               fsTextureCount, fsSamplers, fsSamplerCount);
+        j->c.index = *indexBuffer;
+        j->indexCount = indexCount, j->indexType = indexType, j->indexOffset = indexOffset, j->baseVertex = baseVertex, j->baseInstance = baseInstance;
+        cb->deferrer->post(cb->pending, [cb, j] {
+            DrawCopy* c = &j->c;
+            refusedThere(cb, hakios_metal_cb_draw_indexed(cb, &c->program, c->pass.get(), c->vp(), c->sc(), j->primitive, j->indexCount, j->indexType,
+                                                          &c->index, j->indexOffset, j->instanceCount, j->baseVertex, j->baseInstance, c->vs.get(),
+                                                          c->vso(), j->vsCount, c->fs.get(), c->fso(), j->fsCount, c->fsTextures.get(), j->fsTextureCount,
+                                                          c->fsSamplers.get(), j->fsSamplerCount));
+            gDrawPool.put(j);
+        });
+        return 0;
+    }
     if (deferring(cb) && indexBuffer != nullptr) {
         auto c = std::make_shared<DrawCopy>();
         c->take(p, pass, viewport, scissor, vsBuffers, vsOffsets, vsCount, fsBuffers, fsOffsets, fsCount, fsTextures, fsTextureCount, fsSamplers, fsSamplerCount);
@@ -2254,6 +2411,7 @@ int hakios_metal_cb_gpu_times(hakios_metal_cb* cb, int64_t* start_ns, int64_t* e
 // the words a C command buffer recorded so far; how many objects its buffer keeps
 namespace hakios::metal {
 void cApiPlugFastForTesting(int on) { plugFastSet.store(on, std::memory_order_relaxed); }
+void cApiDeferPoolForTesting(int on) { gDeferPoolSet.store(on, std::memory_order_relaxed); }   // (redfin hm-perf) HM_DEFER_POOL
 std::vector<uint32_t> cApiStreamForTesting(hakios_metal_cb* cb) {
     syncAll(cb);
     return cb->cb->streamForTesting();

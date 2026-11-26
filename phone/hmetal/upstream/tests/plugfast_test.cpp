@@ -7,6 +7,7 @@
 // runs on the phone alone, where HM_TRACE=2's draw lines time it.
 //
 //   HMETAL_BENCH=N tests plugfast_bench   N draws a run (default 2000 when HMETAL_BENCH is 1)
+#include <algorithm>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -18,11 +19,13 @@
 
 namespace hakios::metal {
 void cApiPlugFastForTesting(int on);
+void cApiDeferPoolForTesting(int on);
 std::vector<uint32_t> cApiStreamForTesting(hakios_metal_cb* cb);
 size_t cApiKeptForTesting(hakios_metal_cb* cb);
 }  // namespace hakios::metal
 
 namespace {
+using hakios::metal::cApiDeferPoolForTesting;
 using hakios::metal::cApiKeptForTesting;
 using hakios::metal::cApiPlugFastForTesting;
 using hakios::metal::cApiStreamForTesting;
@@ -161,6 +164,35 @@ struct PfScene {
         cApiPlugFastForTesting(-1);
         return w;
     }
+    // (redfin hm-perf) HM_DEFER_POOL as POOL, the queue recording deferred (DEFERRED) or not: N draws, each after the
+    // plug-in's hakios_metal_cb_set_vertex_textures, HM_PLUG_FAST=1; the words. *POST_NS: the caller's ns a draw (the posts)
+    std::vector<uint32_t> runDeferred(int deferred, int pool, uint32_t n, double* postNs = nullptr) {
+        hakios_metal_queue_set_deferred2(q, deferred, nullptr);
+        cApiDeferPoolForTesting(pool);
+        cApiPlugFastForTesting(1);
+        hakios_metal_cb* cb = newCb();
+        hakios_metal_texture* vt[1] = {t[0]};
+        hakios_metal_sampler* vsm[1] = {s};
+        const auto t0 = std::chrono::steady_clock::now();
+        for (uint32_t i = 0; i < n; i++) {
+            if (i % 3 == 0) hakios_metal_cb_set_vertex_textures(cb, vt, 1, vsm, 1);
+            else hakios_metal_cb_set_vertex_textures(cb, nullptr, 0, nullptr, 0);
+            CHECK_EQ(draw(cb, i), 0);
+        }
+        const auto t1 = std::chrono::steady_clock::now();
+        if (postNs != nullptr) *postNs = double(std::chrono::duration_cast<std::chrono::nanoseconds>(t1 - t0).count()) / n;
+        std::vector<uint32_t> w = cApiStreamForTesting(cb);
+        hakios_metal_cb_commit(cb, nullptr, nullptr);
+        hakios_metal_cb_wait(cb);
+        CHECK(hakios_metal_cb_status(cb) == HAKIOS_METAL_COMPLETED);
+        CHECK(hakios_metal_cb_error(cb)[0] == 0);
+        if (hakios_metal_cb_error(cb)[0] != 0) std::printf("       deferred %d HM_DEFER_POOL=%d: %s\n", deferred, pool, hakios_metal_cb_error(cb));
+        hakios_metal_cb_free(cb);
+        cApiPlugFastForTesting(-1);
+        cApiDeferPoolForTesting(-1);
+        hakios_metal_queue_set_deferred2(q, 0, nullptr);
+        return w;
+    }
 };
 
 double pfNow() { return double(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count()); }
@@ -259,5 +291,34 @@ TEST(plugfast_bench) {
         std::printf("       plugfast bench: %u draws (7/8 attr, 1/4 of them indexed; 1/8 textured), best of %d: "
                     "HM_PLUG_FAST=0 %.0f ns/draw, =1 %.0f ns/draw (C interface + core encode)\n",
                     n, rounds, best[0], best[1]);
+    }
+}
+
+// (redfin hm-perf) HM_DEFER_POOL: deferred draws posted with pooled copies record the same words as with a new copy a
+// post and as recorded on the caller's thread, three buffers in a row (the pool's copies reused, their references let
+// go); HMETAL_BENCH: the caller's ns a draw (set_vertex_textures + draw posts) both ways
+TEST(defer_pool_byte_identical) {
+    if (!PfScene().ok) {
+        std::printf("       (no compiler in this build: the C interface's draws did not run)\n");
+        return;
+    }
+    const std::vector<uint32_t> direct = PfScene().runDeferred(0, 1, 96);
+    CHECK(!direct.empty());
+    for (int round = 0; round < 3; round++) {
+        const std::vector<uint32_t> off = PfScene().runDeferred(1, 0, 96), on = PfScene().runDeferred(1, 1, 96);
+        CHECK(off == direct);
+        CHECK(on == direct);
+    }
+    if (getenv("HMETAL_BENCH") != nullptr) {
+        PfScene sc;
+        double best[2] = {1e30, 1e30};
+        for (int k = 0; k < 7; k++) {
+            for (int pool = 0; pool < 2; pool++) {
+                double ns = 0;
+                sc.runDeferred(1, pool, 2000, &ns);
+                best[pool] = std::min(best[pool], ns);
+            }
+        }
+        std::printf("       defer pool bench: the caller's ns a draw (vertex textures + draw posted): HM_DEFER_POOL=0 %.0f, =1 %.0f\n", best[0], best[1]);
     }
 }
