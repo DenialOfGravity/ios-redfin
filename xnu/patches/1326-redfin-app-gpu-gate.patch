@@ -1,0 +1,40 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Antigravity <antigravity@google.com>
+Date: Thu, 26 Nov 2026 22:54:00 +0100
+Subject: [PATCH] redfin 1326: per-app GPU ring backlog gate (kern.sweet_app_gpu_gate)
+
+Bound non-backboardd processes (Maps, WebKit.GPU, etc.) to at most 1 in-flight
+submit on the single GPU ring by soft-waiting for their previous fence before
+pushing a new IB. Keeps backboardd from getting stuck behind 100-200 ms of
+queued app submits while leaving backboardd's own submits ungated.
+---
+--- a/bsd/dev/sweet_gpu.c	2026-11-26 22:54:26.338223437 +0100
++++ b/bsd/dev/sweet_gpu.c	2026-11-26 22:54:26.351699504 +0100
+@@ -3524,6 +3524,11 @@
+ SYSCTL_INT(_kern, OID_AUTO, sweet_present_gate, CTLFLAG_RW | CTLFLAG_LOCKED, &sweet_present_gate, 0,
+     "SWEET GPU: max backboardd display submits in flight on 2D present path (1325, default 1)");
+ 
++/* 1326: per-app GPU ring backlog gate (0 off, 1 = at most 1 in-flight submit per non-backboardd pid) */
++static int sweet_app_gpu_gate = 1;
++SYSCTL_INT(_kern, OID_AUTO, sweet_app_gpu_gate, CTLFLAG_RW | CTLFLAG_LOCKED, &sweet_app_gpu_gate, 0,
++    "SWEET GPU: bound non-backboardd app submits in flight on the ring (1326, default 1)");
++
+ /*
+  * 1105: kern.sweet_scangate_mode 0|1|2|3 (= p scanout gate N; boot default 1 = boot-arg sweetscangate): 0 SwapEnd back
+  * pressure, 1 the swapper's GPU submits wait on the CPU for the last swap's latch, 2 the CP waits for it, 3 per surface:
+@@ -3652,6 +3657,15 @@
+ 		}
+ 	}
+ 	uint32_t wait_ref = sweet_scan_submit_gate(gf);
++	if (sweet_app_gpu_gate > 0 && !(gf & 2u)) {
++		/* 1326: prevent Maps/WebKit.GPU from queueing multiple heavy submits ahead of backboardd */
++		uint32_t pf = sweet_gpu_fence_of(pid);
++		if (pf != 0 && !a6_fence_done(&gpu, pf)) {
++			SWEET_TRACE_START(SWT_GPU_GATE, pid, pf, (uint32_t)sweet_app_gpu_gate, 5);
++			sweet_gpu_fence_wait_soft(pf, 50);
++			SWEET_TRACE_END(SWT_GPU_GATE, pid, pf, (uint32_t)sweet_app_gpu_gate, 5);
++		}
++	}
+ 	if (sweet_present_gate > 0 && wait_ref == 0 && (gf & 1u) && !sweet_scan_geom_active()) {
+ 		/* 1325: bound backboardd's ring backlog on multi-layer 2D present path (Maps/Photos) */
+ 		uint32_t depth = (uint32_t)sweet_present_gate;
