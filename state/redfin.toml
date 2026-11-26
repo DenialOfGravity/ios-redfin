@@ -1022,15 +1022,15 @@ note = "AirFair moved aside (FairPlay off; KNOWN-GOOD rk3a notes)"
 
 [[bundle]]
 path = "/var/local/hmetal/lib/HakiosMetal.bundle"
-source = "builds/hmetal-mesa/hm-perf-c3c19f903e/bench/HakiosMetal.bundle"
+source = "builds/hmetal-mesa/hm-perf-r2p4-d8119bd5ea/bench/HakiosMetal.bundle"
 target = "hmetal-mesa"
 ref = "hm-perf"
-sha = "c3c19f903e"
-note = "2026-11-26 (owner: new default): hm-perf c3c19f90 = phase1-b3a8 (d06e8cdd) + HM_DRAW_DIRECT (default 1: draws into the open sysmem pass deduplicated as written, -14 % host CPU per draw, byte-identical; host tests 371/371, 14/14, e2e 195). Previous phase1-b3a8 4926bafc8e."
+sha = "d8119bd5ea"
+note = "2026-11-26 (owner: promote if round 2 improves perf): hm-perf d8119bd5 = c3c19f90 + draw CPU round 2 (cf552a0c HM_GROUP_SKIP, 89e32e2a HM_DEFER_POOL, f96ef768 HM_LINK_MEMO, d8119bd5 HM_ENV_CACHE; all default 1, 0 = old path, byte-identical). Host drawbench 3.80 -> 3.43 us/draw; phone fpsbench 39.5/40.8 vs c3c19f90 38.8/41.0, blurcheck 0/4; HM_PROF post cost 4-5 us vs 6-8 with switches off. Doc claude/redfin-hm-drawcpu-round2-2026-11-26.md. Previous c3c19f903e (sha f28696b4)."
 restart = "backboardd"
 CFBundleIdentifier = "org.redfin.hakios-metal-bench"
 CFBundleVersion = "1"
-files = { HakiosMetal = "f28696b45b4df34d318ce2b136cc01f15a225df81f8ddb68739dace3ad7aec7c", "Info.plist" = "4e5e31dbeee1dddbe8cee3b74cbe495dd24ffeb0849aeca21fc9b0405417aebe", "_CodeSignature/CodeResources" = "fb8574a249a0530901da6adb9168abb16330034719fb68d6bbac3bb9af7253f1" }
+files = { HakiosMetal = "eae507a028eb028a013a627b12fd3017341c2b7f014405a969f5d1fa062453e2", "Info.plist" = "4e5e31dbeee1dddbe8cee3b74cbe495dd24ffeb0849aeca21fc9b0405417aebe", "_CodeSignature/CodeResources" = "f5a4b03ae21014fc8b190da34c65d058dfda3987f87a4164dd455a5fe28a10c3" }
 
 [[bundle]]
 path = "/var/local/hmetal/lib/SweetMetal2.bundle"
