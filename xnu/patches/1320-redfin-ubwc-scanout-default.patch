@@ -1,0 +1,54 @@
+From 35b8cd479e59ccbd022e9e6d08c58745b6d6b9b8 Mon Sep 17 00:00:00 2001
+From: "Claude Opus 4.8" <noreply@anthropic.com>
+Date: Thu, 26 Nov 2026 13:03:25 +0100
+Subject: [PATCH] 1320 redfin: default UBWC compressed scanout on (sweetubwc=2,
+ dec 4.0 CTRL_2/PRED)
+
+---
+ iokit/Kernel/arm/SweetFramebuffer.cpp | 11 ++++++-----
+ iokit/Kernel/arm/SweetSurface.cpp     |  4 ++--
+ 2 files changed, 8 insertions(+), 7 deletions(-)
+
+diff --git a/iokit/Kernel/arm/SweetFramebuffer.cpp b/iokit/Kernel/arm/SweetFramebuffer.cpp
+index dd0d5107..e9ba3d32 100644
+--- a/iokit/Kernel/arm/SweetFramebuffer.cpp
++++ b/iokit/Kernel/arm/SweetFramebuffer.cpp
+@@ -2918,13 +2918,14 @@ sweet_ubwc_mdss_setup(uint32_t ver)
+ 	if (want != cur) {
+ 		sweet_mdp_wr(MDSS_UBWC_STATIC, want);
+ 	}
+-	/* 1120: kern.sweet_ubwc_mdss2 0x1XY (bit 8 set): CTRL_2 = Y, PREDICTION_MODE = X; 0 never written */
++	/* 1120/1320: kern.sweet_ubwc_mdss2 0x1XY (bit 8 set): CTRL_2 = Y, PREDICTION_MODE = X; default dec 4.0 -> CTRL_2=1, PRED=0 */
+ 	uint32_t c2 = sweet_mdp_rd(MDSS_UBWC_CTRL_2), pm = sweet_mdp_rd(MDSS_UBWC_PRED_MODE);
+-	bool w2 = (sweet_ubwc_mdss2 & 0x100) != 0 &&
+-	    (c2 != ((uint32_t)sweet_ubwc_mdss2 & 0xf) || pm != (((uint32_t)sweet_ubwc_mdss2 >> 4) & 0xf));
++	uint32_t wantC2 = (sweet_ubwc_mdss2 & 0x100) != 0 ? ((uint32_t)sweet_ubwc_mdss2 & 0xf) : 1u;
++	uint32_t wantPm = (sweet_ubwc_mdss2 & 0x100) != 0 ? (((uint32_t)sweet_ubwc_mdss2 >> 4) & 0xf) : 0u;
++	bool w2 = ((sweet_ubwc_mdss2 & 0x100) != 0 || ver == 4) && (c2 != wantC2 || pm != wantPm);
+ 	if (w2) {
+-		sweet_mdp_wr(MDSS_UBWC_CTRL_2, (uint32_t)sweet_ubwc_mdss2 & 0xf);
+-		sweet_mdp_wr(MDSS_UBWC_PRED_MODE, ((uint32_t)sweet_ubwc_mdss2 >> 4) & 0xf);
++		sweet_mdp_wr(MDSS_UBWC_CTRL_2, wantC2);
++		sweet_mdp_wr(MDSS_UBWC_PRED_MODE, wantPm);
+ 	}
+ 	if (!sweet_ubwc_st.logged || want != cur || w2) {
+ 		sweet_ubwc_st.logged = true;
+diff --git a/iokit/Kernel/arm/SweetSurface.cpp b/iokit/Kernel/arm/SweetSurface.cpp
+index 1a56380e..cbfb2376 100644
+--- a/iokit/Kernel/arm/SweetSurface.cpp
++++ b/iokit/Kernel/arm/SweetSurface.cpp
+@@ -130,9 +130,9 @@ uint32_t
+ sweet_surface_ubwc_boot(void)
+ {
+ 	if (sweet_ubwc_boot_v < 0) {
+-		int m = 0;
++		int m = 2;
+ 		PE_parse_boot_argn("sweetubwc", &m, sizeof(m));
+-		sweet_ubwc_boot_v = m < 0 || m > 2 ? 0 : m;
++		sweet_ubwc_boot_v = m < 0 || m > 2 ? 2 : m;
+ 	}
+ 	return (uint32_t)sweet_ubwc_boot_v;
+ }
+-- 
+2.53.0
+
