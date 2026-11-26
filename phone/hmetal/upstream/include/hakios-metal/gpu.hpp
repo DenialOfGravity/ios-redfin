@@ -242,6 +242,7 @@ public:
     int cpuAccess(uint32_t handle, uint32_t surface);
 
     Transport& transport() { return *t_; }
+    uint64_t id() const { return id_; }
 
     // (ws-hm-pool) HM_RT_CACHE=N (MB, default 0: off): the GEM objects of released render targets kept, up to N MB, for
     // the next render target of the same size or up to HM_RT_CACHE_SLACK % (default 25) bigger, instead of closed and
@@ -311,6 +312,7 @@ private:
     std::atomic<uint64_t> allocated_{0};
     void release(Bo& bo);
     std::unique_ptr<Transport> t_;
+    uint64_t id_ = [] { static std::atomic<uint64_t> next{1}; return next.fetch_add(1, std::memory_order_relaxed); }();
     UbwcConfig ubwc_;
     // (ws-hm-pool) the reuse cache: newest first; by size for the lookup
     struct Cached {

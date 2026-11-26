@@ -5451,18 +5451,18 @@ struct XrKernel {
 const XrKernel* xrKernel(Gpu& gpu) {
     static std::mutex m;
     static XrKernel* made = nullptr;
-    static Gpu* madeGpu = nullptr;
+    static uint64_t madeGpuId = 0;
     static bool tried = false;
     std::lock_guard<std::mutex> g(m);
-    if (tried && (made == nullptr || madeGpu == &gpu)) return made;
-    if (made != nullptr && madeGpu != &gpu) {
+    if (tried && (made == nullptr || madeGpuId == gpu.id())) return made;
+    if (made != nullptr && madeGpuId != gpu.id()) {
         std::string why;
         const std::vector<uint32_t>& t = Texture::xrGpuTable();
         std::shared_ptr<Buffer> tb = newBuffer(gpu, 4 * t.size(), &why, kPoolTable);
         if (tb == nullptr || tb->contents() == nullptr) return nullptr;
         memcpy(tb->contents(), t.data(), 4 * t.size());
         made->table = std::move(tb);
-        madeGpu = &gpu;
+        madeGpuId = gpu.id();
         return made;
     }
     tried = true;
@@ -5487,7 +5487,7 @@ const XrKernel* xrKernel(Gpu& gpu) {
     render::notify("HM_XR_GPU: xr_decode compiled (" + std::to_string(x->k->kernel.numWords) + " words, " + std::to_string(x->k->resources.size()) +
                    " resources); extended-range surfaces decoded on the GPU, ordered on the ring (no barrier wait)");
     made = x.release();
-    madeGpu = &gpu;
+    madeGpuId = gpu.id();
     return made;
 }
 }  // namespace
@@ -5508,10 +5508,19 @@ struct XrEncKernel {
 const XrEncKernel* xrEncodeKernel(Gpu& gpu) {
     static std::mutex m;
     static XrEncKernel* made = nullptr;
+    static uint64_t madeGpuId = 0;
     static bool tried = false;
     std::lock_guard<std::mutex> g(m);
-    if (tried) return made;
+    if (tried) {
+        if (made != nullptr && madeGpuId != gpu.id()) {
+            std::string why;
+            made->table = newBuffer(gpu, 64, &why, kPoolTable);
+            madeGpuId = gpu.id();
+        }
+        return made;
+    }
     tried = true;
+    madeGpuId = gpu.id();
     std::string why;
     if (!hasCompiler()) {
         render::notify("HM_XR_WB=gpu: no shader compiler in this build; extended-range targets written back on the processor");
@@ -5567,7 +5576,8 @@ void CommandBuffer::xrEncodeAppend() {
             gXrEnc[2]++;
             continue;
         }
-        const uint32_t wide = two ? 2u : (bpp == 8 ? 1u : 0u);
+        const bool twoX4 = two && (ap.offset & 3ull) == 0 && (ap.rowBytes & 3u) == 0;
+        const uint32_t wide = twoX4 ? 3u : (two ? 2u : (bpp == 8 ? 1u : 0u));
         const uint32_t p[8] = {d->w,
                                d->h,
                                uint32_t(comp.bytesPerRow() / 4),
@@ -5584,7 +5594,8 @@ void CommandBuffer::xrEncodeAppend() {
         b[3] = Binding{xk->table.get(), 0};
         b[4] = two ? Binding{dst.buffer().get(), ap.offset & ~3ull} : Binding{xk->table.get(), 0};
         const uint32_t local[3] = {8, 8, 1};
-        const uint32_t groups[3] = {(d->w + 7) / 8, (d->h + 7) / 8, 1};
+        const uint32_t gxTotal = twoX4 ? (d->w + 3) / 4 : d->w;
+        const uint32_t groups[3] = {(gxTotal + 7) / 8, (d->h + 7) / 8, 1};
         if (!dispatch(xk->k->kernel, groups, local, b)) {
             // (a refused dispatch leaves this buffer in error: what it drew is lost either way; said)
             static std::atomic<uint32_t> said{0};
