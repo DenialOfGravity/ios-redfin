@@ -54,7 +54,7 @@ void ubwcMadeCounts(uint64_t out[2]);
 //                     per copy into or out of one by a part or an unaligned rectangle (identical lines once, at most
 //                     400 a process), to the plug-in's log
 struct UbwcRules {
-    uint32_t minWidth = 16, minHeight = 16;
+    uint32_t minWidth = 512, minHeight = 512;
     bool aligned = false;
     int fetch = 1;
     uint32_t zeroKiB = 2048;
