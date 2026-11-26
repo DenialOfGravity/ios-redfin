@@ -1950,7 +1950,13 @@ bool encodeDraw(pm4::Stream& stream, const Program& program, const RenderPass& p
     // (in GMEM only: in sysmem the ordering bought nothing measurable over the barrier -- SpringBoard's heaviest passes
     // took some 50 ms either way -- and the barrier is what SpringBoard was looked at with)
     // (ws-hm-sbar) HM_FETCH_ORDER=1/2: sysmem too (FLUSH_PER_OVERLAP_AND_OVERWRITE below; the call site widens afterFetch for 2)
-    const bool sysOrdered = fs.fbRead && o.fbReadOrdered && gmem == nullptr && fetchOrderModeEnv() > 0;
+    // (redfin ubwcfetch) A620 FLUSH_PER_OVERLAP_AND_OVERWRITE does not keep UBWC flag/CCU lines coherent across
+    // consecutive framebuffer-fetching draws in sysmem (caused CC slider striping and dock flicker under both
+    // HM_UBWC_RT=1 and HM_UBWC_DISPLAY=1 with HM_FETCH_ORDER=1): keep the full CCU flush + invalidate barrier
+    // whenever any colour attachment of the pass is UBWC-compressed.
+    bool ubwcTarget = pass.color0 != nullptr && pass.color0->compressed();
+    for (const ColorAttachment& a : pass.more) ubwcTarget = ubwcTarget || (a.texture != nullptr && a.texture->compressed());
+    const bool sysOrdered = fs.fbRead && o.fbReadOrdered && gmem == nullptr && fetchOrderModeEnv() > 0 && !ubwcTarget;
     const bool ordered = (fs.fbRead && o.fbReadOrdered && gmem != nullptr) || sysOrdered;
     const bool barrier = fs.fbRead && o.fbReadBarrier && (!ordered || !afterFetch);
     if (fs.fbRead && gmem == nullptr) (barrier ? gFetchBarriers : gFetchOrdered).fetch_add(1, std::memory_order_relaxed);
