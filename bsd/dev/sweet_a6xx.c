@@ -1544,10 +1544,15 @@ int a6_map_pages(struct a6_gpu *g, uint64_t iova, const uint64_t *pages, uint32_
 	return map_4k(g, iova, npages << l.shift, list_pa, &l);
 }
 
+/* 1316: the 2 MB blocks the last a6_unmap cleared (their VAs, the first A6_UNMAP_BLOCKS_MAX), for per-VA TLB invalidates */
+uint32_t a6_unmap_nblocks;
+uint64_t a6_unmap_block_va[A6_UNMAP_BLOCKS_MAX];
+
 /* Clear the 4K entries for [iova, iova + size) (tables stay, for the next mapping there). Then a6_tlb_flush. */
 void a6_unmap(struct a6_gpu *g, uint64_t iova, uint64_t size)
 {
 	static const uint64_t zeros[512];
+	a6_unmap_nblocks = 0;
 	uint64_t l1 = a6_pool_pa(g, A6_OFF_GT_L1);
 	uint64_t end = iova + ((size + 0xfff) & ~0xfffull);
 	for (uint64_t va = iova & ~0xfffull; va < end;) {
@@ -1563,8 +1568,87 @@ void a6_unmap(struct a6_gpu *g, uint64_t iova, uint64_t size)
 			next = end;
 		if (l3)
 			a6_write(l3 + 8 * ((va >> 12) & 0x1ff), zeros, (size_t)((next - va) >> 12) * 8);
+		else if (l2 && (e & 3) == 1 && va >= 0x40000000ull) {
+			/* 1316: a 2 MB block (a6_map_pages_big; never below 1 GB, the boot-time pool/FB blocks) */
+			wr64(l2 + 8 * ((va >> 21) & 0x1ff), 0);
+			if (a6_unmap_nblocks < A6_UNMAP_BLOCKS_MAX)
+				a6_unmap_block_va[a6_unmap_nblocks] = va & ~0x1fffffull;
+			a6_unmap_nblocks++;
+		}
 		va = next;
 	}
+}
+
+/*
+ * 1316: 4K pages (their physical addresses) at iova with the biggest descriptors the addresses allow: a 2 MB block
+ * where iova and the 512 pages are 2 MB-aligned and contiguous and the 2 MB slot holds nothing yet (no table: a table
+ * stays, its pages are not lost to the arena), else 4K entries with the contiguous hint (bit 52) on every aligned
+ * group of 16 that is contiguous and 64 KB-aligned in both (one TLB entry for 64 KB). Same attributes as map_4k
+ * (AP=01, SH inner, AF, attr 0). a6_map_replaced as map_4k (blocks only replace invalid slots).
+ */
+uint32_t a6_map_big_blocks, a6_map_big_contig;
+int a6_map_pages_big(struct a6_gpu *g, uint64_t iova, const uint64_t *pages, uint32_t npages)
+{
+	static uint64_t pte[512], old[512];
+	const uint64_t attrs = (1u << 10) | (3u << 8) | (1u << 6);
+	uint64_t l1 = a6_pool_pa(g, A6_OFF_GT_L1);
+	a6_map_replaced = 0;
+	for (uint32_t i = 0; i < npages;) {
+		uint64_t va = iova + 0x1000ull * i;
+		uint64_t l2 = pt_walk(g, l1, (va >> 30) & 0x1ff);
+		if (!l2) {
+			a6_log("map: no level-2 table for %llx\n", (unsigned long long)va);
+			return -1;
+		}
+		if ((va & 0x1fffffull) == 0 && npages - i >= 512 && (pages[i] & 0x1fffffull) == 0) {
+			uint32_t k = 1;
+			while (k < 512 && pages[i + k] == pages[i] + 0x1000ull * k)
+				k++;
+			uint64_t e = 0;
+			a6_read(l2 + 8ull * ((va >> 21) & 0x1ff), &e, 8);
+			if (k == 512 && (e & 1) == 0) {
+				wr64(l2 + 8ull * ((va >> 21) & 0x1ff), pages[i] | attrs | 1u);
+				a6_map_big_blocks++;
+				i += 512;
+				continue;
+			}
+		}
+		uint64_t l3 = pt_walk(g, l2, (va >> 21) & 0x1ff);
+		if (!l3) {
+			a6_log("map: no page table for %llx (arena full, or a block there)\n", (unsigned long long)va);
+			return -1;
+		}
+		unsigned first = (va >> 12) & 0x1ff, k = 0;
+		while (first + k < 512 && i + k < npages) {
+			pte[k] = pages[i + k] | attrs | 3u;
+			k++;
+		}
+		for (unsigned j = 0; j + 16 <= k; j++) {
+			uint64_t gva = va + 0x1000ull * j;
+			if ((gva & 0xffffull) != 0 || (pages[i + j] & 0xffffull) != 0)
+				continue;
+			unsigned m = 1;
+			while (m < 16 && pages[i + j + m] == pages[i + j] + 0x1000ull * m)
+				m++;
+			if (m == 16) {
+				for (m = 0; m < 16; m++)
+					pte[j + m] |= 1ull << 52;
+				a6_map_big_contig++;
+			}
+			j += 15;
+		}
+		if (a6_map_check && !a6_map_replaced) {
+			a6_read(l3 + 8ull * first, old, 8ull * k);
+			for (unsigned j = 0; j < k; j++)
+				if (old[j] & 1) {
+					a6_map_replaced = 1;
+					break;
+				}
+		}
+		a6_write(l3 + 8ull * first, pte, 8ull * k);
+		i += k;
+	}
+	return 0;
 }
 
 void a6_unmap_high(struct a6_gpu *g)

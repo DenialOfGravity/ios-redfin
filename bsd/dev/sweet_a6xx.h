@@ -171,6 +171,12 @@ void a6_tlb_flush(const struct a6_gpu *g);
 /* 1039: with a6_map_check set, a6_map/a6_map_pages note whether any 4K entry they wrote was valid before */
 extern int a6_map_check;
 extern int a6_map_replaced;
+/* 1316: 2 MB blocks / 64 KB contiguous-hint groups where the addresses allow (kern.sweet_gpu_bigmap) */
+int a6_map_pages_big(struct a6_gpu *g, uint64_t iova, const uint64_t *pages, uint32_t npages);
+extern uint32_t a6_map_big_blocks, a6_map_big_contig;
+#define A6_UNMAP_BLOCKS_MAX	64
+extern uint32_t a6_unmap_nblocks;	/* the 2 MB blocks the last a6_unmap cleared ... */
+extern uint64_t a6_unmap_block_va[A6_UNMAP_BLOCKS_MAX];	/* ... and their VAs (the first 64) */
 int a6_clear_fault(const struct a6_gpu *g);	/* 1 if an SMMU fault was cleared */
 uint32_t a6_fault_status(const struct a6_gpu *g, uint64_t *far, uint32_t *fsynr0);
 

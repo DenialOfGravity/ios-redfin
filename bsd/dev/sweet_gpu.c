@@ -3055,7 +3055,122 @@ sweet_gpu_window_free(uint64_t base)
 	lck_mtx_unlock(&sweet_gpu_lock);
 }
 
-/* 4K pages at iova (inside the caller's window), then a TLB flush. */
+/*
+ * ---- 1316: big GPU mappings and per-VA TLB maintenance for the v2 windows ----
+ * kern.sweet_gpu_bigmap (default 1): sweet_gpu_map_at maps with 2 MB blocks / 64 KB contiguous-hint groups where the
+ *   physical and GPU addresses allow (a6_map_pages_big; pool buffers from 1315 are placed 2 MB / 64 KB aligned);
+ *   0 = 4K entries only, as before. New mappings only (an unmap clears blocks either way).
+ * kern.sweet_gpu_tlbva (default 1): for sweet_gpu_map_at / sweet_gpu_unmap_at, instead of a full context-bank flush:
+ *   a map whose entries were all invalid before: nothing (the SMMU caches no invalid entry); a map that replaced a
+ *   valid entry: one TLBIVA per 4K page of the range; an unmap: one TLBIVA per 2 MB block it cleared and per 4K page
+ *   otherwise (TLBIVA, not TLBIVAL: walk-cache entries go too), then TLBSYNC. More than 4096 invalidates, or an
+ *   unmap of more blocks than a6_unmap lists: the full flush. MMU-500's next-page prefetcher (CB ACTLR.CPRE, errata
+ *   841119 / 826419, off in Linux) is turned off on the GPU bank first; when it does not stay off, unmaps take the
+ *   full flush. 0 = kern.sweet_gpu_tlb's behaviour exactly (default: the full flush after every map and unmap).
+ * kern.sweet_gpu_tlbva_stats: maps by kind, invalidates, full flushes, blocks / contiguous groups mapped, CPRE state.
+ */
+static int sweet_gpu_bigmap = 1, tlbva_mode = 1;
+static int tlbva_cpre = -1;     /* -1 not looked at, 1 CPRE off (per-VA unmaps ok), 0 it stays on */
+static uint32_t tlbva_actlr0;
+static uint64_t tlbva_skip, tlbva_mapinv, tlbva_unmapinv, tlbva_ops, tlbva_full;
+#define TLBVA_MAX       4096u
+
+static void
+tlbva_cpre_locked(void)
+{
+	uint64_t cb = A6_SMMU_CB(gpu.gpu_cb);
+	uint32_t a = a6_rd(cb + 0x4);
+	if (tlbva_cpre < 0) {
+		tlbva_actlr0 = a;
+	}
+	if (a & 2) {
+		a6_wr(cb + 0x4, a & ~2u);
+		a6_tlb_flush(&gpu);
+		a = a6_rd(cb + 0x4);
+	}
+	int ok = (a & 2) == 0;
+	if (ok != tlbva_cpre) {
+		printf("SWEET GPU: tlbva: cb%d ACTLR %x -> %x, next-page prefetch %s\n", gpu.gpu_cb, tlbva_actlr0, a,
+		    ok ? "off (per-VA unmaps)" : "stays ON (unmaps keep the full flush)");
+	}
+	tlbva_cpre = ok;
+}
+
+static void
+tlbva_issue_locked(uint64_t va, uint64_t step, uint64_t n)
+{
+	uint64_t cb = A6_SMMU_CB(gpu.gpu_cb);
+	volatile uint64_t *tlbiva = (volatile uint64_t *)(uintptr_t)gpu_io(cb + 0x600);
+	for (uint64_t i = 0; i < n; i++) {
+		*tlbiva = ((va & ~0xfffULL) + i * step) >> 12;
+	}
+	tlbva_ops += n;
+}
+
+static void
+tlbva_sync_locked(void)
+{
+	uint64_t cb = A6_SMMU_CB(gpu.gpu_cb);
+	a6_wr(cb + 0x7f0, 0);                           /* TLBSYNC */
+	for (unsigned i = 0; i < 1000 && (a6_rd(cb + 0x7f4) & 1); i++) {
+		delay(10);
+	}
+}
+
+static void
+tlbva_after_map_locked(int rc, uint64_t iova, uint64_t n4k)
+{
+	if (rc == 0 && !a6_map_replaced) {
+		tlbva_skip++;
+		return;
+	}
+	if (rc == 0 && n4k <= TLBVA_MAX) {
+		__asm__ volatile ("dsb osh" ::: "memory");
+		tlbva_issue_locked(iova, 0x1000, n4k);
+		tlbva_sync_locked();
+		tlbva_mapinv++;
+		return;
+	}
+	a6_tlb_flush(&gpu);
+	tlbva_full++;
+}
+
+static void
+tlbva_after_unmap_locked(uint64_t iova, uint64_t size)
+{
+	uint64_t end = iova + ((size + 0xfff) & ~0xfffULL), ops = 0;
+	bool full = tlbva_cpre != 1 || a6_unmap_nblocks > A6_UNMAP_BLOCKS_MAX;
+	for (uint64_t va = iova & ~0xfffULL; va < end && !full;) {
+		uint64_t next = (va | 0x1fffffULL) + 1;
+		next = next > end ? end : next;
+		bool blk = false;
+		for (uint32_t b = 0; b < a6_unmap_nblocks; b++) {
+			blk = blk || a6_unmap_block_va[b] == (va & ~0x1fffffULL);
+		}
+		ops += blk ? 1 : (next - va) >> 12;
+		va = next;
+	}
+	if (full || ops > TLBVA_MAX) {
+		a6_tlb_flush(&gpu);
+		tlbva_full++;
+		return;
+	}
+	__asm__ volatile ("dsb osh" ::: "memory");      /* the cleared entries before the invalidates */
+	for (uint64_t va = iova & ~0xfffULL; va < end;) {
+		uint64_t next = (va | 0x1fffffULL) + 1;
+		next = next > end ? end : next;
+		bool blk = false;
+		for (uint32_t b = 0; b < a6_unmap_nblocks; b++) {
+			blk = blk || a6_unmap_block_va[b] == (va & ~0x1fffffULL);
+		}
+		tlbva_issue_locked(blk ? (va & ~0x1fffffULL) : va, 0x1000, blk ? 1 : (next - va) >> 12);
+		va = next;
+	}
+	tlbva_sync_locked();
+	tlbva_unmapinv++;
+}
+
+/* 4K pages at iova (inside the caller's window), then a TLB flush (1316: per-VA maintenance, big descriptors). */
 int
 sweet_gpu_map_at(uint64_t iova, const uint64_t *pages, uint32_t npages)
 {
@@ -3063,11 +3178,21 @@ sweet_gpu_map_at(uint64_t iova, const uint64_t *pages, uint32_t npages)
 		return -1;
 	}
 	lck_mtx_lock(&sweet_gpu_lock);
-	int rc = a6_map_pages(&gpu, iova, pages, npages, 0x1000);
+	int saved_check = a6_map_check;
+	if (tlbva_mode) {
+		a6_map_check = 1;
+		tlbva_cpre_locked();
+	}
+	int rc = sweet_gpu_bigmap ? a6_map_pages_big(&gpu, iova, pages, npages) : a6_map_pages(&gpu, iova, pages, npages, 0x1000);
 	if (rc) {
 		a6_unmap(&gpu, iova, (uint64_t)npages << 12);
 	}
-	tlb_after_map_locked(rc);       /* 1039 */
+	a6_map_check = saved_check;
+	if (tlbva_mode) {
+		tlbva_after_map_locked(rc, iova, npages);
+	} else {
+		tlb_after_map_locked(rc);       /* 1039 */
+	}
 	lck_mtx_unlock(&sweet_gpu_lock);
 	return rc;
 }
@@ -3081,10 +3206,57 @@ sweet_gpu_unmap_at(uint64_t iova, uint64_t len)
 	lck_mtx_lock(&sweet_gpu_lock);
 	if (gpu_ready) {
 		a6_unmap(&gpu, iova, len);
-		tlb_after_unmap_locked(iova, len);      /* 1039 */
+		if (tlbva_mode) {
+			tlbva_after_unmap_locked(iova, len);    /* 1316 */
+		} else {
+			tlb_after_unmap_locked(iova, len);      /* 1039 */
+		}
 	}
 	lck_mtx_unlock(&sweet_gpu_lock);
 }
+
+static int
+sysctl_sweet_gpu_tlbva SYSCTL_HANDLER_ARGS
+{
+	int *var = (int *)arg1;
+	int value = 0, changed = 0;
+	int error = sysctl_io_number(req, *var, sizeof(value), &value, &changed);
+	if (error || !changed) {
+		return error;
+	}
+	if (value != 0 && value != 1) {
+		return EINVAL;
+	}
+	lck_mtx_lock(&sweet_gpu_lock);
+	*var = value;
+	if (gpu_ready && var == &tlbva_mode) {
+		if (!value && tlbva_cpre >= 0 && (tlbva_actlr0 & 2)) {
+			a6_wr(A6_SMMU_CB(gpu.gpu_cb) + 0x4, tlbva_actlr0);      /* the prefetcher as it was */
+			tlbva_cpre = -1;
+		}
+		a6_tlb_flush(&gpu);     /* start from a clean TLB either way */
+	}
+	lck_mtx_unlock(&sweet_gpu_lock);
+	printf("SWEET GPU: %s %d (1316)\n", oidp->oid_name, value);
+	return 0;
+}
+SYSCTL_PROC(_kern, OID_AUTO, sweet_gpu_bigmap, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, &sweet_gpu_bigmap, 0,
+    sysctl_sweet_gpu_tlbva, "I", "SWEET GPU: v2 maps with 2 MB blocks / 64 KB contiguous groups (1316, default 1; 0 4K only)");
+SYSCTL_PROC(_kern, OID_AUTO, sweet_gpu_tlbva, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, &tlbva_mode, 0,
+    sysctl_sweet_gpu_tlbva, "I", "SWEET GPU: v2 map/unmap per-VA TLB invalidates, CPRE off (1316, default 1; 0 kern.sweet_gpu_tlb)");
+
+static int
+sysctl_sweet_gpu_tlbva_stats SYSCTL_HANDLER_ARGS
+{
+#pragma unused(oidp, arg1, arg2)
+	char buf[256];
+	snprintf(buf, sizeof(buf), "maps fresh %llu, replacing %llu; unmaps per-VA %llu; invalidates %llu; full flushes %llu; "
+	    "blocks %u, 64K groups %u; cpre %d (actlr %x)", tlbva_skip, tlbva_mapinv, tlbva_unmapinv, tlbva_ops, tlbva_full,
+	    a6_map_big_blocks, a6_map_big_contig, tlbva_cpre, tlbva_actlr0);
+	return SYSCTL_OUT(req, buf, strlen(buf) + 1);
+}
+SYSCTL_PROC(_kern, OID_AUTO, sweet_gpu_tlbva_stats, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, 0, 0,
+    sysctl_sweet_gpu_tlbva_stats, "A", "SWEET GPU: 1316 mapping / TLB counters");
 
 uint32_t sweet_scan_submit_gate(uint32_t gf);  /* 0985: SweetFramebuffer.cpp; 0989: a GPU-side wait's reference; 1104: gf */
 
