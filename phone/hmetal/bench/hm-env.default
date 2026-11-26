@@ -8,7 +8,7 @@
 # backboardd: as on the phone since var12, HM_TRACE now off (1: on; the log rotates at 16 MB -> bbd-hm.log.1)
 HAKIOS_METAL_CA_PICK=exact
 HM_CB_PAD=2
-HM_UBWC_RT=1
+HM_UBWC_RT=0
 HM_GMEM=0
 # (ws-hm-ubwc) HM_UBWC_RT=1: CA's private BGRA8/RGBA8 render targets UBWC (the phone check first); HM_GMEM=auto: per pass
 # (light passes, UBWC targets and plans over 8 tiles sysmem, the rest measured); HM_BLEND_OPT=1: One/Zero blends as
