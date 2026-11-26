@@ -134,10 +134,10 @@ IOMemoryDescriptor *sweet_surface_scan_md(uint32_t slot, uint64_t *pa);
  * the surfaces a CPU wrote since their last clean are cleaned + invalidated; after it: the written ones are marked
  * with the fence (the next IOSurfaceLock waits for it and invalidates). trapLock/trapUnlock call the lock hooks.
  */
-extern "C" int sweet_surf_coh;
+extern "C" int sweet_surf_coh_get(void);    /* 1318: kern.sweet_surf_coh, start value from boot-arg sweetui90 bit 0 */
 void sweet_surface_coh_before(const uint32_t *ids, const uint64_t *pas, uint32_t n);
 void sweet_surface_coh_after(const uint32_t *ids, const uint64_t *pas, const uint8_t *writes, uint32_t n, uint32_t fence);
-void sweet_surface_coh_lock(SweetSurface *s, bool readOnly);
+void sweet_surface_coh_lock(SweetSurface *s, uint32_t options);   /* IOSurfaceLock's options */
 void sweet_surface_coh_unlock(SweetSurface *s, bool readOnly);
 
 /*

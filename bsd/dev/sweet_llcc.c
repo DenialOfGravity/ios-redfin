@@ -52,7 +52,8 @@ static const struct { uint32_t sid, kb, prio, fixed, bonus, res; } llcc_gpu_slic
 };
 #define LLCC_GPU_SCID           12u
 
-int sweet_gpu_llcc = 1;
+int sweet_gpu_llcc = -1;                        /* 1318: start value from boot-arg sweetui90 bit 4 */
+int sweet_ui90_on(int bit);
 static vm_offset_t llcc_va, llcc_bva;
 static uint32_t llcc_banks, llcc_gbif0, llcc_mair0, llcc_status[2];
 static bool llcc_saved, llcc_slices_on;
@@ -127,6 +128,9 @@ void sweet_llcc_gpu_program(uint64_t cb);
 void
 sweet_llcc_gpu_program(uint64_t cb)
 {
+	if (sweet_gpu_llcc < 0) {
+		sweet_gpu_llcc = sweet_ui90_on(16);
+	}
 	if (!llcc_saved) {
 		llcc_gbif0 = a6_rd(GPU_GBIF_SCACHE_CNTL1);
 		llcc_mair0 = a6_rd(cb + 0x38);

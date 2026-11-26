@@ -1169,7 +1169,7 @@ SweetAcceleratorUserClient::v2Method(uint32_t method, const void *in, uint32_t i
 				NativeAdrenoAbiBoMapReply2 *r2 = (NativeAdrenoAbiBoMapReply2 *)out;
 				r2->surface_id = 0;
 				r2->flags = 0;
-				if (bo->imported && sweet_surf_coh != 0 && v2BoSurface(bo)) {
+				if (bo->imported && sweet_surf_coh_get() != 0 && v2BoSurface(bo)) {
 					r2->surface_id = bo->surfId;
 					r2->flags = NativeAdrenoAbiMapKernelCoherent;
 				}

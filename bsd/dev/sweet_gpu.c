@@ -2556,6 +2556,7 @@ gpool_fit_mode(void)
  * Switched live: the free blocks move from one to the other under the pool lock.
  */
 extern int sweet_gbud_on;
+int sweet_ui90_on(int bit);     /* 1318: bsd/dev/sweet_mem.c, boot-arg sweetui90 */
 void sweet_gbud_init(const uint64_t *pa, const uint64_t *size, uint32_t n);
 void sweet_gbud_reset(void);
 void sweet_gbud_free_import(uint64_t pa, uint64_t size);
@@ -2568,7 +2569,7 @@ static bool
 gpool_v2(void)
 {
 	if (sweet_gbud_on < 0) {
-		int v = 1;
+		int v = sweet_ui90_on(2);      /* 1318: boot-arg sweetui90 bit 1 */
 		PE_parse_boot_argn("sweetgpupool2", &v, sizeof(v));
 		sweet_gbud_on = v ? 1 : 0;
 	}
@@ -3075,7 +3076,18 @@ sweet_gpu_window_free(uint64_t base)
  *   full flush. 0 = kern.sweet_gpu_tlb's behaviour exactly (default: the full flush after every map and unmap).
  * kern.sweet_gpu_tlbva_stats: maps by kind, invalidates, full flushes, blocks / contiguous groups mapped, CPRE state.
  */
-static int sweet_gpu_bigmap = 1, tlbva_mode = 1;
+static int sweet_gpu_bigmap = -1, tlbva_mode = -1;  /* 1318: start values from boot-arg sweetui90 bits 2, 3 */
+
+static void
+ui90_switches_locked(void)
+{
+	if (sweet_gpu_bigmap < 0) {
+		sweet_gpu_bigmap = sweet_ui90_on(4);
+	}
+	if (tlbva_mode < 0) {
+		tlbva_mode = sweet_ui90_on(8);
+	}
+}
 static int tlbva_cpre = -1;     /* -1 not looked at, 1 CPRE off (per-VA unmaps ok), 0 it stays on */
 static uint32_t tlbva_actlr0;
 static uint64_t tlbva_skip, tlbva_mapinv, tlbva_unmapinv, tlbva_ops, tlbva_full;
@@ -3184,6 +3196,7 @@ sweet_gpu_map_at(uint64_t iova, const uint64_t *pages, uint32_t npages)
 		return -1;
 	}
 	lck_mtx_lock(&sweet_gpu_lock);
+	ui90_switches_locked();
 	int saved_check = a6_map_check;
 	if (tlbva_mode) {
 		a6_map_check = 1;
@@ -3211,6 +3224,7 @@ sweet_gpu_unmap_at(uint64_t iova, uint64_t len)
 	}
 	lck_mtx_lock(&sweet_gpu_lock);
 	if (gpu_ready) {
+		ui90_switches_locked();
 		a6_unmap(&gpu, iova, len);
 		if (tlbva_mode) {
 			tlbva_after_unmap_locked(iova, len);    /* 1316 */
@@ -3226,6 +3240,9 @@ sysctl_sweet_gpu_tlbva SYSCTL_HANDLER_ARGS
 {
 	int *var = (int *)arg1;
 	int value = 0, changed = 0;
+	lck_mtx_lock(&sweet_gpu_lock);
+	ui90_switches_locked();
+	lck_mtx_unlock(&sweet_gpu_lock);
 	int error = sysctl_io_number(req, *var, sizeof(value), &value, &changed);
 	if (error || !changed) {
 		return error;
@@ -3266,6 +3283,9 @@ sysctl_sweet_gpu_llcc SYSCTL_HANDLER_ARGS
 {
 #pragma unused(oidp, arg1, arg2)
 	int value = 0, changed = 0;
+	if (sweet_gpu_llcc < 0) {
+		sweet_gpu_llcc = sweet_ui90_on(16);     /* 1318 */
+	}
 	int error = sysctl_io_number(req, sweet_gpu_llcc, sizeof(value), &value, &changed);
 	if (error || !changed) {
 		return error;

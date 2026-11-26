@@ -28,7 +28,7 @@ int sweet_surf_coh_stats(char *buf, size_t len);
 }
 
 static struct {
-	volatile uint64_t cleans, cleanBytes, cleanSkips, marks, invals, invalBytes, lockWaits, lockLate, lockWaitNs;
+	volatile uint64_t cleans, cleanBytes, cleanSkips, marks, invals, invalBytes, lockWaits, lockLate, lockWaitNs, lockBusy;
 } coh_st;
 
 static void
@@ -93,14 +93,41 @@ sweet_surface_coh_after(const uint32_t *ids, const uint64_t *pas, const uint8_t 
 	}
 }
 
+/*
+ * 1318: who locks surfaces a flagged GPU job is still writing (the last 8: process, size, wait or skip). With
+ * kern.sweet_surf_coh 1 (default) such a lock does not wait: it goes ahead as before 1314 (the CPU sees what memory
+ * holds now) and the invalidate stays pending for the first lock after the job. 2: it waits for the job (<= 1 s) as
+ * IOSurfaceLock does on iOS, unless the lock asks kIOSurfaceLockAvoidSync.
+ */
+#define kSweetLockAvoidSync     0x2u
+static struct { char name[16]; uint32_t w, h, us, how; } coh_who[8];
+static uint32_t coh_who_n;
+extern "C" void proc_selfname(char *buf, int size);
+
+static void
+coh_note(SweetSurface *s, uint32_t us, uint32_t how)
+{
+	uint32_t i = __atomic_fetch_add(&coh_who_n, 1, __ATOMIC_RELAXED) & 7;
+	proc_selfname(coh_who[i].name, sizeof(coh_who[i].name));
+	coh_who[i].w = s->width;
+	coh_who[i].h = s->height;
+	coh_who[i].us = us;
+	coh_who[i].how = how;
+}
+
 void
-sweet_surface_coh_lock(SweetSurface *s, bool readOnly __unused)
+sweet_surface_coh_lock(SweetSurface *s, uint32_t options)
 {
 	uint32_t f = __atomic_load_n(&s->cohWriteFence, __ATOMIC_ACQUIRE);
 	if (f == 0) {
 		return;
 	}
 	if (!sweet_gpu_fence_done(f)) {
+		if (sweet_surf_coh_get() != 2 || (options & kSweetLockAvoidSync) != 0) {
+			__atomic_fetch_add(&coh_st.lockBusy, 1, __ATOMIC_RELAXED);
+			coh_note(s, 0, (options & 1) ? 'r' : 'w');
+			return;         /* the job is still running: no wait, the invalidate stays for a lock after it */
+		}
 		uint64_t t0 = mach_absolute_time(), ns = 0;
 		bool late = sweet_gpu_wait_fence_ns(f, 1000000000ULL) != 0;
 		absolutetime_to_nanoseconds(mach_absolute_time() - t0, &ns);
@@ -109,6 +136,7 @@ sweet_surface_coh_lock(SweetSurface *s, bool readOnly __unused)
 		if (late) {
 			__atomic_fetch_add(&coh_st.lockLate, 1, __ATOMIC_RELAXED);
 		}
+		coh_note(s, (uint32_t)(ns / 1000), 'W');
 	}
 	/* cleared before the invalidate (unless a newer job that writes it was queued meanwhile: its fence stays) */
 	(void)__atomic_compare_exchange_n(&s->cohWriteFence, &f, 0, false, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED);
@@ -126,9 +154,16 @@ sweet_surface_coh_unlock(SweetSurface *s, bool readOnly)
 int
 sweet_surf_coh_stats(char *buf, size_t len)
 {
-	return snprintf(buf, len, "cleans %llu (%llu MB) skipped %llu | write marks %llu | lock invalidates %llu (%llu MB), "
-	           "waits %llu (%llu us, late %llu)",
-	           coh_st.cleans, coh_st.cleanBytes >> 20, coh_st.cleanSkips, coh_st.marks, coh_st.invals, coh_st.invalBytes >> 20,
-	           coh_st.lockWaits, coh_st.lockWaitNs / 1000, coh_st.lockLate);
+	int n = snprintf(buf, len, "mode %d: cleans %llu (%llu MB) skipped %llu | write marks %llu | lock invalidates %llu (%llu MB), "
+	    "waits %llu (%llu us, late %llu), locks of a running job not waited %llu | last (r/w no wait, W waited us):",
+	    sweet_surf_coh_get(), coh_st.cleans, coh_st.cleanBytes >> 20, coh_st.cleanSkips, coh_st.marks, coh_st.invals,
+	    coh_st.invalBytes >> 20, coh_st.lockWaits, coh_st.lockWaitNs / 1000, coh_st.lockLate, coh_st.lockBusy);
+	uint32_t last = coh_who_n;
+	for (uint32_t k = 0; k < 8 && k < last && n > 0 && (size_t)n < len; k++) {
+		uint32_t i = (last - 1 - k) & 7;
+		n += snprintf(buf + n, len - (size_t)n, " %.15s %ux%u %c%u", coh_who[i].name, coh_who[i].w, coh_who[i].h,
+		    (char)coh_who[i].how, coh_who[i].us);
+	}
+	return n;
 }
 #endif /* SWEET */
