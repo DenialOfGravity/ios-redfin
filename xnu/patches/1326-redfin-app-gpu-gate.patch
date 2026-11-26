@@ -1,40 +1,85 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Antigravity <antigravity@google.com>
-Date: Thu, 26 Nov 2026 22:54:00 +0100
-Subject: [PATCH] redfin 1326: per-app GPU ring backlog gate (kern.sweet_app_gpu_gate)
+Date: Thu, 26 Nov 2026 23:43:00 +0100
+Subject: [PATCH] redfin 1326: adaptive per-app GPU ring backlog gate (kern.sweet_app_gpu_gate)
 
-Bound non-backboardd processes (Maps, WebKit.GPU, etc.) to at most 1 in-flight
-submit on the single GPU ring by soft-waiting for their previous fence before
-pushing a new IB. Keeps backboardd from getting stuck behind 100-200 ms of
-queued app submits while leaving backboardd's own submits ungated.
+Bound non-backboardd processes on the single GPU ring:
+  0 = off
+  1 = max 1 in-flight per pid
+  2 = max 2 in-flight per pid
+  3 = adaptive (default): depth-1 when backboardd has a GPU submit in flight,
+      depth-2 otherwise (lets WebKit.GPU pipeline 2 short tiles without blocking
+      -commit while still protecting backboardd from Maps' heavy 3D submits).
 ---
---- a/bsd/dev/sweet_gpu.c	2026-11-26 22:54:26.338223437 +0100
-+++ b/bsd/dev/sweet_gpu.c	2026-11-26 22:54:26.351699504 +0100
+--- a/bsd/dev/sweet_gpu.c
++++ b/bsd/dev/sweet_gpu.c
 @@ -3524,6 +3524,11 @@
  SYSCTL_INT(_kern, OID_AUTO, sweet_present_gate, CTLFLAG_RW | CTLFLAG_LOCKED, &sweet_present_gate, 0,
      "SWEET GPU: max backboardd display submits in flight on 2D present path (1325, default 1)");
  
-+/* 1326: per-app GPU ring backlog gate (0 off, 1 = at most 1 in-flight submit per non-backboardd pid) */
-+static int sweet_app_gpu_gate = 1;
++/* 1326: per-app GPU ring backlog gate: 0 off, 1 depth-1, 2 depth-2, 3 adaptive (1 if backboardd busy, else 2) */
++static int sweet_app_gpu_gate = 3;
 +SYSCTL_INT(_kern, OID_AUTO, sweet_app_gpu_gate, CTLFLAG_RW | CTLFLAG_LOCKED, &sweet_app_gpu_gate, 0,
-+    "SWEET GPU: bound non-backboardd app submits in flight on the ring (1326, default 1)");
++    "SWEET GPU: non-backboardd app submit gate (1326: 0 off, 1 depth-1, 2 depth-2, 3 adaptive)");
 +
  /*
   * 1105: kern.sweet_scangate_mode 0|1|2|3 (= p scanout gate N; boot default 1 = boot-arg sweetscangate): 0 SwapEnd back
   * pressure, 1 the swapper's GPU submits wait on the CPU for the last swap's latch, 2 the CP waits for it, 3 per surface:
-@@ -3652,6 +3657,15 @@
+@@ -3575,7 +3580,7 @@
+ 	}
+ }
+ 
+-static struct { int pid; uint32_t fence; } pid_fence[8];
++static struct { int pid; uint32_t fence, prev; } pid_fence[8];
+ uint32_t sweet_gpu_fence_of(int pid);
+ uint32_t
+ sweet_gpu_fence_of(int pid)
+@@ -3587,6 +3592,16 @@
+ 	}
+ 	return 0;
+ }
++static uint32_t
++sweet_gpu_prev_fence_of(int pid)
++{
++	for (unsigned i = 0; i < 8; i++) {
++		if (pid_fence[i].pid == pid) {
++			return pid_fence[i].prev;
++		}
++	}
++	return 0;
++}
+ 
+ /*
+  * 1038: kern.sweet_gpu_ibmax N (1..128, default 16 = A6_SUBMIT_MAX as before): IBs one v2 submit may carry. The v2
+@@ -3652,6 +3667,23 @@
  		}
  	}
  	uint32_t wait_ref = sweet_scan_submit_gate(gf);
 +	if (sweet_app_gpu_gate > 0 && !(gf & 2u)) {
-+		/* 1326: prevent Maps/WebKit.GPU from queueing multiple heavy submits ahead of backboardd */
-+		uint32_t pf = sweet_gpu_fence_of(pid);
-+		if (pf != 0 && !a6_fence_done(&gpu, pf)) {
-+			SWEET_TRACE_START(SWT_GPU_GATE, pid, pf, (uint32_t)sweet_app_gpu_gate, 5);
-+			sweet_gpu_fence_wait_soft(pf, 50);
-+			SWEET_TRACE_END(SWT_GPU_GATE, pid, pf, (uint32_t)sweet_app_gpu_gate, 5);
++		uint32_t target = 0;
++		if (sweet_app_gpu_gate == 1) {
++			target = sweet_gpu_fence_of(pid);
++		} else if (sweet_app_gpu_gate == 2) {
++			target = sweet_gpu_prev_fence_of(pid);
++		} else {
++			uint32_t bb_pf = scangate_flag_pid ? sweet_gpu_fence_of(scangate_flag_pid) : 0;
++			bool bb_busy = (bb_pf != 0 && !a6_fence_done(&gpu, bb_pf));
++			target = bb_busy ? sweet_gpu_fence_of(pid) : sweet_gpu_prev_fence_of(pid);
++		}
++		if (target != 0 && !a6_fence_done(&gpu, target)) {
++			SWEET_TRACE_START(SWT_GPU_GATE, pid, target, (uint32_t)sweet_app_gpu_gate, 5);
++			sweet_gpu_fence_wait_soft(target, 50);
++			SWEET_TRACE_END(SWT_GPU_GATE, pid, target, (uint32_t)sweet_app_gpu_gate, 5);
 +		}
 +	}
  	if (sweet_present_gate > 0 && wait_ref == 0 && (gf & 1u) && !sweet_scan_geom_active()) {
  		/* 1325: bound backboardd's ring backlog on multi-layer 2D present path (Maps/Photos) */
  		uint32_t depth = (uint32_t)sweet_present_gate;
+@@ -3700,6 +3732,7 @@
+ 				slot = i;
+ 			}
+ 		}
++		pid_fence[slot].prev = (pid_fence[slot].pid == pid) ? pid_fence[slot].fence : 0;
+ 		pid_fence[slot].pid = pid;
+ 		pid_fence[slot].fence = fence;
+ 		if ((gf & 1u)) {
