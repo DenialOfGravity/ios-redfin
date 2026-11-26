@@ -5589,7 +5589,10 @@ void CommandBuffer::xrEncodeAppend() {
             gXrEnc[2]++;
             continue;
         }
-        const bool twoX4 = two && (ap.offset & 3ull) == 0 && (ap.rowBytes & 3u) == 0;
+        // (ui90 xrenc v3) b3a8: 4 pixels a thread, the alpha in one aligned 4-byte store; each row's groups shifted by its
+        // alpha phase in the kernel, so any pitch (WebKit's 1125-wide tiles) takes it; HM_XR_ENC_X4=0: one pixel a thread
+        static const bool x4On = [] { const char* e = getenv("HM_XR_ENC_X4"); return e == nullptr || strcmp(e, "0") != 0; }();
+        const bool twoX4 = two && x4On;
         const uint32_t wide = twoX4 ? 3u : (two ? 2u : (bpp == 8 ? 1u : 0u));
         const uint32_t p[8] = {d->w,
                                d->h,
@@ -5607,7 +5610,7 @@ void CommandBuffer::xrEncodeAppend() {
         b[3] = Binding{xk->table.get(), 0};
         b[4] = two ? Binding{dst.buffer().get(), ap.offset & ~3ull} : Binding{xk->table.get(), 0};
         const uint32_t local[3] = {8, 8, 1};
-        const uint32_t gxTotal = twoX4 ? (d->w + 3) / 4 : d->w;
+        const uint32_t gxTotal = twoX4 ? (d->w + 3 + 3) / 4 : d->w;   // (+3: a row shifted by up to 3 by its phase)
         const uint32_t groups[3] = {(gxTotal + 7) / 8, (d->h + 7) / 8, 1};
         if (!dispatch(xk->k->kernel, groups, local, b)) {
             // (a refused dispatch leaves this buffer in error: what it drew is lost either way; said)

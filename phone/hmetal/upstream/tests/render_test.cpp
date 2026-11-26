@@ -7106,6 +7106,50 @@ TEST(an_extended_range_target_is_written_back_by_the_gpu_in_the_same_buffer) {
     }
 }
 
+// (ui90 xrenc v3) the GPU write-back of a 'b3a8' target whose alpha rows are neither 4-aligned nor a multiple of 4
+// long (WebKit's 1125-wide tiles): 4 pixels a thread, each row's groups shifted by its phase; every alpha byte of the
+// region written, the padding between rows and the bytes around the plane left alone, the colour words right
+TEST(a_b3a8_target_of_an_odd_alpha_pitch_is_written_back_by_the_gpu) {
+    Texture::setXrWriteBackModeForTesting(2);
+    struct Back { ~Back() { Texture::setXrWriteBackModeForTesting(-1); } } back;
+    Rig r;
+    r.fake->addSurface(45, 37, 8, 148, 0x62336138u, 0, 2);   // 'b3a8', two planes (2368 bytes)
+    TextureDesc d;
+    d.format = PixelFormat::kRGB10A8_2P_XR10;
+    d.width = 37;
+    d.height = 8;
+    d.usage = kTextureUsageRead | kTextureUsageRenderTarget;
+    const Texture::SurfacePlane ap{1187, 41};   // start 3 mod 4, pitch 1 mod 4: every row a different phase
+    std::string why;
+    auto x = Texture::wrapSurface(*r.gpu, 45, d, &why, &ap);
+    CHECK(x != nullptr);
+    if (x == nullptr) { std::printf("       %s\n", why.c_str()); return; }
+    uint8_t* base = static_cast<uint8_t*>(x->buffer()->contents());
+    memset(base + ap.offset - 8, 0x5a, 8 + 41 * 8 + 8);
+    auto cb = clearOnce(r, clearPass(x.get(), 0.25, 0.5, 1.0, 128.0 / 255.0));
+    CHECK(cb->status() == CommandBuffer::kCompleted);
+    CHECK_EQ(r.fake->stats().faults, 0u);
+    for (int i = 0; i < 400 && x->xrLive() != nullptr; i++) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    const uint32_t word = 894u | 639u << 10 | 512u << 20;
+    uint8_t want[4];
+    memcpy(want, &word, 4);
+    CHECK(allPixels(*x, want, 4));
+    uint32_t alphaOk = 0, padOk = 0;
+    for (uint32_t y = 0; y < 8; y++) {
+        for (uint32_t i = 0; i < 41; i++) {
+            const uint8_t v = base[ap.offset + y * 41 + i];
+            if (i < 37 && v == 128) alphaOk++;
+            if (i >= 37 && v == 0x5a) padOk++;
+        }
+    }
+    CHECK_EQ(alphaOk, 37u * 8u);
+    CHECK_EQ(padOk, 4u * 8u);
+    for (uint32_t i = 0; i < 8; i++) {
+        CHECK_EQ(base[ap.offset - 8 + i], 0x5au);
+        CHECK_EQ(base[ap.offset + 41 * 8 + i], 0x5au);
+    }
+}
+
 // (redfin hm-int5) HM_XR_SURFACE_SIZE: two textures of different sizes over one 'w30r' surface draw into one companion
 // of the surface's size (the smaller one through a view of its region), and a write-back writes the region drawn: a
 // Clear through the 32 x 8 texture changes those texels of the rows and no other (hm-int4: a companion each, the
