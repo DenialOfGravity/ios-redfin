@@ -19,6 +19,7 @@
 #include <deque>
 #include <cstdlib>
 #include <initializer_list>
+#include <map>
 #include <mutex>
 #include <set>
 #include <thread>
@@ -4098,6 +4099,44 @@ void reloadDrawEnvForTesting() {
     for (std::atomic<int>* s : {&gEnvDeadFill, &gEnvCull, &gEnvDd, &gEnvSkipCull}) s->store(kEnvUnread);
 }
 }  // namespace render
+// (redfin memless) HM_MEMLESS, HM_MEMLESS_LOG (render.hpp)
+namespace {
+std::atomic<int> gEnvMemless{kEnvUnread}, gEnvMemlessLog{kEnvUnread};
+int parseMemless() {
+    const char* e = getenv("HM_MEMLESS");
+    return e != nullptr && e[0] != 0 ? atoi(e) : 0;
+}
+int parseMemlessLog() {
+    const char* e = getenv("HM_MEMLESS_LOG");
+    return e != nullptr && e[0] != 0 ? atoi(e) : 0;
+}
+int envOnce(std::atomic<int>& slot, int (*parse)()) {
+    int v = slot.load(std::memory_order_relaxed);
+    if (v == kEnvUnread) {
+        v = parse();
+        slot.store(v, std::memory_order_relaxed);
+    }
+    return v;
+}
+}  // namespace
+namespace render {
+int memlessMode() { return envOnce(gEnvMemless, parseMemless); }
+bool memlessLogOn() { return envOnce(gEnvMemlessLog, parseMemlessLog) != 0; }
+void reloadMemlessForTesting() {
+    gEnvMemless.store(kEnvUnread);
+    gEnvMemlessLog.store(kEnvUnread);
+}
+uint32_t memlessAttachments(const RenderPass& pass) {
+    uint32_t m = 0;
+    for (uint32_t i = 0; i < kMaxColorOutputs; i++) {
+        const Texture* t = i == 0 ? pass.color0 : pass.more[i - 1].texture;
+        // (one sample, one level, a plain 2D texture: what Metal makes memoryless for a colour attachment; a resolve
+        // reads a multisample one's memory, and the rows past another's bottom are its next level or layer)
+        if (t != nullptr && t->memoryless() && t->samples() == 1 && t->levels() == 1 && t->type() == TextureType::k2D) m |= 1u << i;
+    }
+    return m;
+}
+}  // namespace render
 bool deadFillOn() { return cachedEnv(gEnvDeadFill, parseDeadFill) != 0; }
 // a draw that writes colour 0 alone and nothing else (it may be taken back), and that writes every pixel it covers
 // opaquely (it may take back another): bit 1 and bit 2
@@ -5198,11 +5237,14 @@ bool CommandBuffer::draw(const Program& program, const RenderPass& passGiven, co
             open_->area[2] = std::max(open_->area[2], a[2]);
             open_->area[3] = std::max(open_->area[3], a[3]);
         }
-        open_->written |= render::drawnAttachments(program, pass);
-        for (uint32_t i = 0; i < kMaxTextureSlots && i < program.fs.k.numTextureSlots; i++) {
-            if (program.fs.k.textures[i].fbTarget != 0) open_->read |= 1u << (program.fs.k.textures[i].fbTarget - 1u);
-        }
     }
+    // (redfin memless) what the draws write and read (a framebuffer fetch) in any pass, not only GMEM's: closePass's
+    // loads and stores, and HM_MEMLESS's
+    open_->written |= render::drawnAttachments(program, pass);
+    for (uint32_t i = 0; i < kMaxTextureSlots && i < program.fs.k.numTextureSlots; i++) {
+        if (program.fs.k.textures[i].fbTarget != 0) open_->read |= 1u << (program.fs.k.textures[i].fbTarget - 1u);
+    }
+    open_->encoderEnded = false;
     open_->lastFetched = program.fs.fbRead != 0;
     if (program.fs.fbRead != 0) open_->fetches++;
     open_->draws++;
@@ -6234,6 +6276,53 @@ void CommandBuffer::cullResolve() {
     }
 }
 
+// (redfin memless) HM_MEMLESS_LOG: a line for each class of pass the first time one closes (its window, GMEM or sysmem,
+// whether its encoder had ended or it was split, its draws as a class; each attachment's format, size, memoryless or
+// not, compressed, load and store actions, written / read by the draws, loaded / stored by the tiles), and every 2000
+// passes the classes seen most with their counts and draws
+void CommandBuffer::encoderEnd() {
+    if (open_ != nullptr) open_->encoderEnded = true;
+}
+
+void CommandBuffer::memlessLog(const OpenPass& p, uint32_t load, uint32_t store) {
+    struct Stat { uint64_t passes = 0, draws = 0; };
+    static std::mutex m;
+    static std::map<std::string, Stat> seen;
+    static uint64_t closes = 0;
+    const auto [W, H] = render::windowOf(p.pass);
+    const uint32_t ml = render::memlessAttachments(p.pass);
+    if (ml == 0 && W * uint64_t(H) < 200000 && seen.size() > 64) return;   // (small passes of no memoryless attachment: a class at most 64)
+    char b[160];
+    std::snprintf(b, sizeof b, "%ux%u %s %s draws%s", W, H, p.gmem ? "gmem" : "sysmem", p.encoderEnded ? "end" : "split",
+                  p.draws <= 1 ? "1" : p.draws < 16 ? "2-15" : p.draws < 64 ? "16-63" : "64+");
+    std::string key = b;
+    for (uint32_t i = 0; i < kMaxColorOutputs; i++) {
+        const render::Attachment a = render::attachmentOf(p.pass, i);
+        if (a.texture == nullptr) continue;
+        const Texture& t = *a.texture;
+        std::snprintf(b, sizeof b, " | a%u %s %ux%u %s%s L%u S%u %s%s%s%s", i, t.info().name, t.width(), t.height(),
+                      t.memoryless() ? "MEMORYLESS" : "mem", t.compressed() ? " ubwc" : "", unsigned(a.load), unsigned(a.store),
+                      (p.written >> i) & 1 ? "w" : "-", (p.read >> i) & 1 ? "r" : "-", (load >> i) & 1 ? "l" : "-", (store >> i) & 1 ? "s" : "-");
+        key += b;
+    }
+    if (p.pass.depth != nullptr) key += " | depth";
+    std::lock_guard<std::mutex> g(m);
+    auto [it, fresh] = seen.try_emplace(key);
+    it->second.passes++;
+    it->second.draws += p.draws;
+    if (fresh && seen.size() <= 256) render::notify("memless: new class " + key);
+    if (++closes % 2000 == 0) {
+        std::vector<std::pair<uint64_t, const std::string*>> top;
+        for (const auto& [k, s] : seen) top.emplace_back(s.passes, &k);
+        std::sort(top.begin(), top.end(), [](const auto& x, const auto& y) { return x.first > y.first; });
+        render::notify("memless: " + std::to_string(closes) + " passes closed, " + std::to_string(seen.size()) + " classes; the most seen:");
+        for (size_t i = 0; i < top.size() && i < 12; i++) {
+            const Stat& s = seen[*top[i].second];
+            render::notify("memless:   " + std::to_string(s.passes) + "x (" + std::to_string(s.draws / std::max<uint64_t>(1, s.passes)) + " draws avg) " + *top[i].second);
+        }
+    }
+}
+
 void CommandBuffer::closePass(bool lazy) {
     if (open_ == nullptr) {
         if (!lazy) flushDirty();
@@ -6259,6 +6348,7 @@ void CommandBuffer::closePass(bool lazy) {
         }
         open_->dual = false;
     }
+    uint32_t logLoad = 0, logStore = 0;   // (redfin memless) HM_MEMLESS_LOG: what the tiles loaded and stored
     if (open_->gmem && open_->bodies.size() != 0) {
         Piece ib;
         std::string why;
@@ -6292,6 +6382,11 @@ void CommandBuffer::closePass(bool lazy) {
         (void)W;
         const bool inside = render::alignUp(plan.area[3] + 1, a6xx::chip().gmemAlignH) <= H;
         uint32_t load = 0, store = 0;
+        // (redfin memless) HM_MEMLESS: a memoryless attachment lives in the tiles alone. Not loaded when the pass is its
+        // encoder's start (its load action DontCare or Clear, as Metal requires of one; the plug-in makes the later
+        // draws' Loads), not stored once its encoder has ended. A pass split inside an encoder (a draw the tiles cannot
+        // replay, a copy between draws) stores it whatever its store action, and the part after loads it back.
+        const uint32_t memless = render::memlessMode() != 0 ? render::memlessAttachments(open_->pass) : 0;
         for (uint32_t i = 0; i < kMaxColorOutputs; i++) {
             const Texture* t = i == 0 ? open_->pass.color0 : open_->pass.more[i - 1].texture;
             const bool every = (gmemOff_ & kGmemEveryAttachment) != 0;
@@ -6299,10 +6394,16 @@ void CommandBuffer::closePass(bool lazy) {
             if (t == nullptr || (!every && !cleared && (((open_->written | open_->read) >> i) & 1) == 0)) continue;
             const LoadAction la = i == 0 ? open_->pass.load : open_->pass.more[i - 1].load;
             const StoreAction sa = i == 0 ? open_->pass.store : open_->pass.more[i - 1].store;
+            if ((memless >> i) & 1) {
+                if (!cleared && la == LoadAction::kLoad) load |= 1u << i;
+                if (!open_->encoderEnded && (cleared || ((open_->written >> i) & 1))) store |= 1u << i;
+                continue;
+            }
             if (!cleared && (every || !(la == LoadAction::kDontCare && inside))) load |= 1u << i;
             if ((every || cleared || ((open_->written >> i) & 1)) && (sa != StoreAction::kDontCare || open_->goesOn)) store |= 1u << i;
         }
         // (upstream 6d7ddb062) hardware binning grid starts at (0,0); partial-screen tiled passes must not use visibility streams
+        logLoad = load, logStore = store;
         uint64_t vsc = 0;
         if ((open_->options.gmemBinning || gmemBinning_) && queue_.binningOk() && plan.x0 == 0 && plan.y0 == 0) {
             std::shared_ptr<Buffer> v = queue_.vscBuffer(&why);
@@ -6347,6 +6448,7 @@ void CommandBuffer::closePass(bool lazy) {
             }
         }
     }
+    if (render::memlessLogOn()) memlessLog(*open_, logLoad, logStore);   // (redfin memless)
     // (ws-hm-perf2) HM_PASS_FLUSH=lazy: a sysmem pass a draw pass follows ends with its colour (and depth) left in the
     // CCU, as turnip ends one (tu6_sysmem_render_end: no flush; the barrier before whatever reads it does that). The next
     // pass draws through the same CCU; a read of this memory gets CommandBuffer::barrier first, and anything else

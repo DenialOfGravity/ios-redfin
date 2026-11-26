@@ -783,6 +783,16 @@ uint32_t drawSkip();
 void reloadDrawSkipForTesting();   // (and reloadDrawEnvForTesting's)
 // (redfin hm-perf) HM_ENV_CACHE: HM_DEADFILL, HM_CULL, HM_DD and HM_SKIP_CULL read once; this reads them again at their next use
 void reloadDrawEnvForTesting();
+// (redfin memless) HM_MEMLESS=0 (default: a memoryless texture is memory like any other) | 1: a memoryless colour
+// attachment (Texture::memoryless, single-sampled) is never loaded into a GMEM pass's tiles nor stored from them once its
+// encoder has ended (CommandBuffer::encoderEnd; a pass split inside one encoder keeps it in memory for the next part),
+// and a pass with one prefers GMEM (memlessPrefersGmem). HM_MEMLESS_LOG=1: each class of render pass, as it closes,
+// said once and counted (attachments, storage, load/store, written/read by the draws, GMEM, end or split).
+int memlessMode();
+bool memlessLogOn();
+void reloadMemlessForTesting();
+// (redfin memless) the attachments of PASS that are memoryless (a mask over colour 0..7), HM_MEMLESS or not
+uint32_t memlessAttachments(const RenderPass& pass);
 
 // (ws-hm-int12) HM_NOUC=1 (default 0: today's reads): no CPU read of a buffer's write-combined mapping (on the phone
 // MAIR 0x44, normal non-cacheable: every load ~100+ ns) on a draw's path as scattered loads. What a draw inspects on the

@@ -211,6 +211,10 @@ public:
     // a pass with no draw whose load action is Clear (render::encodeClear): the target filled with the clear colour, a
     // complete pass of its own. What an encoder that recorded no draw needs at its end; anything else is refused.
     bool clear(const RenderPass& pass, const render::Options& options = render::Options{});
+    // (redfin memless) the Metal render encoder whose draws the open pass holds has ended (-endEncoding): what its
+    // memoryless attachments hold is dead from here on (HM_MEMLESS, closePass). A later draw that joins the pass
+    // belongs to another encoder and takes the mark back.
+    void encoderEnd();
     // (redfin hmv4) PASS with its extended-range attachments drawn through their companions (render.cpp); false with *why
     bool xrRedirect(const RenderPass& given, RenderPass* out, const RenderPass** use, std::string* why);
     // -copyFromTexture:...toTexture:... and the scaled copies under it: rectangle S of SRC's mip level SL into rectangle D
@@ -601,6 +605,9 @@ private:
         uint32_t written = 0, read = 0;
         // (upstream b42a20267) closed for a draw tiles cannot replay and continuing in sysmem: store what tiles wrote even if DontCare
         bool goesOn = false;
+        // (redfin memless) the encoder that drew last has ended (encoderEnd), and the passes' first draw's load actions
+        // (CoreAnimation's plug-in makes the later draws' Loads)
+        bool encoderEnded = false;
         // Both ways at once (setGmemMinDraws): the draws gathered for tiles in BODIES and, beside them, as a sysmem pass in
         // SYS_STREAM (its head included, deduplicated through REGS), the GMEM head held in HEAD_GMEM; closePass takes the
         // one the pass's draws call for, now that they are known
@@ -646,6 +653,7 @@ private:
     std::unique_ptr<OpenPass> takePass();
     void retirePass();
     std::unique_ptr<OpenPass> sparePass_;
+    void memlessLog(const OpenPass& p, uint32_t load, uint32_t store);   // (redfin memless) HM_MEMLESS_LOG
     void useAttachments(const RenderPass& pass);
     // (ws-hm-perf2) memory a lazily ended pass drew into and left in the CCU (dirty_: colour or depth), and memory a tail
     // flushed whose texture caches were not dropped since (flushed_): GPU address ranges, so that two textures over

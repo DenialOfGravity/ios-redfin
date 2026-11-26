@@ -8703,6 +8703,45 @@ TEST(gmem_is_shared_among_the_attachments_a_passs_like_touched) {
         cb->setGmemMinDraws(1);
         cb->setGmemOff(gmemOff);
         for (const Program* p : draws) CHECK(cb->draw(*p, a, wholeDraw(3, 1125, 2436), Bindings{}, Bindings{}));
+// (redfin memless) HM_MEMLESS: a memoryless attachment in a GMEM pass. CoreAnimation's composite draws into the screen
+// and a memoryless second target; the plug-in gives the first draw the descriptor's load (DontCare) and the later draws
+// a Load, and an Unknown store action is a Store. HM_MEMLESS=0: the memoryless one is stored like any other (its
+// memory written every tile); 1: once its encoder has ended, it is neither loaded nor stored -- the screen alone is.
+namespace {
+struct MemlessEnv {
+    explicit MemlessEnv(const char* v) {
+        if (v != nullptr) setenv("HM_MEMLESS", v, 1); else unsetenv("HM_MEMLESS");
+        render::reloadMemlessForTesting();
+    }
+    ~MemlessEnv() {
+        unsetenv("HM_MEMLESS");
+        render::reloadMemlessForTesting();
+    }
+};
+}  // namespace
+
+TEST(memless_a_memoryless_attachment_lives_in_the_tiles_alone) {
+    const Program mrt{kernels::tri_flat_vs_air, kernels::tri_mrt_fs_air, Linkage{}, "tri_mrt"};
+    for (int mode = 0; mode < 2; mode++) {
+        MemlessEnv env(mode ? "1" : "0");
+        Rig r;
+        auto t = target(r, 1125, 2436, kTextureUsageRenderTarget | kTextureUsageRead, PixelFormat::kBGRA8Unorm);
+        auto u = target(r, 1125, 2436, kTextureUsageRenderTarget | kTextureUsageRead, PixelFormat::kBGRA8Unorm);
+        u->setMemoryless(true);
+        fillCoords(*t);
+        fillCoords(*u, 0x80000000u);
+        RenderPass a;
+        a.color0 = t.get();
+        a.more[0].texture = u.get();
+        a.more[0].load = LoadAction::kDontCare;
+        a.more[0].store = StoreAction::kStore;
+        render::GmemPlan p;
+        CHECK(render::gmemPlan(a, &p, nullptr));
+        auto cb = r.queue->commandBuffer();
+        CHECK(cb->draw(mrt, a, wholeDraw(3, 1125, 2436), Bindings{}, Bindings{}));
+        a.more[0].load = LoadAction::kLoad;   // (the plug-in's: the later draws load what the first left)
+        CHECK(cb->draw(mrt, a, wholeDraw(3, 1125, 2436), Bindings{}, Bindings{}));
+        cb->encoderEnd();
         cb->commit();
         cb->waitUntilCompleted();
         CHECK(cb->status() == CommandBuffer::kCompleted);
@@ -8792,4 +8831,69 @@ TEST(a_gmem_pass_of_more_draw_words_than_one_ib2_counts_runs_every_draw) {
     CHECK_EQ(s.faults, 0u);
     CHECK(cb->counts().gmemPasses == 1 && s.tiles == 1);
     CHECK_EQ(s.draws - before, kDraws);
+        CHECK_EQ(cb->counts().gmemPasses, 1u);
+        CHECK_EQ(s.tiles, p.tiles());
+        CHECK_EQ(s.tileLoads, p.tiles());                     // the screen alone, in either mode (the first draw's DontCare)
+        CHECK_EQ(s.tileStores, (mode ? 1u : 2u) * p.tiles());  // the memoryless one's stores gone with HM_MEMLESS=1
+        CHECK_EQ(coordsWrong(*t), 0u);
+        if (mode) CHECK_EQ(coordsWrong(*u, 0x80000000u), 0u);   // (its memory untouched)
+    }
+}
+
+// A pass split inside its encoder (here a copy between its draws closes the GMEM pass) keeps what the memoryless
+// attachment holds for the draws after the split: the first part stores it, the second loads it back (the plug-in's
+// Load), and only the end of the encoder lets it go. Without the encoder's end (a pass closed by the commit of a buffer
+// whose encoder never said so) it is stored as before.
+TEST(memless_a_pass_split_inside_its_encoder_keeps_the_memoryless_attachment) {
+    const Program mrt{kernels::tri_flat_vs_air, kernels::tri_mrt_fs_air, Linkage{}, "tri_mrt"};
+    MemlessEnv env("1");
+    for (int ended = 0; ended < 2; ended++) {
+        Rig r;
+        auto t = target(r, 1125, 2436, kTextureUsageRenderTarget | kTextureUsageRead, PixelFormat::kBGRA8Unorm);
+        auto u = target(r, 1125, 2436, kTextureUsageRenderTarget | kTextureUsageRead, PixelFormat::kBGRA8Unorm);
+        auto x = target(r, 64, 64, kTextureUsageRenderTarget | kTextureUsageRead, PixelFormat::kBGRA8Unorm);
+        auto y = target(r, 64, 64, kTextureUsageRenderTarget | kTextureUsageRead, PixelFormat::kBGRA8Unorm);
+        u->setMemoryless(true);
+        fillCoords(*t);
+        RenderPass a;
+        a.color0 = t.get();
+        a.more[0].texture = u.get();
+        a.more[0].load = LoadAction::kDontCare;
+        a.more[0].store = StoreAction::kDontCare;
+        render::GmemPlan p;
+        CHECK(render::gmemPlan(a, &p, nullptr));
+        auto cb = r.queue->commandBuffer();
+        CHECK(cb->draw(mrt, a, wholeDraw(3, 1125, 2436), Bindings{}, Bindings{}));
+        CHECK(cb->blit(*x, 0, render::BlitRect{0, 0, 16, 16}, *y, 0, render::BlitRect{0, 0, 16, 16}, false));   // (the split)
+        a.more[0].load = LoadAction::kLoad;
+        CHECK(cb->draw(mrt, a, wholeDraw(3, 1125, 2436), Bindings{}, Bindings{}));
+        if (ended) cb->encoderEnd();
+        cb->commit();
+        cb->waitUntilCompleted();
+        CHECK(cb->status() == CommandBuffer::kCompleted);
+        const auto s = r.fake->stats();
+        CHECK_EQ(s.faults, 0u);
+        CHECK_EQ(cb->counts().gmemPasses, 2u);
+        CHECK_EQ(s.tiles, 2 * p.tiles());
+        // part 1: the screen loaded, both stored (the split); part 2: both loaded, the screen stored, and the memoryless
+        // one too unless the encoder ended
+        CHECK_EQ(s.tileLoads, 3 * p.tiles());
+        CHECK_EQ(s.tileStores, (ended ? 3u : 4u) * p.tiles());
+        CHECK_EQ(coordsWrong(*t), 0u);
+    }
+}
+
+// HM_MEMLESS's mask: memoryless single-sampled one-level 2D colour attachments alone
+TEST(memless_attachments_are_the_single_sampled_2d_ones_said_memoryless) {
+    Rig r;
+    auto t = target(r, 64, 64);
+    auto u = target(r, 64, 64);
+    RenderPass a;
+    a.color0 = t.get();
+    a.more[2].texture = u.get();
+    CHECK_EQ(render::memlessAttachments(a), 0u);
+    u->setMemoryless(true);
+    CHECK_EQ(render::memlessAttachments(a), 8u);
+    t->setMemoryless(true);
+    CHECK_EQ(render::memlessAttachments(a), 9u);
 }

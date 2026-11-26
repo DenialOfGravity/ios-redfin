@@ -1073,6 +1073,10 @@ int hakios_metal_texture_plan_bytes(unsigned type, unsigned pixelFormat, unsigne
 uint64_t hakios_metal_texture_allocated_bytes(hakios_metal_texture* t) { return t->texture->buffer()->length(); }
 
 unsigned hakios_metal_texture_iosurface(hakios_metal_texture* t) { return t->texture->surface(); }
+void hakios_metal_texture_set_memoryless(hakios_metal_texture* t, int on) {   // (redfin memless)
+    if (t != nullptr && t->texture != nullptr) t->texture->setMemoryless(on != 0);
+}
+int hakios_metal_texture_memoryless(hakios_metal_texture* t) { return t != nullptr && t->texture != nullptr && t->texture->memoryless() ? 1 : 0; }
 uint64_t hakios_metal_texture_resource_id(hakios_metal_texture* t) { return t->texture->resourceId(); }
 uint64_t hakios_metal_sampler_resource_id(hakios_metal_sampler* s) { return s->sampler.id; }
 
@@ -2416,6 +2420,12 @@ int hakios_metal_cb_clear(hakios_metal_cb* cb, const struct hakios_metal_render_
     }
     keepPassAlive(cb, pass);
     return 0;
+}
+
+void hakios_metal_cb_encoder_end(hakios_metal_cb* cb) {   // (redfin memless)
+    if (cb == nullptr) return;
+    if (deferring(cb)) return cb->deferrer->post(cb->pending, [cb] { cb->cb->encoderEnd(); });
+    cb->cb->encoderEnd();
 }
 
 void hakios_metal_cb_fail(hakios_metal_cb* cb, const char* why) {

@@ -371,6 +371,11 @@ public:
     // TextureDesc::compressed: its flag buffer (the compression's metadata) in the GPU's memory, that buffer's pitch and
     // layer size in bytes, and its blocks across and down as log2 (fdl_layout's)
     bool compressed() const { return ubwc_; }
+    // (redfin memless) made for MTLStorageModeMemoryless: its contents live only while a pass draws into it (Metal: a
+    // memoryless attachment is never loaded nor stored). The plug-in says so (hakios_metal_texture_set_memoryless);
+    // HM_MEMLESS decides what the render passes make of it (CommandBuffer::closePass)
+    bool memoryless() const { return memoryless_.load(std::memory_order_relaxed); }
+    void setMemoryless(bool on) const { memoryless_.store(on, std::memory_order_relaxed); }
     bool overBufferRows() const { return overBuffer_; }
     uint64_t flagAddress() const { return buffer_->gpuAddress() + ubwcOffset_; }
     uint32_t flagPitch() const { return ubwcPitch_; }
@@ -574,6 +579,7 @@ private:
     SurfacePlane chroma_{0, 0};   // a two-plane format's second plane, in the buffer
     bool overBuffer_ = false;     // made by overBuffer: its rows a Buffer's, which the CPU writes as it likes
     bool ubwc_ = false;           // TextureDesc::compressed: TILE6_3 and a flag buffer
+    mutable std::atomic<bool> memoryless_{false};   // (redfin memless) MTLStorageModeMemoryless
   public:
     // (ws-hm-ubwc2) HM_UBWC_LOG: whether anything has written this compressed texture yet (a draw, a fill, a copy)
     bool ubwcFirstUse() const { return !ubwcUsed_.exchange(true, std::memory_order_relaxed); }

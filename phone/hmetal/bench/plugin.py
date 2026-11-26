@@ -5671,6 +5671,58 @@ PHASE2_EDITS = [
      '\t\t});\n'
      '\t\t[self retain];\n'
      '\t\tdispatch_async(compiling[__atomic_fetch_add(&turn, 1, __ATOMIC_RELAXED) % HM_SPEC_QUEUES], ^{'),
+# (redfin memless) HM_MEMLESS / HM_MEMLESS_LOG (the core's render.hpp): a texture asked for with MTLStorageModeMemoryless
+# is said to the core as one (hakios_metal_texture_set_memoryless), and the render encoder's end is said to the core in
+# order with its draws (hakios_metal_cb_encoder_end): what a memoryless attachment holds is dead past it. HM_MEMLESS_LOG=1:
+# each distinct (attachment index, storage mode, load action, store action, size, format) a render pass descriptor names
+# for a memoryless texture, as CoreAnimation gave it (before the plug-in's own Loads), said once (64 at most).
+HM_MEMLESS_EDITS = [
+    ('\t\tHakiosMetalTexture *made = [[HakiosMetalTexture alloc] initWithHakiosDevice:self texture:texture descriptor:descriptor usage:usage];\n',
+     '\t\tHakiosMetalTexture *made = [[HakiosMetalTexture alloc] initWithHakiosDevice:self texture:texture descriptor:descriptor usage:usage];\n'
+     '\t\tif (made != nil && [descriptor storageMode] == MTLStorageModeMemoryless) {   /* (redfin memless) */\n'
+     '\t\t\thakios_metal_texture_set_memoryless(texture, 1);\n'
+     '\t\t\tif (hm_memless_log_on()) {\n'
+     '\t\t\t\thm_print("memless: a memoryless texture %lux%lu, format %lu, usage %#lx, type %lu, samples %lu, levels %lu, %llu bytes of memory\\n",\n'
+     '\t\t\t\t\t (unsigned long)[descriptor width], (unsigned long)[descriptor height], (unsigned long)[descriptor pixelFormat],\n'
+     '\t\t\t\t\t (unsigned long)usage, (unsigned long)[descriptor textureType], (unsigned long)[descriptor sampleCount],\n'
+     '\t\t\t\t\t (unsigned long)[descriptor mipmapLevelCount], (unsigned long long)hakios_metal_texture_allocated_bytes(texture));\n'
+     '\t\t\t}\n'
+     '\t\t}\n'),
+    ('#define HM_GMEM_AUTO 1000   /* (redfin ws-hm-ubwc) HM_GMEM=auto */\n',
+     '/* (redfin memless) HM_MEMLESS_LOG */\n'
+     'static int\nhm_memless_log_on(void)\n{\n\tstatic int on = -1;\n\n'
+     '\tif (on < 0) {\n\t\tconst char *e = getenv("HM_MEMLESS_LOG");\n\n\t\ton = e != NULL && atoi(e) != 0;\n\t}\n\treturn on;\n}\n\n'
+     '#define HM_GMEM_AUTO 1000   /* (redfin ws-hm-ubwc) HM_GMEM=auto */\n'),
+    ('\t*texture = t0;\n\treturn YES;\n}',
+     '\tif (hm_memless_log_on()) hm_memless_note(d);   /* (redfin memless) */\n'
+     '\t*texture = t0;\n\treturn YES;\n}'),
+    ('\thm_spend_clears(&_pass);\n\t/* the resolves, after the pass:',
+     '\thm_spend_clears(&_pass);\n'
+     '\thakios_metal_cb_encoder_end([self hakiosCb]);   /* (redfin memless) the draws above are this encoder\'s last */\n'
+     '\t/* the resolves, after the pass:'),
+    ('static BOOL\nhm_read_render_pass(MTLRenderPassDescriptor *d, struct hakios_metal_render_pass *pass, HakiosMetalTexture **texture, char *why, size_t size)\n',
+     'static void\nhm_memless_note(MTLRenderPassDescriptor *d)\n{\n'
+     '\tstatic uint64_t seen[64];\n\tstatic unsigned count;\n\tstatic pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;\n\n'
+     '\tfor (NSUInteger i = 0; i < 8; i++) {\n'
+     '\t\tMTLRenderPassColorAttachmentDescriptor *c = [[d colorAttachments] objectAtIndexedSubscript:i];\n'
+     '\t\tid t = c != nil ? [c texture] : nil;\n'
+     '\t\tuint64_t key;\n\t\tint known = 0;\n\n'
+     '\t\tif (t == nil || [t storageMode] != MTLStorageModeMemoryless) continue;\n'
+     '\t\tkey = (uint64_t)i | (uint64_t)[c loadAction] << 4 | (uint64_t)[c storeAction] << 8 | (uint64_t)[t pixelFormat] << 12 |\n'
+     '\t\t      (uint64_t)([t width] & 0xffff) << 24 | (uint64_t)([t height] & 0xffff) << 40 | 1ull << 63;\n'
+     '\t\tpthread_mutex_lock(&lock);\n'
+     '\t\tfor (unsigned k = 0; k < count; k++) known |= seen[k] == key;\n'
+     '\t\tif (!known && count < 64) seen[count++] = key;\n'
+     '\t\tpthread_mutex_unlock(&lock);\n'
+     '\t\tif (known || count >= 64) continue;\n'
+     '\t\thm_print("memless: a pass names memoryless colour attachment %lu (%lux%lu, format %lu): load %lu, store %lu; attachment 0 %s %lux%lu "\n'
+     '\t\t\t "storage %lu load %lu store %lu\\n", (unsigned long)i, (unsigned long)[t width], (unsigned long)[t height],\n'
+     '\t\t\t (unsigned long)[t pixelFormat], (unsigned long)[c loadAction], (unsigned long)[c storeAction],\n'
+     '\t\t\t [[d colorAttachments][0] texture] != nil ? "is" : "is none", (unsigned long)[[[d colorAttachments][0] texture] width],\n'
+     '\t\t\t (unsigned long)[[[d colorAttachments][0] texture] height], (unsigned long)[[[d colorAttachments][0] texture] storageMode],\n'
+     '\t\t\t (unsigned long)[[d colorAttachments][0] loadAction], (unsigned long)[[d colorAttachments][0] storeAction]);\n'
+     '\t}\n}\n\n'
+     'static BOOL\nhm_read_render_pass(MTLRenderPassDescriptor *d, struct hakios_metal_render_pass *pass, HakiosMetalTexture **texture, char *why, size_t size)\n'),
 ]
 
 
@@ -5687,6 +5739,7 @@ def main():
     src = apply(src, HM_PLANES_DUMP_EDITS)   # (ws-hm-planes) HM_PLANE_DUMP, HM_540_FRESH (test switches)
     src = apply(src, HM_PLANES_SWZ_EDITS)   # (ws-hm-planes) HM_540_SWIZZLE
     src = apply(src, PHASE2_EDITS)   # (upstream 5c7defe71, 4e7237211, de30abf66, 4de967cd, 4d86b443c)
+    src = apply(src, HM_MEMLESS_EDITS)   # (redfin memless) HM_MEMLESS, HM_MEMLESS_LOG
     open(sys.argv[2], 'w').write(src)
     print('plugin.py: %d edits, %d hm-trace scopes, %d plug-fast edits, %d nouc edits, %d phase2 edits' % (
         len(EDITS), sum(scopes.values()), len(HM_PLUGCPU_EDITS), len(HM_NOUC_EDITS), len(PHASE2_EDITS)))
