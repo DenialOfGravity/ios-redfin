@@ -38,6 +38,7 @@
 #include <memory>
 #include <mutex>
 #include <string>
+#include <deque>
 #include <vector>
 
 #include "hakios-metal/compute.hpp"
@@ -248,6 +249,12 @@ struct ProgramMemo {
         std::unique_ptr<Stage> fs;
     };
     std::vector<Drawn> drawn;
+    // (redfin ui90) HM_STATE_BLOCK (default 1): pre-encoded VPC + FS inputs + FS outputs per (Program, key)
+    struct StateBlock {
+        uint64_t key;
+        std::vector<uint32_t> words;
+    };
+    std::deque<StateBlock> stateBlocks;
 };
 // a Program's memo: made once (the first to publish one wins), let go with the Program; a copy of the Program starts
 // without one (a copy changed before it is drawn makes its own). A Program changed after it was drawn: forget() first.
