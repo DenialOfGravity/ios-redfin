@@ -36,6 +36,10 @@
 #include "sweet_stall.h"    /* 1311 */
 #include "../../iokit/Kernel/arm/SweetDisplayMask.h"
 #include "../../iokit/Kernel/arm/SweetTrace.h"  /* 0994 */
+/* 1317: the GPU's LLCC slices (bsd/dev/sweet_llcc.c) */
+extern int sweet_gpu_llcc;
+void sweet_llcc_gpu_program(uint64_t cb);
+int sweet_llcc_info(char *buf, size_t len);
 
 extern ppnum_t pmap_find_phys(pmap_t pmap, addr64_t va);
 extern boolean_t pmap_valid_address(uint64_t pa);
@@ -437,6 +441,7 @@ gpu_thread(void *arg __unused, wait_result_t wr __unused)
 		a6_unmap_high(&gpu);
 		gpu_ready = true;
 		gpuperf_program_locked("power-up");     /* 1160: nothing unless kern.sweet_gpuperf_sel is set */
+		sweet_llcc_gpu_program(A6_SMMU_CB(gpu.gpu_cb));        /* 1317 */
 	}
 	lck_mtx_unlock(&sweet_gpu_lock);
 	absolutetime_to_nanoseconds(mach_absolute_time() - t0, &ns);
@@ -1035,6 +1040,7 @@ gpu_recover_locked(const char *why)
 		gpu_ready = false;
 	} else {
 		gpuperf_program_locked("recovery");     /* 1160: the soft reset lost the selects */
+		sweet_llcc_gpu_program(A6_SMMU_CB(gpu.gpu_cb));        /* 1317: GBIF and the bank's MAIR again */
 	}
 	a6_fence_force(&gpu);
 	progress_fence = gpu.fence;
@@ -3255,6 +3261,47 @@ sysctl_sweet_gpu_tlbva_stats SYSCTL_HANDLER_ARGS
 	    a6_map_big_blocks, a6_map_big_contig, tlbva_cpre, tlbva_actlr0);
 	return SYSCTL_OUT(req, buf, strlen(buf) + 1);
 }
+static int
+sysctl_sweet_gpu_llcc SYSCTL_HANDLER_ARGS
+{
+#pragma unused(oidp, arg1, arg2)
+	int value = 0, changed = 0;
+	int error = sysctl_io_number(req, sweet_gpu_llcc, sizeof(value), &value, &changed);
+	if (error || !changed) {
+		return error;
+	}
+	if (value != 0 && value != 1) {
+		return EINVAL;
+	}
+	lck_mtx_lock(&sweet_gpu_lock);
+	sweet_gpu_llcc = value;
+	if (gpu_ready) {
+		sweet_llcc_gpu_program(A6_SMMU_CB(gpu.gpu_cb));
+		a6_tlb_flush(&gpu);
+	}
+	lck_mtx_unlock(&sweet_gpu_lock);
+	return 0;
+}
+SYSCTL_PROC(_kern, OID_AUTO, sweet_gpu_llcc, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, 0, 0, sysctl_sweet_gpu_llcc, "I",
+    "SWEET GPU: LLCC slices GPU 12 + GPUHTW 11, GBIF SCID, system-cache attribute for new v2 maps (1317, default 1)");
+
+static int
+sysctl_sweet_gpu_llcc_info SYSCTL_HANDLER_ARGS
+{
+#pragma unused(oidp, arg1, arg2)
+	char buf[256];
+	lck_mtx_lock(&sweet_gpu_lock);
+	if (gpu_ready) {
+		sweet_llcc_info(buf, sizeof(buf));
+	} else {
+		snprintf(buf, sizeof(buf), "GPU not ready");
+	}
+	lck_mtx_unlock(&sweet_gpu_lock);
+	return SYSCTL_OUT(req, buf, strlen(buf) + 1);
+}
+SYSCTL_PROC(_kern, OID_AUTO, sweet_gpu_llcc_info, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, 0, 0,
+    sysctl_sweet_gpu_llcc_info, "A", "SWEET GPU: 1317 LLCC state");
+
 SYSCTL_PROC(_kern, OID_AUTO, sweet_gpu_tlbva_stats, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, 0, 0,
     sysctl_sweet_gpu_tlbva_stats, "A", "SWEET GPU: 1316 mapping / TLB counters");
 

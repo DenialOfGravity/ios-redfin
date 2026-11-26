@@ -174,6 +174,7 @@ extern int a6_map_replaced;
 /* 1316: 2 MB blocks / 64 KB contiguous-hint groups where the addresses allow (kern.sweet_gpu_bigmap) */
 int a6_map_pages_big(struct a6_gpu *g, uint64_t iova, const uint64_t *pages, uint32_t npages);
 extern uint32_t a6_map_big_blocks, a6_map_big_contig;
+extern int a6_map_attridx;	/* 1317: their MAIR attribute index (kern.sweet_gpu_llcc: 2) */
 #define A6_UNMAP_BLOCKS_MAX	64
 extern uint32_t a6_unmap_nblocks;	/* the 2 MB blocks the last a6_unmap cleared ... */
 extern uint64_t a6_unmap_block_va[A6_UNMAP_BLOCKS_MAX];	/* ... and their VAs (the first 64) */

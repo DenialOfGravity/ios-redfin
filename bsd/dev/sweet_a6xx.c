@@ -1587,10 +1587,11 @@ void a6_unmap(struct a6_gpu *g, uint64_t iova, uint64_t size)
  * (AP=01, SH inner, AF, attr 0). a6_map_replaced as map_4k (blocks only replace invalid slots).
  */
 uint32_t a6_map_big_blocks, a6_map_big_contig;
+int a6_map_attridx;	/* 1317: MAIR index of the v2 mappings made here (2 = system cache, kern.sweet_gpu_llcc) */
 int a6_map_pages_big(struct a6_gpu *g, uint64_t iova, const uint64_t *pages, uint32_t npages)
 {
 	static uint64_t pte[512], old[512];
-	const uint64_t attrs = (1u << 10) | (3u << 8) | (1u << 6);
+	const uint64_t attrs = (1u << 10) | (3u << 8) | (1u << 6) | ((uint64_t)(a6_map_attridx & 7) << 2);
 	uint64_t l1 = a6_pool_pa(g, A6_OFF_GT_L1);
 	a6_map_replaced = 0;
 	for (uint32_t i = 0; i < npages;) {
