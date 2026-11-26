@@ -1,0 +1,354 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Thu, 26 Nov 2026 09:39:52 +0100
+Subject: [PATCH] 1316 redfin: GPU big mappings + per-VA TLB maintenance (kern.sweet_gpu_bigmap, kern.sweet_gpu_tlbva)
+
+- sweet_a6xx.c a6_map_pages_big: v2 maps (sweet_gpu_map_at) use a 2 MB block where iova and 512 pages are 2 MB-aligned
+  and contiguous and the L2 slot is empty (an existing table stays: no arena page lost), else 4K entries with the
+  contiguous hint on 64 KB-aligned contiguous groups of 16. a6_unmap clears blocks above 1 GB and lists their VAs.
+  kern.sweet_gpu_bigmap RW default 1; 0 = 4K entries only (new maps).
+- kern.sweet_gpu_tlbva RW default 1 (0 = kern.sweet_gpu_tlb's behaviour exactly, default full flush): fresh maps no
+  invalidate; a map that replaced a valid entry: TLBIVA per 4K page; unmaps: TLBIVA per cleared 2 MB block, per 4K page
+  otherwise, then TLBSYNC; > 4096 ops: full flush. MMU-500 next-page prefetch (CB ACTLR.CPRE; errata 841119/826419,
+  Linux turns it off) cleared on the GPU bank first, rechecked every map (a GPU recovery); if it will not clear, unmaps
+  keep the full flush. Switching to 0 restores ACTLR. kern.sweet_gpu_tlbva_stats: counters.
+- hakios-metal: HM_VA_ALIGN (default 1): BOs >= 2 MiB at 2 MiB GPU addresses, >= 64 KiB at 64 KiB (the window is 4 GB).
+---
+diff --git a/bsd/dev/sweet_a6xx.c b/bsd/dev/sweet_a6xx.c
+index 7f144ff..4210e24 100644
+--- a/bsd/dev/sweet_a6xx.c
++++ b/bsd/dev/sweet_a6xx.c
+@@ -1544,10 +1544,15 @@ int a6_map_pages(struct a6_gpu *g, uint64_t iova, const uint64_t *pages, uint32_
+ 	return map_4k(g, iova, npages << l.shift, list_pa, &l);
+ }
+ 
++/* 1316: the 2 MB blocks the last a6_unmap cleared (their VAs, the first A6_UNMAP_BLOCKS_MAX), for per-VA TLB invalidates */
++uint32_t a6_unmap_nblocks;
++uint64_t a6_unmap_block_va[A6_UNMAP_BLOCKS_MAX];
++
+ /* Clear the 4K entries for [iova, iova + size) (tables stay, for the next mapping there). Then a6_tlb_flush. */
+ void a6_unmap(struct a6_gpu *g, uint64_t iova, uint64_t size)
+ {
+ 	static const uint64_t zeros[512];
++	a6_unmap_nblocks = 0;
+ 	uint64_t l1 = a6_pool_pa(g, A6_OFF_GT_L1);
+ 	uint64_t end = iova + ((size + 0xfff) & ~0xfffull);
+ 	for (uint64_t va = iova & ~0xfffull; va < end;) {
+@@ -1563,10 +1568,89 @@ void a6_unmap(struct a6_gpu *g, uint64_t iova, uint64_t size)
+ 			next = end;
+ 		if (l3)
+ 			a6_write(l3 + 8 * ((va >> 12) & 0x1ff), zeros, (size_t)((next - va) >> 12) * 8);
++		else if (l2 && (e & 3) == 1 && va >= 0x40000000ull) {
++			/* 1316: a 2 MB block (a6_map_pages_big; never below 1 GB, the boot-time pool/FB blocks) */
++			wr64(l2 + 8 * ((va >> 21) & 0x1ff), 0);
++			if (a6_unmap_nblocks < A6_UNMAP_BLOCKS_MAX)
++				a6_unmap_block_va[a6_unmap_nblocks] = va & ~0x1fffffull;
++			a6_unmap_nblocks++;
++		}
+ 		va = next;
+ 	}
+ }
+ 
++/*
++ * 1316: 4K pages (their physical addresses) at iova with the biggest descriptors the addresses allow: a 2 MB block
++ * where iova and the 512 pages are 2 MB-aligned and contiguous and the 2 MB slot holds nothing yet (no table: a table
++ * stays, its pages are not lost to the arena), else 4K entries with the contiguous hint (bit 52) on every aligned
++ * group of 16 that is contiguous and 64 KB-aligned in both (one TLB entry for 64 KB). Same attributes as map_4k
++ * (AP=01, SH inner, AF, attr 0). a6_map_replaced as map_4k (blocks only replace invalid slots).
++ */
++uint32_t a6_map_big_blocks, a6_map_big_contig;
++int a6_map_pages_big(struct a6_gpu *g, uint64_t iova, const uint64_t *pages, uint32_t npages)
++{
++	static uint64_t pte[512], old[512];
++	const uint64_t attrs = (1u << 10) | (3u << 8) | (1u << 6);
++	uint64_t l1 = a6_pool_pa(g, A6_OFF_GT_L1);
++	a6_map_replaced = 0;
++	for (uint32_t i = 0; i < npages;) {
++		uint64_t va = iova + 0x1000ull * i;
++		uint64_t l2 = pt_walk(g, l1, (va >> 30) & 0x1ff);
++		if (!l2) {
++			a6_log("map: no level-2 table for %llx\n", (unsigned long long)va);
++			return -1;
++		}
++		if ((va & 0x1fffffull) == 0 && npages - i >= 512 && (pages[i] & 0x1fffffull) == 0) {
++			uint32_t k = 1;
++			while (k < 512 && pages[i + k] == pages[i] + 0x1000ull * k)
++				k++;
++			uint64_t e = 0;
++			a6_read(l2 + 8ull * ((va >> 21) & 0x1ff), &e, 8);
++			if (k == 512 && (e & 1) == 0) {
++				wr64(l2 + 8ull * ((va >> 21) & 0x1ff), pages[i] | attrs | 1u);
++				a6_map_big_blocks++;
++				i += 512;
++				continue;
++			}
++		}
++		uint64_t l3 = pt_walk(g, l2, (va >> 21) & 0x1ff);
++		if (!l3) {
++			a6_log("map: no page table for %llx (arena full, or a block there)\n", (unsigned long long)va);
++			return -1;
++		}
++		unsigned first = (va >> 12) & 0x1ff, k = 0;
++		while (first + k < 512 && i + k < npages) {
++			pte[k] = pages[i + k] | attrs | 3u;
++			k++;
++		}
++		for (unsigned j = 0; j + 16 <= k; j++) {
++			uint64_t gva = va + 0x1000ull * j;
++			if ((gva & 0xffffull) != 0 || (pages[i + j] & 0xffffull) != 0)
++				continue;
++			unsigned m = 1;
++			while (m < 16 && pages[i + j + m] == pages[i + j] + 0x1000ull * m)
++				m++;
++			if (m == 16) {
++				for (m = 0; m < 16; m++)
++					pte[j + m] |= 1ull << 52;
++				a6_map_big_contig++;
++			}
++			j += 15;
++		}
++		if (a6_map_check && !a6_map_replaced) {
++			a6_read(l3 + 8ull * first, old, 8ull * k);
++			for (unsigned j = 0; j < k; j++)
++				if (old[j] & 1) {
++					a6_map_replaced = 1;
++					break;
++				}
++		}
++		a6_write(l3 + 8ull * first, pte, 8ull * k);
++		i += k;
++	}
++	return 0;
++}
++
+ void a6_unmap_high(struct a6_gpu *g)
+ {
+ 	static const uint64_t zeros[511];
+diff --git a/bsd/dev/sweet_a6xx.h b/bsd/dev/sweet_a6xx.h
+index b11d1e7..6c6b106 100644
+--- a/bsd/dev/sweet_a6xx.h
++++ b/bsd/dev/sweet_a6xx.h
+@@ -171,6 +171,12 @@ void a6_tlb_flush(const struct a6_gpu *g);
+ /* 1039: with a6_map_check set, a6_map/a6_map_pages note whether any 4K entry they wrote was valid before */
+ extern int a6_map_check;
+ extern int a6_map_replaced;
++/* 1316: 2 MB blocks / 64 KB contiguous-hint groups where the addresses allow (kern.sweet_gpu_bigmap) */
++int a6_map_pages_big(struct a6_gpu *g, uint64_t iova, const uint64_t *pages, uint32_t npages);
++extern uint32_t a6_map_big_blocks, a6_map_big_contig;
++#define A6_UNMAP_BLOCKS_MAX	64
++extern uint32_t a6_unmap_nblocks;	/* the 2 MB blocks the last a6_unmap cleared ... */
++extern uint64_t a6_unmap_block_va[A6_UNMAP_BLOCKS_MAX];	/* ... and their VAs (the first 64) */
+ int a6_clear_fault(const struct a6_gpu *g);	/* 1 if an SMMU fault was cleared */
+ uint32_t a6_fault_status(const struct a6_gpu *g, uint64_t *far, uint32_t *fsynr0);
+ 
+diff --git a/bsd/dev/sweet_gpu.c b/bsd/dev/sweet_gpu.c
+index 93d8a5d..fa94a7e 100644
+--- a/bsd/dev/sweet_gpu.c
++++ b/bsd/dev/sweet_gpu.c
+@@ -3055,7 +3055,122 @@ sweet_gpu_window_free(uint64_t base)
+ 	lck_mtx_unlock(&sweet_gpu_lock);
+ }
+ 
+-/* 4K pages at iova (inside the caller's window), then a TLB flush. */
++/*
++ * ---- 1316: big GPU mappings and per-VA TLB maintenance for the v2 windows ----
++ * kern.sweet_gpu_bigmap (default 1): sweet_gpu_map_at maps with 2 MB blocks / 64 KB contiguous-hint groups where the
++ *   physical and GPU addresses allow (a6_map_pages_big; pool buffers from 1315 are placed 2 MB / 64 KB aligned);
++ *   0 = 4K entries only, as before. New mappings only (an unmap clears blocks either way).
++ * kern.sweet_gpu_tlbva (default 1): for sweet_gpu_map_at / sweet_gpu_unmap_at, instead of a full context-bank flush:
++ *   a map whose entries were all invalid before: nothing (the SMMU caches no invalid entry); a map that replaced a
++ *   valid entry: one TLBIVA per 4K page of the range; an unmap: one TLBIVA per 2 MB block it cleared and per 4K page
++ *   otherwise (TLBIVA, not TLBIVAL: walk-cache entries go too), then TLBSYNC. More than 4096 invalidates, or an
++ *   unmap of more blocks than a6_unmap lists: the full flush. MMU-500's next-page prefetcher (CB ACTLR.CPRE, errata
++ *   841119 / 826419, off in Linux) is turned off on the GPU bank first; when it does not stay off, unmaps take the
++ *   full flush. 0 = kern.sweet_gpu_tlb's behaviour exactly (default: the full flush after every map and unmap).
++ * kern.sweet_gpu_tlbva_stats: maps by kind, invalidates, full flushes, blocks / contiguous groups mapped, CPRE state.
++ */
++static int sweet_gpu_bigmap = 1, tlbva_mode = 1;
++static int tlbva_cpre = -1;     /* -1 not looked at, 1 CPRE off (per-VA unmaps ok), 0 it stays on */
++static uint32_t tlbva_actlr0;
++static uint64_t tlbva_skip, tlbva_mapinv, tlbva_unmapinv, tlbva_ops, tlbva_full;
++#define TLBVA_MAX       4096u
++
++static void
++tlbva_cpre_locked(void)
++{
++	uint64_t cb = A6_SMMU_CB(gpu.gpu_cb);
++	uint32_t a = a6_rd(cb + 0x4);
++	if (tlbva_cpre < 0) {
++		tlbva_actlr0 = a;
++	}
++	if (a & 2) {
++		a6_wr(cb + 0x4, a & ~2u);
++		a6_tlb_flush(&gpu);
++		a = a6_rd(cb + 0x4);
++	}
++	int ok = (a & 2) == 0;
++	if (ok != tlbva_cpre) {
++		printf("SWEET GPU: tlbva: cb%d ACTLR %x -> %x, next-page prefetch %s\n", gpu.gpu_cb, tlbva_actlr0, a,
++		    ok ? "off (per-VA unmaps)" : "stays ON (unmaps keep the full flush)");
++	}
++	tlbva_cpre = ok;
++}
++
++static void
++tlbva_issue_locked(uint64_t va, uint64_t step, uint64_t n)
++{
++	uint64_t cb = A6_SMMU_CB(gpu.gpu_cb);
++	volatile uint64_t *tlbiva = (volatile uint64_t *)(uintptr_t)gpu_io(cb + 0x600);
++	for (uint64_t i = 0; i < n; i++) {
++		*tlbiva = ((va & ~0xfffULL) + i * step) >> 12;
++	}
++	tlbva_ops += n;
++}
++
++static void
++tlbva_sync_locked(void)
++{
++	uint64_t cb = A6_SMMU_CB(gpu.gpu_cb);
++	a6_wr(cb + 0x7f0, 0);                           /* TLBSYNC */
++	for (unsigned i = 0; i < 1000 && (a6_rd(cb + 0x7f4) & 1); i++) {
++		delay(10);
++	}
++}
++
++static void
++tlbva_after_map_locked(int rc, uint64_t iova, uint64_t n4k)
++{
++	if (rc == 0 && !a6_map_replaced) {
++		tlbva_skip++;
++		return;
++	}
++	if (rc == 0 && n4k <= TLBVA_MAX) {
++		__asm__ volatile ("dsb osh" ::: "memory");
++		tlbva_issue_locked(iova, 0x1000, n4k);
++		tlbva_sync_locked();
++		tlbva_mapinv++;
++		return;
++	}
++	a6_tlb_flush(&gpu);
++	tlbva_full++;
++}
++
++static void
++tlbva_after_unmap_locked(uint64_t iova, uint64_t size)
++{
++	uint64_t end = iova + ((size + 0xfff) & ~0xfffULL), ops = 0;
++	bool full = tlbva_cpre != 1 || a6_unmap_nblocks > A6_UNMAP_BLOCKS_MAX;
++	for (uint64_t va = iova & ~0xfffULL; va < end && !full;) {
++		uint64_t next = (va | 0x1fffffULL) + 1;
++		next = next > end ? end : next;
++		bool blk = false;
++		for (uint32_t b = 0; b < a6_unmap_nblocks; b++) {
++			blk = blk || a6_unmap_block_va[b] == (va & ~0x1fffffULL);
++		}
++		ops += blk ? 1 : (next - va) >> 12;
++		va = next;
++	}
++	if (full || ops > TLBVA_MAX) {
++		a6_tlb_flush(&gpu);
++		tlbva_full++;
++		return;
++	}
++	__asm__ volatile ("dsb osh" ::: "memory");      /* the cleared entries before the invalidates */
++	for (uint64_t va = iova & ~0xfffULL; va < end;) {
++		uint64_t next = (va | 0x1fffffULL) + 1;
++		next = next > end ? end : next;
++		bool blk = false;
++		for (uint32_t b = 0; b < a6_unmap_nblocks; b++) {
++			blk = blk || a6_unmap_block_va[b] == (va & ~0x1fffffULL);
++		}
++		tlbva_issue_locked(blk ? (va & ~0x1fffffULL) : va, 0x1000, blk ? 1 : (next - va) >> 12);
++		va = next;
++	}
++	tlbva_sync_locked();
++	tlbva_unmapinv++;
++}
++
++/* 4K pages at iova (inside the caller's window), then a TLB flush (1316: per-VA maintenance, big descriptors). */
+ int
+ sweet_gpu_map_at(uint64_t iova, const uint64_t *pages, uint32_t npages)
+ {
+@@ -3063,11 +3178,21 @@ sweet_gpu_map_at(uint64_t iova, const uint64_t *pages, uint32_t npages)
+ 		return -1;
+ 	}
+ 	lck_mtx_lock(&sweet_gpu_lock);
+-	int rc = a6_map_pages(&gpu, iova, pages, npages, 0x1000);
++	int saved_check = a6_map_check;
++	if (tlbva_mode) {
++		a6_map_check = 1;
++		tlbva_cpre_locked();
++	}
++	int rc = sweet_gpu_bigmap ? a6_map_pages_big(&gpu, iova, pages, npages) : a6_map_pages(&gpu, iova, pages, npages, 0x1000);
+ 	if (rc) {
+ 		a6_unmap(&gpu, iova, (uint64_t)npages << 12);
+ 	}
+-	tlb_after_map_locked(rc);       /* 1039 */
++	a6_map_check = saved_check;
++	if (tlbva_mode) {
++		tlbva_after_map_locked(rc, iova, npages);
++	} else {
++		tlb_after_map_locked(rc);       /* 1039 */
++	}
+ 	lck_mtx_unlock(&sweet_gpu_lock);
+ 	return rc;
+ }
+@@ -3081,10 +3206,57 @@ sweet_gpu_unmap_at(uint64_t iova, uint64_t len)
+ 	lck_mtx_lock(&sweet_gpu_lock);
+ 	if (gpu_ready) {
+ 		a6_unmap(&gpu, iova, len);
+-		tlb_after_unmap_locked(iova, len);      /* 1039 */
++		if (tlbva_mode) {
++			tlbva_after_unmap_locked(iova, len);    /* 1316 */
++		} else {
++			tlb_after_unmap_locked(iova, len);      /* 1039 */
++		}
++	}
++	lck_mtx_unlock(&sweet_gpu_lock);
++}
++
++static int
++sysctl_sweet_gpu_tlbva SYSCTL_HANDLER_ARGS
++{
++	int *var = (int *)arg1;
++	int value = 0, changed = 0;
++	int error = sysctl_io_number(req, *var, sizeof(value), &value, &changed);
++	if (error || !changed) {
++		return error;
++	}
++	if (value != 0 && value != 1) {
++		return EINVAL;
++	}
++	lck_mtx_lock(&sweet_gpu_lock);
++	*var = value;
++	if (gpu_ready && var == &tlbva_mode) {
++		if (!value && tlbva_cpre >= 0 && (tlbva_actlr0 & 2)) {
++			a6_wr(A6_SMMU_CB(gpu.gpu_cb) + 0x4, tlbva_actlr0);      /* the prefetcher as it was */
++			tlbva_cpre = -1;
++		}
++		a6_tlb_flush(&gpu);     /* start from a clean TLB either way */
+ 	}
+ 	lck_mtx_unlock(&sweet_gpu_lock);
++	printf("SWEET GPU: %s %d (1316)\n", oidp->oid_name, value);
++	return 0;
++}
++SYSCTL_PROC(_kern, OID_AUTO, sweet_gpu_bigmap, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, &sweet_gpu_bigmap, 0,
++    sysctl_sweet_gpu_tlbva, "I", "SWEET GPU: v2 maps with 2 MB blocks / 64 KB contiguous groups (1316, default 1; 0 4K only)");
++SYSCTL_PROC(_kern, OID_AUTO, sweet_gpu_tlbva, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, &tlbva_mode, 0,
++    sysctl_sweet_gpu_tlbva, "I", "SWEET GPU: v2 map/unmap per-VA TLB invalidates, CPRE off (1316, default 1; 0 kern.sweet_gpu_tlb)");
++
++static int
++sysctl_sweet_gpu_tlbva_stats SYSCTL_HANDLER_ARGS
++{
++#pragma unused(oidp, arg1, arg2)
++	char buf[256];
++	snprintf(buf, sizeof(buf), "maps fresh %llu, replacing %llu; unmaps per-VA %llu; invalidates %llu; full flushes %llu; "
++	    "blocks %u, 64K groups %u; cpre %d (actlr %x)", tlbva_skip, tlbva_mapinv, tlbva_unmapinv, tlbva_ops, tlbva_full,
++	    a6_map_big_blocks, a6_map_big_contig, tlbva_cpre, tlbva_actlr0);
++	return SYSCTL_OUT(req, buf, strlen(buf) + 1);
+ }
++SYSCTL_PROC(_kern, OID_AUTO, sweet_gpu_tlbva_stats, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, 0, 0,
++    sysctl_sweet_gpu_tlbva_stats, "A", "SWEET GPU: 1316 mapping / TLB counters");
+ 
+ uint32_t sweet_scan_submit_gate(uint32_t gf);  /* 0985: SweetFramebuffer.cpp; 0989: a GPU-side wait's reference; 1104: gf */
+ 

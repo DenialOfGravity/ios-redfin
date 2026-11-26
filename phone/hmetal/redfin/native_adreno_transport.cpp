@@ -370,12 +370,22 @@ private:
 
     // --- the GPU addresses: first fit in [va_start, va_start + va_size), 4 KiB granules (a BO aligned to its own
     // size class would be kinder to the GPU's TLB; the kernel maps 4 KiB pages whatever we choose)
+    // (redfin xnu 1316) HM_VA_ALIGN (default 1): a BO of >= 2 MiB at a 2 MiB-aligned address, >= 64 KiB at 64 KiB, so the
+    // kernel can map it with 2 MiB blocks / 64 KiB contiguous groups where its pages allow (kern.sweet_gpu_bigmap; the
+    // GPU pool places such buffers aligned, 1315). The gap in front stays free. 0: first fit at 4 KiB, as before.
+    int vaAlign_ = -1;
     uint64_t vaTake(uint64_t bytes) {
+        if (vaAlign_ < 0) {
+            const char* e = getenv("HM_VA_ALIGN");
+            vaAlign_ = e == nullptr || atoi(e) != 0;
+        }
+        const uint64_t a = !vaAlign_ ? kPage : bytes >= (2u << 20) ? (2u << 20) : bytes >= (64u << 10) ? (64u << 10) : kPage;
         for (auto it = free_.begin(); it != free_.end(); ++it) {
-            if (it->second >= bytes) {
-                const uint64_t at = it->first, left = it->second - bytes;
+            const uint64_t s = it->first, n = it->second, at = (s + a - 1) & ~(a - 1);
+            if (at + bytes <= s + n) {
                 free_.erase(it);
-                if (left != 0) free_[at + bytes] = left;
+                if (at > s) free_[s] = at - s;
+                if (s + n > at + bytes) free_[at + bytes] = s + n - (at + bytes);
                 return at;
             }
         }

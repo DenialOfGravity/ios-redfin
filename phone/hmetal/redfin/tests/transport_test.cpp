@@ -363,6 +363,21 @@ TEST(transport_kernel_coherent_surface_leaves_maintenance_to_the_kernel) {
     CHECK_EQ(fakena::counts().invalidates, c0.invalidates);
 }
 
+// (redfin xnu 1316) HM_VA_ALIGN (default): >= 2 MiB BOs at 2 MiB-aligned GPU addresses, >= 64 KiB at 64 KiB
+TEST(transport_big_bos_get_aligned_gpu_addresses) {
+    Rig r;
+    int e = 0;
+    auto small = r.gpu->newBo(4096, 0, &e);
+    auto mid = r.gpu->newBo(96 << 10, 0, &e);
+    auto big = r.gpu->newBo(3 << 20, 0, &e);
+    CHECK(small != nullptr && mid != nullptr && big != nullptr);
+    if (small == nullptr || mid == nullptr || big == nullptr) return;
+    CHECK_EQ(mid->gpuAddress() & 0xffffull, 0ull);
+    CHECK_EQ(big->gpuAddress() & 0x1fffffull, 0ull);
+    auto small2 = r.gpu->newBo(4096, 0, &e);   // the gap in front of an aligned one is used
+    CHECK(small2 != nullptr && small2->gpuAddress() < big->gpuAddress());
+}
+
 TEST(transport_userptr_is_an_import) {
     Rig r;
     alignas(16384) static uint8_t mine[16384];
