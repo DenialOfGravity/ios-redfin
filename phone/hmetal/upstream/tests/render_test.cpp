@@ -8897,3 +8897,44 @@ TEST(memless_attachments_are_the_single_sampled_2d_ones_said_memoryless) {
     t->setMemoryless(true);
     CHECK_EQ(render::memlessAttachments(a), 9u);
 }
+
+// HM_MEMLESS's bins: a memoryless attachment the pass at that place did not touch last time is left out of them (half
+// the bytes a pixel for CoreAnimation's two screens: fewer, taller bins); the first time (nothing known) it is in them.
+// A draw that writes it after all ends the lean pass, and the part after has it in its bins.
+TEST(memless_an_untouched_memoryless_attachment_takes_no_bins) {
+    const Program mrt{kernels::tri_flat_vs_air, kernels::tri_mrt_fs_air, Linkage{}, "tri_mrt"};
+    MemlessEnv env("1");
+    Rig r;
+    auto t = target(r, 1125, 2436, kTextureUsageRenderTarget | kTextureUsageRead, PixelFormat::kBGRA8Unorm);
+    auto u = target(r, 1125, 2436, kTextureUsageRenderTarget | kTextureUsageRead, PixelFormat::kBGRA8Unorm);
+    u->setMemoryless(true);
+    fillCoords(*t);
+    RenderPass a;
+    a.color0 = t.get();
+    a.more[0].texture = u.get();
+    a.more[0].load = LoadAction::kDontCare;
+    render::GmemPlan full, lean;
+    CHECK(render::gmemPlan(a, &full, nullptr));
+    CHECK(render::gmemPlan(a, &lean, nullptr, 2));
+    CHECK(lean.skip == 2 && lean.bpp[1] == 0 && lean.tiles() < full.tiles());
+    uint32_t tiles = 0;
+    for (int frame = 0; frame < 3; frame++) {
+        auto cb = r.queue->commandBuffer();
+        RenderPass b = a;
+        CHECK(cb->draw(flatProgram(), b, wholeDraw(3, 1125, 2436), Bindings{}, Bindings{}));
+        b.more[0].load = LoadAction::kLoad;
+        CHECK(cb->draw(flatProgram(), b, wholeDraw(3, 1125, 2436), Bindings{}, Bindings{}));
+        if (frame == 2) CHECK(cb->draw(mrt, b, wholeDraw(3, 1125, 2436), Bindings{}, Bindings{}));   // (writes it after all)
+        cb->encoderEnd();
+        cb->commit();
+        cb->waitUntilCompleted();
+        CHECK(cb->status() == CommandBuffer::kCompleted);
+        CHECK_EQ(r.fake->stats().faults, 0u);
+        const uint32_t now = r.fake->stats().tiles - tiles;
+        tiles = r.fake->stats().tiles;
+        if (frame == 0) CHECK(cb->counts().gmemPasses == 1 && now == full.tiles());
+        if (frame == 1) CHECK(cb->counts().gmemPasses == 1 && now == lean.tiles());
+        if (frame == 2) CHECK(cb->counts().gmemPasses == 2 && now == lean.tiles() + full.tiles());
+    }
+    CHECK_EQ(coordsWrong(*t), 0u);
+}

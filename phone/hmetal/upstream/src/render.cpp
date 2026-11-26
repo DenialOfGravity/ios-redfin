@@ -2839,7 +2839,7 @@ static bool gmemDepthOn() {
     return on;
 }
 
-bool gmemPlan(const RenderPass& pass, GmemPlan* plan, std::string* why, uint32_t likely) {
+bool gmemPlan(const RenderPass& pass, GmemPlan* plan, std::string* why, uint32_t likely, uint32_t skip) {
     const bool hasZs = pass.depth != nullptr || pass.stencil != nullptr;
     if (pass.color0 == nullptr || (hasZs && !gmemDepthOn())) {
         return refuse(why, "a pass without colour attachment 0, or with depth or stencil: sysmem");
@@ -2850,9 +2850,10 @@ bool gmemPlan(const RenderPass& pass, GmemPlan* plan, std::string* why, uint32_t
     const auto [W, H] = windowOf(pass);
     if (W == 0 || H == 0 || W > 0x3fff || H > 0x3fff) return refuse(why, "an empty or oversized window");
     uint32_t bytes = 0;   // a pixel's, every attachment's together
+    skip &= memlessAttachments(pass) & ~1u;   // (redfin memless: memoryless ones past 0 alone)
     for (uint32_t i = 0; i < kMaxColorOutputs; i++) {
         const Attachment a = attachmentOf(pass, i);
-        if (a.texture == nullptr) continue;
+        if (a.texture == nullptr || ((skip >> i) & 1)) continue;
         const Texture& t = *a.texture;
         const FormatInfo& f = t.info();
         const std::string which = "colour attachment " + n(i) + " (" + f.name + " " + n(t.width()) + "x" + n(t.height()) + ")";
@@ -2896,10 +2897,11 @@ bool gmemPlan(const RenderPass& pass, GmemPlan* plan, std::string* why, uint32_t
     // GMEM below the colour cache in shares by bytes a pixel, each 16 KiB aligned (bins of whole 32 x 16 granules fit
     // their share whatever the bins' shape)
     GmemPlan p;
+    p.skip = skip;
     uint32_t before = 0;
     for (uint32_t i = 0; i < kMaxColorOutputs; i++) {
         const Attachment a = attachmentOf(pass, i);
-        if (a.texture == nullptr) continue;
+        if (a.texture == nullptr || ((skip >> i) & 1)) continue;
         if (((likely >> i) & 1) == 0) {
             p.unplanned |= 1u << i;
             continue;
@@ -4837,7 +4839,21 @@ bool CommandBuffer::draw(const Program& program, const RenderPass& passGiven, co
         open_->missed |= needs & open_->plan.unplanned;
         gmemWhy = "a draw into attachments " + std::to_string(needs & open_->plan.unplanned) + ", which the pass's like had not touched: no bin";
     }
-    if (joins && open_->dual && !tileable) {
+    // (redfin memless) the attachments this draw writes or fetches; one the open GMEM pass's bins leave out (GmemPlan::skip)
+    // ends that pass here (the part after has it in its bins)
+    uint32_t memTouch = 0;
+    bool lean = false;   // (it may open a pass of its own in tiles)
+    if (render::memlessMode() != 0) {
+        memTouch = render::drawnAttachments(program, pass);
+        for (uint32_t i = 0; i < kMaxTextureSlots && i < program.fs.k.numTextureSlots; i++) {
+            if (program.fs.k.textures[i].fbTarget != 0) memTouch |= 1u << (program.fs.k.textures[i].fbTarget - 1u);
+        }
+        if (tileable && joins && (open_->gmem || open_->dual) && (memTouch & open_->plan.skip) != 0) {
+            lean = true;
+            gmemWhy = "a draw into a memoryless attachment the pass's bins left out";
+        }
+    }
+    if (joins && open_->dual && (!tileable || lean)) {
         // (recorded both ways: the pass goes on in sysmem, what it has so far onto the stream)
         gmemWhy_ = gmemWhy;
         appendStream(stream_, open_->sysStream);
@@ -4845,7 +4861,7 @@ bool CommandBuffer::draw(const Program& program, const RenderPass& passGiven, co
         open_->bodies.clear();
         open_->dual = open_->gmem = false;
     }
-    if (joins && open_->gmem && (!tileable || missed)) {
+    if (joins && open_->gmem && (!tileable || missed || lean)) {
         gmemWhy_ = gmemWhy;
         joins = false;
         open_->goesOn = true;
@@ -4854,21 +4870,35 @@ bool CommandBuffer::draw(const Program& program, const RenderPass& passGiven, co
         // (redfin hmv4) why a pass on the same target as the last did not go on (CommandBuffer::passSplits)
         const Texture* before = open_ != nullptr ? open_->pass.color0 : lastClosed_;
         if (pass.color0 != nullptr && before == pass.color0) {
-            const int why = open_ == nullptr ? 3 : pass.load == LoadAction::kClear ? 0 : (open_->gmem && (!tileable || missed)) ? 2 : 1;
+            const int why = open_ == nullptr ? 3 : pass.load == LoadAction::kClear ? 0 : (open_->gmem && (!tileable || missed || lean)) ? 2 : 1;
             gPassSplits[why].fetch_add(1, std::memory_order_relaxed);
         }
         closePass(true);   // (ws-hm-perf2) another draw pass follows: HM_PASS_FLUSH=lazy may leave the tail out
     }
     render::GmemPlan plan;
     bool gmem = false, dual = false;
-    uint64_t tuneKey = 0, kind = 0;
+    uint64_t tuneKey = 0, kind = 0, memlessKey = 0;
     uint32_t ordinal = 0;
     if (joins) {
         gmem = open_->gmem;
         dual = open_->dual;
         plan = open_->plan;
     } else if (options.gmem && gmem_) {
-        gmem = render::gmemPlan(pass, &plan, &gmemWhy_) && tileable;
+        // (redfin memless) HM_MEMLESS: the memoryless attachments the pass at this place did not touch last time (nor
+        // this first draw, nor a Clear) are left out of the bins, and a pass that keeps one in them is let past
+        // HM_GMEM's tile limit (=2: any pass with one), for the tuner to measure: in tiles a memoryless attachment
+        // costs no memory traffic at all, in sysmem every write and fetch of it is memory's
+        uint32_t skip = 0, memless = 0;
+        if (render::memlessMode() != 0 && (memless = render::memlessAttachments(pass)) != 0) {
+            const uint64_t mk = render::tuneKeyOf(pass);
+            memlessKey = (mk * 0x100000001b3ull ^ (uint64_t(memlessOrdinals_[mk]++) << 8 | 0x4d)) | 1;
+            uint32_t clears = 0;
+            for (uint32_t i = 0; i < kMaxColorOutputs; i++) {
+                if ((i == 0 ? pass.load : pass.more[i - 1].load) == LoadAction::kClear) clears |= 1u << i;
+            }
+            skip = memless & ~queue_.memlessTouched(memlessKey) & ~memTouch & ~clears;
+        }
+        gmem = render::gmemPlan(pass, &plan, &gmemWhy_, ~0u, skip) && tileable;
         if (!tileable) gmemWhy_ = gmemWhy;
         // (upstream c9fee7b0e) narrow GMEM to likely-touched attachments before checking gmemMaxTiles_
         if (gmem && !(gmemOff_ & (kGmemEveryAttachment | kGmemNoLikely))) {
@@ -4884,9 +4914,10 @@ bool CommandBuffer::draw(const Program& program, const RenderPass& passGiven, co
             likely |= needs;
             render::GmemPlan narrow;
             std::string unused;
-            if ((attached & ~likely) != 0 && render::gmemPlan(pass, &narrow, &unused, likely)) plan = narrow;
+            if ((attached & ~likely) != 0 && render::gmemPlan(pass, &narrow, &unused, likely, skip)) plan = narrow;
         }
-        if (gmem && gmemMaxTiles_ != 0 && plan.tiles() > gmemMaxTiles_) {
+        const bool memlessLift = memless != 0 && (render::memlessMode() >= 2 || (memless & ~plan.skip) != 0);
+        if (gmem && gmemMaxTiles_ != 0 && plan.tiles() > gmemMaxTiles_ && !memlessLift) {
             // (redfin hmv3, HM_GMEM=N,T) too many bins: each loads and stores its share and replays the draws
             gmem = false;
             gmemWhy_ = std::to_string(plan.tiles()) + " tiles, more than HM_GMEM's limit of " + std::to_string(gmemMaxTiles_);
@@ -4981,7 +5012,7 @@ bool CommandBuffer::draw(const Program& program, const RenderPass& passGiven, co
                 const Texture* t = i == 0 ? pass.color0 : pass.more[i - 1].texture;
                 const LoadAction la = i == 0 ? pass.load : pass.more[i - 1].load;
                 const double* cc = i == 0 ? pass.clearColor : pass.more[i - 1].clearColor;
-                if (t != nullptr && la == LoadAction::kClear && render::gmemClearWords(t->info(), cc, gmemClearWords_[i])) gmemClears_ |= 1u << i;
+                if (t != nullptr && !((plan.skip >> i) & 1) && la == LoadAction::kClear && render::gmemClearWords(t->info(), cc, gmemClearWords_[i])) gmemClears_ |= 1u << i;
             }
             if (pass.depth != nullptr && pass.depthLoad == LoadAction::kClear) gmemClears_ |= 1u << 8;
             if (pass.stencil != nullptr && pass.stencilLoad == LoadAction::kClear) gmemClears_ |= 1u << 9;
@@ -5219,6 +5250,7 @@ bool CommandBuffer::draw(const Program& program, const RenderPass& passGiven, co
         gmemClears_ = 0;
         open_->kind = kind;
         open_->ordinal = ordinal;
+        open_->memlessKey = memlessKey;   // (redfin memless)
         useAttachments(pass);
         counts_.passes++;
         {   // (ws-hm-int6) the UBWC pass classes
@@ -6333,6 +6365,9 @@ void CommandBuffer::closePass(bool lazy) {
     const uint32_t weight = gmemWeight(open_->draws, open_->fetches);
     if (open_->kind != 0) queue_.noteDraws(open_->kind, open_->ordinal, weight);
     if (open_->kind != 0 && open_->gmem) queue_.noteTouched(open_->kind, open_->ordinal, open_->written | open_->read | open_->clears | open_->missed);
+    if (open_->memlessKey != 0) {   // (redfin memless)
+        queue_.noteMemlessTouched(open_->memlessKey, (open_->written | open_->read) & render::memlessAttachments(open_->pass));
+    }
     if (open_->dual) {
         // recorded both ways: tiles for a pass of enough draws (gmemWeight), else the sysmem words, head and all
         if (weight >= gmemMinDraws_) {
@@ -6392,10 +6427,13 @@ void CommandBuffer::closePass(bool lazy) {
             const bool every = (gmemOff_ & kGmemEveryAttachment) != 0;
             const bool cleared = (open_->clears >> i) & 1;   // (cleared in the tiles: stored though no draw wrote it)
             if (t == nullptr || (!every && !cleared && (((open_->written | open_->read) >> i) & 1) == 0)) continue;
+            if ((plan.skip >> i) & 1) continue;   // (redfin memless: no bin)
             const LoadAction la = i == 0 ? open_->pass.load : open_->pass.more[i - 1].load;
             const StoreAction sa = i == 0 ? open_->pass.store : open_->pass.more[i - 1].store;
             if ((memless >> i) & 1) {
-                if (!cleared && la == LoadAction::kLoad) load |= 1u << i;
+                const bool undefined = la != LoadAction::kLoad ||
+                                       std::find(memlessUndefined_.begin(), memlessUndefined_.end(), t) != memlessUndefined_.end();
+                if (!cleared && !undefined) load |= 1u << i;
                 if (!open_->encoderEnded && (cleared || ((open_->written >> i) & 1))) store |= 1u << i;
                 continue;
             }
@@ -6449,6 +6487,21 @@ void CommandBuffer::closePass(bool lazy) {
         }
     }
     if (render::memlessLogOn()) memlessLog(*open_, logLoad, logStore);   // (redfin memless)
+    if (render::memlessMode() != 0) {
+        // (redfin memless) what a memoryless attachment holds after this pass: dead once its encoder has ended; after a
+        // split inside it, as undefined as before when nothing drew or cleared it (the next part loads nothing then)
+        const uint32_t ml = render::memlessAttachments(open_->pass);
+        for (uint32_t i = 0; ml != 0 && i < kMaxColorOutputs; i++) {
+            if (!((ml >> i) & 1)) continue;
+            const render::Attachment a = render::attachmentOf(open_->pass, i);
+            auto at = std::find(memlessUndefined_.begin(), memlessUndefined_.end(), a.texture);
+            const bool was = a.load != LoadAction::kLoad || at != memlessUndefined_.end();
+            const bool wrote = ((open_->written >> i) & 1) || a.load == LoadAction::kClear;
+            const bool keep = !open_->encoderEnded && was && !wrote;
+            if (keep && at == memlessUndefined_.end()) memlessUndefined_.push_back(a.texture);
+            if (!keep && at != memlessUndefined_.end()) memlessUndefined_.erase(at);
+        }
+    }
     // (ws-hm-perf2) HM_PASS_FLUSH=lazy: a sysmem pass a draw pass follows ends with its colour (and depth) left in the
     // CCU, as turnip ends one (tu6_sysmem_render_end: no flush; the barrier before whatever reads it does that). The next
     // pass draws through the same CCU; a read of this memory gets CommandBuffer::barrier first, and anything else

@@ -586,12 +586,15 @@ struct GmemPlan {
     uint32_t binW = 0, binH = 0, cols = 0, rows = 0;
     uint32_t unplanned = 0;   // (upstream c9fee7b0e) attached colour slots excluded from GMEM by likely mask
     uint32_t tiles() const { return cols * rows; }
+    // (redfin memless) attachments the bins leave out (gmemPlan's SKIP): memoryless ones no draw of the pass is to touch.
+    // No room, never loaded, stored or cleared in the tiles; a draw that writes or fetches one is not drawn in them.
+    uint32_t skip = 0;
 };
 // whether PASS can be drawn in GMEM and how: its colour attachments the window's size, linear, single-sampled, 4 or 8
 // bytes a pixel, their rows with room for the event blit's 16 x 4 granules past the edges; no depth or stencil. A bin
 // holds every attachment's pixels (CoreAnimation's main pass draws into two screens at once). False with *why
 // otherwise (the pass then runs in sysmem, as before).
-bool gmemPlan(const RenderPass& pass, GmemPlan* plan, std::string* why, uint32_t likely = ~0u);
+bool gmemPlan(const RenderPass& pass, GmemPlan* plan, std::string* why, uint32_t likely = ~0u, uint32_t skip = 0);
 // (ui90 ubwc-gmem) HM_GMEM_UBWC=1: a compressed (UBWC) colour attachment in GMEM, its tiles loaded and stored through
 // its flags by the event blit (tu_clear_blit.cc event_blit_run with ubwc); off by default. -1: the environment again
 void setGmemUbwcForTesting(int on);

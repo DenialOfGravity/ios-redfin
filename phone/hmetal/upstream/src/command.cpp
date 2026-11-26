@@ -676,6 +676,18 @@ void CommandQueue::noteDraws(uint64_t kind, uint32_t ordinal, uint32_t draws) {
     p.last = draws;
 }
 
+uint32_t CommandQueue::memlessTouched(uint64_t key) {   // (redfin memless)
+    std::lock_guard<std::mutex> g(lock_);
+    auto it = memlessTouched_.find(key);
+    return it == memlessTouched_.end() ? ~0u : it->second;
+}
+
+void CommandQueue::noteMemlessTouched(uint64_t key, uint32_t touched) {
+    std::lock_guard<std::mutex> g(lock_);
+    if (memlessTouched_.size() > 4096) memlessTouched_.clear();   // (a bound: places come and go with the screens drawn)
+    memlessTouched_[key] = touched;
+}
+
 bool CommandQueue::stableDraws(uint64_t kind, uint32_t ordinal, uint32_t* draws) {
     std::lock_guard<std::mutex> g(lock_);
     auto it = peakDraws_.find(kindKey(kind, ordinal));
