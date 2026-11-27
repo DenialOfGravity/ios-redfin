@@ -1679,6 +1679,14 @@ hakios_metal_program* hakios_metal_program_specialize(hakios_metal_program* base
     KnownBuffer known;
     known.binding = binding;
     known.bytes.assign(static_cast<const uint8_t*>(bytes), static_cast<const uint8_t*>(bytes) + length);
+    const auto fc = constantsOf(fsConstants, fsCount);
+    if (specCtrlOnly()) {
+        std::string maskWhy;
+        std::vector<uint8_t> ctrl;
+        if (knownControlMask(fsBitcode, fsSize, fc, binding, length, &ctrl, &maskWhy) >= 0) {
+            known.fold = std::move(ctrl);
+        }
+    }
     const Program& was = base->program->program;
     const int64_t trT0 = hakios::trace::nowNs();   // (redfin hm-trace)
     struct TraceSpec {
@@ -1689,7 +1697,7 @@ hakios_metal_program* hakios_metal_program_specialize(hakios_metal_program* base
             if (hakios::trace::on()) hakios::trace::event("program-specialise", hakios_metal_program_name(base), t0, hakios::trace::nowNs() - t0, length);
         }
     } trSpec{trT0, base, length};
-    std::unique_ptr<CompiledStage> fs = compileStage(fsBitcode, fsSize, &why, constantsOf(fsConstants, fsCount), was.fsIboBase, &known);
+    std::unique_ptr<CompiledStage> fs = compileStage(fsBitcode, fsSize, &why, fc, was.fsIboBase, &known);
     if (fs == nullptr) {
         failed(why);
         return nullptr;
@@ -1769,6 +1777,33 @@ int hakios_metal_known_read_mask_cached(const void* fsBitcode, size_t fsSize, co
     if (fsBitcode == nullptr || fsSize == 0 || mask == nullptr) return -2;
     std::vector<uint8_t> m;
     const int n = knownReadMaskCached(fsBitcode, fsSize, constantsOf(fsConstants, fsCount), binding, length, &m);
+    if (n < 0) return -2;
+    for (size_t i = 0; i < length; i++) mask[i] = i < m.size() ? m[i] : 1;
+    return n;
+}
+
+int hakios_metal_known_control_mask(const void* fsBitcode, size_t fsSize, const hakios_metal_constant* fsConstants, unsigned fsCount,
+                                     unsigned binding, unsigned char* mask, size_t length) {
+    if (fsBitcode == nullptr || fsSize == 0 || mask == nullptr) {
+        failed("a control mask needs the fragment function's bitcode and room for the mask");
+        return -1;
+    }
+    std::string why;
+    std::vector<uint8_t> m;
+    const int n = knownControlMask(fsBitcode, fsSize, constantsOf(fsConstants, fsCount), binding, length, &m, &why);
+    if (n < 0) {
+        failed(why);
+        return -1;
+    }
+    for (size_t i = 0; i < length; i++) mask[i] = i < m.size() ? m[i] : 1;
+    return n;
+}
+
+int hakios_metal_known_control_mask_cached(const void* fsBitcode, size_t fsSize, const hakios_metal_constant* fsConstants, unsigned fsCount,
+                                            unsigned binding, unsigned char* mask, size_t length) {
+    if (fsBitcode == nullptr || fsSize == 0 || mask == nullptr) return -2;
+    std::vector<uint8_t> m;
+    const int n = knownControlMaskCached(fsBitcode, fsSize, constantsOf(fsConstants, fsCount), binding, length, &m);
     if (n < 0) return -2;
     for (size_t i = 0; i < length; i++) mask[i] = i < m.size() ? m[i] : 1;
     return n;

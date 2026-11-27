@@ -399,6 +399,11 @@ int hakios_metal_known_read_mask(const void *fs_bitcode, size_t fs_size, const h
  * disk (then hakios_metal_known_read_mask takes it, and files it) */
 int hakios_metal_known_read_mask_cached(const void *fs_bitcode, size_t fs_size, const hakios_metal_constant *fs_constants,
     unsigned fs_count, unsigned binding, unsigned char *mask, size_t length);
+/* (upstream 1ed4bc4c0) control-flow-only variant of the read mask (HM_SPEC_CTRL_ONLY=1 default; 0 falls back to read mask) */
+int hakios_metal_known_control_mask(const void *fs_bitcode, size_t fs_size, const hakios_metal_constant *fs_constants,
+    unsigned fs_count, unsigned binding, unsigned char *mask, size_t length);
+int hakios_metal_known_control_mask_cached(const void *fs_bitcode, size_t fs_size, const hakios_metal_constant *fs_constants,
+    unsigned fs_count, unsigned binding, unsigned char *mask, size_t length);
 /* (redfin hm-int4) this process's GPU memory in bytes: [0] the app's buffers, [1] textures, [2] the queues' pieces and slabs
  * (held or in their reuse pools), [3] program words, [4] private memory (spills), [5] tables (VSC, kernel tables), [6] of [2]
  * the reuse pools' free bytes, [7] every GEM object the process made (the rest of it: command streams). And the queues'

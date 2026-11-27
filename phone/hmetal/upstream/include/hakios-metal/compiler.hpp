@@ -142,6 +142,9 @@ using FunctionConstants = std::vector<FunctionConstant>;
 struct KnownBuffer {
     uint32_t binding = 0;
     std::vector<uint8_t> bytes;
+    // (upstream 1ed4bc4c0) when non-empty, only bytes with fold[i] != 0 are folded into the compiled stage;
+    // non-control bytes (colours, opacities) remain dynamic UBO reads so one stage serves all animations
+    std::vector<uint8_t> fold;
 };
 // (redfin hmv4) this thread's compiles: time waiting for the compiler, time compiling, stages read from the disk cache
 // (hits) and compiled (misses), since the thread began; and whether the thread is background (its compiles wait while a
@@ -172,6 +175,12 @@ int knownReadMaskCached(const void* bitcode, size_t size, const FunctionConstant
 void cacheTotals(uint64_t out[12]);
 int knownReadMask(const void* bitcode, size_t size, const FunctionConstants& constants, uint32_t binding, size_t length,
                   std::vector<uint8_t>* mask, std::string* why);
+// (upstream 1ed4bc4c0) HM_SPEC_CTRL_ONLY=1 (default): control-flow-only mask (if/loop conditions and memory addresses)
+bool specCtrlOnly();
+int knownControlMaskCached(const void* bitcode, size_t size, const FunctionConstants& constants, uint32_t binding, size_t length,
+                           std::vector<uint8_t>* mask);
+int knownControlMask(const void* bitcode, size_t size, const FunctionConstants& constants, uint32_t binding, size_t length,
+                     std::vector<uint8_t>* mask, std::string* why);
 void setCompileBackground(bool on);
 std::unique_ptr<CompiledStage> compileStage(const void* bitcode, size_t size, std::string* why, const FunctionConstants& constants = {},
                                            uint32_t iboBase = 0, const KnownBuffer* known = nullptr);

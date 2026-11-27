@@ -5640,6 +5640,9 @@ PHASE2_EDITS = [
      '\tif (arena != nil) {\n\t\t[self setFragmentBuffer:arena offset:arenaOff atIndex:index];\n\t\treturn;\n\t}\n'
      '\tHakiosMetalBuffer *buffer = [self hakiosScratch:bytes length:length stage:"fragment" index:index];\n\n'
      '\tif (buffer != nil) {\n\t\t[self setFragmentBuffer:buffer offset:0 atIndex:index];\n\t}\n}'),
+    # 4. Control-flow-only uber specialization mask (upstream 1ed4bc4c0)
+    ('hakios_metal_known_read_mask([_fsAir bytes]', 'hakios_metal_known_control_mask([_fsAir bytes]'),
+    ('hakios_metal_known_read_mask_cached([_fsAir bytes]', 'hakios_metal_known_control_mask_cached([_fsAir bytes]'),
     # 4. 3 parallel uber-shader specialization queues (upstream 4e7237211 + HM_COMPILE_TLS)
     ('- (hakios_metal_program *)hakiosProgramFor:(hakios_metal_buffer *const *)buffers offsets:(const uint64_t *)offsets count:(unsigned)count\n{\n'
      '\tstatic dispatch_queue_t compiling;\n'
