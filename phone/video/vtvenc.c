@@ -240,7 +240,7 @@ struct ve {
 	int inflight;
 	uint32_t seq;
 	unsigned n_in, n_out, n_drop, n_err, n_zc;
-	double t_first, t_open, bytes;
+	double t_first, t_last, t_open, bytes;	/* t_last: MED-01, the last frame out */
 	int force_next, early;
 };
 
@@ -599,8 +599,9 @@ static void on_data(struct ve *v, const struct venusd_msg *m, const uint8_t *dat
 	}
 	void *token = p->token;
 	VTEncoderSessionRef s = v->session;
+	v->t_last = mono();
 	if (!v->n_out++)
-		v->t_first = mono();
+		v->t_first = v->t_last;
 	v->bytes += c.len;
 	p->emitted = 1;
 	int newqp = rc_step(v, c.len);
@@ -1230,8 +1231,8 @@ static OSStatus enc_invalidate(CMBaseObjectRef o)
 	else if (v->reader_on)
 		pthread_detach(v->reader);
 	v->reader_on = 0;
-	double span = v->n_out > 1 ? mono() - v->t_first : 0;
-	say("invalidated: %u frames in, %u out (%.1f fps from the first), %u zero-copy, %u dropped, %u refused, %.0f kbit/s",
+	double span = v->n_out > 1 ? v->t_last - v->t_first : 0;	/* MED-01: first to last frame out (was: to the invalidate) */
+	say("invalidated: %u frames in, %u out (%.1f fps first to last out), %u zero-copy, %u dropped, %u refused, %.0f kbit/s",
 	    v->n_in, v->n_out, span > 0 ? (v->n_out - 1) / span : 0.0, v->n_zc, v->n_drop, v->n_err,
 	    span > 0 ? v->bytes * 8 / span / 1e3 : 0.0);
 	return 0;
