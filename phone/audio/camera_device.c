@@ -825,7 +825,10 @@ static const struct camera {
 	bool            lens_motor;     /* focus can move (where the kernel says so: the frames' focus) */
 } cameras[3] = {
 	{ 1, "Back Camera", "com.apple.avfoundation.avcapturedevice.built-in_video:0", false, 4.38, 1.7, 1.4, 65.6,
-	  { { 4032, 3024, 30, REDWOOD_CAMERA_MODE_PHOTO }, { 4032, 2268, 60, REDWOOD_CAMERA_MODE_VIDEO60 } }, true },  /* "Photo", "Video-60" (16:9 of 4032px IMX363) */
+	  { { 4032, 3024, 30, REDWOOD_CAMERA_MODE_PHOTO }, { 4224, 2376, 60, REDWOOD_CAMERA_MODE_VIDEO60 } }, true },  /* "Photo", "Video-60" */
+	/* MED-01: 4224x2376 is NOT the Pixel sensor's size: it is D22 AVCaptureSession.plist's FigCaptureStreamFormats
+	 * "Video-60" SensorWidth/SensorHeight, the key CMCapture finds the iPhone X's 16:9 video formats by. 5f8738eb made it
+	 * 4032x2268 (the real 16:9 of the IMX363): Camera lost every 16:9 video format and recorded 1504x1128 (4:3) at ~20 fps */
 	/* redfin: the front IMX355's pictures came out upside down untouched (r18g, Camera.app's own thumbnail): turned,
 	 * as HackiOS's phone's was */
 	{ 2, "Front Camera", "com.apple.avfoundation.avcapturedevice.built-in_video:1", true, 2.59, 2.0, 1.12, 70.9,
