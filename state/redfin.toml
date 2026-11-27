@@ -41,13 +41,17 @@ note_1116 = "Re-baselined from claude/redfin-handover-2026-11-16.md sections 1 a
 # 2026-11-19: the phone runs a private camera kernel (priv-ife-<sha>, local only, not in git) as a TEMP boot for camera/display work: same public patches (1258 surf_inuse, 1260/1261 present fix) + the private camera patch. Its kern.sweet_ife* / kern.sweet_surf_inuse are temp sysctls, not kept here. This [boot] entry stays the baseline to return to.
 # 2026-11-18 (owner-confirmed Touch ID baseline): kernel ws-tid-k ec02376 (Touch ID line + sweettouchid=1), image r5tid17 = base mesa-a1 + cmdline ...-tid2 (keepsyms=1 dropped, sweetfbx=263)
 # Paths state.py may write (roots) and how the dump is read. Outside roots or under firmware: apply refuses.
-image = "rui90q"
-base = "rui90p"
-kernel_dir = "builds/xnu/ui90-appgate-ca10c4fd95"
-kernel_branch = "ui90"
-kernel_sha = "ca10c4fd95"
-kernel_uuid = "9484C3F0-12AB-3D8F-8A94-B367B9C3C1D6"
-cmdline_file = "rui90q/rui90q.cmdline"
+# 2026-11-27 (owner: "the phone feels smooth"): DEFAULT = kernel ui90-appgate b67a8daf88 (local only; 1326 adaptive per-app
+# GPU gate, kern.sweet_app_gpu_gate=3), image rui90r (base rui90q); HakiosMetal ui90-gmem-depth 9728bc69a4 + env with Photos
+# GMEM (MobileSlideShow:HM_GMEM=auto,128 + HM_GMEM_DEPTH=1) and *:HM_XR_ROW=0. Docs: claude/redfin-status-2026-11-27-safari-photos.md.
+# Previous default: ui90-appgate ca10c4fd95 / rui90q.
+image = "rui90r"
+base = "rui90q"
+kernel_dir = "builds/xnu/ui90-appgate-b67a8daf88"
+kernel_branch = "ui90-appgate"
+kernel_sha = "b67a8daf88"
+kernel_uuid = "3AECC25A-99CA-3D9E-A095-539DDD267D6A"
+cmdline_file = "rui90r/rui90r.cmdline"
 bootargs = "debug=0xc serial=3 cpus=8 rd=ufsroot0 ufsrw=1 rootrw=1 unentitled_ios_sim_launch=1 ignition_level=1 launchd_unsecure_cache=1 wdt=-1 sweetfb_noconsole=1 sweetfb_hz=90 sweetusb=2 sweetgpufreq=4 sweetbattery=1 sweetgpu=1 sweetmtl=2 sectouch=1 sweethaptic=2 sweetbl=1 sweetnull=backboardd sweettorch=2 sweetcam=2 sweetcamdev=1 flamecpufreq=2 sweetbig=2 adsp=2 adsp_sleep=1 sndgpio=1 sound=4 mic=1 micgain=51 sweetbtnub=7 btbridge=1 sweetfbx=263 sectouchx=0xd sweetfbflip=1 sweetgov=4060 sweetrtcoff=1792779327 xram=15 sweetabp=15 sweetbb=31 sweetufs=15 sweetubwc=2 sweettouchid=1 sweetui90=29"
 
 [managed]
@@ -1036,15 +1040,15 @@ note = "AirFair moved aside (FairPlay off; KNOWN-GOOD rk3a notes)"
 
 [[bundle]]
 path = "/var/local/hmetal/lib/HakiosMetal.bundle"
-source = "builds/hmetal-mesa/ui90-xrenc-454ed8787b/bench/HakiosMetal.bundle"
+source = "builds/hmetal-mesa/ui90-gmem-depth-9728bc69a4/bench/HakiosMetal.bundle"
 target = "hmetal-mesa"
-ref = "ui90"
-sha = "454ed8787b"
-note = "2026-11-26 (Phase 2.1+2.3): pure-ALU xr_encode + GPU xr_decode on XR render target loads + HM_TEX_CACHE fbTarget hash fix & default off (fixes CC slider striping/dock flicker) + opt-in HM_TEX_CACHE_ALL=1 and HM_BUF_CACHE=1. Previous 4a9d5cd855."
+ref = "ui90-gmem-depth"
+sha = "9728bc69a4"
+note = "2026-11-27 (owner default): ui90-gmem-depth 9728bc69a4 = ui90 + HM_GMEM_DEPTH=1 opt-in (GMEM depth/stencil), xr_encode v3 (4-px b3a8 alpha for any pitch), xr kernels' tables rebuilt/parked per Gpu, HM_XR_ROW (64x1 groups, env keeps 0). Previous: ui90-xrenc 454ed8787b."
 restart = "backboardd"
 CFBundleIdentifier = "org.redfin.hakios-metal-bench"
 CFBundleVersion = "1"
-files = { HakiosMetal = "cd9a1a4829bb3278176ade3b27ca3067b008a1d25fa15acc2c8119c614523cd0", "Info.plist" = "4e5e31dbeee1dddbe8cee3b74cbe495dd24ffeb0849aeca21fc9b0405417aebe", "_CodeSignature/CodeResources" = "ceb300186b94ec9e9f3b2431a3c64788f9eb25ed4dc3dfe892ae68eeb50f4299" }
+files = { HakiosMetal = "3850fd2816fffcd72a3eb1c3859bf92609d598a6cb54892339b0083aac431400", "Info.plist" = "4e5e31dbeee1dddbe8cee3b74cbe495dd24ffeb0849aeca21fc9b0405417aebe", "_CodeSignature/CodeResources" = "6e0bdb1f390799811878a99c9b64608c4b3a5bdd159e526ea25894f26411bfd1" }
 
 [[bundle]]
 path = "/var/local/hmetal/lib/SweetMetal2.bundle"
@@ -1433,6 +1437,13 @@ HM_UBWC_DISPLAY=1
 
 # Phase 2.3: recycle Maps MTLBuffers safely in HM_RT_CACHE (zeroed on reuse)
 Maps:HM_BUF_CACHE=1
+
+# 2026-11-27 (Photos, p5-photos-gmemd128): its own full-screen 1125x2436 pass (depth/stencil, ~33 draws, 8.4 ms in
+# sysmem) into GMEM: pass GPU time 900 -> ~400 ms per 2 s, on-time frames 56% -> 74%, 4+-vsync frames 16 -> 0.
+MobileSlideShow:HM_GMEM=auto,128
+MobileSlideShow:HM_GMEM_DEPTH=1
+# 2026-11-27: the 64x1 xr groups (HM_XR_ROW, build default on) measured neutral (3.84 ms either way): kept at 8x8.
+*:HM_XR_ROW=0
 """
 mode = "755"
 
