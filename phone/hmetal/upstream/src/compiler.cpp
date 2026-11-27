@@ -116,8 +116,40 @@ ir3_compiler* makeCompiler() {
 // thread never waits behind a background compile that runs at background priority on a little core -- the wait that
 // made AdrenoMetal's window server spend 755 ms of wall time on 88 ms of compiling (UniXNU/AdrenoMetal c135133).
 // One compilation at a time per compiler still: compileStage flips has_preamble on the compiler it holds.
-thread_local int tCompilerSlot = 0;   // 1 inside a background CompileTurn with the split on
+bool tlsCompilerOn() {
+    static const bool on = [] { const char* e = getenv("HM_COMPILE_TLS"); return e == nullptr || e[0] == 0 || atoi(e) != 0; }();
+    return on;
+}
+// (upstream 29e1664fb, redfin A620/A635-aware) one ir3_compiler per compiling thread: zero lock contention between
+// the render thread and background/parallel specialization threads; destroyed cleanly when the thread exits
+struct ThreadCompiler {
+    ir3_compiler* compiler = nullptr;
+    uint32_t chipId = 0;
+    ir3_compiler* get() {
+        const uint32_t want = a6xx::chip().chipId;
+        if (compiler != nullptr && chipId == want) return compiler;
+        if (compiler != nullptr) {
+            ir3_compiler_destroy(compiler);
+            glsl_type_singleton_decref();
+            compiler = nullptr;
+        }
+        compiler = makeCompiler();
+        chipId = want;
+        return compiler;
+    }
+    ~ThreadCompiler() {
+        if (compiler != nullptr) {
+            ir3_compiler_destroy(compiler);
+            glsl_type_singleton_decref();
+        }
+    }
+};
+thread_local int tCompilerSlot = 0;   // 1 inside a background CompileTurn with HM_COMPILE_TLS=0 + HM_COMPILE_SPLIT=1
 ir3_compiler* theCompiler() {
+    if (tlsCompilerOn()) {
+        thread_local ThreadCompiler mine;
+        return mine.get();
+    }
     static ir3_compiler* compiler = makeCompiler();
     if (tCompilerSlot == 0) return compiler;
     static ir3_compiler* background = makeCompiler();
@@ -1514,6 +1546,15 @@ struct CacheReader {
         return true;
     }
     uint32_t u32() { uint32_t v = 0; raw(&v, 4); return v; }
+    // (upstream d7170b7fa) a count bounded by the bytes left in the file, so a corrupt cache never OOMs
+    uint32_t count(size_t each) {
+        const uint32_t n = u32();
+        if (!ok || each == 0 || size_t(end - p) / each < n) {
+            ok = false;
+            return 0;
+        }
+        return n;
+    }
     std::string str() {
         uint32_t n = u32();
         if (!ok || size_t(end - p) < n) { ok = false; return {}; }
@@ -1656,7 +1697,8 @@ void cacheWritesDrain() {
 }
 
 bool writeFileAtomically(const std::string& path, const std::string& data) {
-    const std::string tmp = path + ".tmp";
+    static std::atomic<uint64_t> seq{0};
+    const std::string tmp = path + ".tmp." + std::to_string(getpid()) + "." + std::to_string(seq.fetch_add(1, std::memory_order_relaxed));
     FILE* f = fopen(tmp.c_str(), "wb");
     if (f == nullptr) return false;
     const bool written = fwrite(data.data(), 1, data.size(), f) == data.size();
@@ -1733,15 +1775,26 @@ std::string stageCacheDigest(const CompiledStage& s) {
     return w.out;
 }
 
+// (upstream d7170b7fa) validate a cached stage against the compiler's own limits before trusting its table counts
+bool stageWithinLimits(const CompiledStage& c) {
+    const Stage& s = c.stage;
+    const Kernel& k = s.k;
+    const uint64_t bytes = 4ull * c.words.size();
+    return s.kind <= kStageFragment && s.numInputs <= kMaxStageInputs && s.numOutputs <= kMaxStageOutputs &&
+           s.numColorOutputs <= kMaxColorOutputs && s.numSamplerPrefetch <= kMaxSamplerPrefetch && k.numUboRanges <= kMaxUboRanges &&
+           k.numTextureSlots <= kMaxTextureSlots && k.numBufs <= kMaxBufs && 128ull * k.instrlen <= bytes &&
+           k.constantDataOffset % 4 == 0 && uint64_t(k.constantDataOffset) + k.constantDataSize <= bytes;
+}
+
 std::unique_ptr<CompiledStage> stageCacheParse(const std::string& data) {
     CacheReader r{reinterpret_cast<const uint8_t*>(data.data()), reinterpret_cast<const uint8_t*>(data.data()) + data.size()};
     auto s = std::make_unique<CompiledStage>();
     if (r.u32() != kCacheMagic || !r.raw(&s->stage, sizeof(s->stage))) return nullptr;
-    s->words.resize(r.u32());
+    s->words.resize(r.count(4));
     r.raw(s->words.data(), s->words.size() * 4);
-    s->immediates.resize(r.u32());
+    s->immediates.resize(r.count(4));
     r.raw(s->immediates.data(), s->immediates.size() * 4);
-    s->resources.resize(r.u32());
+    s->resources.resize(r.count(4 * 3 + 8 + 4 + 4 * 3));
     for (Resource& res : s->resources) {
         res.kind = Resource::Kind(r.u32());
         res.index = r.u32();
@@ -1755,9 +1808,9 @@ std::unique_ptr<CompiledStage> stageCacheParse(const std::string& data) {
         res.argbufOffset = r.u32();
         res.readEnd = r.u32();
     }
-    s->varyingNames.resize(r.u32());
+    s->varyingNames.resize(r.count(4));
     for (std::string& v : s->varyingNames) v = r.str();
-    s->inlineSamplers.resize(r.u32());
+    s->inlineSamplers.resize(r.count(4 + sizeof(Sampler)));
     for (auto& is : s->inlineSamplers) {
         is.first = r.u32();
         r.raw(&is.second, sizeof(is.second));
@@ -1773,6 +1826,7 @@ std::unique_ptr<CompiledStage> stageCacheParse(const std::string& data) {
     s->stage.k.numImmediates = uint32_t(s->immediates.size());
     s->stage.k.name = s->name.c_str();
     s->stage.k.source = "";
+    if (!stageWithinLimits(*s)) return nullptr;
     return s;
 }
 
@@ -1909,6 +1963,7 @@ uint64_t threadCpuNs() {
 class CompileTurn {
 public:
     CompileTurn() {
+        if (tlsCompilerOn()) return;   // (upstream 29e1664fb) each thread owns its own ir3_compiler
         const uint64_t t0 = nowNs();
         if (tBackground && splitOn()) {
             lock_ = std::unique_lock<std::mutex>(gBackgroundCompilerLock);

@@ -105,7 +105,8 @@ private:
     // (ws-hm-int13) N more words at the end, uninitialised as far as the caller is concerned (it writes them all)
     uint32_t* grow(size_t n) {
         const size_t o = words_.size();
-        if (o + n > words_.capacity()) words_.reserve(std::max(o + n, 2 * words_.capacity()));
+        // (upstream 243acf852) start at 512 words so fresh draw/pass streams skip 8 doubling reallocations
+        if (o + n > words_.capacity()) words_.reserve(std::max<size_t>({512, o + n, 2 * words_.capacity()}));
         words_.resize(o + n);
         return words_.data() + o;
     }
