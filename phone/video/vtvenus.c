@@ -1821,8 +1821,26 @@ __attribute__((visibility("default"))) void ExampleIPBDecoderRegister(void)
 	if (st)
 		say("VTRegisterVideoDecoderWithInfo avc1: OSStatus %d", (int)st);
 	pthread_once(&cfg_once, cfg_load);
-	if (cfg.hevc && (st = VTRegisterVideoDecoderWithInfo(kCMVideoCodecType_HEVC, info, (void *)create_instance)))
-		say("VTRegisterVideoDecoderWithInfo hvc1: OSStatus %d", (int)st);	/* 4e; VTVENUS_HEVC=0: not registered */
+	if (cfg.hevc) {
+		/* MED-03: VT only offers an HEVC stream to decoders whose VTSupportedProfileArray lists its
+		 * general_profile_idc (without it create_instance was never called for hvc1: -12906 with
+		 * hardware required). Venus here: 8-bit 4:2:0 Main (1) only; Main10 etc. stay with the software decoder */
+		int main_profile = 1;
+		CFNumberRef pn = CFNumberCreate(NULL, kCFNumberIntType, &main_profile);
+		CFArrayRef profiles = pn ? CFArrayCreate(NULL, (const void **)&pn, 1, &kCFTypeArrayCallBacks) : NULL;
+		CFMutableDictionaryRef hinfo = info ? CFDictionaryCreateMutableCopy(NULL, 0, info) : NULL;
+
+		if (hinfo && profiles)
+			CFDictionarySetValue(hinfo, CFSTR("VTSupportedProfileArray"), profiles);
+		if ((st = VTRegisterVideoDecoderWithInfo(kCMVideoCodecType_HEVC, hinfo ? hinfo : info, (void *)create_instance)))
+			say("VTRegisterVideoDecoderWithInfo hvc1: OSStatus %d", (int)st);	/* 4e; VTVENUS_HEVC=0: not registered */
+		if (hinfo)
+			CFRelease(hinfo);
+		if (profiles)
+			CFRelease(profiles);
+		if (pn)
+			CFRelease(pn);
+	}
 	if (info)
 		CFRelease(info);
 }
