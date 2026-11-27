@@ -35,7 +35,7 @@ extern void sweet_wake_prof_reset(int on);
 extern int sweet_wake_top_fmt(char *buf, size_t len);
 extern int sweet_irq_top_fmt(char *buf, size_t len);
 
-uint32_t sweet_wake_opt;                /* 1310: default 0 */
+uint32_t sweet_wake_opt = 0x7b;         /* 1310/1610: default 0x7b (adsp|bb|gpu_dcvs|keys|gov|ipa_idle; vsync 0x4 off) */
 uint32_t sweet_vsync_idle_ms = 100;
 uint32_t sweet_vsync_idle_pauses, sweet_vsync_idle_resumes, sweet_vsync_idle_held;     /* SweetFramebuffer.cpp */
 
@@ -123,7 +123,7 @@ sysctl_sweet_wake_opt SYSCTL_HANDLER_ARGS
 	return 0;
 }
 SYSCTL_PROC(_kern, OID_AUTO, sweet_wake_opt, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, 0, 0, sysctl_sweet_wake_opt,
-    "I", "redfin 1310: idle timer gates MASK (default 0 = as before; see bsd/dev/sweet_wakeprof.c)");
+    "I", "redfin 1310/1610: idle timer gates MASK (default 0x7b; see bsd/dev/sweet_wakeprof.c)");
 
 static int
 sysctl_sweet_vsync_idle_ms SYSCTL_HANDLER_ARGS
