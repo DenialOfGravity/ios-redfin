@@ -41,17 +41,17 @@ note_1116 = "Re-baselined from claude/redfin-handover-2026-11-16.md sections 1 a
 # 2026-11-19: the phone runs a private camera kernel (priv-ife-<sha>, local only, not in git) as a TEMP boot for camera/display work: same public patches (1258 surf_inuse, 1260/1261 present fix) + the private camera patch. Its kern.sweet_ife* / kern.sweet_surf_inuse are temp sysctls, not kept here. This [boot] entry stays the baseline to return to.
 # 2026-11-18 (owner-confirmed Touch ID baseline): kernel ws-tid-k ec02376 (Touch ID line + sweettouchid=1), image r5tid17 = base mesa-a1 + cmdline ...-tid2 (keepsyms=1 dropped, sweetfbx=263)
 # Paths state.py may write (roots) and how the dump is read. Outside roots or under firmware: apply refuses.
-# 2026-11-27 (owner: "the phone feels smooth"): DEFAULT = kernel ui90-appgate b67a8daf88 (local only; 1326 adaptive per-app
-# GPU gate, kern.sweet_app_gpu_gate=3), image rui90r (base rui90q); HakiosMetal ui90-gmem-depth 9728bc69a4 + env with Photos
-# GMEM (MobileSlideShow:HM_GMEM=auto,128 + HM_GMEM_DEPTH=1) and *:HM_XR_ROW=0. Docs: claude/redfin-status-2026-11-27-safari-photos.md.
-# Previous default: ui90-appgate ca10c4fd95 / rui90q.
-image = "rui90r"
-base = "rui90q"
-kernel_dir = "builds/xnu/ui90-appgate-b67a8daf88"
-kernel_branch = "ui90-appgate"
-kernel_sha = "b67a8daf88"
-kernel_uuid = "3AECC25A-99CA-3D9E-A095-539DDD267D6A"
-cmdline_file = "rui90r/rui90r.cmdline"
+# 2026-11-27 (owner default): kernel ui90-panic-netlog 9528af0445 (ui90 + 1327 panic netlog flush & active-idle MMIO
+# breadcrumbs across sweet_usb/wlan/ipa/ufs/bb/DSI + 1328 lck_spin_t ipcc_lock fix for @waitq.c:1350 fastboot drops),
+# image rui90t (base rui90r); HakiosMetal ui90-upstream-port fb4583c72a (all Phase 1+2 + Points 1 & 2 Metal improvements).
+# Previous default: ui90-appgate b67a8daf88 / rui90r.
+image = "rui90t"
+base = "rui90r"
+kernel_dir = "builds/xnu/ui90-panic-netlog-9528af0445"
+kernel_branch = "ui90-panic-netlog"
+kernel_sha = "9528af0445"
+kernel_uuid = "3049DF4E-0F6B-3BE7-9D04-B240F9936249"
+cmdline_file = "rui90t/rui90t.cmdline"
 bootargs = "debug=0xc serial=3 cpus=8 rd=ufsroot0 ufsrw=1 rootrw=1 unentitled_ios_sim_launch=1 ignition_level=1 launchd_unsecure_cache=1 wdt=-1 sweetfb_noconsole=1 sweetfb_hz=90 sweetusb=2 sweetgpufreq=4 sweetbattery=1 sweetgpu=1 sweetmtl=2 sectouch=1 sweethaptic=2 sweetbl=1 sweetnull=backboardd sweettorch=2 sweetcam=2 sweetcamdev=1 flamecpufreq=2 sweetbig=2 adsp=2 adsp_sleep=1 sndgpio=1 sound=4 mic=1 micgain=51 sweetbtnub=7 btbridge=1 sweetfbx=263 sectouchx=0xd sweetfbflip=1 sweetgov=4060 sweetrtcoff=1792779327 xram=15 sweetabp=15 sweetbb=31 sweetufs=15 sweetubwc=2 sweettouchid=1 sweetui90=29"
 
 [managed]
@@ -1040,15 +1040,15 @@ note = "AirFair moved aside (FairPlay off; KNOWN-GOOD rk3a notes)"
 
 [[bundle]]
 path = "/var/local/hmetal/lib/HakiosMetal.bundle"
-source = "builds/hmetal-mesa/ui90-upstream-port-2b527810a3/bench/HakiosMetal.bundle"
+source = "builds/hmetal-mesa/ui90-upstream-port-fb4583c72a/bench/HakiosMetal.bundle"
 target = "hmetal-mesa"
 ref = "ui90-upstream-port"
-sha = "2b527810a3"
-note = "2026-11-27 (owner default): ui90-upstream-port 2b527810a3 = ui90 + upstream Metal port (Phase 1+2: last-4 wrapped IOSurface cache, bounds/quarantine/slice-level-link fixes, GMEM partial-screen/DontCare/light-fetch-barrier, 512-word PM4 pre-reserve, HM_COMPILE_TLS with process-lifetime nir_options/glsl_type_singleton, 64KB setBytes arena, 3x spec queues, placement heaps, HM_SPEC_CTRL_ONLY, AIR fuzz hardening). Verified 39.7 fps / 6.13 ms GPU / 0 dropped / 0 crashes. Previous: ui90-gmem-depth 9728bc69a4."
+sha = "fb4583c72a"
+note = "2026-11-27 (owner default): ui90-upstream-port fb4583c72a = ui90 + upstream Metal port (Phase 1+2 + Points 1 & 2: IB2 stream splitting, CommandQueue lifetime, CB lock deadlock, cache fstat hardening, last-4 wrapped IOSurface cache, bounds/quarantine/slice-level-link fixes, GMEM partial-screen/DontCare/light-fetch-barrier, 512-word PM4 pre-reserve, HM_COMPILE_TLS, 64KB setBytes arena, 3x spec queues, placement heaps, HM_SPEC_CTRL_ONLY, AIR fuzz hardening). Verified 39.6 fps / 6.02 ms GPU / 0 dropped. Previous: 2b527810a3."
 restart = "backboardd"
 CFBundleIdentifier = "org.redfin.hakios-metal-bench"
 CFBundleVersion = "1"
-files = { HakiosMetal = "7fef3a8ceaa0f9bacbdc527cf30174299c94e2fcfc8c7979c4860865d6231f33", "Info.plist" = "4e5e31dbeee1dddbe8cee3b74cbe495dd24ffeb0849aeca21fc9b0405417aebe", "_CodeSignature/CodeResources" = "de059ca56c199f6db32b6caa095df4d9de701e3b93e08ad17d4fbb50285ff8b4" }
+files = { HakiosMetal = "5ec5c99f667196e590b40dc943d3c61f26c4e5a600108c9a2af6a29d86897670", "Info.plist" = "4e5e31dbeee1dddbe8cee3b74cbe495dd24ffeb0849aeca21fc9b0405417aebe", "_CodeSignature/CodeResources" = "81b334af56b32501a6755a0408266301e0fd3c4651b0ac91b1118673070ca5b4" }
 
 [[bundle]]
 path = "/var/local/hmetal/lib/SweetMetal2.bundle"
