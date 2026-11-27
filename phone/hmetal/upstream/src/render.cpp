@@ -3566,6 +3566,13 @@ void appendStream(pm4::Stream& to, const pm4::Stream& from) {
 // stream's back -- anything but the waits, loads, draws, events and markers a draw is made of.
 // (redfin ws-hm-perf) switches, read once: HM_DUAL=upstream (a pass recorded both ways while its like had half the
 // GMEM bar or more), HM_SCRATCH=0 (four new streams a draw)
+// (ui90 ubwc-gmem) HM_GMEM_ATEND=1 (with HM_GMEM=N): every pass recorded both ways and put in GMEM or sysmem at its end by
+// its own draws, never by its like's history (backboardd's full-screen composite of 34 draws shares its like with that
+// target's passes of 4 and was judged by them: sysmem, 8.7 ms); the cost is each draw encoded twice
+static bool gmemAtEnd() {
+    static const bool v = [] { const char* e = getenv("HM_GMEM_ATEND"); return e != nullptr && atoi(e) != 0; }();
+    return v;
+}
 static bool dualUpstream() {
     static const bool v = [] {
         const char* e = getenv("HM_DUAL");
@@ -4846,7 +4853,9 @@ bool CommandBuffer::draw(const Program& program, const RenderPass& passGiven, co
         if (gmem && gmemMinDraws_ != 0) {
             const uint32_t peak = queue_.peakDraws(kind, ordinal), last = queue_.lastDraws(kind, ordinal);
             uint32_t steady = 0;
-            if (peak != 0 && peak < gmemMinDraws_ / 2) {
+            if (gmemAtEnd()) {
+                dual = true;
+            } else if (peak != 0 && peak < gmemMinDraws_ / 2) {
                 gmem = false;
                 gmemWhy_ = "its like weighed " + std::to_string(peak) + " at most lately (draws, fetching ones weighted)";
             } else if (!dualUpstream() && queue_.stableDraws(kind, ordinal, &steady)) {
