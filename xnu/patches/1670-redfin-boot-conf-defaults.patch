@@ -1,0 +1,202 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Fri, 27 Nov 2026 11:30:00 +0100
+Subject: [PATCH] 1670 redfin: compile boot.conf sysctl defaults into the kernel (KMV-04)
+
+Compile the always-wanted /var/local/sweetctl/boot.conf defaults directly into
+the kernel so boots no longer depend on SpringBoard running sweetctl boot-apply:
+
+- kern.sweet_chg=1, kern.sweet_chg_sdp_ma=900 (lazy k9_save + runtime SPMI
+  enable on first k9_tick in sweet_charger.c; sweet_chg=0 still restores ABL)
+- kern.sweet_mqrtr_aux=1 (sweet_bb.c)
+- kern.sweet_qmux_pds=1 (sweet_qmux.c)
+- kern.sweet_ife=1 (sweet_cam_ife.h; sweetife=0 still overrides)
+- kern.sweet_surf_inuse=1 (SweetSurface.cpp; sweetsurfinuse=0 still overrides)
+- kern.sweet_rpmh_recover=3, kern.sweet_rpmh_agg=3, kern.sweet_rpmh_tcs=3 (sweet_rpmh.c)
+- kern.sweet_vmmu=1 (sweet_vmmu.c)
+- kern.sweet_swapdone=1, kern.sweet_pace_min=2000 (SweetFramebuffer.cpp;
+  sweetswapdone/sweetpace_min boot-args still override)
+
+(kern.sweet_wifi_sig=35 and kern.sweet_pace=0 were already the compiled defaults.)
+---
+diff --git a/bsd/dev/sweet_bb.c b/bsd/dev/sweet_bb.c
+index 9227825..8d218de 100644
+--- a/bsd/dev/sweet_bb.c
++++ b/bsd/dev/sweet_bb.c
+@@ -660,7 +660,7 @@ static struct sbb_qr_slot qr_slots[SBB_QR_NPORTS];
+ static uint32_t qr_next;
+ static uint32_t aux_used;               /* bit i = port SBB_AUX_PORT0 + i sent DATA (DEL_CLIENT at close) */
+ static uint64_t aux_delcl;
+-static int mqrtr_aux = 0;               /* 1124: kern.sweet_mqrtr_aux */
++static int mqrtr_aux = 1;               /* 1124: kern.sweet_mqrtr_aux (1670: default 1) */
+ 
+ static bool
+ aux_port(uint32_t port)
+diff --git a/bsd/dev/sweet_cam_ife.h b/bsd/dev/sweet_cam_ife.h
+index e73c00e..212746e 100644
+--- a/bsd/dev/sweet_cam_ife.h
++++ b/bsd/dev/sweet_cam_ife.h
+@@ -106,7 +106,7 @@ IFE_KNOBS(IFE_K_DECL)
+ #define IFE_K_SYSCTL(n, d, s) SYSCTL_UINT(_kern, OID_AUTO, sweet_ife_##n, CTLFLAG_RW | CTLFLAG_LOCKED, &ife_k_##n, 0, "redfin 1257: " s);
+ IFE_KNOBS(IFE_K_SYSCTL)
+ 
+-static uint32_t ife_level;      /* sweetife, kern.sweet_ife (below) */
++static uint32_t ife_level = 1;  /* sweetife, kern.sweet_ife (1670: default 1) */
+ /* up to 8 extra writes after the configuration, before the first reg_update: target << 62 | offset << 32 | value
+  * (target 1 IFE0, 2 CSID0, 3 camcc; offset within the mapping, 4-aligned) -- for the first phone tests */
+ static uint64_t ife_xw[8];
+diff --git a/bsd/dev/sweet_charger.c b/bsd/dev/sweet_charger.c
+index 4bed168..4db2e1d 100644
+--- a/bsd/dev/sweet_charger.c
++++ b/bsd/dev/sweet_charger.c
+@@ -253,8 +253,8 @@ sweet_charger_dump(void)
+  */
+ static LCK_GRP_DECLARE(k9_grp, "sweet_chg");
+ static LCK_MTX_DECLARE(k9_mtx, &k9_grp);
+-static int k9_on;
+-static int k9_sdp_ma = 500;
++static int k9_on = 1;
++static int k9_sdp_ma = 900;
+ static bool k9_saved;
+ static unsigned k9_ticks;
+ static const uint16_t k9_regs[] = { 0x1370, 0x1366, 0x1342, 0x1365, 0x1061 };
+@@ -343,11 +343,29 @@ k9_line(void)
+ static bool
+ k9_tick(void)
+ {
++	if (__atomic_load_n(&k9_on, __ATOMIC_RELAXED) && !__atomic_load_n(&k9_saved, __ATOMIC_RELAXED)) {
++		if (sweet_spmi_init() != 0) {
++			return false;
++		}
++	}
+ 	lck_mtx_lock(&k9_mtx);
+ 	if (!k9_on) {
+ 		lck_mtx_unlock(&k9_mtx);
+ 		return false;
+ 	}
++	if (!k9_saved) {
++		if (!k9_save()) {
++			k9_on = 0;
++			lck_mtx_unlock(&k9_mtx);
++			return false;
++		}
++		sweet_spmi_write_runtime(1);
++		k9_ticks = 0;
++		k9.plugged = false;
++		k9.icl = k9.fcc = 0;
++		printf("SWEET CHG: 1123 kern.sweet_chg=1 (default; SDP %d mA, FCC cap %u mA, FV and watchdog untouched)\n",
++		    k9_sdp_ma, k9_fcc_cap());
++	}
+ 	uint8_t usbin, apsd_st, apsd, snk, st7, die, range;
+ 	if (!chg_rd(0x1310, &usbin) || !chg_rd(0x1307, &apsd_st) || !chg_rd(0x1308, &apsd) ||
+ 	    !chg_rd(0x1506, &snk) || !chg_rd(0x100d, &st7) || !chg_rd(0x1607, &die) || !chg_rd(0x1606, &range)) {
+@@ -451,7 +469,7 @@ sysctl_sweet_chg SYSCTL_HANDLER_ARGS
+ 	return 0;
+ }
+ SYSCTL_PROC(_kern, OID_AUTO, sweet_chg, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, 0, 0, sysctl_sweet_chg, "I",
+-    "1123: 1 = kernel keeps USB charging set up (ICL from port type, FCC <= ABL); 0 = ABL's setup (default)");
++    "1123: 1 = kernel keeps USB charging set up (ICL from port type, FCC <= ABL, default); 0 = ABL's setup");
+ 
+ static int
+ sysctl_sweet_chg_sdp_ma SYSCTL_HANDLER_ARGS
+@@ -470,7 +488,7 @@ sysctl_sweet_chg_sdp_ma SYSCTL_HANDLER_ARGS
+ 	return 0;
+ }
+ SYSCTL_PROC(_kern, OID_AUTO, sweet_chg_sdp_ma, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, 0, 0, sysctl_sweet_chg_sdp_ma,
+-    "I", "1123: SDP (PC port) input limit with kern.sweet_chg=1: 500 (hardware, default) .. 900 mA");
++    "I", "1123: SDP (PC port) input limit with kern.sweet_chg=1: 500 (hardware) .. 900 mA (default 900)");
+ 
+ static int
+ sysctl_sweet_chg_dump SYSCTL_HANDLER_ARGS
+diff --git a/bsd/dev/sweet_qmux.c b/bsd/dev/sweet_qmux.c
+index c04dca5..026cd61 100644
+--- a/bsd/dev/sweet_qmux.c
++++ b/bsd/dev/sweet_qmux.c
+@@ -4633,7 +4633,7 @@ struct pdsr {
+ 	uint32_t pipe, sess, tag;
+ 	uint16_t code, len;
+ };
+-static int pds_relay = 0, pds_relay_ms = 400;
++static int pds_relay = 1, pds_relay_ms = 400;
+ static struct {
+ 	uint32_t port;                          /* the relay client's QRTR port (0 = not there) */
+ 	unsigned dev;                           /* 1124: its device: SBB_DEV_WLAND or SBB_DEV_AUX (sweetlocd) */
+diff --git a/bsd/dev/sweet_rpmh.c b/bsd/dev/sweet_rpmh.c
+index ba36dd5..ce54fb0 100644
+--- a/bsd/dev/sweet_rpmh.c
++++ b/bsd/dev/sweet_rpmh.c
+@@ -164,7 +164,7 @@ static bool rh_poisoned;
+  *              enabled in it is refused EBUSY by the existing in-flight check). An uncertain write (EIO in the
+  *              middle of programming) or a second timeout keeps everything refused, as before.
+  */
+-static unsigned rh_recover;
++static unsigned rh_recover = 3;
+ static int rh_q_tcs = -1;               /* the TCS quarantined by a clean timeout, -1 none */
+ static bool rh_q_hard;                  /* a state bit 1 must not bypass (uncertain write, second timeout) */
+ static unsigned rh_q_n;
+@@ -355,7 +355,7 @@ rh_lookup(const char *res, uint32_t *address)
+ #define RH_FAST_US      50u
+ #define RH_AMBIG_POLLS  40u      /* ~1 ms at the ~26 us that delay(1) takes here */
+ #define RH_RETRIG_N     3u
+-static unsigned rh_tcsmode, rh_tcstest;
++static unsigned rh_tcsmode = 3, rh_tcstest;
+ static unsigned rh_tcs_votes, rh_tcs_fastseen, rh_tcs_ambig, rh_tcs_retrig, rh_tcs_accept, rh_tcs_tmo, rh_tcs_gapmax;
+ static uint64_t rh_fast_abs;
+ SYSCTL_UINT(_kern, OID_AUTO, sweet_rpmh_tcs, CTLFLAG_RW | CTLFLAG_LOCKED, &rh_tcsmode, 0,
+@@ -697,7 +697,7 @@ rh_blocked(void)
+ #define RH_AGG_N        24u
+ #define RH_AGG_KEEP     1u
+ #define RH_AGG_MASK     2u
+-static unsigned rh_agg;
++static unsigned rh_agg = 3;
+ SYSCTL_UINT(_kern, OID_AUTO, sweet_rpmh_agg, CTLFLAG_RW | CTLFLAG_LOCKED, &rh_agg, 0,
+     "1269: BCM votes: 0 last write wins | 1 per-client aggregate (sum x, max y) | 3 also skip unchanged sends");
+ static struct {
+diff --git a/bsd/dev/sweet_vmmu.c b/bsd/dev/sweet_vmmu.c
+index 09b78ee..3ac5792 100644
+--- a/bsd/dev/sweet_vmmu.c
++++ b/bsd/dev/sweet_vmmu.c
+@@ -120,7 +120,7 @@ static unsigned vmu_nents;
+ static uint8_t vmu_minor_open[VM_MINORS];
+ static unsigned vmu_open_count;
+ static int vmu_clone_next;
+-static int vmu_enabled;                  /* kern.sweet_vmmu */
++static int vmu_enabled = 1;              /* kern.sweet_vmmu (1670: default 1) */
+ static int vmu_cb = -1;
+ static uint64_t vmu_asid, vmu_l1;         /* the bank's ASID, L1 table PA (userland's) */
+ static vm_offset_t vmu_smmu;             /* the whole SMMU (1 MB device mapping) */
+diff --git a/iokit/Kernel/arm/SweetFramebuffer.cpp b/iokit/Kernel/arm/SweetFramebuffer.cpp
+index 7f49a60..75fb9d8 100644
+--- a/iokit/Kernel/arm/SweetFramebuffer.cpp
++++ b/iokit/Kernel/arm/SweetFramebuffer.cpp
+@@ -186,7 +186,7 @@ static uint32_t sweet_pace;
+  *      blits queued behind the next frame's render on the one ring (fence 13 -> 27-37 ms, dropped 1 -> 11)
+  * MIN defaults to 8000 us. Line SWEET FB: pace 5s.
+  */
+-static uint32_t sweet_pace_min = 8000;
++static uint32_t sweet_pace_min = 2000;
+ 
+ /*
+  * 0987: boot-arg sweetswapdone=MASK, poke p swapdone [MASK | trace]. backboardd only ever turns on notification
+@@ -198,7 +198,7 @@ static uint32_t sweet_pace_min = 8000;
+  *   0x2  trace: the next 256 events (SwapBegin/End/Wait, the swapper's GPU submits, ticks, swap-done) with thread
+  *        ids and times, printed as SWEET SWAPTRACE lines once full; p swapdone trace arms it again
+  */
+-static uint32_t sweet_swapdone;
++static uint32_t sweet_swapdone = 1;
+ 
+ /*
+  * 0995 (ws-u-pace3): boot-args sweetvsync=MASK sweetvsync_lead=US, poke p vsync [MASK [LEAD_US]] (0 = as 0994).
+diff --git a/iokit/Kernel/arm/SweetSurface.cpp b/iokit/Kernel/arm/SweetSurface.cpp
+index c67baba..d62d8ad 100644
+--- a/iokit/Kernel/arm/SweetSurface.cpp
++++ b/iokit/Kernel/arm/SweetSurface.cpp
+@@ -1536,7 +1536,7 @@ extern "C" int
+ sweet_surface_inuse_mode(void)
+ {
+ 	if (sweet_inuse_mode < 0) {
+-		int m = 0;
++		int m = 1;
+ 		bool given = PE_parse_boot_argn("sweetsurfinuse", &m, sizeof(m));
+ 		if (m < 0 || m > 15) {
+ 			m = 0;
