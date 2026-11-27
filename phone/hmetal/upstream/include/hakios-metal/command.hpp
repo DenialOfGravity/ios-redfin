@@ -588,6 +588,8 @@ private:
         // write and read (a framebuffer fetch), as masks -- what closePass tiles, loads and stores
         uint32_t area[4] = {~0u, ~0u, 0, 0};
         uint32_t written = 0, read = 0;
+        // (upstream b42a20267) closed for a draw tiles cannot replay and continuing in sysmem: store what tiles wrote even if DontCare
+        bool goesOn = false;
         // Both ways at once (setGmemMinDraws): the draws gathered for tiles in BODIES and, beside them, as a sysmem pass in
         // SYS_STREAM (its head included, deduplicated through REGS), the GMEM head held in HEAD_GMEM; closePass takes the
         // one the pass's draws call for, now that they are known

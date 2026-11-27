@@ -6078,6 +6078,55 @@ TEST(a_gmem_store_without_its_load_shows) {
 }
 
 // a draw a tile cannot replay ends the GMEM pass: it and the draws after it are a sysmem pass of their own
+TEST(a_gmem_pass_split_by_a_draw_stores_what_dontcare_would_drop) {
+    for (int split = 0; split < 2; split++) {
+        Rig r;
+        auto t = target(r);
+        fillCoords(*t);
+        std::string why;
+        auto vis = newBuffer(*r.gpu, 64, &why);
+        RenderPass a;
+        a.color0 = t.get();
+        a.store = StoreAction::kDontCare;
+        auto cb = r.queue->commandBuffer();
+        CHECK(cb->draw(flatProgram(), a, wholeDraw(), Bindings{}, Bindings{}));
+        Draw d = wholeDraw();
+        if (split) {
+            d.visibilityMode = 1;
+            d.visibility = vis.get();
+        }
+        CHECK(cb->draw(flatProgram(), a, d, Bindings{}, Bindings{}));
+        cb->commit();
+        cb->waitUntilCompleted();
+        CHECK(cb->status() == CommandBuffer::kCompleted);
+        const auto s = r.fake->stats();
+        CHECK_EQ(s.faults, 0u);
+        CHECK_EQ(cb->counts().gmemPasses, 1u);
+        CHECK_EQ(cb->counts().passes, split ? 2u : 1u);
+        CHECK_EQ(s.tileStores, split ? 1u : 0u);
+    }
+}
+
+TEST(a_pass_tiled_over_a_corner_is_not_binned) {
+    Rig r;
+    auto t = target(r, 1024, 1536);
+    RenderPass a;
+    a.color0 = t.get();
+    render::Options o;
+    o.gmemBinning = true;
+    Draw d = wholeDraw();
+    d.hasViewport = true;
+    d.viewport = {300, 1000, 100, 50, 0, 1};
+    auto cb = r.queue->commandBuffer();
+    CHECK(cb->draw(flatProgram(), a, d, Bindings{}, Bindings{}, o));
+    cb->commit();
+    cb->waitUntilCompleted();
+    CHECK(cb->status() == CommandBuffer::kCompleted);
+    CHECK_EQ(r.fake->stats().faults, 0u);
+    CHECK_EQ(cb->counts().gmemPasses, 1u);
+    CHECK_EQ(cb->counts().binnedPasses, 0u);
+}
+
 TEST(a_draw_gmem_cannot_replay_sends_the_pass_to_sysmem) {
     Rig r;
     auto t = target(r);

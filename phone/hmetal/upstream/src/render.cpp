@@ -1955,7 +1955,7 @@ bool encodeDraw(pm4::Stream& stream, const Program& program, const RenderPass& p
     const bool barrier = fs.fbRead && o.fbReadBarrier && (!ordered || !afterFetch);
     if (fs.fbRead && gmem == nullptr) (barrier ? gFetchBarriers : gFetchOrdered).fetch_add(1, std::memory_order_relaxed);
     if (barrier && gmem != nullptr) {
-        stream.waitForIdle();
+        // (upstream 974c82ec1) CACHE_INVALIDATE pipelines behind prior draws (tu6_emit_flushes): no leading WFI needed
         event(stream, CACHE_INVALIDATE);
         stream.waitForIdle();
     }
@@ -4729,6 +4729,7 @@ bool CommandBuffer::draw(const Program& program, const RenderPass& passGiven, co
     if (joins && open_->gmem && !tileable) {
         gmemWhy_ = gmemWhy;
         joins = false;
+        open_->goesOn = true;
     }
     if (!joins) {
         // (redfin hmv4) why a pass on the same target as the last did not go on (CommandBuffer::passSplits)
@@ -6204,10 +6205,11 @@ void CommandBuffer::closePass(bool lazy) {
             const LoadAction la = i == 0 ? open_->pass.load : open_->pass.more[i - 1].load;
             const StoreAction sa = i == 0 ? open_->pass.store : open_->pass.more[i - 1].store;
             if (!cleared && (every || !(la == LoadAction::kDontCare && inside))) load |= 1u << i;
-            if ((every || cleared || ((open_->written >> i) & 1)) && sa != StoreAction::kDontCare) store |= 1u << i;
+            if ((every || cleared || ((open_->written >> i) & 1)) && (sa != StoreAction::kDontCare || open_->goesOn)) store |= 1u << i;
         }
+        // (upstream 6d7ddb062) hardware binning grid starts at (0,0); partial-screen tiled passes must not use visibility streams
         uint64_t vsc = 0;
-        if ((open_->options.gmemBinning || gmemBinning_) && queue_.binningOk()) {
+        if ((open_->options.gmemBinning || gmemBinning_) && queue_.binningOk() && plan.x0 == 0 && plan.y0 == 0) {
             std::shared_ptr<Buffer> v = queue_.vscBuffer(&why);
             if (v == nullptr) {
                 open_.reset();
