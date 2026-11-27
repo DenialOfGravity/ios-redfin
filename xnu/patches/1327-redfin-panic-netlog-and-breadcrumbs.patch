@@ -1,0 +1,398 @@
+From: Codex <codex@openai.com>
+Subject: [PATCH] redfin 1327: panic netlog flush and active-idle MMIO breadcrumbs
+
+Flush the kernel log over polled USB UDP netlog inside panic() before
+PEHaltRestart resets the SoC, and add missing sweet_mmio_enter/exit()
+breadcrumbs to sweet_usb, sweet_wlan, sweet_ipa, sweet_ufs, sweet_bb
+(IPCC/TCSR), and SweetFramebuffer DSI MMIO helpers.
+
+---
+diff -ruN a/bsd/dev/sweet_bb.c b/bsd/dev/sweet_bb.c
+--- a/bsd/dev/sweet_bb.c	2026-11-25 14:27:16.142307841 +0100
++++ b/bsd/dev/sweet_bb.c	2026-11-27 10:53:15.793089977 +0100
+@@ -51,6 +51,7 @@
+ #include "sweet_bb.h"
+ #include "sweet_ssr.h"                  /* 1070 */
+ #include "sweet_ipa.h"                  /* 1076 */
++#include "sweet_stall.h"
+ 
+ extern vm_offset_t ml_io_map(vm_offset_t phys_addr, vm_size_t size);
+ extern kern_return_t kernel_thread_start(thread_continue_t, void *, thread_t *);
+@@ -153,6 +154,40 @@
+ 	*(volatile uint32_t *)va = v;
+ }
+ 
++static inline uint32_t
++ipcc_rd(uint32_t off)
++{
++	sweet_mmio_enter("ipcc_rd", (uint64_t)IPCC_PHYS + off);
++	uint32_t v = rd32(ipcc_va + off);
++	sweet_mmio_exit();
++	return v;
++}
++
++static inline void
++ipcc_wr(uint32_t off, uint32_t v)
++{
++	sweet_mmio_enter("ipcc_wr", (uint64_t)IPCC_PHYS + off);
++	wr32(ipcc_va + off, v);
++	sweet_mmio_exit();
++}
++
++static inline uint32_t
++tcsr_rd(void)
++{
++	sweet_mmio_enter("tcsr_rd", (uint64_t)TCSR_MUTEX3_PHYS);
++	uint32_t v = rd32(tcsr_va);
++	sweet_mmio_exit();
++	return v;
++}
++
++static inline void
++tcsr_wr(uint32_t v)
++{
++	sweet_mmio_enter("tcsr_wr", (uint64_t)TCSR_MUTEX3_PHYS);
++	wr32(tcsr_va, v);
++	sweet_mmio_exit();
++}
++
+ static inline uint16_t
+ rd16(vm_offset_t va)
+ {
+@@ -184,7 +219,7 @@
+ static void
+ ring_modem(void)
+ {
+-	wr32(ipcc_va + IPCC_SEND_ID, DB_MODEM_GLINK);
++	ipcc_wr(IPCC_SEND_ID, DB_MODEM_GLINK);
+ }
+ 
+ static void
+@@ -193,7 +228,7 @@
+ 	sweet_spi_mask(IPCC_INTID, true);
+ 	ipcc_irq_armed = false;
+ 	os_atomic_inc(&ipcc_irqs, relaxed);
+-	uint32_t who = ipcc_va ? rd32(ipcc_va + IPCC_RECEIVED) : IPCC_NOBODY;
++	uint32_t who = ipcc_va ? ipcc_rd(IPCC_RECEIVED) : IPCC_NOBODY;
+ 	uint32_t cli = who >> 16;
+ 	void (*fn)(void) = ipcc_adsp_wake;
+ 	if (who != IPCC_NOBODY && cli == IPCC_CLIENT_MPSS) {
+@@ -241,13 +276,13 @@
+ 	lck_mtx_lock(&ipcc_mtx);
+ 	bool unknown = false, saw_lpass = false, saw_mpss = false;
+ 	for (unsigned i = 0; i < 32; i++) {
+-		uint32_t who = rd32(ipcc_va + IPCC_RECEIVED);
++		uint32_t who = ipcc_rd(IPCC_RECEIVED);
+ 		if (who == IPCC_NOBODY) {
+ 			break;
+ 		}
+ 		uint32_t cli = who >> 16, sig = who & 0xffff;
+ 		if (cli == IPCC_CLIENT_LPASS) {
+-			wr32(ipcc_va + IPCC_CLEAR, who);
++			ipcc_wr(IPCC_CLEAR, who);
+ 			saw_lpass = true;
+ 			if (sig == 0) {
+ 				ipcc_adsp_glink++;
+@@ -257,7 +292,7 @@
+ 				ipcc_tot_adsp_smp2p++;
+ 			}
+ 		} else if (cli == IPCC_CLIENT_MPSS) {
+-			wr32(ipcc_va + IPCC_CLEAR, who);
++			ipcc_wr(IPCC_CLEAR, who);
+ 			saw_mpss = true;
+ 			ipcc_mpss_glink++;
+ 			ipcc_tot_mpss_glink++;
+@@ -416,8 +451,8 @@
+ 	lck_mtx_lock(&redwood_smem_alloc_lock);
+ 	bool locked = false;
+ 	for (int i = 0; i < 100000 && !locked; i++) {
+-		wr32(tcsr_va, APPS_PROC_ID);
+-		locked = rd32(tcsr_va) == APPS_PROC_ID;
++		tcsr_wr(APPS_PROC_ID);
++		locked = tcsr_rd() == APPS_PROC_ID;
+ 	}
+ 	if (locked) {
+ 		uint32_t free_unc = rd32(p.va + 12), free_cac = rd32(p.va + 16);
+@@ -437,7 +472,7 @@
+ 			*va = e + 16;
+ 			r = 0;
+ 		}
+-		wr32(tcsr_va, 0);
++		tcsr_wr(0);
+ 	}
+ 	lck_mtx_unlock(&redwood_smem_alloc_lock);
+ 	return r;
+@@ -1534,7 +1569,7 @@
+ 	SAY("thread up (sweetbb=0x%x)\n", sweet_bb);
+ 	sweet_ipcc_init();
+ 	if (ipcc_va && ipcc_irq_on) {
+-		wr32(ipcc_va + IPCC_ENABLE, DB_MODEM_GLINK);
++		ipcc_wr(IPCC_ENABLE, DB_MODEM_GLINK);
+ 	}
+ 	for (;;) {
+ 		rounds++;
+@@ -2633,7 +2668,7 @@
+ 	bool mapped = regs_map();
+ 	lck_mtx_unlock(&ml_lock);
+ 	if (mapped) {
+-		wr32(ipcc_va + IPCC_SEND_ID, id);
++		ipcc_wr(IPCC_SEND_ID, id);
+ 	}
+ }
+ 
+diff -ruN a/bsd/dev/sweet_ipa.c b/bsd/dev/sweet_ipa.c
+--- a/bsd/dev/sweet_ipa.c	2026-11-25 14:27:16.144363955 +0100
++++ b/bsd/dev/sweet_ipa.c	2026-11-27 10:53:15.790520605 +0100
+@@ -56,6 +56,7 @@
+ #include "sweet_bb.h"
+ #include "sweet_ipa.h"
+ #include "sweet_pdp.h"
++#include "sweet_stall.h"
+ 
+ extern vm_offset_t ml_io_map(vm_offset_t phys_addr, vm_size_t size);
+ extern kern_return_t kernel_thread_start(thread_continue_t, void *, thread_t *);
+@@ -290,7 +291,10 @@
+ 		mmio_refused("ipa", off);
+ 		return 0xffffffffu;
+ 	}
+-	return *(volatile uint32_t *)(ipa_va + off);
++	sweet_mmio_enter("ipa_rd", (uint64_t)IPA_REG_PA + off);
++	uint32_t v = *(volatile uint32_t *)(ipa_va + off);
++	sweet_mmio_exit();
++	return v;
+ }
+ 
+ static void
+@@ -300,8 +304,10 @@
+ 		mmio_refused("ipa", off);
+ 		return;
+ 	}
++	sweet_mmio_enter("ipa_wr", (uint64_t)IPA_REG_PA + off);
+ 	*(volatile uint32_t *)(ipa_va + off) = v;
+ 	__asm__ volatile ("dsb sy" ::: "memory");
++	sweet_mmio_exit();
+ }
+ 
+ static uint32_t
+@@ -332,7 +338,10 @@
+ 		mmio_refused("gsi", off);
+ 		return 0xffffffffu;
+ 	}
+-	return *(volatile uint32_t *)(gsi_va + (off - GSI_EE0_LO));
++	sweet_mmio_enter("gsi_rd", (uint64_t)GSI_BASE_PA + off);
++	uint32_t v = *(volatile uint32_t *)(gsi_va + (off - GSI_EE0_LO));
++	sweet_mmio_exit();
++	return v;
+ }
+ 
+ static void
+@@ -342,8 +351,10 @@
+ 		mmio_refused("gsi", off);
+ 		return;
+ 	}
++	sweet_mmio_enter("gsi_wr", (uint64_t)GSI_BASE_PA + off);
+ 	__asm__ volatile ("dsb sy" ::: "memory");      /* ring/TRE memory written before any command or doorbell */
+ 	*(volatile uint32_t *)(gsi_va + (off - GSI_EE0_LO)) = v;
++	sweet_mmio_exit();
+ }
+ 
+ /* the one other-EE register: the modem's EE1 ch 7 state (read only, kern.sweet_ipa_ee1=1, as wland's join wait) */
+@@ -359,7 +370,10 @@
+ 			return 0;
+ 		}
+ 	}
+-	return (*(volatile uint32_t *)(ee1_va + (GSI_EE1_CH7_CTX0 & 0xfffu)) >> CH_STATE_SHIFT) & 0xf;
++	sweet_mmio_enter("gsi_ee1", (uint64_t)GSI_BASE_PA + GSI_EE1_CH7_CTX0);
++	uint32_t v = *(volatile uint32_t *)(ee1_va + (GSI_EE1_CH7_CTX0 & 0xfffu));
++	sweet_mmio_exit();
++	return (v >> CH_STATE_SHIFT) & 0xf;
+ }
+ 
+ /* ---- DMA arena ---- */
+diff -ruN a/bsd/dev/sweet_ufs.c b/bsd/dev/sweet_ufs.c
+--- a/bsd/dev/sweet_ufs.c	2026-11-25 20:53:53.099210578 +0100
++++ b/bsd/dev/sweet_ufs.c	2026-11-27 10:53:15.791464708 +0100
+@@ -53,6 +53,7 @@
+ #include <pexpert/device_tree.h>
+ #include <libkern/libkern.h>
+ #include <machine/atomic.h>
++#include "sweet_stall.h"
+ 
+ extern ppnum_t pmap_find_phys(pmap_t pmap, addr64_t va);
+ /* osfmk/arm/machine_routines.h, not exported to the BSD layer */
+@@ -151,6 +152,7 @@
+ 
+ static struct {
+ 	vm_offset_t regs;
++	uint64_t regs_pa;
+ 	vm_offset_t dma;                        /* kernel VA of the DMA allocation */
+ 	uint64_t dma_pa;
+ 	uint8_t lun;
+@@ -257,13 +259,18 @@
+ static inline uint32_t
+ ufs_rd(uint32_t off)
+ {
+-	return *(volatile uint32_t *)(su.regs + off);
++	sweet_mmio_enter("ufs_rd", su.regs_pa + off);
++	uint32_t v = *(volatile uint32_t *)(su.regs + off);
++	sweet_mmio_exit();
++	return v;
+ }
+ 
+ static inline void
+ ufs_wr(uint32_t off, uint32_t v)
+ {
++	sweet_mmio_enter("ufs_wr", su.regs_pa + off);
+ 	*(volatile uint32_t *)(su.regs + off) = v;
++	sweet_mmio_exit();
+ }
+ 
+ static void
+@@ -2236,6 +2243,7 @@
+ 	su.cache = (cache == 1);
+ 	su.wait = (wait == 1);
+ 
++	su.regs_pa = (uint64_t)reg[0];
+ 	su.regs = ml_io_map(reg[0], reg[1]);
+ 	if (kmem_alloc_contig(kernel_map, &su.dma, DMA_SIZE, PAGE_MASK, 0, 0,
+ 	    KMA_DATA | KMA_ZERO | KMA_PERMANENT, VM_KERN_MEMORY_IOKIT) != KERN_SUCCESS) {
+diff -ruN a/bsd/dev/sweet_usb.c b/bsd/dev/sweet_usb.c
+--- a/bsd/dev/sweet_usb.c	2026-11-25 20:53:53.103210591 +0100
++++ b/bsd/dev/sweet_usb.c	2026-11-27 10:53:15.789046275 +0100
+@@ -260,14 +260,19 @@
+ static inline void
+ dwc_wr(uint32_t off, uint32_t v)
+ {
++	sweet_mmio_enter("dwc_wr", (uint64_t)DWC3_PA + off);
+ 	*(volatile uint32_t *)(ud.dwc + off) = v;
+ 	__asm__ volatile ("dsb sy" ::: "memory");
++	sweet_mmio_exit();
+ }
+ 
+ static inline uint32_t
+ dwc_rd(uint32_t off)
+ {
+-	return usb_rd(ud.dwc, off);
++	sweet_mmio_enter("dwc_rd", (uint64_t)DWC3_PA + off);
++	uint32_t v = usb_rd(ud.dwc, off);
++	sweet_mmio_exit();
++	return v;
+ }
+ 
+ static bool ud_dma_uncached;
+@@ -1245,6 +1250,18 @@
+ 	}
+ }
+ 
++/* 1327: called from panic() before PEHaltRestart resets the SoC */
++void sweet_netlog_panic_flush(void);
++void
++sweet_netlog_panic_flush(void)
++{
++	static volatile uint32_t nl_panic_flushed;
++
++	sweet_netlog = 1;
++	sweet_netlog_polled();
++	delay(nl_panic_flushed++ == 0 ? 25000 : 5000);
++}
++
+ static int
+ sysctl_sweet_netlog SYSCTL_HANDLER_ARGS
+ {
+diff -ruN a/bsd/dev/sweet_wlan.c b/bsd/dev/sweet_wlan.c
+--- a/bsd/dev/sweet_wlan.c	2026-11-25 19:49:35.342709008 +0100
++++ b/bsd/dev/sweet_wlan.c	2026-11-27 10:53:15.789822259 +0100
+@@ -190,8 +190,16 @@
+ 	if (!p) {
+ 		return 0;
+ 	}
++	bool mmio = !(pool_va && pa >= POOL_PA && pa + 4ULL <= POOL_PA + POOL_SIZE);
++	if (mmio) {
++		const char *tag = (pa >= SMMU_PA && pa < SMMU_PA + SMMU_SIZE) ? "wl_smmu" : "wlan_rd";
++		sweet_mmio_enter(tag, pa);
++	}
+ 	uint32_t v = *p;
+ 	__asm__ volatile("dmb oshld" ::: "memory");
++	if (mmio) {
++		sweet_mmio_exit();
++	}
+ 	return v;
+ }
+ 
+@@ -202,9 +210,17 @@
+ 	if (!p) {
+ 		return;
+ 	}
++	bool mmio = !(pool_va && pa >= POOL_PA && pa + 4ULL <= POOL_PA + POOL_SIZE);
++	if (mmio) {
++		const char *tag = (pa >= SMMU_PA && pa < SMMU_PA + SMMU_SIZE) ? "wl_smmu" : "wlan_wr";
++		sweet_mmio_enter(tag, pa);
++	}
+ 	__asm__ volatile("dmb oshst" ::: "memory");
+ 	*p = v;
+ 	__asm__ volatile("dsb oshst" ::: "memory");
++	if (mmio) {
++		sweet_mmio_exit();
++	}
+ }
+ 
+ static void
+diff -ruN a/iokit/Kernel/arm/SweetFramebuffer.cpp b/iokit/Kernel/arm/SweetFramebuffer.cpp
+--- a/iokit/Kernel/arm/SweetFramebuffer.cpp	2026-11-26 16:51:38.325273981 +0100
++++ b/iokit/Kernel/arm/SweetFramebuffer.cpp	2026-11-27 10:53:15.793730602 +0100
+@@ -776,15 +776,20 @@
+ static inline uint32_t
+ dsi_rd(volatile uint8_t *b, uint32_t o)
+ {
+-	return *(volatile uint32_t *)(b + o);
++	sweet_mmio_enter("dsi_rd", SWEET_BL_DSI0_PA + o);
++	uint32_t v = *(volatile uint32_t *)(b + o);
++	sweet_mmio_exit();
++	return v;
+ }
+ 
+ static inline void
+ dsi_wr(volatile uint8_t *b, uint32_t o, uint32_t v)
+ {
++	sweet_mmio_enter("dsi_wr", SWEET_BL_DSI0_PA + o);
+ 	__asm__ volatile ("dsb sy" ::: "memory");
+ 	*(volatile uint32_t *)(b + o) = v;
+ 	__asm__ volatile ("dsb sy" ::: "memory");
++	sweet_mmio_exit();
+ }
+ 
+ bool
+diff -ruN a/osfmk/kern/debug.c b/osfmk/kern/debug.c
+--- a/osfmk/kern/debug.c	2026-11-24 08:37:57.388505864 +0100
++++ b/osfmk/kern/debug.c	2026-11-27 10:53:15.789601081 +0100
+@@ -93,6 +93,9 @@
+ #include <kdp/kdp_udp.h>
+ #endif
+ #include <kern/processor.h>
++#if defined(ARM64_BOARD_CONFIG_SWEET)
++extern void sweet_netlog_panic_flush(void);
++#endif
+ 
+ #if defined(__i386__) || defined(__x86_64__)
+ #include <IOKit/IOBSD.h>
+@@ -1171,6 +1174,9 @@
+ static void
+ kdp_machine_reboot_type(unsigned int type, uint64_t debugger_flags)
+ {
++#if defined(ARM64_BOARD_CONFIG_SWEET)
++	sweet_netlog_panic_flush();
++#endif
+ 	if ((type == kPEPanicRestartCPU) && (debugger_flags & DEBUGGER_OPTION_SKIP_PANICEND_CALLOUTS)) {
+ 		PEHaltRestart(kPEPanicRestartCPUNoCallouts);
+ 	} else {
+@@ -1309,6 +1315,10 @@
+ 		 * hooked up for embedded
+ 		 */
+ 		SavePanicInfo(debugger_message, debugger_panic_data, debugger_panic_options);
++#if defined(ARM64_BOARD_CONFIG_SWEET)
++	paniclog_append_noflush("\nSWEET NETLOG: panic flush\n");
++	sweet_netlog_panic_flush();
++#endif
+ 
+ #if DEVELOPMENT || DEBUG
+ 		INJECT_NESTED_PANIC_IF_REQUESTED(PANIC_TEST_CASE_RECURPANIC_POSTLOG);
