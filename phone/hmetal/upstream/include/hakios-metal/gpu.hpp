@@ -192,6 +192,9 @@ struct UbwcConfig {
     bool fromDriver = false;
 };
 
+// the surface buffers command.cpp's surfaceBuffer keeps past their last user for GPU, let go (before GPU itself goes)
+void forgetSurfaceBuffers(const class Gpu* gpu);
+
 class Gpu {
 public:
     // (redfin) asks the transport for the chip id and selects that chip's row (a6xx::selectChip) when there is one

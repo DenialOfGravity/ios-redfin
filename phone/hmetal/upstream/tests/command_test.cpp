@@ -447,6 +447,7 @@ TEST(a_surface_buffer_dying_while_a_new_one_is_made_hands_its_handle_over) {
     CHECK(first != nullptr);
     const uint64_t before = surfaceHandovers();
     gHandoverGpu = r.gpu.get();
+    forgetSurfaceBuffer(r.gpu.get(), first);
     gSurfaceDeleterHook = makeAnotherWhileDying;
     first.reset();
     gSurfaceDeleterHook = nullptr;

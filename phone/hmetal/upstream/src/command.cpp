@@ -470,14 +470,81 @@ namespace {
 // cannot be met by a Buffer still being destroyed.
 std::mutex gSurfaceLock;
 std::map<std::pair<const Gpu*, uint32_t>, std::weak_ptr<Buffer>> gSurfaceBuffers;
+// (upstream 3eafdc21d) ... and by (GPU, surface ID), with what the kernel said of the surface: a surface wrapped again
+// while its buffer lives is answered from here, no call to the kernel. The last kRecentSurfaces wrapped are kept past
+// their last user (a kept buffer holds its surface in the kernel, so its ID is not reused meanwhile).
+struct SurfaceEntry {
+    std::weak_ptr<Buffer> buffer;
+    SurfaceInfo info;
+};
+std::map<std::pair<const Gpu*, uint32_t>, SurfaceEntry> gSurfaceIds;
+std::vector<std::pair<const Gpu*, std::shared_ptr<Buffer>>> gRecentSurfaces;
+constexpr size_t kRecentSurfaces = 4;
 std::atomic<uint64_t> gSurfaceHandovers{0};
+
+void keepRecent(const Gpu* gpu, const std::shared_ptr<Buffer>& b, std::vector<std::shared_ptr<Buffer>>* dropped) {
+    for (auto it = gRecentSurfaces.begin(); it != gRecentSurfaces.end(); ++it) {
+        if (it->first == gpu && it->second == b) {
+            gRecentSurfaces.erase(it);
+            break;
+        }
+    }
+    gRecentSurfaces.emplace_back(gpu, b);
+    while (gRecentSurfaces.size() > kRecentSurfaces) {
+        dropped->push_back(std::move(gRecentSurfaces.front().second));
+        gRecentSurfaces.erase(gRecentSurfaces.begin());
+    }
+}
 }  // namespace
 
 void (*gSurfaceDeleterHook)() = nullptr;
 uint64_t surfaceHandovers() { return gSurfaceHandovers.load(); }
 
-std::shared_ptr<Buffer> surfaceBuffer(Gpu& gpu, uint32_t surfaceId, SurfaceInfo* info, std::string* why) {
+void forgetSurfaceBuffers(const Gpu* gpu) {
+    std::vector<std::shared_ptr<Buffer>> dropped;
+    {
+        std::lock_guard<std::mutex> g(gSurfaceLock);
+        for (auto it = gRecentSurfaces.begin(); it != gRecentSurfaces.end();) {
+            if (it->first == gpu) {
+                dropped.push_back(std::move(it->second));
+                it = gRecentSurfaces.erase(it);
+            } else {
+                ++it;
+            }
+        }
+    }
+    dropped.clear();   // (the deleters, each under the lock, after it)
     std::lock_guard<std::mutex> g(gSurfaceLock);
+    for (auto it = gSurfaceIds.begin(); it != gSurfaceIds.end();) {
+        it = it->first.first == gpu ? gSurfaceIds.erase(it) : std::next(it);
+    }
+}
+
+void forgetSurfaceBuffer(const Gpu* gpu, const std::shared_ptr<Buffer>& b) {
+    std::shared_ptr<Buffer> dropped;   // (let go after the lock)
+    std::lock_guard<std::mutex> g(gSurfaceLock);
+    for (auto it = gRecentSurfaces.begin(); it != gRecentSurfaces.end(); ++it) {
+        if (it->first == gpu && it->second == b) {
+            dropped = std::move(it->second);
+            gRecentSurfaces.erase(it);
+            break;
+        }
+    }
+}
+
+std::shared_ptr<Buffer> surfaceBuffer(Gpu& gpu, uint32_t surfaceId, SurfaceInfo* info, std::string* why) {
+    std::vector<std::shared_ptr<Buffer>> dropped;   // (let go after the lock: declared before it)
+    std::lock_guard<std::mutex> g(gSurfaceLock);
+    const auto id = std::make_pair(static_cast<const Gpu*>(&gpu), surfaceId);
+    auto known = gSurfaceIds.find(id);
+    if (known != gSurfaceIds.end()) {
+        if (std::shared_ptr<Buffer> b = known->second.buffer.lock()) {
+            *info = known->second.info;
+            keepRecent(&gpu, b, &dropped);
+            return b;
+        }
+        gSurfaceIds.erase(known);
+    }
     int error = 0;
     std::unique_ptr<Bo> bo = gpu.surfaceBo(surfaceId, info, &error);
     if (bo == nullptr) {
@@ -490,12 +557,14 @@ std::shared_ptr<Buffer> surfaceBuffer(Gpu& gpu, uint32_t surfaceId, SurfaceInfo*
     if (live != gSurfaceBuffers.end()) {
         if (std::shared_ptr<Buffer> b = live->second.lock()) {
             gpu.disown(std::move(bo));   // the same handle as the live Buffer's Bo: closed once, by that Bo
+            gSurfaceIds[id] = SurfaceEntry{b, *info};
+            keepRecent(&gpu, b, &dropped);
             return b;
         }
     }
     const uint64_t length = bo->size();
     Gpu* owner = &gpu;
-    std::shared_ptr<Buffer> b(new Buffer(std::move(bo), length), [key, owner](Buffer* x) {
+    std::shared_ptr<Buffer> b(new Buffer(std::move(bo), length), [key, id, owner](Buffer* x) {
         if (gSurfaceDeleterHook != nullptr) gSurfaceDeleterHook();
         std::lock_guard<std::mutex> g(gSurfaceLock);
         auto it = gSurfaceBuffers.find(key);
@@ -511,9 +580,13 @@ std::shared_ptr<Buffer> surfaceBuffer(Gpu& gpu, uint32_t surfaceId, SurfaceInfo*
             gSurfaceHandovers.fetch_add(1);
             owner->disown(x->takeBo());
         }
+        auto known = gSurfaceIds.find(id);
+        if (known != gSurfaceIds.end() && known->second.buffer.expired()) gSurfaceIds.erase(known);
         delete x;
     });
     gSurfaceBuffers[key] = b;
+    gSurfaceIds[id] = SurfaceEntry{b, *info};
+    keepRecent(&gpu, b, &dropped);
     return b;
 }
 

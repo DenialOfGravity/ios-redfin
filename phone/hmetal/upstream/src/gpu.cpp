@@ -92,6 +92,7 @@ int64_t cacheNowNs() {
 }  // namespace
 
 Gpu::~Gpu() {
+    forgetSurfaceBuffers(this);   // (upstream 3eafdc21d) let go kept surface buffers before the transport goes
     cacheDrop(0);   // (the cached Bos close through this Gpu's transport: before it goes)
     std::lock_guard<std::mutex> g(heapLock_);
     heapFree_.clear();

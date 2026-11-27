@@ -1737,6 +1737,15 @@ std::shared_ptr<Texture> Texture::wrapSurface(Gpu& gpu, uint32_t surfaceId, cons
     if (buffer == nullptr) {
         return nullptr;
     }
+    // (upstream 3eafdc21d) surfaceBuffer keeps the last buffers wrapped for the next wrap: one whose texture is refused here is not kept
+    struct KeptIfWrapped {
+        Gpu& gpu;
+        std::shared_ptr<Buffer> buffer;
+        bool wrapped = false;
+        ~KeptIfWrapped() {
+            if (!wrapped) forgetSurfaceBuffer(&gpu, buffer);
+        }
+    } kept{gpu, buffer};
     const std::string name = "IOSurface " + n(surfaceId);
     // (redfin ws-hm-ubwc) a surface the kernel made compressed (a UBWC scanout surface: kHakiosSurfaceUbwc answers its
     // layout) is drawn into and sampled as a compressed render target over the surface's own memory, under
@@ -1748,12 +1757,15 @@ std::shared_ptr<Texture> Texture::wrapSurface(Gpu& gpu, uint32_t surfaceId, cons
         // surface compressed for the display engine when its metadata is asked, so a client that would refuse it must
         // not ask (it then stays a linear surface, scanned out linear)
         if (!info->twoPlane && ubwcDisplayOn() && gpu.surfaceUbwc(surfaceId, &u) == 0) {
-            return wrapUbwcSurface(gpu, std::move(buffer), s, u, name, desc, info, surfaceId, why);
+            std::shared_ptr<Texture> t = wrapUbwcSurface(gpu, std::move(buffer), s, u, name, desc, info, surfaceId, why);
+            kept.wrapped = t != nullptr;
+            return t;
         }
     }
     if (info->twoPlane) {
         std::shared_ptr<Texture> t = wrapTwoPlanes(std::move(buffer), s, name, desc, info, chroma, why);
         if (t != nullptr) t->surface_ = surfaceId;
+        kept.wrapped = t != nullptr;
         return t;
     }
     // (redfin hmv4) a 'b3a8' surface (CoreAnimation's deep layer: BGRA plane + A8 plane, Metal's RGB10A8_2P_XR10 550) read
@@ -1828,6 +1840,7 @@ std::shared_ptr<Texture> Texture::wrapSurface(Gpu& gpu, uint32_t surfaceId, cons
         t->surfaceW_ = s.width;
         t->surfaceH_ = s.height;
         if (info->xr >= 5 && chroma != nullptr) t->chroma_ = *chroma;
+        kept.wrapped = true;
     }
     return t;
 }
@@ -1851,6 +1864,12 @@ std::shared_ptr<Texture> Texture::wrapSurfacePlane(Gpu& gpu, uint32_t surfaceId,
     if (buffer == nullptr) {
         return nullptr;
     }
+    struct KeptIfWrapped {
+        Gpu& gpu;
+        std::shared_ptr<Buffer> buffer;
+        bool wrapped = false;
+        ~KeptIfWrapped() { if (!wrapped) forgetSurfaceBuffer(&gpu, buffer); }
+    } kept{gpu, buffer};
     if (s.planes < 2 || plane >= s.planes) {
         refuse(why, asked + " of " + n(s.planes) + " plane(s): a plane of a multi-plane surface is what this takes");
         return nullptr;
@@ -1872,6 +1891,7 @@ std::shared_ptr<Texture> Texture::wrapSurfacePlane(Gpu& gpu, uint32_t surfaceId,
     // TEX_CONST_2.PITCHALIGN: the largest k up to log2(cpp) with the pitch a multiple of 64 << k (as wrapSurface)
     uint32_t pitchAlign = 0;
     while (pitchAlign < log2u(info->bytesPerPixel) && p.rowBytes % (64u << (pitchAlign + 1)) == 0) pitchAlign++;
+    kept.wrapped = true;
     return adopt(new Texture(std::move(buffer), desc, info, p.rowBytes, p.offset, pitchAlign, surfaceId));
 }
 
@@ -1984,6 +2004,12 @@ std::shared_ptr<Texture> Texture::wrapSurfaceYcbcr(Gpu& gpu, uint32_t surfaceId,
     SurfaceInfo s;
     std::shared_ptr<Buffer> buffer = surfaceBuffer(gpu, surfaceId, &s, why);
     if (buffer == nullptr) return nullptr;
+    struct KeptIfWrapped {
+        Gpu& gpu;
+        std::shared_ptr<Buffer> buffer;
+        bool wrapped = false;
+        ~KeptIfWrapped() { if (!wrapped) forgetSurfaceBuffer(&gpu, buffer); }
+    } kept{gpu, buffer};
     const std::string name = "IOSurface " + n(surfaceId);
     const uint32_t f420 = 0x34323066u, v420 = 0x34323076u;   // '420f', '420v'
     if (s.planes != 2 || (s.pixelFormat != f420 && s.pixelFormat != v420) || (yc.matrix != 1 && yc.matrix != 2)) {
@@ -2012,6 +2038,7 @@ std::shared_ptr<Texture> Texture::wrapSurfaceYcbcr(Gpu& gpu, uint32_t surfaceId,
     t->chroma_ = SurfacePlane{yc.chromaOffset, yc.chromaRow};
     t->yc_ = yc;
     t->surface_ = surfaceId;
+    kept.wrapped = true;
     return t;
 }
 
