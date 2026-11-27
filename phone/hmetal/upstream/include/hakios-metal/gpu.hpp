@@ -9,6 +9,7 @@
 #pragma once
 
 #include <atomic>
+#include <condition_variable>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -16,6 +17,7 @@
 #include <map>
 #include <mutex>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace hakios::metal {
@@ -234,6 +236,10 @@ public:
     // 0 and the fence, or an errno
     int submit(uint32_t queue, const Bo& commands, uint32_t offsetBytes, uint32_t words, const std::vector<BoUse>& uses,
                uint32_t* fence);
+    // (upstream 984e334ee) submit multiple IB1 runs (offsetBytes, words) in one submission
+    int submit(uint32_t queue, const Bo& commands, const std::vector<std::pair<uint32_t, uint32_t>>& runs, const std::vector<BoUse>& uses,
+               uint32_t* fence);
+    static constexpr size_t kMaxSubmitCmds = 16;   // NativeAdrenoAbiMaxBuffers
 
     // until the fence has passed, or TIMEOUT_NS: 0, ETIMEDOUT, or another errno
     int wait(uint32_t queue, uint32_t fence, int64_t timeoutNs);
@@ -310,8 +316,22 @@ public:
     static uint64_t heapClass(uint64_t size);   // the size class SIZE is rounded up to
     ~Gpu();
 
+    // (upstream d7170b7fa) keeps Gpu alive until every CommandQueue over it has finished closing
+    class QueueHold {
+    public:
+        explicit QueueHold(Gpu& gpu);
+        ~QueueHold();
+        QueueHold(const QueueHold&) = delete;
+        QueueHold& operator=(const QueueHold&) = delete;
+    private:
+        Gpu& gpu_;
+    };
+
 private:
     friend class Bo;
+    std::mutex queuesLock_;
+    std::condition_variable queuesGone_;
+    uint32_t queues_ = 0;
     std::atomic<uint64_t> allocated_{0};
     void release(Bo& bo);
     std::unique_ptr<Transport> t_;

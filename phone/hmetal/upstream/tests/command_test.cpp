@@ -1,6 +1,9 @@
 // The Metal model against the fake GPU, which runs the packets: what a blit leaves in memory, the order of
 // completion, the states, and the refusals.
 #include <atomic>
+#include <chrono>
+#include <condition_variable>
+#include <mutex>
 #include <cerrno>
 #include <cstring>
 #include <cstdlib>
@@ -27,7 +30,7 @@ struct Rig {
     }
     FakeGpu* fake;
     std::unique_ptr<Gpu> gpu;
-    std::unique_ptr<CommandQueue> queue;
+    std::shared_ptr<CommandQueue> queue;
 };
 
 std::shared_ptr<Buffer> buffer(Rig& r, uint64_t n) {
@@ -479,4 +482,47 @@ TEST(a_surface_buffer_dying_while_a_new_one_is_made_hands_its_handle_over) {
     CHECK(cb->status() == CommandBuffer::kCompleted);
     CHECK_EQ(r.fake->surfaceBytes(31)[100], 0x5a);
     gHandoverNew.reset();
+}
+
+
+TEST(a_command_buffer_longer_than_one_indirect_buffer_runs_whole) {
+    Rig r;
+    constexpr uint32_t kFills = 180000;
+    auto b = buffer(r, 4ull * (kFills + 2));
+    memset(b->contents(), 0x11, 4ull * (kFills + 2));
+    auto cb = r.queue->commandBuffer();
+    bool recorded = true;
+    for (uint32_t i = 0; i < kFills; i++) recorded = cb->fill(*b, 4ull * (i + 1), 4, uint8_t(i % 251 + 1)) && recorded;
+    CHECK(recorded);
+    cb->commit();
+    cb->waitUntilCompleted();
+    CHECK(cb->status() == CommandBuffer::kCompleted);
+    const auto* p = static_cast<const uint8_t*>(b->contents());
+    uint32_t wrong = 0;
+    for (uint32_t i = 0; i < kFills; i++) wrong += p[4ull * (i + 1)] != uint8_t(i % 251 + 1) || p[4ull * (i + 1) + 3] != uint8_t(i % 251 + 1);
+    CHECK_EQ(wrong, 0u);
+    CHECK(p[0] == 0x11 && p[3] == 0x11 && p[4ull * (kFills + 1)] == 0x11);
+    CHECK_EQ(r.fake->stats().faults, 0u);
+}
+
+TEST(a_queue_dropped_inside_its_own_completion_does_not_abort) {
+    Rig r(true, 100);
+    auto b = buffer(r, 256);
+    std::mutex m;
+    std::condition_variable cv;
+    bool ran = false;
+    auto cb = r.queue->commandBuffer();
+    CHECK(cb->fill(*b, 0, 256, 0x3c));
+    cb->addCompletedHandler([&](CommandBuffer& done) {
+        CHECK(done.status() == CommandBuffer::kCompleted);
+        r.queue.reset();
+        std::lock_guard<std::mutex> g(m);
+        ran = true;
+        cv.notify_all();
+    });
+    cb->commit();
+    cb.reset();
+    r.queue.reset();
+    std::unique_lock<std::mutex> g(m);
+    CHECK(cv.wait_for(g, std::chrono::seconds(5), [&] { return ran; }));
 }

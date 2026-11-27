@@ -4455,8 +4455,11 @@ HMD_EDITS = [
     ('\t@synchronized (self) {\n\t\tif (_error == nil && hakios_metal_cb_status(_cb) == HAKIOS_METAL_ERROR) {\n',
      '\t/* (ws-hm-defer) the status before the lock: a deferred buffer\'s waits for its thread, where a refused commit completes\n'
      '\t * the buffer under this same lock */\n'
-     '\tconst int hmdStatus = _error != nil || (_hmDeferred && !_committed) ? 0 : (int)hakios_metal_cb_status(_cb);\n\n'
-     '\t@synchronized (self) {\n\t\tif (_error == nil && hmdStatus == HAKIOS_METAL_ERROR) {\n'),
+     '\tconst int hmdStatus = _error != nil || (_hmDeferred && !_committed) ? 0 : (int)hakios_metal_cb_status(_cb);\n'
+     '\tconst char *hmdErr = hmdStatus == HAKIOS_METAL_ERROR ? hakios_metal_cb_error(_cb) : NULL;\n\n'
+     '\t@synchronized (self) {\n\t\tif (_error == nil && hmdErr != NULL) {\n'),
+    ('\t\t\tNSString *why = [NSString stringWithUTF8String:hakios_metal_cb_error(_cb)];\n',
+     '\t\t\tNSString *why = [NSString stringWithUTF8String:hmdErr];\n'),
     # the SHADOW copies' users
     ('(![[u objectAtIndex:1] boolValue] && hakios_metal_cb_status([b hakiosCommandBuffer]) >= HAKIOS_METAL_COMPLETED)) {',
      '(![[u objectAtIndex:1] boolValue] && [b hmdCompleted])) {   /* (ws-hm-defer) */'),

@@ -3065,8 +3065,9 @@ bool gmemDrawOk(const Program& program, const RenderPass& pass, const Draw& draw
     return true;
 }
 
-void encodeGmem(pm4::Stream& stream, const RenderPass& pass, const GmemPlan& plan, uint64_t bodies, uint32_t bodyWords, uint64_t table, const Options& o,
-                uint32_t load, uint32_t store, bool fetch, uint32_t clear, const uint32_t (*clearWords)[4], uint64_t vsc) {
+void encodeGmem(pm4::Stream& stream, const RenderPass& pass, const GmemPlan& plan, const std::vector<std::pair<uint64_t, uint32_t>>& bodies,
+                uint64_t table, const Options& o, uint32_t load, uint32_t store, bool fetch, uint32_t clear,
+                const uint32_t (*clearWords)[4], uint64_t vsc) {
     const auto [W, H] = windowOf(pass);
     // the colour cache out of the tiles' way (it is not pipelined: after a WFI, as the sysmem value is written)
     stream.waitForIdle();
@@ -3159,7 +3160,9 @@ void encodeGmem(pm4::Stream& stream, const RenderPass& pass, const GmemPlan& pla
         event(stream, UNK_2C);
         reg(stream, REG_A6XX_RB_WINDOW_OFFSET, regXY(0, 0));
         reg(stream, REG_A6XX_SP_TP_WINDOW_OFFSET, regXY(0, 0));
-        if (o.gmemBinningStage != 1) stream.indirect(bodies, bodyWords);
+        if (o.gmemBinningStage != 1) {
+            for (const auto& [at, words] : bodies) stream.indirect(at, words);
+        }
         event(stream, UNK_2D);
         // the VSC wrote through the UCHE and the command processor reads the streams uncached: flushed and waited for
         stream.waitForIdle();
@@ -3284,7 +3287,7 @@ void encodeGmem(pm4::Stream& stream, const RenderPass& pass, const GmemPlan& pla
                 stream.waitForIdle();
                 event(stream, CACHE_INVALIDATE);
             }
-            stream.indirect(bodies, bodyWords);   // (an IB2: the draws' words once in memory, not once a tile in the stream)
+            for (const auto& [at, words] : bodies) stream.indirect(at, words);   // (an IB2: the draws' words once in memory, not once a tile in the stream)
             crumb(0x300 + ty * plan.cols + tx);
             // The command processor queues each tile's streams and lets one go only at this marker (tu6_render_tile's,
             // under hw binning): without it the third tile's CP_SET_BIN_DATA5 found the queue full and its draws hung
@@ -6277,8 +6280,10 @@ void CommandBuffer::closePass(bool lazy) {
             keep(v);
             vsc = v->gpuAddress();
         }
+        std::vector<std::pair<uint64_t, uint32_t>> bodies;
+        for (const auto& [first, words] : pm4::ibRuns(w)) bodies.emplace_back(ib.gpuAddress() + 4ull * first, words);
         pm4::Stream tiles;
-        render::encodeGmem(tiles, open_->pass, plan, ib.gpuAddress(), uint32_t(w.size()), open_->table, open_->options, load, store, open_->read != 0,
+        render::encodeGmem(tiles, open_->pass, plan, bodies, open_->table, open_->options, load, store, open_->read != 0,
                            open_->clears, open_->clearWords, vsc);
         appendStream(stream_, tiles);
         counts_.gmemPasses++;

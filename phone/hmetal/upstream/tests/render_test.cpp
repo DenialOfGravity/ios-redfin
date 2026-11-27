@@ -63,7 +63,7 @@ struct Rig {
     }
     FakeGpu* fake;
     std::unique_ptr<Gpu> gpu;
-    std::unique_ptr<CommandQueue> queue;
+    std::shared_ptr<CommandQueue> queue;
 };
 
 std::shared_ptr<Texture> target(Rig& r, uint32_t w = 64, uint32_t h = 64, uint32_t usage = kTextureUsageRenderTarget | kTextureUsageRead,
@@ -8712,4 +8712,25 @@ TEST(a_pass_on_a_recycled_record_starts_as_a_new_one) {
     CHECK(fresh[1] < fresh[0]);
     CHECK_EQ(after[0] - after[1], fresh[0] - fresh[1]);
     CHECK_EQ(r.fake->stats().faults, 0u);
+}
+
+
+TEST(a_gmem_pass_of_more_draw_words_than_one_ib2_counts_runs_every_draw) {
+    Rig r;
+    auto t = target(r);
+    RenderPass a;
+    a.color0 = t.get();
+    constexpr uint32_t kDraws = 48000;
+    const uint32_t before = r.fake->stats().draws;
+    auto cb = r.queue->commandBuffer();
+    bool recorded = true;
+    for (uint32_t i = 0; i < kDraws; i++) recorded = cb->draw(flatProgram(), a, wholeDraw(), Bindings{}, Bindings{}) && recorded;
+    CHECK(recorded);
+    cb->commit();
+    cb->waitUntilCompleted();
+    CHECK(cb->status() == CommandBuffer::kCompleted);
+    const auto s = r.fake->stats();
+    CHECK_EQ(s.faults, 0u);
+    CHECK(cb->counts().gmemPasses == 1 && s.tiles == 1);
+    CHECK_EQ(s.draws - before, kDraws);
 }

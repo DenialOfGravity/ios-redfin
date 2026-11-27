@@ -34,7 +34,7 @@ namespace kernels = hakios::metal::kernels;
 namespace {
 struct P13Rig {
     std::unique_ptr<Gpu> gpu;
-    std::unique_ptr<CommandQueue> queue;
+    std::shared_ptr<CommandQueue> queue;
     FakeGpu* fake = nullptr;
     P13Rig() {
         auto f = std::make_unique<FakeGpu>();

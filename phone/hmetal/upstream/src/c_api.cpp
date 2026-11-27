@@ -246,7 +246,7 @@ struct hakios_metal_kernel {
     std::shared_ptr<CompiledKernel> kernel;   // shared with every command buffer that dispatched it and has not completed
 };
 struct hakios_metal_queue {
-    std::unique_ptr<CommandQueue> queue;
+    std::shared_ptr<CommandQueue> queue;
     std::shared_ptr<Deferrer> deferrer;   // hakios_metal_queue_set_deferred's; destroyed first (its thread drains)
     ~hakios_metal_queue() { deferrer.reset(); }
 };

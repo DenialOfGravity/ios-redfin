@@ -376,11 +376,12 @@ public:
 
 private:
     friend class CommandQueue;
-    explicit CommandBuffer(CommandQueue& queue) : queue_(queue) { stream_.adoptRecycled(); }   // (ws-hm-int13)
+    explicit CommandBuffer(std::shared_ptr<CommandQueue> queue) : owner_(std::move(queue)), queue_(*owner_) { stream_.adoptRecycled(); }
     std::vector<Mark> marks_;
     uint32_t marksLost_ = 0;
     uint32_t submittedWords_ = 0;   // (redfin hmv6) the command IB as submitted: its size and GPU address
     uint64_t submittedIova_ = 0;
+    std::vector<std::pair<uint32_t, uint32_t>> submittedRuns_;
     uint32_t resubmits_ = 0;        // (redfin hmv6) times sent again after a reset gave it up (HM_RESET_RECOVER)
 public:
     ~CommandBuffer();   // (its stamp buffers back to the queue: read until the last reader lets go, which is now)
@@ -754,6 +755,7 @@ private:
     uint64_t programAddress(const Kernel& k, std::string* why);
     std::unordered_multimap<const uint32_t*, Uploaded> uploaded_;
 
+    std::shared_ptr<CommandQueue> owner_;
     CommandQueue& queue_;
     std::atomic<Status> status_{kNotEnqueued};
     std::string error_;
@@ -833,10 +835,10 @@ private:
     std::vector<uint8_t> dfKeyScratch_;                 // (ws-hm-int13) draw()'s deadFillKey, reused (swapped with df.key)
 };
 
-class CommandQueue {
+class CommandQueue : public std::enable_shared_from_this<CommandQueue> {
 public:
     // a queue of its own with the driver; nullptr with *why when the driver has none to give
-    static std::unique_ptr<CommandQueue> make(Gpu& gpu, std::string* why);
+    static std::shared_ptr<CommandQueue> make(Gpu& gpu, std::string* why);
     ~CommandQueue();
 
     std::shared_ptr<CommandBuffer> commandBuffer();
@@ -920,7 +922,7 @@ private:
     void maybeTrim();   // (redfin hm-int4) trim(false) at most once a second
     std::atomic<int64_t> lastTrimNs_{0}, lastPoolUseNs_{0}, lastPrivateUseNs_{0};
     void submit(std::shared_ptr<CommandBuffer> cb);
-    void waiter();
+    void waiter(const std::shared_ptr<bool>& orphaned);
     // (redfin) the always-on counter (19.2 MHz ticks) against nowNs: a pair read together, again at most every 0.5 s
     void calibrate();
     bool ticksToNs(uint64_t ticks, int64_t* ns);
@@ -935,6 +937,7 @@ private:
     int64_t lastCompletedAt_ = 0;   // (redfin hm-cache) the waiter's last completion (CommandBuffer::startedAt_)
     uint64_t hangsReported_ = 0;                                       // (redfin hmv6) the reset count the waiter last acted on
 
+    Gpu::QueueHold hold_;
     Gpu& gpu_;
     std::shared_ptr<Texture> null_;   // (under lock_) nullTexture's
     std::shared_ptr<Buffer> vsc_;     // (under lock_) vscBuffer's
@@ -966,6 +969,7 @@ private:
     std::vector<std::unique_ptr<Bo>> idle_;
     std::vector<std::unique_ptr<Bo>> barrierLate_;   // (redfin hmv8) a barrier's IB the GPU had not passed in time: never reused
     bool quit_ = false;
+    std::shared_ptr<bool> orphaned_ = std::make_shared<bool>(false);
     std::thread thread_;
 };
 

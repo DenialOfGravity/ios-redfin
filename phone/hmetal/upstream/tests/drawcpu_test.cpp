@@ -30,7 +30,7 @@ namespace kernels = hakios::metal::kernels;
 namespace {
 struct DcRig {
     std::unique_ptr<Gpu> gpu;
-    std::unique_ptr<CommandQueue> queue;
+    std::shared_ptr<CommandQueue> queue;
     FakeGpu* fake = nullptr;
     DcRig() {
         auto f = std::make_unique<FakeGpu>();

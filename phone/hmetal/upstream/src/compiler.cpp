@@ -1929,10 +1929,20 @@ std::unique_ptr<CompiledStage> stageCacheParse(const std::string& data) {
     return s;
 }
 
-std::unique_ptr<CompiledStage> stageCacheLoad(const std::string& path, std::string* blob = nullptr) {
+std::unique_ptr<CompiledStage> stageCacheLoad(const std::string& path, std::string* blob = nullptr, bool trusted = false) {
     cacheWritesDrain();   // (redfin hm-int5) HM_CACHE_WRITE_ASYNC: this process's own writes first
+    FILE* f = fopen(path.c_str(), "rb");
+    if (f == nullptr) return nullptr;
+    struct stat st;
+    if (!trusted && (fstat(fileno(f), &st) != 0 || !S_ISREG(st.st_mode) || (st.st_uid != geteuid() && st.st_uid != 0) ||
+                     (st.st_mode & (S_IWGRP | S_IWOTH)) != 0)) {
+        fclose(f);
+        return nullptr;
+    }
     std::string data;
-    if (!readFile(path, &data)) return nullptr;
+    char chunk[65536];
+    for (size_t n; (n = fread(chunk, 1, sizeof(chunk), f)) > 0;) data.append(chunk, n);
+    fclose(f);
     std::unique_ptr<CompiledStage> s = stageCacheParse(data);
     if (s != nullptr && blob != nullptr) *blob = std::move(data);
     return s;
@@ -2482,7 +2492,7 @@ std::unique_ptr<CompiledStage> compileStageImpl(const void* bitcode, size_t size
             p = colon != nullptr ? colon + 1 : nullptr;
             if (dir.empty()) continue;
             std::string blob;
-            if (std::unique_ptr<CompiledStage> s = stageCacheLoad(dir + name, &blob)) {
+            if (std::unique_ptr<CompiledStage> s = stageCacheLoad(dir + name, &blob, true)) {
                 tStats.hits++;
                 tStats.seedHits++;
                 const int64_t d = hakios::trace::nowNs() - trT0;   // (redfin hm-trace)

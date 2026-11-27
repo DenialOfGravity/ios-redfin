@@ -1,4 +1,5 @@
 #include "hakios-metal/gpu.hpp"
+#include "hakios-metal/pm4.hpp"
 
 #include "hakios-metal/a6xx.hpp"
 #include "hakios-metal/trace.hpp"   // (redfin hm-trace)
@@ -91,7 +92,20 @@ int64_t cacheNowNs() {
 }
 }  // namespace
 
+Gpu::QueueHold::QueueHold(Gpu& gpu) : gpu_(gpu) {
+    std::lock_guard<std::mutex> g(gpu_.queuesLock_);
+    gpu_.queues_++;
+}
+Gpu::QueueHold::~QueueHold() {
+    std::lock_guard<std::mutex> g(gpu_.queuesLock_);
+    if (--gpu_.queues_ == 0) gpu_.queuesGone_.notify_all();
+}
+
 Gpu::~Gpu() {
+    {
+        std::unique_lock<std::mutex> g(queuesLock_);
+        queuesGone_.wait(g, [this] { return queues_ == 0; });
+    }
     forgetSurfaceBuffers(this);   // (upstream 3eafdc21d) let go kept surface buffers before the transport goes
     cacheDrop(0);   // (the cached Bos close through this Gpu's transport: before it goes)
     std::lock_guard<std::mutex> g(heapLock_);
@@ -531,10 +545,19 @@ void Gpu::closeQueue(uint32_t id) {
 
 int Gpu::submit(uint32_t queue, const Bo& commands, uint32_t offsetBytes, uint32_t words, const std::vector<BoUse>& uses,
                 uint32_t* fence) {
-    if (words == 0 || offsetBytes % 4 != 0 || offsetBytes + 4ull * words > commands.size()) {
+    return submit(queue, commands, std::vector<std::pair<uint32_t, uint32_t>>{{offsetBytes, words}}, uses, fence);
+}
+
+int Gpu::submit(uint32_t queue, const Bo& commands, const std::vector<std::pair<uint32_t, uint32_t>>& runs, const std::vector<BoUse>& uses,
+                uint32_t* fence) {
+    if (runs.empty() || runs.size() > kMaxSubmitCmds) {
         return EINVAL;
     }
-    // the command buffer is the first of the buffers; the others follow it once each, read or written
+    for (const auto& [offsetBytes, words] : runs) {
+        if (words == 0 || words > pm4::kMaxIbWords || offsetBytes % 4 != 0 || offsetBytes + 4ull * words > commands.size()) {
+            return EINVAL;
+        }
+    }
     std::vector<MsmSubmitBo> bos;
     bos.push_back(MsmSubmitBo{kSubmitBoRead, commands.handle(), commands.baseAddress()});
     for (const BoUse& u : uses) {
@@ -552,17 +575,19 @@ int Gpu::submit(uint32_t queue, const Bo& commands, uint32_t offsetBytes, uint32
             bos.push_back(MsmSubmitBo{u.write ? kSubmitBoWrite : kSubmitBoRead, u.bo->handle(), u.bo->baseAddress()});   // ((redfin ui90) a heap block's: its slab's
         }
     }
-    MsmSubmitCmd cmd{};
-    cmd.type = kSubmitCmdBuf;
-    cmd.submit_idx = 0;
-    cmd.submit_offset = offsetBytes;
-    cmd.size = words * 4;
+    std::vector<MsmSubmitCmd> cmds(runs.size());
+    for (size_t i = 0; i < runs.size(); i++) {
+        cmds[i].type = kSubmitCmdBuf;
+        cmds[i].submit_idx = 0;
+        cmds[i].submit_offset = runs[i].first;
+        cmds[i].size = runs[i].second * 4;
+    }
     MsmGemSubmit s{};
     s.flags = kPipe3D;
     s.nr_bos = uint32_t(bos.size());
-    s.nr_cmds = 1;
+    s.nr_cmds = uint32_t(cmds.size());
     s.bos = uint64_t(uintptr_t(bos.data()));
-    s.cmds = uint64_t(uintptr_t(&cmd));
+    s.cmds = uint64_t(uintptr_t(cmds.data()));
     s.fence_fd = -1;
     s.queueid = queue;
     int e = t_->call(kGemSubmit, &s, sizeof(s));

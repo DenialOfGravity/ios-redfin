@@ -14,6 +14,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <algorithm>
+#include <utility>
 #include <vector>
 
 namespace hakios::metal::pm4 {
@@ -42,6 +43,8 @@ constexpr uint32_t kType4 = 0x40000000u;
 constexpr uint32_t kType7 = 0x70000000u;
 constexpr uint32_t kMaxType4Count = 0x7e;     // a type-4 count has 7 bits, and Mesa keeps it below 0x7f
 constexpr uint32_t kMaxType7Count = 0x3fff;   // a type-7 count has 14 bits
+// (upstream 984e334ee) CP_INDIRECT_BUFFER IB_SIZE is 20 bits of words (0xfffff max)
+constexpr uint32_t kMaxIbWords = 0xfffff;
 
 constexpr uint32_t type4(uint32_t reg, uint32_t count) {
     return kType4 | count | oddParity(count) << 7 | (reg & 0x3ffffu) << 8 | oddParity(reg) << 27;
@@ -58,6 +61,9 @@ struct Header {
     uint32_t opcode = 0;      // type 7
     uint32_t count = 0;       // the words after the header
 };
+
+// (upstream 984e334ee) split WORDS into runs <= max words on packet boundaries: (firstWord, wordCount)
+std::vector<std::pair<uint32_t, uint32_t>> ibRuns(const std::vector<uint32_t>& words, uint32_t max = kMaxIbWords);
 
 Header decode(uint32_t word);
 

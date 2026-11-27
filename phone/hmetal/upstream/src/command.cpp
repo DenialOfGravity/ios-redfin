@@ -313,7 +313,7 @@ uint64_t sizeClass(uint64_t bytes) {
 }
 }  // namespace
 
-CommandQueue::CommandQueue(Gpu& gpu, uint32_t id) : gpu_(gpu), id_(id) {
+CommandQueue::CommandQueue(Gpu& gpu, uint32_t id) : hold_(gpu), gpu_(gpu), id_(id) {
     gPoolGpu.store(&gpu);
     std::lock_guard<std::mutex> g(gQueuesLock);
     gQueues.push_back(this);
@@ -846,8 +846,8 @@ void CommandBuffer::waitUntilCompleted() {
 
 CommandBuffer::~CommandBuffer() {
     // (a buffer never completed may be destroyed with the GPU still on it -- an error -- and its stamps are then not
-    // given back; one that completed has had its readers)
-    if (finished_) {
+    // given back; one that completed has had its readers; nor a quarantined one whose queue ref was dropped)
+    if (finished_ && owner_ != nullptr) {
         queue_.giveBuffer(std::move(profileStamps_));
         queue_.giveBuffer(std::move(drawStamps_));
         queue_.giveBuffer(std::move(traceStamps_));   // (redfin hm-trace)
@@ -857,6 +857,7 @@ CommandBuffer::~CommandBuffer() {
 }
 
 void CommandBuffer::finish(Status s, bool recycle) {
+    const std::shared_ptr<CommandQueue> queue = owner_;
     // (redfin) the counter stamps read now, and the piece let go: a slab held past finish is not given back to the
     // queue's pool, and the next buffer then makes a new one (4 kernel calls)
     if (gpuStamps_.buffer != nullptr) {
@@ -879,20 +880,18 @@ void CommandBuffer::finish(Status s, bool recycle) {
             if (t.tuneKey != 0) queue_.tuned(t.tuneKey, t.tiles != 0, t.us);
         }
     }
-    for (auto& h : handlers_) {
-        h(*this);
-    }
-    handlers_.clear();
     if (recycle) {
         kept_.clear();
         forgetKeeps();   // (ws-hm-plugcpu)
         slab_.reset();
         queue_.giveSlabs(&slabs_);   // (done with: the GPU has finished with this buffer, or never had it)
         keptAny_.clear();
-        // (redfin hm-ycsync) HM_YCBCR_SYNC bit 1: the YCbCr copies its draws took let go too (encoding's table, read no more):
-        // a finished buffer the app still holds would keep a copy looking in flight, and the next decode would get a new one
         if ((Texture::ycbcrSync() & 1) != 0) ycDecoded_.clear();
     }
+    for (auto& h : handlers_) {
+        h(*this);
+    }
+    handlers_.clear();
     {
         std::lock_guard<std::mutex> g(lock_);
         finished_ = true;
@@ -985,15 +984,15 @@ bool CommandBuffer::fill(const Buffer& b, uint64_t offset, uint64_t length, uint
 
 // --- CommandQueue -----------------------------------------------------------------------------------------------
 
-std::unique_ptr<CommandQueue> CommandQueue::make(Gpu& gpu, std::string* why) {
+std::shared_ptr<CommandQueue> CommandQueue::make(Gpu& gpu, std::string* why) {
     uint32_t id = 0;
     int e = gpu.newQueue(0, &id);
     if (e != 0) {
         *why = std::string("the driver gave no submission queue: ") + strerror(e);
         return nullptr;
     }
-    std::unique_ptr<CommandQueue> q(new CommandQueue(gpu, id));
-    q->thread_ = std::thread([p = q.get()] { p->waiter(); });
+    std::shared_ptr<CommandQueue> q(new CommandQueue(gpu, id));
+    q->thread_ = std::thread([p = q.get(), orphaned = q->orphaned_] { p->waiter(orphaned); });
     return q;
 }
 
@@ -1007,7 +1006,10 @@ CommandQueue::~CommandQueue() {
         quit_ = true;
     }
     changed_.notify_all();
-    if (thread_.joinable()) {
+    if (thread_.get_id() == std::this_thread::get_id()) {
+        *orphaned_ = true;
+        thread_.detach();
+    } else if (thread_.joinable()) {
         thread_.join();
     }
     idle_.clear();
@@ -1015,7 +1017,7 @@ CommandQueue::~CommandQueue() {
 }
 
 std::shared_ptr<CommandBuffer> CommandQueue::commandBuffer() {
-    return std::shared_ptr<CommandBuffer>(new CommandBuffer(*this));
+    return std::shared_ptr<CommandBuffer>(new CommandBuffer(shared_from_this()));
 }
 
 std::shared_ptr<Texture> CommandQueue::nullTexture(std::string* why) {
@@ -1255,6 +1257,32 @@ void CommandQueue::submit(std::shared_ptr<CommandBuffer> cb) {
     }
     const bool stamped = cb->gpuStamps_.buffer != nullptr;
     const std::vector<uint32_t>& w = cb->stream_.words();
+    std::vector<std::pair<uint32_t, uint32_t>> runs = pm4::ibRuns(w);
+    if (stamped) {
+        for (auto& r : runs) r.first += 4;
+        if (runs.empty()) {
+            runs.emplace_back(0u, 8u);
+        } else {
+            if (runs[0].second + 4 <= pm4::kMaxIbWords) {
+                runs[0].first = 0;
+                runs[0].second += 4;
+            } else {
+                runs.insert(runs.begin(), {0u, 4u});
+            }
+            if (runs.back().second + 4 <= pm4::kMaxIbWords) {
+                runs.back().second += 4;
+            } else {
+                runs.emplace_back(uint32_t(4 + w.size()), 4u);
+            }
+        }
+    }
+    if (runs.size() > Gpu::kMaxSubmitCmds) {
+        cb->error_ = "a command stream of " + std::to_string(w.size()) + " words: more than the " + std::to_string(Gpu::kMaxSubmitCmds) +
+                     " indirect buffers of " + std::to_string(pm4::kMaxIbWords) + " words one submission takes";
+        cb->finish(CommandBuffer::kError);
+        return;
+    }
+    for (auto& r : runs) r.first *= 4;
     const size_t total = w.size() + (stamped ? 8 : 0);
     int error = 0;
     {
@@ -1292,7 +1320,7 @@ void CommandQueue::submit(std::shared_ptr<CommandBuffer> cb) {
     {
         prof::Scope t(prof::kGpuSubmit);
         cb->kernelInAt_ = gpu_.transport().nowNs();   // (redfin hm-int8) HM_PROF=2 pace line
-        e = gpu_.submit(id_, *cb->commands_, 0, uint32_t(total), cb->uses_, &cb->fence_);
+        e = gpu_.submit(id_, *cb->commands_, runs, cb->uses_, &cb->fence_);
         cb->kernelOutAt_ = gpu_.transport().nowNs();
     }
     if (e != 0) {
@@ -1305,6 +1333,7 @@ void CommandQueue::submit(std::shared_ptr<CommandBuffer> cb) {
     cb->status_ = CommandBuffer::kScheduled;
     cb->submittedWords_ = uint32_t(w.size());   // (redfin hmv6) for the hang report and a send again after a reset
     cb->submittedIova_ = cb->commands_->gpuAddress();
+    cb->submittedRuns_ = std::move(runs);
     inFlight_.push_back(std::move(cb));
     changed_.notify_all();
 }
@@ -1350,7 +1379,9 @@ void CommandQueue::recoverAfterReset(CommandBuffer& hung, uint64_t faults) {
         }
         const uint32_t old = cb.fence_;
         uint32_t fence = 0;
-        const int e = gpu_.submit(id_, *cb.commands_, 0, cb.submittedWords_, cb.uses_, &fence);
+        const int e = cb.submittedRuns_.empty()
+                          ? gpu_.submit(id_, *cb.commands_, 0, cb.submittedWords_, cb.uses_, &fence)
+                          : gpu_.submit(id_, *cb.commands_, cb.submittedRuns_, cb.uses_, &fence);
         if (e != 0) {
             render::notify("reset recovery: 2/3 buffer on fence " + std::to_string(old) + " not sent again: " + strerror(e));
             refused++;
@@ -1501,7 +1532,7 @@ std::string CommandBuffer::hangReport() const {
     return o.str();
 }
 
-void CommandQueue::waiter() {
+void CommandQueue::waiter(const std::shared_ptr<bool>& orphaned) {
     std::unique_lock<std::mutex> g(lock_);
     for (;;) {
         changed_.wait(g, [this] { return quit_ || !inFlight_.empty(); });
@@ -1519,7 +1550,13 @@ void CommandQueue::waiter() {
             }
             prof::buffer();
             g.lock();
+            auto doneCb = std::move(inFlight_.front());
             inFlight_.pop_front();
+            g.unlock();
+            doneCb.reset();
+            cb.reset();
+            if (*orphaned) return;
+            g.lock();
             continue;
         }
         int e = gpu_.wait(id_, cb->fence_, kPatienceNs);
@@ -1580,12 +1617,19 @@ void CommandQueue::waiter() {
             prof::Scope t(prof::kFinish);   // (ws-hm-perf)
             cb->finish(e == 0 ? CommandBuffer::kCompleted : CommandBuffer::kError, !poisoned);
         }
+        if (poisoned) cb->owner_.reset();
         prof::buffer();
         g.lock();
+        auto doneCb = std::move(inFlight_.front());
         inFlight_.pop_front();
         if (!poisoned && cb->commands_ != nullptr) {
             idle_.push_back(std::move(cb->commands_));
         }
+        g.unlock();
+        doneCb.reset();
+        cb.reset();
+        if (*orphaned) return;
+        g.lock();
     }
 }
 
