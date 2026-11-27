@@ -1308,6 +1308,8 @@ uint64_t Texture::stencilPlaneBytes() const { return info_->stencil ? s8Bytes(de
 
 TextureLevel Texture::level(uint32_t l) const {
     if (surface_ != 0 || desc_.mipLevels <= 1) return TextureLevel{0, pitch_, desc_.width, desc_.height};
+    // (upstream 984e334ee) clamp past-the-end levels so callers asking before refusing never spin on 0xffffffff
+    l = std::min(l, desc_.mipLevels - 1);
     if (info_->depth) return depthLevel(*info_, desc_.width, desc_.height, l);
     return textureLevel(*info_, desc_.width, desc_.height, desc_.mipLevels, l);
 }
@@ -1986,8 +1988,10 @@ std::shared_ptr<Texture> Texture::wrapTwoPlanes(std::shared_ptr<Buffer> buffer, 
         return nullptr;
     }
     const uint64_t cw = (uint64_t(desc.width) + 1) / 2, ch = (uint64_t(desc.height) + 1) / 2;
+    uint64_t chromaEnd = 0;
+    const bool chromaWraps = __builtin_add_overflow(chroma->offset, uint64_t(chroma->rowBytes) * ch, &chromaEnd);
     if (s.rowBytes % 64 != 0 || s.offset % 64 != 0 || s.rowBytes < desc.width || uint64_t(s.offset) + uint64_t(s.rowBytes) * desc.height > s.size ||
-        chroma->rowBytes % 64 != 0 || chroma->offset % 64 != 0 || chroma->rowBytes < 2 * cw || chroma->offset + uint64_t(chroma->rowBytes) * ch > s.size) {
+        chroma->rowBytes % 64 != 0 || chroma->offset % 64 != 0 || chroma->rowBytes < 2 * cw || chromaWraps || chromaEnd > s.size) {
         refuse(why, name + "'s planes, luma rows of " + n(s.rowBytes) + " bytes from " + n(s.offset) + ", chroma rows of " + n(chroma->rowBytes) + " from " +
                         n(chroma->offset) + ", in its " + n(s.size) + " bytes: each plane wants a pitch and a start that are multiples of 64 bytes, rows that "
                         "hold its width, and its rows inside the surface");
@@ -2214,11 +2218,15 @@ std::shared_ptr<Texture> Texture::overBuffer(std::shared_ptr<Buffer> buffer, uin
         refuse(why, "a " + n(desc.width) + " x " + n(desc.height) + " texture of usage " + n(desc.usage) + " over a buffer: each side 1 to 32767, usage read, write and render target");
         return nullptr;
     }
-    if (bytesPerRow % 64 != 0 || offset % 64 != 0 || bytesPerRow < uint64_t(desc.width) * info->bytesPerPixel ||
-        offset + bytesPerRow * (desc.height - 1) + uint64_t(desc.width) * info->bytesPerPixel > buffer->length()) {
+    constexpr uint64_t kPitchMax = a6xx::A6XX_TEX_CONST_2_PITCH__MASK >> a6xx::A6XX_TEX_CONST_2_PITCH__SHIFT;
+    uint64_t end = 0;
+    const bool wraps = __builtin_mul_overflow(bytesPerRow, uint64_t(desc.height - 1), &end) || __builtin_add_overflow(end, offset, &end) ||
+                       __builtin_add_overflow(end, uint64_t(desc.width) * info->bytesPerPixel, &end);
+    if (bytesPerRow % 64 != 0 || offset % 64 != 0 || bytesPerRow < uint64_t(desc.width) * info->bytesPerPixel || bytesPerRow > kPitchMax || wraps ||
+        end > buffer->length()) {
         refuse(why, "rows of " + n(bytesPerRow) + " bytes from offset " + n(offset) + " of a " + n(buffer->length()) + "-byte buffer for a " + n(desc.width) + " x " +
                         n(desc.height) + " " + info->name + " texture: the GPU wants a pitch and a start that are multiples of 64 bytes, rows that hold the width, "
-                        "and the rows inside the buffer");
+                        "a pitch of " + n(kPitchMax) + " bytes at most, and the rows inside the buffer");
         return nullptr;
     }
     uint32_t pitchAlign = 0;

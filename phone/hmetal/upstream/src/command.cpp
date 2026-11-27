@@ -437,6 +437,11 @@ void CommandQueue::giveBuffer(std::shared_ptr<Buffer> b) {
 
 std::shared_ptr<Buffer> CommandQueue::takeSlab(uint64_t bytes, std::string* why) { return takeBuffer(bytes, why); }
 
+size_t CommandQueue::quarantinedCount() {
+    std::lock_guard<std::mutex> g(lock_);
+    return quarantined_.size();
+}
+
 void CommandQueue::giveSlabs(std::vector<std::shared_ptr<Buffer>>* slabs) {
     for (auto& b : *slabs) giveBuffer(std::move(b));
     slabs->clear();
@@ -826,7 +831,7 @@ CommandBuffer::~CommandBuffer() {
     pm4::Stream::recycle(std::move(stream_));   // (ws-hm-int13) its storage for a later buffer's stream
 }
 
-void CommandBuffer::finish(Status s) {
+void CommandBuffer::finish(Status s, bool recycle) {
     // (redfin) the counter stamps read now, and the piece let go: a slab held past finish is not given back to the
     // queue's pool, and the next buffer then makes a new one (4 kernel calls)
     if (gpuStamps_.buffer != nullptr) {
@@ -853,14 +858,16 @@ void CommandBuffer::finish(Status s) {
         h(*this);
     }
     handlers_.clear();
-    kept_.clear();
-    forgetKeeps();   // (ws-hm-plugcpu)
-    slab_.reset();
-    queue_.giveSlabs(&slabs_);   // (done with: the GPU has finished with this buffer, or never had it)
-    keptAny_.clear();
-    // (redfin hm-ycsync) HM_YCBCR_SYNC bit 1: the YCbCr copies its draws took let go too (encoding's table, read no more):
-    // a finished buffer the app still holds would keep a copy looking in flight, and the next decode would get a new one
-    if ((Texture::ycbcrSync() & 1) != 0) ycDecoded_.clear();
+    if (recycle) {
+        kept_.clear();
+        forgetKeeps();   // (ws-hm-plugcpu)
+        slab_.reset();
+        queue_.giveSlabs(&slabs_);   // (done with: the GPU has finished with this buffer, or never had it)
+        keptAny_.clear();
+        // (redfin hm-ycsync) HM_YCBCR_SYNC bit 1: the YCbCr copies its draws took let go too (encoding's table, read no more):
+        // a finished buffer the app still holds would keep a copy looking in flight, and the next decode would get a new one
+        if ((Texture::ycbcrSync() & 1) != 0) ycDecoded_.clear();
+    }
     {
         std::lock_guard<std::mutex> g(lock_);
         finished_ = true;
@@ -1536,14 +1543,22 @@ void CommandQueue::waiter() {
                 g.unlock();
             }
         }
+        // (upstream ea329fcbd + d7170b7fa) a timeout with no reset means the GPU may still be reading this submission:
+        // quarantine before completion handlers run so its command BO, slabs and stamps are never pooled or freed under it
+        const bool poisoned = (e == ETIMEDOUT && !givenUp);
+        if (poisoned) {
+            g.lock();
+            quarantined_.push_back(cb);
+            g.unlock();
+        }
         {
             prof::Scope t(prof::kFinish);   // (ws-hm-perf)
-            cb->finish(e == 0 ? CommandBuffer::kCompleted : CommandBuffer::kError);
+            cb->finish(e == 0 ? CommandBuffer::kCompleted : CommandBuffer::kError, !poisoned);
         }
         prof::buffer();
         g.lock();
         inFlight_.pop_front();
-        if (cb->commands_ != nullptr) {
+        if (!poisoned && cb->commands_ != nullptr) {
             idle_.push_back(std::move(cb->commands_));
         }
     }

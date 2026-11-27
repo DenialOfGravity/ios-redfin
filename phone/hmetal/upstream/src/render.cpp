@@ -1751,7 +1751,8 @@ bool encodeDraw(pm4::Stream& stream, const Program& program, const RenderPass& p
     const bool indirect = draw.indirect != nullptr;
     if (indirect) {
         const uint64_t words = draw.indexBuffer != nullptr ? 5 : 4;
-        if (draw.indirectOffset % 4 != 0 || draw.indirectOffset + 4 * words > draw.indirect->length()) {
+        if (draw.indirectOffset % 4 != 0 || draw.indirectOffset > draw.indirect->length() ||
+            4 * words > draw.indirect->length() - draw.indirectOffset) {
             return refuse(why, "an indirect draw's arguments at " + n(draw.indirectOffset) + " of a " + n(draw.indirect->length()) + "-byte buffer: " + n(words) +
                                    " words inside it, at a multiple of 4");
         }
@@ -1772,7 +1773,8 @@ bool encodeDraw(pm4::Stream& stream, const Program& program, const RenderPass& p
         if (draw.visibility == nullptr) {
             return refuse(why, "a visibility result mode and no visibility result buffer in the pass");
         }
-        if (draw.visibilityOffset % 8 != 0 || draw.visibilityOffset + 8 > draw.visibility->length()) {
+        if (draw.visibilityOffset % 8 != 0 || draw.visibilityOffset > draw.visibility->length() ||
+            8 > draw.visibility->length() - draw.visibilityOffset) {
             return refuse(why, "a visibility result at offset " + n(draw.visibilityOffset) + ": a multiple of 8 with its 8 bytes inside the " +
                                    n(draw.visibility->length()) + "-byte buffer");
         }
@@ -4687,17 +4689,17 @@ bool CommandBuffer::draw(const Program& program, const RenderPass& passGiven, co
     // whatever they are, and only a GMEM pass stores -- so a pass that differs from the open one by them alone joins it
     // (Store kept where either asks for it); and the slices are compared, which a pass into another layer differs by
     const bool merge = passMerge() && open_ != nullptr && !open_->gmem && !open_->dual;
-    bool joins = open_ != nullptr && open_->pass.color0 == pass.color0 && open_->pass.level == pass.level && open_->pass.depth == pass.depth &&
+    bool joins = open_ != nullptr && open_->pass.color0 == pass.color0 && open_->pass.level == pass.level && open_->pass.slice == pass.slice &&
+                 open_->pass.depth == pass.depth && open_->pass.depthLevel == pass.depthLevel && open_->pass.depthSlice == pass.depthSlice &&
                  open_->pass.stencil == pass.stencil && !(pass.stencil != nullptr && pass.stencilLoad == LoadAction::kClear) &&
                  pass.load != LoadAction::kClear &&
                  !(pass.depth != nullptr && pass.depthLoad == LoadAction::kClear) && (merge || pass.store == open_->pass.store) &&
-                 (merge || pass.depthStore == open_->pass.depthStore) && std::memcmp(&open_->options, &options, sizeof options) == 0 &&
-                 (!merge || (open_->pass.slice == pass.slice && open_->pass.depthSlice == pass.depthSlice));
+                 (merge || pass.depthStore == open_->pass.depthStore) && std::memcmp(&open_->options, &options, sizeof options) == 0;
     for (uint32_t i = 0; joins && i < kMaxColorOutputs - 1; i++) {
         // (the attachments past 0 the same textures and stores, none asking for a Clear: the same pass)
         const ColorAttachment &a = pass.more[i], &b = open_->pass.more[i];
-        joins = a.texture == b.texture && a.level == b.level && (merge || a.store == b.store) && (a.texture == nullptr || a.load != LoadAction::kClear) &&
-                (!merge || a.slice == b.slice);
+        joins = a.texture == b.texture && a.level == b.level && a.slice == b.slice && (merge || a.store == b.store) &&
+                (a.texture == nullptr || a.load != LoadAction::kClear);
     }
     if (joins && merge) {
         bool differed = false;
