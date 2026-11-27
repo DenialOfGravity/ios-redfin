@@ -430,13 +430,6 @@ ref = "a93b1bb86943466b57716125a619cf948a86e50e"
 sha = "a93b1bb869"
 
 [[file]]
-path = "/var/local/bin/btd"
-source = "r23-user/btd"
-sha256 = "f9f802636a24da3c11e4c4843ff528b21dd39fa5ad34b679a8b5a769dc0fc2af"
-mode = "755"
-owner = "0:0"
-
-[[file]]
 path = "/var/local/bin/btd-bridge"
 source = "builds/userland/ws-y-sensd-orient-3b82505fcd/btd"
 sha256 = "108b0a339f23c14da738fb8ae6a0304f158357d537de95b224d55200637f83c7"
@@ -446,14 +439,6 @@ target = "userland"
 ref = "ws-y-sensd-orient"
 sha = "3b82505fcd"
 restart = "btd-bridge"
-
-[[file]]
-path = "/var/local/bin/cam_nv12"
-source = "private/camera/tools/cam_nv12"
-sha256 = "0011f263afc418010a4ec057033d5d1c612d054d34367fd95fe681646d4bce0c"
-mode = "755"
-owner = "0:0"
-note = "1257 camera NV12 test tool (private)"
 
 [[file]]
 path = "/var/local/bin/dash"
@@ -517,13 +502,6 @@ owner = "0:0"
 path = "/var/local/bin/imgdump"
 source = "agent/stage/imgdump4"
 sha256 = "33c21acaa35940652ff5fdbbbc72fad7516174397db2ab84343f744004eba540"
-mode = "755"
-owner = "0:0"
-
-[[file]]
-path = "/var/local/bin/lockwatch"
-source = "builds/userland/ws-u-lockwatch-8a63ef9d56-tools/lockwatch"
-sha256 = "a30f53e37f47f18b021bf93e92c4f7a7a1d3fdfcd730d4162082dcea72e076c1"
 mode = "755"
 owner = "0:0"
 
@@ -660,13 +638,6 @@ mode = "755"
 owner = "0:0"
 restart = "reboot"
 note = "2026-11-24: removed sweet-sysctl.sh boot hook (now handled by org.iosonpixel.sweetearly)"
-
-[[file]]
-path = "/var/local/bin/simalert-check"
-source = "builds/userland/ws-u-lockwatch-8a63ef9d56-tools/simalert-check.sh"
-sha256 = "29d7507d84fd695678014442829f47f65005a34d249a814c53cc551ca9486b37"
-mode = "755"
-owner = "0:0"
 
 [[file]]
 path = "/var/local/bin/simpin"
@@ -1581,11 +1552,6 @@ content = """
 """
 mode = "644"
 restart = "SpringBoard"
-
-[[flag]]
-path = "/var/local/sweetpin.off"
-content = ""
-mode = "644"
 
 [[flag]]
 path = "/var/local/wland.conf"
@@ -4576,3 +4542,23 @@ reason = "2026-11-27 KMV-05 (owner OK): now kern.sweet_venus_hevc (kernel defaul
 [[retired]]
 path = "/var/local/venus.on"
 reason = "2026-11-27 KMV-05 (owner OK): now kern.sweet_venus_on (kernel default)"
+
+[[retired]]
+path = "/var/local/bin/btd"
+reason = "2026-11-27 HK-01 (owner OK): old btd (1010 /dev/btbridge design): not launched by anything; Bluetooth is the kernel bridge (1305), btd-bridge stays as fallback"
+
+[[retired]]
+path = "/var/local/bin/lockwatch"
+reason = "2026-11-27 HK-01 (owner OK): temp SIM PIN alert tool (ws-u-lockwatch), no reader or launcher"
+
+[[retired]]
+path = "/var/local/bin/simalert-check"
+reason = "2026-11-27 HK-01 (owner OK): temp SIM PIN alert script (ws-u-lockwatch), no reader or launcher"
+
+[[retired]]
+path = "/var/local/bin/cam_nv12"
+reason = "2026-11-27 HK-01 (owner OK): private 1257 camera test tool, not used; rebuild from private/camera/tools if needed"
+
+[[retired]]
+path = "/var/local/sweetpin.off"
+reason = "2026-11-27 HK-01 (owner OK): nothing reads it: the installed SweetFPS only enables SweetPIN with /var/local/sweetpin.on"
