@@ -6115,7 +6115,6 @@ TEST(a_pass_tiled_over_a_corner_is_not_binned) {
     render::Options o;
     o.gmemBinning = true;
     Draw d = wholeDraw();
-    d.hasViewport = true;
     d.viewport = {300, 1000, 100, 50, 0, 1};
     auto cb = r.queue->commandBuffer();
     CHECK(cb->draw(flatProgram(), a, d, Bindings{}, Bindings{}, o));
