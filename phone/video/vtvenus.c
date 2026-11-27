@@ -1261,16 +1261,20 @@ static OSStatus parse_format(struct vd *v, CMFormatDescriptionRef fmt, uint8_t *
 	CMVideoDimensions d = CMVideoFormatDescriptionGetDimensions(fmt);
 	int big = d.width > d.height ? d.width : d.height, small = d.width > d.height ? d.height : d.width;
 	/* 8-bit 4:2:0 only (High 10 110, High 4:2:2 122, High 4:4:4 244; HEVC: Main / Main Still Picture, an SPS that
-	 * says 4:2:0 8-bit, none parsed = refused), up to 1920x1088 */
-	if (profile == 110 || profile == 122 || profile == 244 || !main8 || d.width <= 0 || d.height <= 0 || big > 1920 ||
-	    small > 1088) {
+	 * says 4:2:0 8-bit, none parsed = refused), up to 1920x1088's area with the long side <= 2048 (MED-03: was
+	 * <= 1920 x <= 1088, which refused Camera's own 4:3 1504x1128 movies) */
+	(void)small;
+	if (profile == 110 || profile == 122 || profile == 244 || !main8 || d.width <= 0 || d.height <= 0 || big > 2048 ||
+	    (long)d.width * d.height > 1920L * 1088) {
 		if (v->hevc)
 			ERRLOG(v, "format: hvc1 profile %d (chroma format %d, %d/%d bit), %dx%d: not for Venus here", profile,
 			       hs.chroma, hs.depth_y, hs.depth_c, d.width, d.height);
 		else
 			ERRLOG(v, "format: profile %d, %dx%d: not for Venus here", profile, d.width, d.height);
 		free(b);
-		return ERR_FORMAT;
+		/* MED-03: "no decoder" (as CreateInstance says it), not a format error, so VT can still go on to the
+		 * software decoder for a stream Venus doesn't take here */
+		return ERR_NO_DECODER;
 	}
 	*ps = b, *ps_len = total, *nal_len = nl, *w = d.width, *h = d.height;
 	return 0;
