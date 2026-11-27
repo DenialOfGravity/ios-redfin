@@ -41,17 +41,16 @@ note_1116 = "Re-baselined from claude/redfin-handover-2026-11-16.md sections 1 a
 # 2026-11-19: the phone runs a private camera kernel (priv-ife-<sha>, local only, not in git) as a TEMP boot for camera/display work: same public patches (1258 surf_inuse, 1260/1261 present fix) + the private camera patch. Its kern.sweet_ife* / kern.sweet_surf_inuse are temp sysctls, not kept here. This [boot] entry stays the baseline to return to.
 # 2026-11-18 (owner-confirmed Touch ID baseline): kernel ws-tid-k ec02376 (Touch ID line + sweettouchid=1), image r5tid17 = base mesa-a1 + cmdline ...-tid2 (keepsyms=1 dropped, sweetfbx=263)
 # Paths state.py may write (roots) and how the dump is read. Outside roots or under firmware: apply refuses.
-# 2026-11-27 (owner default): kernel ui90-panic-netlog 9528af0445 (ui90 + 1327 panic netlog flush & active-idle MMIO
-# breadcrumbs across sweet_usb/wlan/ipa/ufs/bb/DSI + 1328 lck_spin_t ipcc_lock fix for @waitq.c:1350 fastboot drops),
-# image rui90t (base rui90r); HakiosMetal ui90-upstream-port fb4583c72a (all Phase 1+2 + Points 1 & 2 Metal improvements).
-# Previous default: ui90-appgate b67a8daf88 / rui90r.
-image = "rui90t"
-base = "rui90r"
-kernel_dir = "builds/xnu/ui90-panic-netlog-9528af0445"
-kernel_branch = "ui90-panic-netlog"
-kernel_sha = "9528af0445"
-kernel_uuid = "3049DF4E-0F6B-3BE7-9D04-B240F9936249"
-cmdline_file = "rui90t/rui90t.cmdline"
+# 2026-11-27 (owner default): kernel wq/KMV-04 ca253bfe3c (ui90-panic-netlog 9528af0445 + 1670 compile all 14
+# /var/local/sweetctl/boot.conf sysctl defaults into the kernel, bundle agent/stage/wq-KMV-04.bundle), image rkmv04
+# (base rui90t); HakiosMetal ui90-upstream-port fb4583c72a. Previous default: ui90-panic-netlog 9528af0445 / rui90t.
+image = "rkmv04"
+base = "rui90t"
+kernel_dir = "builds/xnu/wq_KMV-04-ca253bfe3c"
+kernel_branch = "wq/KMV-04"
+kernel_sha = "ca253bfe3c"
+kernel_uuid = "035B3528-E18B-362C-9201-F9CB47BE356B"
+cmdline_file = "rkmv04/rkmv04.cmdline"
 bootargs = "debug=0xc serial=3 cpus=8 rd=ufsroot0 ufsrw=1 rootrw=1 unentitled_ios_sim_launch=1 ignition_level=1 launchd_unsecure_cache=1 wdt=-1 sweetfb_noconsole=1 sweetfb_hz=90 sweetusb=2 sweetgpufreq=4 sweetbattery=1 sweetgpu=1 sweetmtl=2 sectouch=1 sweethaptic=2 sweetbl=1 sweetnull=backboardd sweettorch=2 sweetcam=2 sweetcamdev=1 flamecpufreq=2 sweetbig=2 adsp=2 adsp_sleep=1 sndgpio=1 sound=4 mic=1 micgain=51 sweetbtnub=7 btbridge=1 sweetfbx=263 sectouchx=0xd sweetfbflip=1 sweetgov=4060 sweetrtcoff=1792779327 xram=15 sweetabp=15 sweetbb=31 sweetufs=15 sweetubwc=2 sweettouchid=1 sweetui90=29"
 
 [managed]
@@ -1593,20 +1592,8 @@ restart = "wland"
 [[flag]]
 path = "/var/local/sweetctl/boot.conf"
 content = """
-kern.sweet_chg=1
-kern.sweet_chg_sdp_ma=900
-kern.sweet_swapdone=1
-kern.sweet_pace=0
-kern.sweet_pace_min=2000
-kern.sweet_mqrtr_aux=1
-kern.sweet_qmux_pds=1
-kern.sweet_wifi_sig=35
-kern.sweet_ife=1
-kern.sweet_surf_inuse=1
-kern.sweet_rpmh_recover=3
-kern.sweet_rpmh_agg=3
-kern.sweet_vmmu=1
-kern.sweet_rpmh_tcs=3
+# All 14 baseline sysctl defaults are compiled into the kernel (xnu 1670, KMV-04).
+# Add only per-phone or temporary overrides here.
 """
 mode = "644"
 
