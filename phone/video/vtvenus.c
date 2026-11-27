@@ -86,6 +86,7 @@
 #include <string.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/sysctl.h>
 #include <sys/un.h>
 #include <time.h>
 #include <unistd.h>
@@ -1764,8 +1765,17 @@ static OSStatus create_instance(FourCharCode codec, CFAllocatorRef alloc, CMBase
 		snprintf(why, sizeof why, "codec %#x", (unsigned)codec);
 	else if (!stat(OFF_FILE, &sb))
 		snprintf(why, sizeof why, "%s exists", OFF_FILE);
-	else if (stat(ON_FILE, &sb))
-		snprintf(why, sizeof why, "no %s", ON_FILE);
+	else if (!({
+		int v = 0; size_t sz = sizeof(v);
+		int on = sysctlbyname("kern.sweet_venus_on", &v, &sz, NULL, 0) == 0 ? (v != 0) : 0;
+		if (stat(ON_FILE, &sb) == 0) {
+			static int on_warned;
+			if (!on_warned) { on_warned = 1; say("DEPRECATED flag %s (use sysctl kern.sweet_venus_on)", ON_FILE); }
+			on = 1;
+		}
+		on;
+	}))
+		snprintf(why, sizeof why, "kern.sweet_venus_on=0 and no %s", ON_FILE);
 	else if ((fd = venusd_connect()) < 0)
 		snprintf(why, sizeof why, "no venusd at %s (%s)", VENUSD_SOCK, strerror(errno));
 	if (!__atomic_exchange_n(&process_logged, 1, __ATOMIC_ACQ_REL))

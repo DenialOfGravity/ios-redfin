@@ -221,7 +221,72 @@ static volatile uint32_t camera_antiband;       /* redfin: /private/var/local/ca
 static volatile bool camera_awb2;       /* redfin: /private/var/local/camera-awb2 (camera_isp.c's isp.awb2) */
 static volatile double camera_min_fps;  /* redfin (ws-cam-smooth): /private/var/local/camera-minfps, AE's frame rate floor */
 static volatile uint32_t camera_ae_settle;      /* redfin (ws-cam-smooth): /private/var/local/camera-aesettle */
-static volatile bool camera_afdone;     /* redfin (ws-cam-af): /private/var/local/camera-afdone */
+static volatile bool camera_afdone;     /* redfin (ws-cam-af): kern.sweet_cam_afdone / camera-afdone */
+
+static uint32_t cam_flag_warned;
+
+static void
+cam_flag_warn(uint32_t bit, const char *path, const char *sc)
+{
+	uint32_t m = 1u << bit;
+	if (!(cam_flag_warned & m)) {
+		cam_flag_warned |= m;
+		say("DEPRECATED flag %s (use sysctl %s)", path, sc);
+	}
+}
+
+static bool
+cam_flag_bool(const char *sc, const char *path, bool def, uint32_t bit)
+{
+	int v = 0;
+	size_t sz = sizeof(v);
+	bool val = sysctlbyname(sc, &v, &sz, NULL, 0) == 0 ? (v != 0) : def;
+	int fd = open(path, O_RDONLY);
+	if (fd >= 0) {
+		char c = 0;
+		ssize_t n = read(fd, &c, 1);
+		close(fd);
+		cam_flag_warn(bit, path, sc);
+		val = (n == 1 && c == '0') ? false : true;
+	}
+	return val;
+}
+
+static uint32_t
+cam_flag_u32(const char *sc, const char *path, uint32_t def, uint32_t bit)
+{
+	int v = 0;
+	size_t sz = sizeof(v);
+	uint32_t val = sysctlbyname(sc, &v, &sz, NULL, 0) == 0 ? (uint32_t)v : def;
+	int fd = open(path, O_RDONLY);
+	if (fd >= 0) {
+		char text[32];
+		ssize_t n = read(fd, text, sizeof(text) - 1);
+		close(fd);
+		text[n > 0 ? n : 0] = 0;
+		cam_flag_warn(bit, path, sc);
+		val = (uint32_t)strtoul(text, NULL, 10);
+	}
+	return val;
+}
+
+static double
+cam_flag_dbl(const char *sc, const char *path, double def, uint32_t bit)
+{
+	int v = 0;
+	size_t sz = sizeof(v);
+	double val = sysctlbyname(sc, &v, &sz, NULL, 0) == 0 ? (double)v : def;
+	int fd = open(path, O_RDONLY);
+	if (fd >= 0) {
+		char text[32];
+		ssize_t n = read(fd, text, sizeof(text) - 1);
+		close(fd);
+		text[n > 0 ? n : 0] = 0;
+		cam_flag_warn(bit, path, sc);
+		val = strtod(text, NULL);
+	}
+	return val;
+}
 
 static void
 camera_settings_check(void)
@@ -248,7 +313,7 @@ camera_settings_check(void)
 	camera_ae_target = target;
 	camera_ae_unshaded = unshaded;
 	{
-		bool awb2 = access("/private/var/local/camera-awb2", F_OK) == 0;
+		bool awb2 = cam_flag_bool("kern.sweet_cam_awb2", "/private/var/local/camera-awb2", false, 0);
 
 		if (awb2 != camera_awb2) {
 			say("AWB: %s", awb2 ? "the brightest 30 % of the cells, their middle half (camera-awb2)" : "grey world of the near-grey cells");
@@ -256,18 +321,9 @@ camera_settings_check(void)
 		camera_awb2 = awb2;
 	}
 	{
-		/* redfin: /private/var/local/camera-antiband, "50" or "60" (the mains), "0" or no file: off (as before) */
-		uint32_t hz = 0;
+		uint32_t hz = cam_flag_u32("kern.sweet_cam_antiband", "/private/var/local/camera-antiband", 0, 1);
 
-		fd = open("/private/var/local/camera-antiband", O_RDONLY);
-		if (fd >= 0) {
-			ssize_t n = read(fd, text, sizeof(text) - 1);
-
-			close(fd);
-			text[n > 0 ? n : 0] = 0;
-			hz = (uint32_t)strtoul(text, NULL, 10);
-			hz = hz == 50 || hz == 60 ? hz : 0;
-		}
+		hz = hz == 50 || hz == 60 ? hz : 0;
 		if (hz != camera_antiband) {
 			say("AE: anti-banding %s", hz ? (hz == 50 ? "50 Hz mains: exposures in whole 10 ms (camera-antiband)" :
 			    "60 Hz mains: exposures in whole 8.33 ms (camera-antiband)") : "off");
@@ -275,58 +331,25 @@ camera_settings_check(void)
 		camera_antiband = hz;
 	}
 	{
-		/*
-		 * redfin (ws-cam-smooth): /private/var/local/camera-minfps, a number of frames a second (5-60): AE keeps the
-		 * frames at least that fast (longer exposures traded for gain), whatever MinimumFrameRate the graph set, but
-		 * never faster than its MaximumFrameRate. No file or 0: the graph's floor (as before).
-		 */
-		double fps = 0;
+		double fps = cam_flag_dbl("kern.sweet_cam_minfps", "/private/var/local/camera-minfps", 0, 2);
 
-		fd = open("/private/var/local/camera-minfps", O_RDONLY);
-		if (fd >= 0) {
-			ssize_t n = read(fd, text, sizeof(text) - 1);
-
-			close(fd);
-			text[n > 0 ? n : 0] = 0;
-			fps = strtod(text, NULL);
-			fps = fps >= 5 && fps <= 60 ? fps : 0;
-		}
+		fps = fps >= 5 && fps <= 60 ? fps : 0;
 		if (fps != camera_min_fps) {
 			say("AE: frame rate floor %.0f a second%s", fps, fps > 0 ? " (camera-minfps)" : " (the graph's)");
 		}
 		camera_min_fps = fps;
 	}
 	{
-		/*
-		 * redfin (ws-cam-smooth): /private/var/local/camera-aesettle, 1-8: frames AE waits after each change it asks for
-		 * before it meters again, even when the frames' header already has the new exposure and analog gain -- the
-		 * sensor's digital gain, which the header does not carry, comes a frame or two later, and AE metered frames
-		 * without it and hunted (the brightness pumping 3x and more at a frame rate floor). No file: 0 (as before).
-		 */
-		uint32_t settle = 0;
+		uint32_t settle = cam_flag_u32("kern.sweet_cam_aesettle", "/private/var/local/camera-aesettle", 0, 3);
 
-		fd = open("/private/var/local/camera-aesettle", O_RDONLY);
-		if (fd >= 0) {
-			ssize_t n = read(fd, text, sizeof(text) - 1);
-
-			close(fd);
-			text[n > 0 ? n : 0] = 0;
-			settle = (uint32_t)strtoul(text, NULL, 10);
-			settle = settle <= 8 ? settle : 0;
-		}
+		settle = settle <= 8 ? settle : 0;
 		if (settle != camera_ae_settle) {
 			say("AE: %u frames waited after each change (camera-aesettle)", settle);
 		}
 		camera_ae_settle = settle;
 	}
 	{
-		/*
-		 * redfin (ws-cam-af): /private/var/local/camera-afdone: the stream posts kFigCaptureStreamNotification_AFOperationCompleted
-		 * when a focus asked for (AutoFocusNow and the like, ManualFocusNow) is done, as H10ISP's stream does. Without it the
-		 * capture device's adjustingFocus never went back to NO after a tap: Camera's later taps metered only (no AF asked
-		 * for again). No file: not posted (as before).
-		 */
-		bool afdone = access("/private/var/local/camera-afdone", F_OK) == 0;
+		bool afdone = cam_flag_bool("kern.sweet_cam_afdone", "/private/var/local/camera-afdone", false, 4);
 
 		if (afdone != camera_afdone) {
 			say("focus: %s", afdone ? "AFOperationCompleted posted when a focus asked for is done (camera-afdone)" :
@@ -3299,7 +3322,7 @@ ife_start(int device, struct ife_link *l)
 		uint16_t        k[65];
 	} g = { { .command = REDWOOD_CAMERA_COLOUR, .bytes = sizeof(g.k), .a = 2 } };
 	struct redwood_camera_command fmt = { .command = REDWOOD_CAMERA_FORMAT, .a = REDWOOD_CAMERA_FORMAT_NV12 };
-	bool still = access(IFE_STILL_FLAG, F_OK) == 0, shade = access(IFE_NOSHADE_FLAG, F_OK) != 0;
+	bool still = cam_flag_bool("kern.sweet_cam_ife_still", IFE_STILL_FLAG, false, 5), shade = access(IFE_NOSHADE_FLAG, F_OK) != 0;
 
 	size_t gn = sizeof(g.c) + sizeof(g.k);  /* (the command and its 65 knots: not the structure's padding) */
 	ssize_t wg = 0;
@@ -3480,7 +3503,7 @@ frames(CMBaseObjectRef o, unsigned generation, int device)
 	uint32_t bin_mode = binned_mode(s->camera), bin_gain = 0, bin_line_ns = 0, bin_settle = 0;
 	struct ife_link ife = { 0 };
 
-	if (s->camera->sensor == 1 && access(IFE_FLAG, F_OK) == 0) {
+	if (s->camera->sensor == 1 && cam_flag_bool("kern.sweet_cam_ife", IFE_FLAG, false, 6)) {
 		ife_start(device, &ife);        /* (ws-cam-ife) */
 		bin_mode = ife.on && bin_mode == ~0u ? 8 : bin_mode;
 	}
@@ -3493,7 +3516,7 @@ frames(CMBaseObjectRef o, unsigned generation, int device)
 	 * mediaserverd ~600 % CPU, the recording's software encoder starved). The picture is the 16:9 middle of the 4:3 frame
 	 * (the NV12 render crops to the output's proportions), as the 16:9 mode's own field of view is.
 	 */
-	bool vid_bin = bin != BIN_OFF && ife.on && s->camera->sensor == 1 && access("/private/var/local/camera-vid-binned", F_OK) == 0;
+	bool vid_bin = bin != BIN_OFF && ife.on && s->camera->sensor == 1 && cam_flag_bool("kern.sweet_cam_vid_binned", "/private/var/local/camera-vid-binned", false, 7);
 
 	if (vid_bin) {
 		say("video formats from the binned mode %u through the IFE (camera-vid-binned)", bin_mode);
@@ -3843,7 +3866,7 @@ frames(CMBaseObjectRef o, unsigned generation, int device)
 				 * exposure; the kernel's 100 ms flash still lights a whole frame of that) when the analog gain is not
 				 * enough at 1/60 s, then the sensor's digital gain as AE uses it, then the processor's.
 				 */
-				bool flashae2 = access("/private/var/local/camera-flashae2", F_OK) == 0;
+				bool flashae2 = cam_flag_bool("kern.sweet_cam_flashae2", "/private/var/local/camera-flashae2", false, 8);
 				uint32_t dg_unity = f->reserved[REDWOOD_CAMERA_R_DGAIN] & 0xffff, dg_top = f->reserved[REDWOOD_CAMERA_R_DGAIN] >> 16;
 				double dg_max = dg_unity != 0 && dg_top > dg_unity ? (double)dg_top / dg_unity : 1;
 

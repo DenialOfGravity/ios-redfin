@@ -104,8 +104,21 @@ static void do_enc_open(int i, const struct venusd_msg *m, const uint8_t *payloa
 	double fps = eo.fps_q16 ? eo.fps_q16 / 65536.0 : 30.0;
 	/* venus-cvp: VENUSD_HWRC=1 (default 0): the firmware's rate control at the client's bitrate (VBR, CBR with
 	 * flags bit 2), persist in the CP non-pixel bank; ENC_QP is then ignored (venc_set_qp) */
-	if (((getenv("VENUSD_HWRC") && atoi(getenv("VENUSD_HWRC"))) || access("/var/local/venusd-hwrc", F_OK) == 0) &&
-	    eo.bitrate) {	/* the env, or the flag file present at this OPEN */
+	int hwrc = 0;
+	size_t hwrc_sz = sizeof(hwrc);
+	if (getenv("VENUSD_HWRC"))
+		hwrc = atoi(getenv("VENUSD_HWRC")) != 0;
+	else if (sysctlbyname("kern.sweet_venus_hwrc", &hwrc, &hwrc_sz, NULL, 0) == 0)
+		hwrc = hwrc != 0;
+	if (access("/var/local/venusd-hwrc", F_OK) == 0) {
+		static int hwrc_warned;
+		if (!hwrc_warned) {
+			hwrc_warned = 1;
+			note("venusd: DEPRECATED flag /var/local/venusd-hwrc (use sysctl kern.sweet_venus_hwrc)");
+		}
+		hwrc = 1;
+	}
+	if (hwrc && eo.bitrate) {	/* the env, or the flag file present at this OPEN */
 		p.rc = (eo.flags & 4) ? 2 : 1;
 		p.bitrate = eo.bitrate;
 	}

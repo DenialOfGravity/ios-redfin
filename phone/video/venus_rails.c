@@ -37,6 +37,7 @@
 #include <string.h>
 #include <unistd.h>
 #include <sys/stat.h>
+#include <sys/sysctl.h>
 #include "venus_rails.h"
 
 #define RSC_PA		0x18220000ull	/* apps RSC (bsd/dev/sweet_rpmh.c RH_RSC_PA), DRV 2 */
@@ -104,11 +105,22 @@ const char *rails_rpmh_halt_why(void)
  * up behind it), but the next power on (resume, OPEN) starts clean and votes again; bcm() retries a timeout once. */
 int rails_rpmh_soft(void)
 {
+	static int warned;
 	const char *e = getenv("VENUS_RPMH_SOFT");
 	struct stat sb;
 	if (e && *e)
 		return atoi(e) != 0;
-	return stat("/var/local/venus-rpmh-soft", &sb) == 0;
+	int v = 0;
+	size_t sz = sizeof(v);
+	int soft = sysctlbyname("kern.sweet_venus_rpmh_soft", &v, &sz, NULL, 0) == 0 ? (v != 0) : 0;
+	if (stat("/var/local/venus-rpmh-soft", &sb) == 0) {
+		if (!warned) {
+			warned = 1;
+			printf("venus: rpmh: DEPRECATED flag /var/local/venus-rpmh-soft (use sysctl kern.sweet_venus_rpmh_soft)\n");
+		}
+		soft = 1;
+	}
+	return soft;
 }
 
 void rails_rpmh_rearm(void)

@@ -47,6 +47,7 @@
 #include <string.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/sysctl.h>
 #include <sys/un.h>
 #include <time.h>
 #include <unistd.h>
@@ -167,17 +168,26 @@ static void cfg_load(void)
 	static const char *const keys[] = { "VTVENC_HEVC", "VTVENC_ATTR", "VTVENC_QP", "VTVENC_SEQHDR", "VTVENC_INFLIGHT",
 		"VTVENC_LOG", "VTVENC_HW", "VTVENC_RATING", "VTVENC_ID",
 		"VTVENC_RC", "VTVENC_EARLY_MS" };
+	int hv = 0;
+	size_t hsz = sizeof(hv);
+	if (sysctlbyname("kern.sweet_venus_hevc", &hv, &hsz, NULL, 0) == 0)
+		cfg.hevc = hv != 0;
 	for (unsigned i = 0; i < sizeof keys / sizeof keys[0]; i++)
 		if (getenv(keys[i]))
 			cfg_set(keys[i], getenv(keys[i]));
 	FILE *f = fopen(ENV_FILE, "r");
 	char l[160];
+	int hevc_warned = 0;
 	while (f && fgets(l, sizeof l, f)) {
 		char *eq = strchr(l, '=');
 		if (!eq || l[0] == '#')
 			continue;
 		*eq = 0;
 		eq[strcspn(eq + 1, "\r\n") + 1] = 0;
+		if (!strcmp(l, "VTVENC_HEVC") && !hevc_warned) {
+			hevc_warned = 1;
+			say("DEPRECATED flag %s VTVENC_HEVC (use sysctl kern.sweet_venus_hevc)", ENV_FILE);
+		}
 		cfg_set(l, eq + 1);
 	}
 	if (f)
@@ -1267,8 +1277,17 @@ static OSStatus create_instance(FourCharCode codec, CFAllocatorRef alloc, CMBase
 		snprintf(why, sizeof why, "codec %#x", (unsigned)codec);
 	else if (!stat(OFF_FILE, &sb))
 		snprintf(why, sizeof why, "%s exists", OFF_FILE);
-	else if (stat(ON_FILE, &sb))
-		snprintf(why, sizeof why, "no %s", ON_FILE);
+	else if (!({
+		int v = 0; size_t sz = sizeof(v);
+		int on = sysctlbyname("kern.sweet_venus_on", &v, &sz, NULL, 0) == 0 ? (v != 0) : 0;
+		if (stat(ON_FILE, &sb) == 0) {
+			static int on_warned;
+			if (!on_warned) { on_warned = 1; say("DEPRECATED flag %s (use sysctl kern.sweet_venus_on)", ON_FILE); }
+			on = 1;
+		}
+		on;
+	}))
+		snprintf(why, sizeof why, "kern.sweet_venus_on=0 and no %s", ON_FILE);
 	else if ((fd = venusd_connect()) < 0)
 		snprintf(why, sizeof why, "no venusd at %s (%s)", VENUSD_SOCK, strerror(errno));
 	say("CreateInstance %c%c%c%c: %s%s", codec >> 24, codec >> 16 & 255, codec >> 8 & 255, codec & 255,

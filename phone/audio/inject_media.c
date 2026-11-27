@@ -576,13 +576,34 @@ static IMP original_audio_source_start, original_audio_source_stop;
  * switch, _silenceFramesFillingDisabled, is set instead (the render proc then skips the gap check).
  * The cost: a real dropout is no longer padded with silence (the next buffer just follows).
  */
+static bool
+im_flag_bool(const char *sc, const char *path, bool def, uint32_t bit)
+{
+	static uint32_t warned;
+	int v = 0;
+	size_t sz = sizeof(v);
+	bool val = sysctlbyname(sc, &v, &sz, NULL, 0) == 0 ? (v != 0) : def;
+	int fd = open(path, O_RDONLY);
+	if (fd >= 0) {
+		char c = 0;
+		ssize_t n = read(fd, &c, 1);
+		close(fd);
+		if (!(warned & (1u << bit))) {
+			warned |= 1u << bit;
+			say("redwood: mediaserverd: DEPRECATED flag %s (use sysctl %s)\n", path, sc);
+		}
+		val = (n == 1 && c == '0') ? false : true;
+	}
+	return val;
+}
+
 static void
 audio_source_no_silence_fill(id self)
 {
 	static Ivar ivar;
 	static bool looked;
 
-	if (access("/private/var/local/camera-tsfix", F_OK) != 0) {
+	if (!im_flag_bool("kern.sweet_cam_tsfix", "/private/var/local/camera-tsfix", false, 0)) {
 		return;
 	}
 	if (!looked) {
@@ -1665,17 +1686,7 @@ flashlight_classes(void)
 static bool
 noml_on(void)
 {
-	char c = 0;
-	int fd = open("/private/var/local/camera-noml", O_RDONLY);
-
-	if (fd < 0) {
-		return false;
-	}
-	if (read(fd, &c, 1) != 1) {
-		c = 0;
-	}
-	close(fd);
-	return c == '1';
+	return im_flag_bool("kern.sweet_cam_noml", "/private/var/local/camera-noml", false, 1);
 }
 
 #define NOML_SWITCH(fn, what)                                                                                     \
