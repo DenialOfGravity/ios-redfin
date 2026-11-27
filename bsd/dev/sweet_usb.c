@@ -260,14 +260,19 @@ static struct {
 static inline void
 dwc_wr(uint32_t off, uint32_t v)
 {
+	sweet_mmio_enter("dwc_wr", (uint64_t)DWC3_PA + off);
 	*(volatile uint32_t *)(ud.dwc + off) = v;
 	__asm__ volatile ("dsb sy" ::: "memory");
+	sweet_mmio_exit();
 }
 
 static inline uint32_t
 dwc_rd(uint32_t off)
 {
-	return usb_rd(ud.dwc, off);
+	sweet_mmio_enter("dwc_rd", (uint64_t)DWC3_PA + off);
+	uint32_t v = usb_rd(ud.dwc, off);
+	sweet_mmio_exit();
+	return v;
 }
 
 static bool ud_dma_uncached;
@@ -1243,6 +1248,18 @@ sweet_netlog_polled(void)
 			(void)os_atomic_cmpxchg(&nl_pos, cur, pos, relaxed);
 		}
 	}
+}
+
+/* 1327: called from panic() before PEHaltRestart resets the SoC */
+void sweet_netlog_panic_flush(void);
+void
+sweet_netlog_panic_flush(void)
+{
+	static volatile uint32_t nl_panic_flushed;
+
+	sweet_netlog = 1;
+	sweet_netlog_polled();
+	delay(nl_panic_flushed++ == 0 ? 25000 : 5000);
 }
 
 static int

@@ -190,8 +190,16 @@ rd32(uint64_t pa)
 	if (!p) {
 		return 0;
 	}
+	bool mmio = !(pool_va && pa >= POOL_PA && pa + 4ULL <= POOL_PA + POOL_SIZE);
+	if (mmio) {
+		const char *tag = (pa >= SMMU_PA && pa < SMMU_PA + SMMU_SIZE) ? "wl_smmu" : "wlan_rd";
+		sweet_mmio_enter(tag, pa);
+	}
 	uint32_t v = *p;
 	__asm__ volatile("dmb oshld" ::: "memory");
+	if (mmio) {
+		sweet_mmio_exit();
+	}
 	return v;
 }
 
@@ -202,9 +210,17 @@ wr32(uint64_t pa, uint32_t v)
 	if (!p) {
 		return;
 	}
+	bool mmio = !(pool_va && pa >= POOL_PA && pa + 4ULL <= POOL_PA + POOL_SIZE);
+	if (mmio) {
+		const char *tag = (pa >= SMMU_PA && pa < SMMU_PA + SMMU_SIZE) ? "wl_smmu" : "wlan_wr";
+		sweet_mmio_enter(tag, pa);
+	}
 	__asm__ volatile("dmb oshst" ::: "memory");
 	*p = v;
 	__asm__ volatile("dsb oshst" ::: "memory");
+	if (mmio) {
+		sweet_mmio_exit();
+	}
 }
 
 static void

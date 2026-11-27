@@ -51,6 +51,7 @@
 #include "sweet_bb.h"
 #include "sweet_ssr.h"                  /* 1070 */
 #include "sweet_ipa.h"                  /* 1076 */
+#include "sweet_stall.h"
 
 extern vm_offset_t ml_io_map(vm_offset_t phys_addr, vm_size_t size);
 extern kern_return_t kernel_thread_start(thread_continue_t, void *, thread_t *);
@@ -153,6 +154,40 @@ wr32(vm_offset_t va, uint32_t v)
 	*(volatile uint32_t *)va = v;
 }
 
+static inline uint32_t
+ipcc_rd(uint32_t off)
+{
+	sweet_mmio_enter("ipcc_rd", (uint64_t)IPCC_PHYS + off);
+	uint32_t v = rd32(ipcc_va + off);
+	sweet_mmio_exit();
+	return v;
+}
+
+static inline void
+ipcc_wr(uint32_t off, uint32_t v)
+{
+	sweet_mmio_enter("ipcc_wr", (uint64_t)IPCC_PHYS + off);
+	wr32(ipcc_va + off, v);
+	sweet_mmio_exit();
+}
+
+static inline uint32_t
+tcsr_rd(void)
+{
+	sweet_mmio_enter("tcsr_rd", (uint64_t)TCSR_MUTEX3_PHYS);
+	uint32_t v = rd32(tcsr_va);
+	sweet_mmio_exit();
+	return v;
+}
+
+static inline void
+tcsr_wr(uint32_t v)
+{
+	sweet_mmio_enter("tcsr_wr", (uint64_t)TCSR_MUTEX3_PHYS);
+	wr32(tcsr_va, v);
+	sweet_mmio_exit();
+}
+
 static inline uint16_t
 rd16(vm_offset_t va)
 {
@@ -184,7 +219,7 @@ regs_map(void)
 static void
 ring_modem(void)
 {
-	wr32(ipcc_va + IPCC_SEND_ID, DB_MODEM_GLINK);
+	ipcc_wr(IPCC_SEND_ID, DB_MODEM_GLINK);
 }
 
 static void
@@ -193,7 +228,7 @@ sweet_ipcc_irq(__unused void *arg)
 	sweet_spi_mask(IPCC_INTID, true);
 	ipcc_irq_armed = false;
 	os_atomic_inc(&ipcc_irqs, relaxed);
-	uint32_t who = ipcc_va ? rd32(ipcc_va + IPCC_RECEIVED) : IPCC_NOBODY;
+	uint32_t who = ipcc_va ? ipcc_rd(IPCC_RECEIVED) : IPCC_NOBODY;
 	uint32_t cli = who >> 16;
 	void (*fn)(void) = ipcc_adsp_wake;
 	if (who != IPCC_NOBODY && cli == IPCC_CLIENT_MPSS) {
@@ -241,13 +276,13 @@ sweet_ipcc_drain(void)
 	lck_mtx_lock(&ipcc_mtx);
 	bool unknown = false, saw_lpass = false, saw_mpss = false;
 	for (unsigned i = 0; i < 32; i++) {
-		uint32_t who = rd32(ipcc_va + IPCC_RECEIVED);
+		uint32_t who = ipcc_rd(IPCC_RECEIVED);
 		if (who == IPCC_NOBODY) {
 			break;
 		}
 		uint32_t cli = who >> 16, sig = who & 0xffff;
 		if (cli == IPCC_CLIENT_LPASS) {
-			wr32(ipcc_va + IPCC_CLEAR, who);
+			ipcc_wr(IPCC_CLEAR, who);
 			saw_lpass = true;
 			if (sig == 0) {
 				ipcc_adsp_glink++;
@@ -257,7 +292,7 @@ sweet_ipcc_drain(void)
 				ipcc_tot_adsp_smp2p++;
 			}
 		} else if (cli == IPCC_CLIENT_MPSS) {
-			wr32(ipcc_va + IPCC_CLEAR, who);
+			ipcc_wr(IPCC_CLEAR, who);
 			saw_mpss = true;
 			ipcc_mpss_glink++;
 			ipcc_tot_mpss_glink++;
@@ -416,8 +451,8 @@ smem_alloc(unsigned item, uint32_t size, vm_offset_t *va)
 	lck_mtx_lock(&redwood_smem_alloc_lock);
 	bool locked = false;
 	for (int i = 0; i < 100000 && !locked; i++) {
-		wr32(tcsr_va, APPS_PROC_ID);
-		locked = rd32(tcsr_va) == APPS_PROC_ID;
+		tcsr_wr(APPS_PROC_ID);
+		locked = tcsr_rd() == APPS_PROC_ID;
 	}
 	if (locked) {
 		uint32_t free_unc = rd32(p.va + 12), free_cac = rd32(p.va + 16);
@@ -437,7 +472,7 @@ smem_alloc(unsigned item, uint32_t size, vm_offset_t *va)
 			*va = e + 16;
 			r = 0;
 		}
-		wr32(tcsr_va, 0);
+		tcsr_wr(0);
 	}
 	lck_mtx_unlock(&redwood_smem_alloc_lock);
 	return r;
@@ -1534,7 +1569,7 @@ sbb_thread(__unused void *param, __unused wait_result_t wr)
 	SAY("thread up (sweetbb=0x%x)\n", sweet_bb);
 	sweet_ipcc_init();
 	if (ipcc_va && ipcc_irq_on) {
-		wr32(ipcc_va + IPCC_ENABLE, DB_MODEM_GLINK);
+		ipcc_wr(IPCC_ENABLE, DB_MODEM_GLINK);
 	}
 	for (;;) {
 		rounds++;
@@ -2633,7 +2668,7 @@ sbb_ipcc_send(uint32_t id)
 	bool mapped = regs_map();
 	lck_mtx_unlock(&ml_lock);
 	if (mapped) {
-		wr32(ipcc_va + IPCC_SEND_ID, id);
+		ipcc_wr(IPCC_SEND_ID, id);
 	}
 }
 

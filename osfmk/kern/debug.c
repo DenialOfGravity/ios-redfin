@@ -93,6 +93,9 @@
 #include <kdp/kdp_udp.h>
 #endif
 #include <kern/processor.h>
+#if defined(ARM64_BOARD_CONFIG_SWEET)
+extern void sweet_netlog_panic_flush(void);
+#endif
 
 #if defined(__i386__) || defined(__x86_64__)
 #include <IOKit/IOBSD.h>
@@ -1171,6 +1174,9 @@ panic_spin_forever(void)
 static void
 kdp_machine_reboot_type(unsigned int type, uint64_t debugger_flags)
 {
+#if defined(ARM64_BOARD_CONFIG_SWEET)
+	sweet_netlog_panic_flush();
+#endif
 	if ((type == kPEPanicRestartCPU) && (debugger_flags & DEBUGGER_OPTION_SKIP_PANICEND_CALLOUTS)) {
 		PEHaltRestart(kPEPanicRestartCPUNoCallouts);
 	} else {
@@ -1309,6 +1315,10 @@ debugger_collect_diagnostics(unsigned int exception, unsigned int code, unsigned
 		 * hooked up for embedded
 		 */
 		SavePanicInfo(debugger_message, debugger_panic_data, debugger_panic_options);
+#if defined(ARM64_BOARD_CONFIG_SWEET)
+	paniclog_append_noflush("\nSWEET NETLOG: panic flush\n");
+	sweet_netlog_panic_flush();
+#endif
 
 #if DEVELOPMENT || DEBUG
 		INJECT_NESTED_PANIC_IF_REQUESTED(PANIC_TEST_CASE_RECURPANIC_POSTLOG);

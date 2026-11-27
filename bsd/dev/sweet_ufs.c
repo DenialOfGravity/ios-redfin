@@ -53,6 +53,7 @@
 #include <pexpert/device_tree.h>
 #include <libkern/libkern.h>
 #include <machine/atomic.h>
+#include "sweet_stall.h"
 
 extern ppnum_t pmap_find_phys(pmap_t pmap, addr64_t va);
 /* osfmk/arm/machine_routines.h, not exported to the BSD layer */
@@ -151,6 +152,7 @@ struct ucd {
 
 static struct {
 	vm_offset_t regs;
+	uint64_t regs_pa;
 	vm_offset_t dma;                        /* kernel VA of the DMA allocation */
 	uint64_t dma_pa;
 	uint8_t lun;
@@ -257,13 +259,18 @@ static LCK_MTX_DECLARE(sweet_ufs_lock, &sweet_ufs_grp);
 static inline uint32_t
 ufs_rd(uint32_t off)
 {
-	return *(volatile uint32_t *)(su.regs + off);
+	sweet_mmio_enter("ufs_rd", su.regs_pa + off);
+	uint32_t v = *(volatile uint32_t *)(su.regs + off);
+	sweet_mmio_exit();
+	return v;
 }
 
 static inline void
 ufs_wr(uint32_t off, uint32_t v)
 {
+	sweet_mmio_enter("ufs_wr", su.regs_pa + off);
 	*(volatile uint32_t *)(su.regs + off) = v;
+	sweet_mmio_exit();
 }
 
 static void
@@ -2236,6 +2243,7 @@ sweet_ufs_init(void)
 	su.cache = (cache == 1);
 	su.wait = (wait == 1);
 
+	su.regs_pa = (uint64_t)reg[0];
 	su.regs = ml_io_map(reg[0], reg[1]);
 	if (kmem_alloc_contig(kernel_map, &su.dma, DMA_SIZE, PAGE_MASK, 0, 0,
 	    KMA_DATA | KMA_ZERO | KMA_PERMANENT, VM_KERN_MEMORY_IOKIT) != KERN_SUCCESS) {

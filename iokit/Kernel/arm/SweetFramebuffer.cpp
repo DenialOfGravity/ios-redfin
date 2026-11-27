@@ -776,15 +776,20 @@ extern "C" vm_offset_t ml_io_map(vm_offset_t phys_addr, vm_size_t size);
 static inline uint32_t
 dsi_rd(volatile uint8_t *b, uint32_t o)
 {
-	return *(volatile uint32_t *)(b + o);
+	sweet_mmio_enter("dsi_rd", SWEET_BL_DSI0_PA + o);
+	uint32_t v = *(volatile uint32_t *)(b + o);
+	sweet_mmio_exit();
+	return v;
 }
 
 static inline void
 dsi_wr(volatile uint8_t *b, uint32_t o, uint32_t v)
 {
+	sweet_mmio_enter("dsi_wr", SWEET_BL_DSI0_PA + o);
 	__asm__ volatile ("dsb sy" ::: "memory");
 	*(volatile uint32_t *)(b + o) = v;
 	__asm__ volatile ("dsb sy" ::: "memory");
+	sweet_mmio_exit();
 }
 
 bool

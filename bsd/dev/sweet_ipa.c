@@ -56,6 +56,7 @@
 #include "sweet_bb.h"
 #include "sweet_ipa.h"
 #include "sweet_pdp.h"
+#include "sweet_stall.h"
 
 extern vm_offset_t ml_io_map(vm_offset_t phys_addr, vm_size_t size);
 extern kern_return_t kernel_thread_start(thread_continue_t, void *, thread_t *);
@@ -290,7 +291,10 @@ ipa_rd(uint32_t off)
 		mmio_refused("ipa", off);
 		return 0xffffffffu;
 	}
-	return *(volatile uint32_t *)(ipa_va + off);
+	sweet_mmio_enter("ipa_rd", (uint64_t)IPA_REG_PA + off);
+	uint32_t v = *(volatile uint32_t *)(ipa_va + off);
+	sweet_mmio_exit();
+	return v;
 }
 
 static void
@@ -300,8 +304,10 @@ ipa_wr(uint32_t off, uint32_t v)
 		mmio_refused("ipa", off);
 		return;
 	}
+	sweet_mmio_enter("ipa_wr", (uint64_t)IPA_REG_PA + off);
 	*(volatile uint32_t *)(ipa_va + off) = v;
 	__asm__ volatile ("dsb sy" ::: "memory");
+	sweet_mmio_exit();
 }
 
 static uint32_t
@@ -332,7 +338,10 @@ gsi_rd(uint32_t off)
 		mmio_refused("gsi", off);
 		return 0xffffffffu;
 	}
-	return *(volatile uint32_t *)(gsi_va + (off - GSI_EE0_LO));
+	sweet_mmio_enter("gsi_rd", (uint64_t)GSI_BASE_PA + off);
+	uint32_t v = *(volatile uint32_t *)(gsi_va + (off - GSI_EE0_LO));
+	sweet_mmio_exit();
+	return v;
 }
 
 static void
@@ -342,8 +351,10 @@ gsi_wr(uint32_t off, uint32_t v)
 		mmio_refused("gsi", off);
 		return;
 	}
+	sweet_mmio_enter("gsi_wr", (uint64_t)GSI_BASE_PA + off);
 	__asm__ volatile ("dsb sy" ::: "memory");      /* ring/TRE memory written before any command or doorbell */
 	*(volatile uint32_t *)(gsi_va + (off - GSI_EE0_LO)) = v;
+	sweet_mmio_exit();
 }
 
 /* the one other-EE register: the modem's EE1 ch 7 state (read only, kern.sweet_ipa_ee1=1, as wland's join wait) */
@@ -359,7 +370,10 @@ ee1_ch7_state(void)
 			return 0;
 		}
 	}
-	return (*(volatile uint32_t *)(ee1_va + (GSI_EE1_CH7_CTX0 & 0xfffu)) >> CH_STATE_SHIFT) & 0xf;
+	sweet_mmio_enter("gsi_ee1", (uint64_t)GSI_BASE_PA + GSI_EE1_CH7_CTX0);
+	uint32_t v = *(volatile uint32_t *)(ee1_va + (GSI_EE1_CH7_CTX0 & 0xfffu));
+	sweet_mmio_exit();
+	return (v >> CH_STATE_SHIFT) & 0xf;
 }
 
 /* ---- DMA arena ---- */
