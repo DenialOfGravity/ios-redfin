@@ -62,6 +62,8 @@ roots = [
   "/var/local",
   "/System/Library/Extensions/SweetMetal2.bundle",
   "/System/Library/Audio/Plug-Ins/HAL/RedwoodAudio.driver",
+  # 2026-11-27 (MED-03): vtvenus in VideoToolbox's own decoder slot (VT dlopens it in every process)
+  "/System/Library/VideoDecoders/ExampleIPB.videodecoder",
   "/System/Library/xpc",
   "/Applications/SweetControl.app",
   "/private/var/containers/Shared/SystemGroup/systemgroup.com.apple.mobilegestaltcache/Library/Caches",
