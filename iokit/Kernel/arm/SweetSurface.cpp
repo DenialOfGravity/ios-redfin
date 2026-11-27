@@ -1536,7 +1536,7 @@ extern "C" int
 sweet_surface_inuse_mode(void)
 {
 	if (sweet_inuse_mode < 0) {
-		int m = 0;
+		int m = 1;
 		bool given = PE_parse_boot_argn("sweetsurfinuse", &m, sizeof(m));
 		if (m < 0 || m > 15) {
 			m = 0;

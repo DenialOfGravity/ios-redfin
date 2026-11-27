@@ -253,8 +253,8 @@ sweet_charger_dump(void)
  */
 static LCK_GRP_DECLARE(k9_grp, "sweet_chg");
 static LCK_MTX_DECLARE(k9_mtx, &k9_grp);
-static int k9_on;
-static int k9_sdp_ma = 500;
+static int k9_on = 1;
+static int k9_sdp_ma = 900;
 static bool k9_saved;
 static unsigned k9_ticks;
 static const uint16_t k9_regs[] = { 0x1370, 0x1366, 0x1342, 0x1365, 0x1061 };
@@ -343,10 +343,28 @@ k9_line(void)
 static bool
 k9_tick(void)
 {
+	if (__atomic_load_n(&k9_on, __ATOMIC_RELAXED) && !__atomic_load_n(&k9_saved, __ATOMIC_RELAXED)) {
+		if (sweet_spmi_init() != 0) {
+			return false;
+		}
+	}
 	lck_mtx_lock(&k9_mtx);
 	if (!k9_on) {
 		lck_mtx_unlock(&k9_mtx);
 		return false;
+	}
+	if (!k9_saved) {
+		if (!k9_save()) {
+			k9_on = 0;
+			lck_mtx_unlock(&k9_mtx);
+			return false;
+		}
+		sweet_spmi_write_runtime(1);
+		k9_ticks = 0;
+		k9.plugged = false;
+		k9.icl = k9.fcc = 0;
+		printf("SWEET CHG: 1123 kern.sweet_chg=1 (default; SDP %d mA, FCC cap %u mA, FV and watchdog untouched)\n",
+		    k9_sdp_ma, k9_fcc_cap());
 	}
 	uint8_t usbin, apsd_st, apsd, snk, st7, die, range;
 	if (!chg_rd(0x1310, &usbin) || !chg_rd(0x1307, &apsd_st) || !chg_rd(0x1308, &apsd) ||
@@ -451,7 +469,7 @@ sysctl_sweet_chg SYSCTL_HANDLER_ARGS
 	return 0;
 }
 SYSCTL_PROC(_kern, OID_AUTO, sweet_chg, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, 0, 0, sysctl_sweet_chg, "I",
-    "1123: 1 = kernel keeps USB charging set up (ICL from port type, FCC <= ABL); 0 = ABL's setup (default)");
+    "1123: 1 = kernel keeps USB charging set up (ICL from port type, FCC <= ABL, default); 0 = ABL's setup");
 
 static int
 sysctl_sweet_chg_sdp_ma SYSCTL_HANDLER_ARGS
@@ -470,7 +488,7 @@ sysctl_sweet_chg_sdp_ma SYSCTL_HANDLER_ARGS
 	return 0;
 }
 SYSCTL_PROC(_kern, OID_AUTO, sweet_chg_sdp_ma, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, 0, 0, sysctl_sweet_chg_sdp_ma,
-    "I", "1123: SDP (PC port) input limit with kern.sweet_chg=1: 500 (hardware, default) .. 900 mA");
+    "I", "1123: SDP (PC port) input limit with kern.sweet_chg=1: 500 (hardware) .. 900 mA (default 900)");
 
 static int
 sysctl_sweet_chg_dump SYSCTL_HANDLER_ARGS

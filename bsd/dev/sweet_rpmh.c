@@ -184,7 +184,7 @@ static bool rh_poisoned;
  *              enabled in it is refused EBUSY by the existing in-flight check). An uncertain write (EIO in the
  *              middle of programming) or a second timeout keeps everything refused, as before.
  */
-static unsigned rh_recover;
+static unsigned rh_recover = 3;
 static int rh_q_tcs = -1;               /* the TCS quarantined by a clean timeout, -1 none */
 static bool rh_q_hard;                  /* a state bit 1 must not bypass (uncertain write, second timeout) */
 static unsigned rh_q_n;
@@ -379,7 +379,7 @@ rh_lookup(const char *res, uint32_t *address)
 #define RH_FAST_US      50u
 #define RH_AMBIG_POLLS  40u      /* ~1 ms at the ~26 us that delay(1) takes here */
 #define RH_RETRIG_N     3u
-static unsigned rh_tcsmode, rh_tcstest;
+static unsigned rh_tcsmode = 3, rh_tcstest;
 static unsigned rh_tcs_votes, rh_tcs_fastseen, rh_tcs_ambig, rh_tcs_retrig, rh_tcs_accept, rh_tcs_tmo, rh_tcs_gapmax;
 static uint64_t rh_fast_abs;
 SYSCTL_UINT(_kern, OID_AUTO, sweet_rpmh_tcs, CTLFLAG_RW | CTLFLAG_LOCKED, &rh_tcsmode, 0,
@@ -721,7 +721,7 @@ rh_blocked(void)
 #define RH_AGG_N        24u
 #define RH_AGG_KEEP     1u
 #define RH_AGG_MASK     2u
-static unsigned rh_agg;
+static unsigned rh_agg = 3;
 SYSCTL_UINT(_kern, OID_AUTO, sweet_rpmh_agg, CTLFLAG_RW | CTLFLAG_LOCKED, &rh_agg, 0,
     "1269: BCM votes: 0 last write wins | 1 per-client aggregate (sum x, max y) | 3 also skip unchanged sends");
 static struct {

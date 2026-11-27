@@ -4634,7 +4634,7 @@ struct pdsr {
 	uint32_t pipe, sess, tag;
 	uint16_t code, len;
 };
-static int pds_relay = 0, pds_relay_ms = 400;
+static int pds_relay = 1, pds_relay_ms = 400;
 static struct {
 	uint32_t port;                          /* the relay client's QRTR port (0 = not there) */
 	unsigned dev;                           /* 1124: its device: SBB_DEV_WLAND or SBB_DEV_AUX (sweetlocd) */

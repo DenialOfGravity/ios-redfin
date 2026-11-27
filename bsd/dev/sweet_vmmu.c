@@ -121,7 +121,7 @@ static unsigned vmu_nents;
 static uint8_t vmu_minor_open[VM_MINORS];
 static unsigned vmu_open_count;
 static int vmu_clone_next;
-static int vmu_enabled;                  /* kern.sweet_vmmu */
+static int vmu_enabled = 1;              /* kern.sweet_vmmu (1670: default 1) */
 static int vmu_cb = -1;
 static uint64_t vmu_asid, vmu_l1;         /* the bank's ASID, L1 table PA (userland's) */
 static vm_offset_t vmu_smmu;             /* the whole SMMU (1 MB device mapping) */

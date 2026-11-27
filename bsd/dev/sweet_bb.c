@@ -660,7 +660,7 @@ static struct sbb_qr_slot qr_slots[SBB_QR_NPORTS];
 static uint32_t qr_next;
 static uint32_t aux_used;               /* bit i = port SBB_AUX_PORT0 + i sent DATA (DEL_CLIENT at close) */
 static uint64_t aux_delcl;
-static int mqrtr_aux = 0;               /* 1124: kern.sweet_mqrtr_aux */
+static int mqrtr_aux = 1;               /* 1124: kern.sweet_mqrtr_aux (1670: default 1) */
 
 static bool
 aux_port(uint32_t port)

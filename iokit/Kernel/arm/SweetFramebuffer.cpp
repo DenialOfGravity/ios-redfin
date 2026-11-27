@@ -186,7 +186,7 @@ static uint32_t sweet_pace;
  *      blits queued behind the next frame's render on the one ring (fence 13 -> 27-37 ms, dropped 1 -> 11)
  * MIN defaults to 8000 us. Line SWEET FB: pace 5s.
  */
-static uint32_t sweet_pace_min = 8000;
+static uint32_t sweet_pace_min = 2000;
 
 /*
  * 0987: boot-arg sweetswapdone=MASK, poke p swapdone [MASK | trace]. backboardd only ever turns on notification
@@ -198,7 +198,7 @@ static uint32_t sweet_pace_min = 8000;
  *   0x2  trace: the next 256 events (SwapBegin/End/Wait, the swapper's GPU submits, ticks, swap-done) with thread
  *        ids and times, printed as SWEET SWAPTRACE lines once full; p swapdone trace arms it again
  */
-static uint32_t sweet_swapdone;
+static uint32_t sweet_swapdone = 1;
 
 /*
  * 0995 (ws-u-pace3): boot-args sweetvsync=MASK sweetvsync_lead=US, poke p vsync [MASK [LEAD_US]] (0 = as 0994).
