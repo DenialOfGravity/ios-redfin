@@ -44,13 +44,17 @@ note_1116 = "Re-baselined from claude/redfin-handover-2026-11-16.md sections 1 a
 # 2026-11-27 (owner default): kernel wq/KMV-04 ca253bfe3c (ui90-panic-netlog 9528af0445 + 1670 compile all 14
 # /var/local/sweetctl/boot.conf sysctl defaults into the kernel, bundle agent/stage/wq-KMV-04.bundle), image rkmv04
 # (base rui90t); HakiosMetal ui90-upstream-port fb4583c72a. Previous default: ui90-panic-netlog 9528af0445 / rui90t.
-image = "rkmv04"
-base = "rui90t"
-kernel_dir = "builds/xnu/wq_KMV-04-ca253bfe3c"
-kernel_branch = "wq/KMV-04"
-kernel_sha = "ca253bfe3c"
-kernel_uuid = "035B3528-E18B-362C-9201-F9CB47BE356B"
-cmdline_file = "rkmv04/rkmv04.cmdline"
+# 2026-11-27 (owner: merge confirmed): kernel def-1127 78d36c3391 (local, bundle agent/stage/def-1127.bundle) = wq/KMV-04
+# ca253bfe (1670) + wq/KMV-05 3aafcd53 (1680 kern.sweet_cam_* / kern.sweet_venus_* flag sysctls) + wq/PWR-01 (1610
+# kern.sweet_wake_opt default 0x7b); image rdef1127 (base rkmv04, same cmdline). Camera/Venus flag files retired (see
+# [[retired]] 2026-11-27); userland wq/KMV-05-u 7c2f8bb1. Previous default: wq/KMV-04 ca253bfe3c / rkmv04.
+image = "rdef1127"
+base = "rkmv04"
+kernel_dir = "builds/xnu/def-1127-78d36c3391"
+kernel_branch = "def-1127"
+kernel_sha = "78d36c3391"
+kernel_uuid = "2C4D363E-D58C-34B7-B9D6-7A1EF0F74F37"
+cmdline_file = "rdef1127/rdef1127.cmdline"
 bootargs = "debug=0xc serial=3 cpus=8 rd=ufsroot0 ufsrw=1 rootrw=1 unentitled_ios_sim_launch=1 ignition_level=1 launchd_unsecure_cache=1 wdt=-1 sweetfb_noconsole=1 sweetfb_hz=90 sweetusb=2 sweetgpufreq=4 sweetbattery=1 sweetgpu=1 sweetmtl=2 sectouch=1 sweethaptic=2 sweetbl=1 sweetnull=backboardd sweettorch=2 sweetcam=2 sweetcamdev=1 flamecpufreq=2 sweetbig=2 adsp=2 adsp_sleep=1 sndgpio=1 sound=4 mic=1 micgain=51 sweetbtnub=7 btbridge=1 sweetfbx=263 sectouchx=0xd sweetfbflip=1 sweetgov=4060 sweetrtcoff=1792779327 xram=15 sweetabp=15 sweetbb=31 sweetufs=15 sweetubwc=2 sweettouchid=1 sweetui90=29"
 
 [managed]
@@ -165,6 +169,23 @@ scratch = "/var/local/scratch"
 # Runtime values diff checks but that are NOT written to the conf (kernel defaults, boot-args); apply sets them with sctl.
 [sysctl_expect]
 # 2026-11-18 baseline: set at boot by sweettouchid=1 (xnu ws-tid-k), checked only (kern.sweet_touchid_boot lists each errno)
+# 2026-11-27: kernel defaults from 1680 (KMV-05) and 1610 (PWR-01), checked only
+"kern.sweet_cam_aesettle" = 2
+"kern.sweet_cam_afdone" = 1
+"kern.sweet_cam_antiband" = 50
+"kern.sweet_cam_awb2" = 1
+"kern.sweet_cam_flashae2" = 1
+"kern.sweet_cam_ife" = 1
+"kern.sweet_cam_ife_still" = 1
+"kern.sweet_cam_minfps" = 24
+"kern.sweet_cam_noml" = 1
+"kern.sweet_cam_tsfix" = 1
+"kern.sweet_cam_vid_binned" = 1
+"kern.sweet_venus_hevc" = 1
+"kern.sweet_venus_hwrc" = 1
+"kern.sweet_venus_on" = 1
+"kern.sweet_venus_rpmh_soft" = 1
+"kern.sweet_wake_opt" = 123
 "kern.sweet_fpc" = 3
 "kern.sweet_passcode" = 1
 "kern.sweet_fb_sleep_blank" = 1
@@ -724,13 +745,13 @@ note = "2026-11-24 (audit1): VMMU_UNMAP rollback on add() failure in venus_vmmu.
 
 [[file]]
 path = "/var/local/bin/venusd"
-source = "builds/userland/privr-audit1-e3fd432055/venusd"
-sha256 = "69dddd3a9768c76b49a6836c4b00e73a6c3139f386f22c222210ac4a04491053"
+source = "builds/userland/wq_KMV-05-u-7c2f8bb1f8/venusd"
+sha256 = "840942b509a3f77d1041a6da82fe0a7f96f816016f73392edf80a65e6f7eecf9"
 mode = "755"
 owner = "0:0"
 target = "userland"
-ref = "privr-audit1"
-sha = "17020eca"
+ref = "wq/KMV-05-u"
+sha = "7c2f8bb1f8"
 restart = "venusd"
 note = "2026-11-24 (audit1): call down() on stat(STATE) failure in bring_up(). Previous 4b2fcf4a."
 
@@ -889,34 +910,25 @@ owner = "0:0"
 
 [[file]]
 path = "/var/local/lib/vtvenus.dylib"
-source = "builds/userland/ws-video-p0d-c33c8f6912/vtvenus.dylib"
-sha256 = "11498af4a5ff01c354657c8e3d8dfc78c5a35c3fdf41987e6b6f54cf01a3911e"
-mode = "644"
-owner = "0:0"
-target = "userland (phone/video only: venusctl venusd venusc vtvenus vtstub vtdecode avplay)"
-ref = "ws-video-p0d"
-sha = "c33c8f6912"
-
-[[file]]
-path = "/var/local/lib/vtvenc.dylib"
-source = "builds/userland/redfin-int-bc3f7e0255/vtvenc.dylib"
-sha256 = "8e4a614c79f07b5641f461fdec4151213eb8ff9f4a023d7f2424fe07608e9ec0"
+source = "builds/userland/wq_KMV-05-u-7c2f8bb1f8/vtvenus.dylib"
+sha256 = "696ac5b6fdb8a499c8b425a98f33b075e0bf4298824c5f201f4e7452e8305c47"
 mode = "644"
 owner = "0:0"
 target = "userland"
-ref = "redfin-int"
-sha = "bc3f7e0255"
-restart = "mediaserverd"
-note = "2026-11-21: redfin-int bc3f7e0 (ws-vtvenc-rc): firmware rate control by default (flag /var/local/venusd-hwrc); no host QP loop under firmware RC; CBR for ConstantBitRate / DataRateLimits == AverageBitRate, else VBR at AverageBitRate; rate properties mid-session -> ENC_RATE. Previous 8239e84b. 2026-11-20: Venus hardware VideoToolbox encoder (ws-vt-venc), loaded into mediaserverd by RedwoodAudio (inject_media.c). Registers avc1 (rating 1000, hardware); hvc1 with VTVENC_HEVC=1 in /var/local/vtvenc-env (code default 0 since d0e0946; the manifest file sets 1 since HEIC was verified 2026-11-20). Off: /var/local/vtvenc-off or no /var/local/venus.on"
+ref = "wq/KMV-05-u"
+sha = "7c2f8bb1f8"
 
 [[file]]
-path = "/var/local/vtvenc-env"
-source = "state/files/venusd/vtvenc-env-hevc1"
-sha256 = "b4eff87984307351807f3f2a35d907c1dd901a0505af4aaacd03b095c413d946"
+path = "/var/local/lib/vtvenc.dylib"
+source = "builds/userland/wq_KMV-05-u-7c2f8bb1f8/vtvenc.dylib"
+sha256 = "643af4b94d6e2c836379a43d1d97bb268f7b225e46062220615de714a630c9c8"
 mode = "644"
 owner = "0:0"
+target = "userland"
+ref = "wq/KMV-05-u"
+sha = "7c2f8bb1f8"
 restart = "mediaserverd"
-note = "2026-11-20 (HEIC verified): VTVENC_HEVC=1: vtvenc registers hvc1 too (Camera High Efficiency video through Venus: HEVC Main 1080p30). HEIC photos with hvc1 registered: VT creates our hvc1 instance twice per photo and drops it before StartSession (tiles), HEIC from Apple's encoder, 4032x3024 grid of 512x512 tiles, decodes, opens in Photos. Remove the file (or VTVENC_HEVC=0) = avc1 only"
+note = "2026-11-27 (KMV-05): settings from kern.sweet_venus_on / kern.sweet_venus_hevc / kern.sweet_venus_hwrc (kernel defaults 1); a /var/local/venus.on or vtvenc-env file still overrides (deprecated). Off: kern.sweet_venus_on=0 or /var/local/vtvenc-off. 2026-11-21: redfin-int bc3f7e0 (ws-vtvenc-rc): firmware rate control; CBR for ConstantBitRate / DataRateLimits == AverageBitRate, else VBR. 2026-11-20: Venus hardware VideoToolbox encoder, loaded into mediaserverd by RedwoodAudio (inject_media.c), registers avc1 + hvc1."
 
 [[file]]
 path = "/var/local/bin/vtenc_test"
@@ -928,14 +940,6 @@ target = "userland"
 ref = "redfin-int"
 sha = "8008c6a77b"
 note = "VTCompressionSession test tool for vtvenc (-R = remote session through mediaserverd)"
-
-[[file]]
-path = "/var/local/venus.on"
-source = "state/files/venusd/venus.on"
-sha256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
-mode = "644"
-owner = "0:0"
-note = "2026-11-20: Venus video on: venusd runs (launchd org.iosonpixel.venusd PathState), vtvenc registers its encoders. Remove = video hardware off (software paths)"
 
 [[file]]
 path = "/var/local/testclip.h264"
@@ -1008,15 +1012,15 @@ files = { "AppIcon60x60@2x.png" = "bafb34036ef3e903128e7e839af6f71074a1befc211a4
 
 [[bundle]]
 path = "/System/Library/Audio/Plug-Ins/HAL/RedwoodAudio.driver"
-source = "builds/userland/privr-audit1-5f8738eb29/RedwoodAudio.driver"
+source = "builds/userland/wq_KMV-05-u-7c2f8bb1f8/RedwoodAudio.driver"
 target = "userland"
-ref = "privr-audit1"
-sha = "5f8738eb29"
-note = "2026-11-24 (audit1): fix IMX363 video60 advertised dimensions 4224x2376 -> 4032x2268 in camera_device.c (plus 53ab91e1 spk[] ring barriers & all redfin-int vtvenc/cam/video paths). Previous 50891bcf (31f3372311)."
+ref = "wq/KMV-05-u"
+sha = "7c2f8bb1f8"
+note = "2026-11-27 (KMV-05): camera/inject_media settings from kern.sweet_cam_* sysctls (flag files only as deprecated overrides); built from wq/KMV-05-u 7c2f8bb1 (redfin-int-audit1 line + 5f8738eb video60 fix + KMV-05). 2026-11-24 (audit1): fix IMX363 video60 advertised dimensions 4224x2376 -> 4032x2268 in camera_device.c (plus 53ab91e1 spk[] ring barriers & all redfin-int vtvenc/cam/video paths). Previous 50891bcf (31f3372311)."
 restart = "mediaserverd"
 CFBundleIdentifier = "com.redwood.audio"
 CFBundleVersion = "1"
-files = { "Info.plist" = "8737f502b722742a6a37bce8c512220fabc18add88717f4eb8fae5524a08d6fd", RedwoodAudio = "58b542aa51b174b8cc56364663055a5e03f9c4647b746298672fb4e65fe90caa", "_CodeSignature/CodeResources" = "d2e2111153b1577826830721700db06230437bdd60d4373f633f81f227ab3155" }
+files = { "Info.plist" = "8737f502b722742a6a37bce8c512220fabc18add88717f4eb8fae5524a08d6fd", RedwoodAudio = "14241724ab8ba686782bf852684cc766353543b6871a34f531e49197099d4077", "_CodeSignature/CodeResources" = "d2e2111153b1577826830721700db06230437bdd60d4373f633f81f227ab3155" }
 
 [[bundle]]
 path = "/System/Library/Extensions/SweetMetal2.bundle"
@@ -4029,85 +4033,6 @@ sha256 = "278079d94a5e28c9d215b528e372088200dc7de0a9cd91c31f9948042bba556f"
 mode = "755"
 
 [[file]]
-path = "/var/local/camera-tsfix"
-source = "agent/stage/flags/empty"
-sha256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
-mode = "644"
-
-[[file]]
-path = "/var/local/camera-awb2"
-source = "agent/stage/flags/empty"
-sha256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
-mode = "644"
-
-[[file]]
-path = "/var/local/camera-flashae2"
-source = "agent/stage/flags/empty"
-sha256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
-mode = "644"
-
-[[file]]
-path = "/var/local/camera-ife"
-source = "agent/stage/flags/empty"
-sha256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
-mode = "644"
-
-[[file]]
-path = "/var/local/camera-ife-still"
-source = "agent/stage/flags/empty"
-sha256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
-mode = "644"
-
-[[file]]
-path = "/var/local/camera-antiband"
-source = "agent/stage/flags/antiband-50"
-sha256 = "1a6562590ef19d1045d06c4055742d38288e9e6dcd71ccde5cee80f1d5a774eb"
-mode = "644"
-
-[[file]]
-path = "/var/local/venus-rpmh-soft"
-source = "agent/stage/flags/empty"
-sha256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
-mode = "644"
-
-[[file]]
-path = "/var/local/venusd-hwrc"
-source = "agent/stage/flags/empty"
-sha256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
-mode = "644"
-note = "2026-11-21: venusd runs the Venus firmware's rate control (VBR, CBR when VT asks) for encoder sessions, read at each ENC_OPEN (no restart needed); vtvenc's host QP loop stays off then (redfin-int bc3f7e0). Remove to go back to constant QP + host loop."
-
-[[file]]
-path = "/var/local/camera-vid-binned"
-source = "agent/stage/flags/empty"
-sha256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
-mode = "644"
-
-[[file]]
-path = "/var/local/camera-noml"
-source = "agent/stage/flags/one-nl"
-sha256 = "4355a46b19d348dc2f57c046f8ef63d4538ebb936000f3c9ee954a27460dd865"
-mode = "644"
-
-[[file]]
-path = "/var/local/camera-minfps"
-source = "agent/stage/flags/minfps-24"
-sha256 = "68ca3fba3b7e864770cb61aeb306d4bd4354b68ab4dd38450860c5d823e42a53"
-mode = "644"
-
-[[file]]
-path = "/var/local/camera-aesettle"
-source = "agent/stage/flags/aesettle-2"
-sha256 = "53c234e5e8472b6ac51c1ae1cab3fe06fad053beb8ebfd8977b010655bfdd3c3"
-mode = "644"
-
-[[file]]
-path = "/var/local/camera-afdone"
-source = "agent/stage/flags/one"
-sha256 = "6b86b273ff34fce19d6b804eff5a3f5747ada4eaa22f1d49c01e52ddb7875b4b"
-mode = "644"
-
-[[file]]
 path = "/var/local/loc.on"
 source = "state/files/locd/loc.on"
 sha256 = "6fa03144ff1b7bc9b2b30d140d0c083d74ab27d945c87bd5f3f50f0bc6a1dbed"
@@ -4588,3 +4513,64 @@ reason = "pre-change backup / old experiment copy: the git manifest history is t
 path = "/var/local/sweetctl/knobs.json.pre-n12"
 reason = "pre-change backup / old experiment copy: the git manifest history is the backup now"
 
+
+
+[[retired]]
+path = "/var/local/camera-tsfix"
+reason = "2026-11-27 KMV-05 (owner OK): now kern.sweet_cam_tsfix (kernel default)"
+
+[[retired]]
+path = "/var/local/camera-awb2"
+reason = "2026-11-27 KMV-05 (owner OK): now kern.sweet_cam_awb2 (kernel default)"
+
+[[retired]]
+path = "/var/local/camera-flashae2"
+reason = "2026-11-27 KMV-05 (owner OK): now kern.sweet_cam_flashae2 (kernel default)"
+
+[[retired]]
+path = "/var/local/camera-ife"
+reason = "2026-11-27 KMV-05 (owner OK): now kern.sweet_cam_ife (kernel default)"
+
+[[retired]]
+path = "/var/local/camera-ife-still"
+reason = "2026-11-27 KMV-05 (owner OK): now kern.sweet_cam_ife_still (kernel default)"
+
+[[retired]]
+path = "/var/local/camera-antiband"
+reason = "2026-11-27 KMV-05 (owner OK): now kern.sweet_cam_antiband (kernel default)"
+
+[[retired]]
+path = "/var/local/venus-rpmh-soft"
+reason = "2026-11-27 KMV-05 (owner OK): now kern.sweet_venus_rpmh_soft (kernel default)"
+
+[[retired]]
+path = "/var/local/venusd-hwrc"
+reason = "2026-11-27 KMV-05 (owner OK): now kern.sweet_venus_hwrc (kernel default)"
+
+[[retired]]
+path = "/var/local/camera-vid-binned"
+reason = "2026-11-27 KMV-05 (owner OK): now kern.sweet_cam_vid_binned (kernel default)"
+
+[[retired]]
+path = "/var/local/camera-noml"
+reason = "2026-11-27 KMV-05 (owner OK): now kern.sweet_cam_noml (kernel default)"
+
+[[retired]]
+path = "/var/local/camera-minfps"
+reason = "2026-11-27 KMV-05 (owner OK): now kern.sweet_cam_minfps (kernel default)"
+
+[[retired]]
+path = "/var/local/camera-aesettle"
+reason = "2026-11-27 KMV-05 (owner OK): now kern.sweet_cam_aesettle (kernel default)"
+
+[[retired]]
+path = "/var/local/camera-afdone"
+reason = "2026-11-27 KMV-05 (owner OK): now kern.sweet_cam_afdone (kernel default)"
+
+[[retired]]
+path = "/var/local/vtvenc-env"
+reason = "2026-11-27 KMV-05 (owner OK): now kern.sweet_venus_hevc (kernel default)"
+
+[[retired]]
+path = "/var/local/venus.on"
+reason = "2026-11-27 KMV-05 (owner OK): now kern.sweet_venus_on (kernel default)"
