@@ -30,6 +30,7 @@
  * Everything asked of the device and the streams that is not answered here is said in mediaserverd's
  * log ("redwood: camera: ..."), once per property.
  */
+#include <Block.h>
 #include <CoreFoundation/CoreFoundation.h>
 #include <CoreMedia/CoreMedia.h>
 #include <CoreVideo/CoreVideo.h>
@@ -1441,9 +1442,11 @@ stream_set_property(CMBaseObjectRef o, CFStringRef key, CFTypeRef value)
 				    CFDictionaryGetValue(values[i], CFSTR("PixelBufferHandler")) : NULL;
 
 				if (out->handler != NULL) {
-					CFRelease(out->handler);
+					_Block_release(out->handler);
 				}
-				out->handler = h != NULL ? (void *)CFRetain(h) : NULL;
+				/* MED (msd 11-27 12:55 SIGBUS in give): the handler is a block: Block_copy, not CFRetain (which
+				 * leaves a stack block where it is: the graph's frame goes, the call jumps into whatever is there) */
+				out->handler = h != NULL ? (void *)_Block_copy(h) : NULL;
 			}
 		}
 		free(keys);
@@ -2610,7 +2613,7 @@ still_made(void *context)
 		say("a photograph made and not given (%s)", made ? "the graph stopped or changed" : "its buffer is not for this ISP");
 	}
 	pthread_mutex_unlock(&s->lock);
-	CFRelease(j->handler);
+	_Block_release(j->handler);
 	if (j->metadata != NULL) {
 		CFRelease(j->metadata);
 	}
@@ -4050,7 +4053,7 @@ frames(CMBaseObjectRef o, unsigned generation, int device)
 			if (!still) {
 				moving[taken].output = i;
 				moving[taken].pb = pb;
-				moving[taken].handler = (void *)CFRetain(out->handler);
+				moving[taken].handler = (void *)_Block_copy(out->handler);
 				taken++;
 				continue;
 			}
@@ -4078,7 +4081,7 @@ frames(CMBaseObjectRef o, unsigned generation, int device)
 			job->o = (CMBaseObjectRef)CFRetain(o);
 			job->output = i;
 			job->pb = pb;
-			job->handler = (void *)CFRetain(out->handler);
+			job->handler = (void *)_Block_copy(out->handler);
 			job->isp = isp;
 			job->isp.tuning = NULL;         /* (the worker's, which it may change: the picture needs none of it) */
 			job->metadata = metadata != NULL ? CFRetain(metadata) : NULL;
@@ -4169,7 +4172,7 @@ frames(CMBaseObjectRef o, unsigned generation, int device)
 			pace_frame(&pace, f, frame_time(f), pt0, pt1, pt2, pt3, pt4, mach_absolute_time(), taken, given_now);
 		}
 		for (int k = 0; k < taken; k++) {
-			CFRelease(moving[k].handler);
+			_Block_release(moving[k].handler);
 		}
 		if (metadata != NULL) {
 			CFRelease(metadata);
@@ -4451,7 +4454,7 @@ stream_finalize(CMBaseObjectRef o)
 			CFRelease(s->out[i].config);
 		}
 		if (s->out[i].handler) {
-			CFRelease(s->out[i].handler);
+			_Block_release(s->out[i].handler);
 		}
 	}
 	if (s->formats) {
