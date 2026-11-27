@@ -8672,3 +8672,44 @@ TEST(gmem_is_shared_among_the_attachments_a_passs_like_touched) {
     CHECK_EQ(coordsWrong(*w, 0x40000000u), 0u);
     (void)tiles4;
 }
+
+
+TEST(a_pass_on_a_recycled_record_starts_as_a_new_one) {
+    Rig r;
+    auto t = target(r), u = target(r);
+    RenderPass a, b;
+    a.color0 = t.get();
+    b.color0 = u.get();
+    size_t fresh[2] = {}, after[2] = {};
+    for (int dedup = 0; dedup < 2; dedup++) {
+        render::Options o;
+        o.dedupRegs = dedup != 0;
+        o.gmem = false;
+        {
+            auto cb = r.queue->commandBuffer();
+            const size_t at0 = cb->streamWords();
+            CHECK(cb->draw(flatProgram(), a, wholeDraw(), Bindings{}, Bindings{}, o));
+            fresh[dedup] = cb->streamWords() - at0;
+            cb->commit();
+            cb->waitUntilCompleted();
+            CHECK(cb->status() == CommandBuffer::kCompleted);
+        }
+        {
+            auto cb = r.queue->commandBuffer();
+            CHECK_EQ(cb->streamWords(), 0u);
+            CHECK(cb->draw(flatProgram(), b, wholeDraw(), Bindings{}, Bindings{}, o));
+            RenderPass clr = b;
+            clr.load = LoadAction::kClear;
+            CHECK(cb->clear(clr, o));
+            const size_t at1 = cb->streamWords();
+            CHECK(cb->draw(flatProgram(), a, wholeDraw(), Bindings{}, Bindings{}, o));
+            after[dedup] = cb->streamWords() - at1;
+            cb->commit();
+            cb->waitUntilCompleted();
+            CHECK(cb->status() == CommandBuffer::kCompleted);
+        }
+    }
+    CHECK(fresh[1] < fresh[0]);
+    CHECK_EQ(after[0] - after[1], fresh[0] - fresh[1]);
+    CHECK_EQ(r.fake->stats().faults, 0u);
+}

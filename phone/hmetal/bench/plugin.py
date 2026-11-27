@@ -5598,6 +5598,9 @@ PHASE2_EDITS = [
      '\t\t_arenaUsed += room;\n'
      '\t}\n'
      '\tmemcpy((uint8_t *)[arena contents] + *offset, bytes, length);\n'
+     '\tif (hakios_metal_nouc() && [arena hakiosBuffer] != NULL) {\n'
+     '\t\t(void)hakios_metal_buffer_set_shadow_at([arena hakiosBuffer], (uint64_t)*offset, bytes, (uint64_t)length);\n'
+     '\t}\n'
      '\treturn arena;\n}\n'),
     ('\tif (_cb != NULL) {\n\t\thakios_metal_cb_free(_cb);   /* one in flight is waited for inside; one completed is not */\n\t}\n',
      '\tif (_cb != NULL) {\n'

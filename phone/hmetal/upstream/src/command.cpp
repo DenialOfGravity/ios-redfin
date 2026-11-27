@@ -114,6 +114,11 @@ void Buffer::setShadow(const void* bytes, uint64_t n) {   // (ws-hm-int12) HM_NO
     if (bytes == nullptr || n == 0 || n > length_) return;
     shadow_.assign(static_cast<const uint8_t*>(bytes), static_cast<const uint8_t*>(bytes) + n);
 }
+void Buffer::setShadowAt(uint64_t offset, const void* bytes, uint64_t n) {
+    if (bytes == nullptr || n == 0 || offset > length_ || n > length_ - offset) return;
+    if (shadow_.size() < length_) shadow_.resize(length_, 0);
+    std::memcpy(shadow_.data() + offset, bytes, size_t(n));
+}
 void Buffer::countAs(PoolKind kind) {
     if (counted_ != 0) gPoolBytes[kind_] -= counted_;
     kind_ = kind;

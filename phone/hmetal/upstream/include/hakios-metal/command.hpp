@@ -100,6 +100,7 @@ public:
     // the same N bytes into contents(). The core's CPU reads of the buffer (render::cpuRead) take them from here instead
     // of the write-combined (on the phone: non-cacheable) mapping. Set once, before the buffer is bound; never changed.
     void setShadow(const void* bytes, uint64_t n);
+    void setShadowAt(uint64_t offset, const void* bytes, uint64_t n);
     const uint8_t* shadow() const { return shadow_.empty() ? nullptr : shadow_.data(); }
     uint64_t shadowLength() const { return shadow_.size(); }
 
@@ -570,6 +571,7 @@ public:
             return *this;
         }
         bool empty() const { return n == 0; }
+        void clear() { n = 0; }
         void add(const void* p, size_t k) {
             memcpy(bytes + n, p, k);
             n += k;
@@ -639,6 +641,10 @@ private:
     // attachments noted as left in the CCU (dirty_); otherwise the tail, and what earlier lazily ended passes left
     // flushed with it (or alone, with no pass open)
     void closePass(bool lazy = false);
+    // (upstream 6f5c7f7a3) pass record recycling: keep streams, register shadows, and state allocations across passes
+    std::unique_ptr<OpenPass> takePass();
+    void retirePass();
+    std::unique_ptr<OpenPass> sparePass_;
     void useAttachments(const RenderPass& pass);
     // (ws-hm-perf2) memory a lazily ended pass drew into and left in the CCU (dirty_: colour or depth), and memory a tail
     // flushed whose texture caches were not dropped since (flushed_): GPU address ranges, so that two textures over

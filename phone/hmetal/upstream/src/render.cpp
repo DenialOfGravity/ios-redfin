@@ -5113,7 +5113,7 @@ bool CommandBuffer::draw(const Program& program, const RenderPass& passGiven, co
                 }
             }
         }
-        open_ = std::make_unique<OpenPass>();
+        open_ = takePass();
         open_->perfEnc = perfCur_;   // (ws-hm-perf)
         open_->pass = pass;
         open_->options = options;
@@ -6349,7 +6349,61 @@ void CommandBuffer::closePass(bool lazy) {
                   t != nullptr ? t->height() : 0, t != nullptr ? uint32_t(t->format()) : 0, open_->draws, 0, 0, t, nullptr});
     }
     perfClose();   // (ws-hm-perf) HM_PERF: the pass's HM_PASS, and the stamps that waited for its tiles
-    open_.reset();
+    retirePass();
+}
+
+std::unique_ptr<CommandBuffer::OpenPass> CommandBuffer::takePass() {
+    if (sparePass_ != nullptr) return std::move(sparePass_);
+    return std::make_unique<OpenPass>();
+}
+
+void CommandBuffer::retirePass() {
+    if (open_ == nullptr) return;
+    if (sparePass_ == nullptr) {
+        std::unique_ptr<OpenPass> p = std::move(open_);
+        p->pass = RenderPass{};
+        p->options = render::Options{};
+        p->table = 0;
+        p->regs.unmark();
+        p->regs.clear();
+        p->staticKey.clear();
+        p->gmem = false;
+        p->plan = render::GmemPlan{};
+        p->bodies.clear();
+        p->bodyRegs.unmark();
+        p->bodyRegs.clear();
+        p->area[0] = p->area[1] = ~0u;
+        p->area[2] = p->area[3] = 0;
+        p->written = p->read = 0;
+        p->goesOn = false;
+        p->dual = false;
+        p->sysStream.clear();
+        p->headGmem.clear();
+        p->clears = 0;
+        memset(p->clearWords, 0, sizeof p->clearWords);
+        p->perfEnc = 0xffff;
+        p->kind = 0;
+        p->ordinal = p->draws = p->fetches = p->missed = 0;
+        p->df.armed = false;
+        p->df.start = p->df.end = 0;
+        p->df.staticKey.clear();
+        p->df.cache = render::DrawCache{};
+        p->df.groups = render::GroupKeys{};
+        p->df.lastFetched = false;
+        p->df.key.clear();
+        p->groups = render::GroupKeys{};
+        p->cache = render::DrawCache{};
+        p->lastFetched = false;
+        p->dfWrites = 0;
+        p->dfVictim = false;
+        p->dfPx = 0;
+        p->cullLevel = 0;
+        p->cullOk = false;
+        p->cull.clear();
+        sparePass_ = std::move(p);
+    } else {
+        open_.reset();
+    }
 }
 
 bool CommandBuffer::clear(const RenderPass& passGiven, const render::Options& options) {

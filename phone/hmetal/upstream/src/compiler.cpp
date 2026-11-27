@@ -538,8 +538,19 @@ struct FrontEndMemo {
     std::vector<std::pair<uint32_t, std::vector<uint8_t>>> controlMasks;   // binding -> its control-flow bytes (1) or not (0)
 };
 constexpr size_t kFeMemoMax = 8;
+struct FeInFlight {
+    uint64_t hash = 0;
+    size_t size = 0;
+    uint32_t flags = 0;
+    std::vector<std::pair<uint32_t, uint64_t>> constants;
+    bool operator==(const FeInFlight& o) const {
+        return hash == o.hash && size == o.size && flags == o.flags && constants == o.constants;
+    }
+};
 std::mutex gFeMemoLock;
+std::condition_variable gFeMemoChanged;
 std::vector<FrontEndMemo*> gFeMemo;
+std::vector<FeInFlight> gFeTranslating;
 bool feMemoOn() { return envOn("HM_FE_MEMO", true); }
 // (redfin hm-int5) HM_FE_PRE=1 (default): the kept front-end NIR (HM_FE_MEMO) is first put through the passes every
 // specialisation of it runs before the known buffer can fold anything -- the variables' copies split and lowered, the
@@ -611,25 +622,45 @@ bool translate(const void* bitcode, size_t size, Translation& t, std::string* wh
     if (memo) {
         const uint64_t hash = feHash(bitcode, size);
         const auto key = feConstants(supplied);
-        std::lock_guard<std::mutex> g(gFeMemoLock);
+        const uint32_t flags = codegenFlags() | (fePreOn() ? 4u : 0u);
+        const FeInFlight flight{hash, size, flags, key};
+        std::unique_lock<std::mutex> g(gFeMemoLock);
+        gFeMemoChanged.wait(g, [&] {
+            return feMemoFind(hash, size, key) != nullptr ||
+                   std::find(gFeTranslating.begin(), gFeTranslating.end(), flight) == gFeTranslating.end();
+        });
         FrontEndMemo* m = feMemoFind(hash, size, key);
         if (m == nullptr && gFeMemo.size() < kFeMemoMax) {
-            m = new FrontEndMemo;
-            m->hash = hash;
-            m->size = size;
-            m->flags = codegenFlags() | (fePreOn() ? 4u : 0u);
-            m->constants = key;
-            m->mem = ralloc_context(nullptr);
-            m->nir = air_to_nir(m->mem, bitcode, size, nullptr, &options, compilerOptions(), &m->info, &error);
-            if (m->nir == nullptr) {
-                ralloc_free(m->mem);
-                delete m;
-                m = nullptr;
+            gFeTranslating.push_back(flight);
+            g.unlock();
+            auto* built = new FrontEndMemo;
+            built->hash = hash;
+            built->size = size;
+            built->flags = flags;
+            built->constants = key;
+            built->mem = ralloc_context(nullptr);
+            built->nir = air_to_nir(built->mem, bitcode, size, nullptr, &options, compilerOptions(), &built->info, &error);
+            if (built->nir != nullptr && fePreOn()) fePreShrink(built->nir);   // (redfin hm-int5) HM_FE_PRE
+            g.lock();
+            auto it = std::find(gFeTranslating.begin(), gFeTranslating.end(), flight);
+            if (it != gFeTranslating.end()) gFeTranslating.erase(it);
+            if (built->nir == nullptr) {
+                gFeMemoChanged.notify_all();
+                g.unlock();
+                ralloc_free(built->mem);
+                delete built;
                 tTranslateNs += monoNs() - t0;
                 return refuse(why, std::string("the front end refused it: ") + (error ? error : "no reason given"));
             }
-            if (fePreOn()) fePreShrink(m->nir);   // (redfin hm-int5) HM_FE_PRE
-            gFeMemo.push_back(m);
+            if (FrontEndMemo* raced = feMemoFind(hash, size, key)) {
+                ralloc_free(built->mem);
+                delete built;
+                m = raced;
+            } else {
+                gFeMemo.push_back(built);
+                m = built;
+            }
+            gFeMemoChanged.notify_all();
         }
         if (m != nullptr) {
             t.nir = nir_shader_clone(t.mem, m->nir);

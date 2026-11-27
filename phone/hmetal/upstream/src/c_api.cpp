@@ -710,6 +710,11 @@ int hakios_metal_buffer_set_shadow(hakios_metal_buffer* b, const void* bytes, ui
     b->buffer->setShadow(bytes, length);
     return 0;
 }
+int hakios_metal_buffer_set_shadow_at(hakios_metal_buffer* b, uint64_t offset, const void* bytes, uint64_t length) {
+    if (b == nullptr || bytes == nullptr || length == 0 || offset > b->buffer->length() || length > b->buffer->length() - offset) return -1;
+    b->buffer->setShadowAt(offset, bytes, length);
+    return 0;
+}
 const void* hakios_metal_buffer_read(hakios_metal_buffer* b, uint64_t offset, uint64_t length, void* scratch) {
     return b != nullptr ? render::cpuRead(b->buffer.get(), offset, length, scratch) : nullptr;
 }

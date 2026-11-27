@@ -171,6 +171,7 @@ uint64_t hakios_metal_buffer_gpu_address(hakios_metal_buffer *buffer);
  * reads of buffer memory, [0] in place [1] their bytes [2] bulk copies [3] their bytes [4] from shadows [5] their bytes. */
 int hakios_metal_nouc(void);
 int hakios_metal_buffer_set_shadow(hakios_metal_buffer *buffer, const void *bytes, uint64_t length);
+int hakios_metal_buffer_set_shadow_at(hakios_metal_buffer *buffer, uint64_t offset, const void *bytes, uint64_t length);
 const void *hakios_metal_buffer_read(hakios_metal_buffer *buffer, uint64_t offset, uint64_t length, void *scratch);
 void hakios_metal_uc_stats(uint64_t out[6]);
 
