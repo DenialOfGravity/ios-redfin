@@ -31,6 +31,7 @@
  * log ("redwood: camera: ..."), once per property.
  */
 #include <Block.h>
+#include <objc/runtime.h>
 #include <CoreFoundation/CoreFoundation.h>
 #include <CoreMedia/CoreMedia.h>
 #include <CoreVideo/CoreVideo.h>
@@ -53,6 +54,19 @@
 #include <sys/time.h>
 #include <time.h>
 #include "camera_isp.h"
+
+/* MED: a block's isa is one of libsystem_blocks' three classes (tagged pointers and every other object: not a block) */
+extern void *_NSConcreteStackBlock[32], *_NSConcreteMallocBlock[32], *_NSConcreteGlobalBlock[32];
+static bool
+is_block(const void *p)
+{
+	if (p == NULL || (intptr_t)p < 0 || ((uintptr_t)p & 7) != 0) {
+		return false;
+	}
+	const void *isa = *(const void *const *)p;
+	return isa == (void *)_NSConcreteStackBlock || isa == (void *)_NSConcreteMallocBlock ||
+	    isa == (void *)_NSConcreteGlobalBlock;
+}
 
 void redwood_camera_say(const char *format, ...) __attribute__((format(printf, 1, 2)));
 void redwood_camera_log_check(const char *why);
@@ -1444,8 +1458,20 @@ stream_set_property(CMBaseObjectRef o, CFStringRef key, CFTypeRef value)
 				if (out->handler != NULL) {
 					_Block_release(out->handler);
 				}
-				/* MED (msd 11-27 12:55 SIGBUS in give): the handler is a block: Block_copy, not CFRetain (which
-				 * leaves a stack block where it is: the graph's frame goes, the call jumps into whatever is there) */
+				/* MED (msd 11-27 12:55 SIGBUS in give, 13:20 SIGSEGV in _Block_copy): at stop
+				 * (-[BWMultiStreamCameraSourceNode _unregisterStreamOutputHandlers]) the graph sets
+				 * PixelBufferHandler to a value that is NOT a block (an NSNumber placeholder): kept with
+				 * CFRetain it was later called as a block (the jump into __NSCFNumber). Only a real block is
+				 * kept, with Block_copy (a stack block moved to the heap); anything else = no handler. */
+				if (h != NULL && !is_block(h)) {
+					static unsigned said;
+
+					if (said++ < 4) {
+						say("PixelBufferHandler: not a block (%s): taken as no handler",
+						    object_getClassName((id)h));
+					}
+					h = NULL;
+				}
 				out->handler = h != NULL ? (void *)_Block_copy(h) : NULL;
 			}
 		}
