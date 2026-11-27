@@ -123,6 +123,7 @@ bsd/dev/sweet_mic.c			standard
 bsd/dev/sweet_adsp.c			standard
 bsd/dev/sweet_cpufreq.c			standard
 bsd/dev/sweet_wakeprof.c		standard
+bsd/dev/sweet_flags.c			standard
 bsd/dev/sweet_stall_ctl.c		standard
 bsd/dev/sweet_thermal.c			standard
 bsd/dev/sweet_poke.c			standard
