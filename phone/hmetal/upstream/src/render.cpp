@@ -5443,13 +5443,19 @@ uint32_t xrGpuVerifyCount() {
     return n;
 }
 std::atomic<uint64_t> gXrGpu[6];
-// xr_decode compiled once a process (nullptr: no compiler, or it refused -- said once) and its tables in a buffer
+// (ui90 xr-row) HM_XR_ROW (default 1): xr_decode/xr_encode dispatched in 64 x 1 groups, a wave reading one contiguous run
+// of a row (8 x 8 groups: 8 pixels -- 64 bytes of the companion -- from each of 8 rows); 0: the 8 x 8 groups as before
+bool xrRowGroups() {
+    static const bool on = [] { const char* e = getenv("HM_XR_ROW"); return e == nullptr || strcmp(e, "0") != 0; }();
+    return on;
+}
 // (redfin) a kernel's table made on a Gpu that has since gone (the host tests' rigs, one after another): never released,
 // as its Gpu (and whatever now sits at its address) must not be told of it; a phone process has one Gpu, so never here
 void parkStaleTable(std::shared_ptr<Buffer> t) {
     static auto* parked = new std::vector<std::shared_ptr<Buffer>>();
     if (t != nullptr) parked->push_back(std::move(t));
 }
+// xr_decode compiled once a process (nullptr: no compiler, or it refused -- said once) and its tables in a buffer
 struct XrKernel {
     std::unique_ptr<CompiledKernel> k;
     std::shared_ptr<Buffer> table;
@@ -5609,9 +5615,10 @@ void CommandBuffer::xrEncodeAppend() {
         b[2] = Binding{dst.buffer().get(), dst.gpuAddress() - dst.buffer()->gpuAddress()};
         b[3] = Binding{xk->table.get(), 0};
         b[4] = two ? Binding{dst.buffer().get(), ap.offset & ~3ull} : Binding{xk->table.get(), 0};
-        const uint32_t local[3] = {8, 8, 1};
+        const bool rows = xrRowGroups();
+        const uint32_t local[3] = {rows ? 64u : 8u, rows ? 1u : 8u, 1};
         const uint32_t gxTotal = twoX4 ? (d->w + 3 + 3) / 4 : d->w;   // (+3: a row shifted by up to 3 by its phase)
-        const uint32_t groups[3] = {(gxTotal + 7) / 8, (d->h + 7) / 8, 1};
+        const uint32_t groups[3] = {(gxTotal + local[0] - 1) / local[0], (d->h + local[1] - 1) / local[1], 1};
         if (!dispatch(xk->k->kernel, groups, local, b)) {
             // (a refused dispatch leaves this buffer in error: what it drew is lost either way; said)
             static std::atomic<uint32_t> said{0};
@@ -5692,8 +5699,9 @@ std::shared_ptr<CommandBuffer> CommandBuffer::xrDecodeDeferred() {
             b[2] = Binding{dst.buffer().get(), dstOff};
             b[3] = Binding{xk->table.get(), 0};
             b[4] = two ? Binding{src.buffer().get(), ap.offset & ~3ull} : Binding{xk->table.get(), 0};
-            const uint32_t local[3] = {8, 8, 1};
-            const uint32_t groups[3] = {(src.width() + 7) / 8, (src.height() + 7) / 8, 1};
+            const bool rows = xrRowGroups();
+            const uint32_t local[3] = {rows ? 64u : 8u, rows ? 1u : 8u, 1};
+            const uint32_t groups[3] = {(src.width() + local[0] - 1) / local[0], (src.height() + local[1] - 1) / local[1], 1};
             if (!pre->dispatch(xk->k->kernel, groups, local, b)) {
                 static std::atomic<uint32_t> said{0};
                 if (said.fetch_add(1) < 8) render::notify("HM_XR_GPU: xr_decode dispatch refused (" + pre->error() + "); that surface decoded on the processor");
