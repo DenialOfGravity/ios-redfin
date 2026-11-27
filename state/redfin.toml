@@ -1040,15 +1040,15 @@ note = "AirFair moved aside (FairPlay off; KNOWN-GOOD rk3a notes)"
 
 [[bundle]]
 path = "/var/local/hmetal/lib/HakiosMetal.bundle"
-source = "builds/hmetal-mesa/ui90-gmem-depth-9728bc69a4/bench/HakiosMetal.bundle"
+source = "builds/hmetal-mesa/ui90-upstream-port-2b527810a3/bench/HakiosMetal.bundle"
 target = "hmetal-mesa"
-ref = "ui90-gmem-depth"
-sha = "9728bc69a4"
-note = "2026-11-27 (owner default): ui90-gmem-depth 9728bc69a4 = ui90 + HM_GMEM_DEPTH=1 opt-in (GMEM depth/stencil), xr_encode v3 (4-px b3a8 alpha for any pitch), xr kernels' tables rebuilt/parked per Gpu, HM_XR_ROW (64x1 groups, env keeps 0). Previous: ui90-xrenc 454ed8787b."
+ref = "ui90-upstream-port"
+sha = "2b527810a3"
+note = "2026-11-27 (owner default): ui90-upstream-port 2b527810a3 = ui90 + upstream Metal port (Phase 1+2: last-4 wrapped IOSurface cache, bounds/quarantine/slice-level-link fixes, GMEM partial-screen/DontCare/light-fetch-barrier, 512-word PM4 pre-reserve, HM_COMPILE_TLS with process-lifetime nir_options/glsl_type_singleton, 64KB setBytes arena, 3x spec queues, placement heaps, HM_SPEC_CTRL_ONLY, AIR fuzz hardening). Verified 39.7 fps / 6.13 ms GPU / 0 dropped / 0 crashes. Previous: ui90-gmem-depth 9728bc69a4."
 restart = "backboardd"
 CFBundleIdentifier = "org.redfin.hakios-metal-bench"
 CFBundleVersion = "1"
-files = { HakiosMetal = "3850fd2816fffcd72a3eb1c3859bf92609d598a6cb54892339b0083aac431400", "Info.plist" = "4e5e31dbeee1dddbe8cee3b74cbe495dd24ffeb0849aeca21fc9b0405417aebe", "_CodeSignature/CodeResources" = "6e0bdb1f390799811878a99c9b64608c4b3a5bdd159e526ea25894f26411bfd1" }
+files = { HakiosMetal = "7fef3a8ceaa0f9bacbdc527cf30174299c94e2fcfc8c7979c4860865d6231f33", "Info.plist" = "4e5e31dbeee1dddbe8cee3b74cbe495dd24ffeb0849aeca21fc9b0405417aebe", "_CodeSignature/CodeResources" = "de059ca56c199f6db32b6caa095df4d9de701e3b93e08ad17d4fbb50285ff8b4" }
 
 [[bundle]]
 path = "/var/local/hmetal/lib/SweetMetal2.bundle"
