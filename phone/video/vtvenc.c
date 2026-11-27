@@ -29,7 +29,7 @@
  *   no peak cap of its own here); a new AverageBitRate/DataRateLimits/ConstantBitRate mid-session -> ENC_RATE
  *   (the mode, VBR or CBR, stays as opened).  VTVENC_EARLY_MS (40): the venusd session opens this
  *   long after StartSession (in the background), not at the first frame; -1 = at the first frame.
- * Off: /var/local/vtvenc-off (nothing registered) or no /var/local/venus.on.
+ * Off: /var/local/vtvenc-off (nothing registered) or kern.sweet_venus_on=0 with no /var/local/venus.on (KMV-05).
  */
 #include <CoreFoundation/CoreFoundation.h>
 #include <CoreMedia/CoreMedia.h>
@@ -1254,6 +1254,25 @@ static CFStringRef enc_description(CMBaseObjectRef o)
 					(void *)o, v && v->codec == kCMVideoCodecType_HEVC ? "HEVC" : "H.264",
 					v ? v->n_in : 0, v ? v->n_out : 0, v ? v->n_drop : 0);
 }
+/* KMV-05: Venus on = kern.sweet_venus_on (kernel default 1); a /var/local/venus.on file still forces it on (deprecated) */
+static int
+venus_on(void)
+{
+	struct stat sb;
+	int v = 0;
+	size_t sz = sizeof(v);
+	int on = sysctlbyname("kern.sweet_venus_on", &v, &sz, NULL, 0) == 0 ? (v != 0) : 0;
+	if (stat(ON_FILE, &sb) == 0) {
+		static int on_warned;
+		if (!on_warned) {
+			on_warned = 1;
+			say("DEPRECATED flag %s (use sysctl kern.sweet_venus_on)", ON_FILE);
+		}
+		on = 1;
+	}
+	return on;
+}
+
 
 static const struct base_class enc_base = {
 	1, sizeof(struct storage), NULL, enc_invalidate, enc_finalize, enc_description, enc_copy_property, enc_set_property,
@@ -1277,16 +1296,7 @@ static OSStatus create_instance(FourCharCode codec, CFAllocatorRef alloc, CMBase
 		snprintf(why, sizeof why, "codec %#x", (unsigned)codec);
 	else if (!stat(OFF_FILE, &sb))
 		snprintf(why, sizeof why, "%s exists", OFF_FILE);
-	else if (!({
-		int v = 0; size_t sz = sizeof(v);
-		int on = sysctlbyname("kern.sweet_venus_on", &v, &sz, NULL, 0) == 0 ? (v != 0) : 0;
-		if (stat(ON_FILE, &sb) == 0) {
-			static int on_warned;
-			if (!on_warned) { on_warned = 1; say("DEPRECATED flag %s (use sysctl kern.sweet_venus_on)", ON_FILE); }
-			on = 1;
-		}
-		on;
-	}))
+	else if (!venus_on())
 		snprintf(why, sizeof why, "kern.sweet_venus_on=0 and no %s", ON_FILE);
 	else if ((fd = venusd_connect()) < 0)
 		snprintf(why, sizeof why, "no venusd at %s (%s)", VENUSD_SOCK, strerror(errno));
@@ -1318,8 +1328,8 @@ __attribute__((visibility("default"))) int VTVenusEncRegister(void)
 {
 	struct stat sb;
 	pthread_once(&cfg_once, cfg_load);
-	if (!stat(OFF_FILE, &sb) || stat(ON_FILE, &sb)) {
-		say("not registered: %s", !stat(OFF_FILE, &sb) ? OFF_FILE " exists" : "no " ON_FILE);
+	if (!stat(OFF_FILE, &sb) || !venus_on()) {
+		say("not registered: %s", !stat(OFF_FILE, &sb) ? OFF_FILE " exists" : "kern.sweet_venus_on=0 and no " ON_FILE);
 		return 0;
 	}
 	int n = 0;

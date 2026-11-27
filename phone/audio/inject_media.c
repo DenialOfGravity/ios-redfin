@@ -1363,7 +1363,7 @@ register_hevc_encoder(void)
 /*
  * redfin (ws-vt-venc): Venus's hardware encoders, 'avc1' and 'hvc1' (phone/video/vtvenc.c, a venusd client), registered
  * as hardware encoders as the iPhone's AVE ones are, so a recording encodes on Venus in real time instead of in VCPHEVC's
- * software encoder (~1 s a 1080p frame). It registers nothing without /private/var/local/venus.on or with
+ * software encoder (~1 s a 1080p frame). It registers nothing with kern.sweet_venus_on=0 (and no /private/var/local/venus.on) or with
  * /private/var/local/vtvenc-off; /private/var/local/camera-no-venc: not loaded at all (the software encoder as before).
  * With it, a recording's avc1 stays avc1, the bit rate is not capped and the compressor's drop gate is off (below).
  */
@@ -1384,7 +1384,7 @@ register_venus_encoder(void)
 	n = reg != NULL ? reg() : -1;
 	venus_encoder = n > 0;
 	say("redwood: mediaserverd: Venus video encoder: %s (%d registered)\n", lib == NULL ? dlerror() : reg == NULL ?
-	    "no VTVenusEncRegister" : venus_encoder ? "registered for avc1/hvc1" : "not registered (venus.on? vtvenc-off?)", n);
+	    "no VTVenusEncRegister" : venus_encoder ? "registered for avc1/hvc1" : "not registered (kern.sweet_venus_on=0? vtvenc-off?)", n);
 }
 
 /*
