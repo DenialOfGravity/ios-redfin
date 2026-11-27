@@ -119,7 +119,7 @@ void sweet_ipcc_take_adsp(uint32_t *glink_cnt, uint32_t *smp2p_cnt);
 #define GLINK_TX_FIFO_SIZE      16384u
 
 static vm_offset_t smem_va, tcsr_va, ipcc_va;
-static LCK_MTX_DECLARE(ipcc_mtx, &sbb_grp);
+static LCK_SPIN_DECLARE(ipcc_lock, &sbb_grp);
 static volatile uint32_t ipcc_init_once, sbb_woken;
 static int sbb_wait_chan;
 static bool ipcc_irq_on;
@@ -273,7 +273,7 @@ sweet_ipcc_drain(void)
 	if (!ipcc_va) {
 		return;
 	}
-	lck_mtx_lock(&ipcc_mtx);
+	lck_spin_lock(&ipcc_lock);
 	bool unknown = false, saw_lpass = false, saw_mpss = false;
 	for (unsigned i = 0; i < 32; i++) {
 		uint32_t who = ipcc_rd(IPCC_RECEIVED);
@@ -305,7 +305,7 @@ sweet_ipcc_drain(void)
 		ipcc_irq_armed = true;
 		sweet_spi_mask(IPCC_INTID, false);
 	}
-	lck_mtx_unlock(&ipcc_mtx);
+	lck_spin_unlock(&ipcc_lock);
 	if (saw_mpss) {
 		sbb_wake();
 	}
@@ -331,12 +331,12 @@ sweet_ipcc_irq_live(void)
 void
 sweet_ipcc_take_adsp(uint32_t *glink_cnt, uint32_t *smp2p_cnt)
 {
-	lck_mtx_lock(&ipcc_mtx);
+	lck_spin_lock(&ipcc_lock);
 	*glink_cnt = ipcc_adsp_glink;
 	ipcc_adsp_glink = 0;
 	*smp2p_cnt = ipcc_adsp_smp2p;
 	ipcc_adsp_smp2p = 0;
-	lck_mtx_unlock(&ipcc_mtx);
+	lck_spin_unlock(&ipcc_lock);
 }
 
 /* ---- SMEM (port of wland smem.c: partitions the apps CPU is part of, or the global one, only) ---- */
