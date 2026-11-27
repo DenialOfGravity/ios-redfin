@@ -2823,7 +2823,7 @@ static bool gmemDepthOn() {
     return on;
 }
 
-bool gmemPlan(const RenderPass& pass, GmemPlan* plan, std::string* why) {
+bool gmemPlan(const RenderPass& pass, GmemPlan* plan, std::string* why, uint32_t likely) {
     const bool hasZs = pass.depth != nullptr || pass.stencil != nullptr;
     if (pass.color0 == nullptr || (hasZs && !gmemDepthOn())) {
         return refuse(why, "a pass without colour attachment 0, or with depth or stencil: sysmem");
@@ -2859,6 +2859,7 @@ bool gmemPlan(const RenderPass& pass, GmemPlan* plan, std::string* why) {
             start + uint64_t(alignUp(H, chip().gmemAlignH)) * L.pitch > t.buffer()->length()) {
             return refuse(why, which + ": rows without room for the event blit's granules past the edge");
         }
+        if (((likely >> i) & 1) == 0) continue;
         bytes += f.bytesPerPixel;
     }
     uint32_t depthBpp = 0, stencilBpp = 0;
@@ -2875,6 +2876,7 @@ bool gmemPlan(const RenderPass& pass, GmemPlan* plan, std::string* why) {
             bytes += stencilBpp;
         }
     }
+    if (bytes == 0) return refuse(why, "no planned GMEM attachments");
     // GMEM below the colour cache in shares by bytes a pixel, each 16 KiB aligned (bins of whole 32 x 16 granules fit
     // their share whatever the bins' shape)
     GmemPlan p;
@@ -2882,6 +2884,10 @@ bool gmemPlan(const RenderPass& pass, GmemPlan* plan, std::string* why) {
     for (uint32_t i = 0; i < kMaxColorOutputs; i++) {
         const Attachment a = attachmentOf(pass, i);
         if (a.texture == nullptr) continue;
+        if (((likely >> i) & 1) == 0) {
+            p.unplanned |= 1u << i;
+            continue;
+        }
         p.bpp[i] = a.texture->info().bytesPerPixel;
         p.base[i] = uint32_t(uint64_t(gmemCcuColorOffset(chip())) * before / bytes) & ~0x3fffu;
         before += p.bpp[i];
@@ -2931,6 +2937,30 @@ bool gmemTiles(GmemPlan* plan, const uint32_t area[4]) {
     for (uint32_t k = 0; k < 4; k++) p.area[k] = area[k];
     *plan = p;
     return true;
+}
+
+bool gmemShare(GmemPlan* plan, uint32_t touched) {
+    const uint32_t top = (plan->depthBpp != 0 ? plan->depthBase : plan->stencilBpp != 0 ? plan->stencilBase : gmemCcuColorOffset(chip())) & ~0x3fffu;
+    bool changed = false;
+    for (uint32_t i = 0; i < kMaxColorOutputs; i++) {
+        if (plan->bpp[i] == 0) continue;
+        if (((touched >> i) & 1) == 0 || ((plan->unplanned >> i) & 1) != 0) {
+            plan->bpp[i] = 0;
+            plan->room[i] = 0;
+            changed = true;
+            continue;
+        }
+        uint32_t end = top;
+        for (uint32_t j = i + 1; j < kMaxColorOutputs; j++) {
+            if (plan->bpp[j] != 0 && ((touched >> j) & 1) != 0 && ((plan->unplanned >> j) & 1) == 0) {
+                end = plan->base[j];
+                break;
+            }
+        }
+        if (end - plan->base[i] != plan->room[i]) changed = true;
+        plan->room[i] = end - plan->base[i];
+    }
+    return changed;
 }
 
 uint64_t tuneKeyOf(const RenderPass& pass) {
@@ -2989,6 +3019,14 @@ bool drawArea(const RenderPass& pass, const Draw& draw, uint32_t area[4]) {
     if (x0 > x1 || y0 > y1) return false;
     area[0] = x0, area[1] = y0, area[2] = x1, area[3] = y1;
     return true;
+}
+
+uint32_t gmemNeeds(const Program& program, const RenderPass& pass) {
+    uint32_t mask = drawnAttachments(program, pass);
+    for (uint32_t i = 0; i < kMaxTextureSlots && i < program.fs.k.numTextureSlots; i++) {
+        if (program.fs.k.textures[i].fbTarget != 0) mask |= 1u << (program.fs.k.textures[i].fbTarget - 1u);
+    }
+    return mask;
 }
 
 uint32_t drawnAttachments(const Program& program, const RenderPass& pass) {
@@ -4718,6 +4756,12 @@ bool CommandBuffer::draw(const Program& program, const RenderPass& passGiven, co
     // encodeInPass). A draw a tile cannot replay ends a GMEM pass and opens a sysmem one of its own.
     std::string gmemWhy;
     const bool tileable = options.gmem && gmem_ && render::gmemDrawOk(program, pass, d, *vsb, *fsb, &gmemWhy);
+    const uint32_t needs = render::gmemNeeds(program, pass);
+    const bool missed = tileable && joins && open_->gmem && (needs & open_->plan.unplanned) != 0;
+    if (missed) {
+        open_->missed |= needs & open_->plan.unplanned;
+        gmemWhy = "a draw into attachments " + std::to_string(needs & open_->plan.unplanned) + ", which the pass's like had not touched: no bin";
+    }
     if (joins && open_->dual && !tileable) {
         // (recorded both ways: the pass goes on in sysmem, what it has so far onto the stream)
         gmemWhy_ = gmemWhy;
@@ -4726,7 +4770,7 @@ bool CommandBuffer::draw(const Program& program, const RenderPass& passGiven, co
         open_->bodies.clear();
         open_->dual = open_->gmem = false;
     }
-    if (joins && open_->gmem && !tileable) {
+    if (joins && open_->gmem && (!tileable || missed)) {
         gmemWhy_ = gmemWhy;
         joins = false;
         open_->goesOn = true;
@@ -4735,7 +4779,7 @@ bool CommandBuffer::draw(const Program& program, const RenderPass& passGiven, co
         // (redfin hmv4) why a pass on the same target as the last did not go on (CommandBuffer::passSplits)
         const Texture* before = open_ != nullptr ? open_->pass.color0 : lastClosed_;
         if (pass.color0 != nullptr && before == pass.color0) {
-            const int why = open_ == nullptr ? 3 : pass.load == LoadAction::kClear ? 0 : (open_->gmem && !tileable) ? 2 : 1;
+            const int why = open_ == nullptr ? 3 : pass.load == LoadAction::kClear ? 0 : (open_->gmem && (!tileable || missed)) ? 2 : 1;
             gPassSplits[why].fetch_add(1, std::memory_order_relaxed);
         }
         closePass(true);   // (ws-hm-perf2) another draw pass follows: HM_PASS_FLUSH=lazy may leave the tail out
@@ -4751,48 +4795,51 @@ bool CommandBuffer::draw(const Program& program, const RenderPass& passGiven, co
     } else if (options.gmem && gmem_) {
         gmem = render::gmemPlan(pass, &plan, &gmemWhy_) && tileable;
         if (!tileable) gmemWhy_ = gmemWhy;
+        // (upstream c9fee7b0e) narrow GMEM to likely-touched attachments before checking gmemMaxTiles_
+        if (gmem && !(gmemOff_ & (kGmemEveryAttachment | kGmemNoLikely))) {
+            const uint64_t peekKind = render::tuneKeyOf(pass);
+            const uint32_t peekOrd = ordinals_[peekKind];
+            uint32_t likely = queue_.likelyTouched(peekKind, peekOrd), attached = 0;
+            for (uint32_t i = 0; i < kMaxColorOutputs; i++) {
+                const Texture* t = i == 0 ? pass.color0 : pass.more[i - 1].texture;
+                if (t == nullptr) continue;
+                attached |= 1u << i;
+                if ((i == 0 ? pass.load : pass.more[i - 1].load) == LoadAction::kClear) likely |= 1u << i;
+            }
+            likely |= needs;
+            render::GmemPlan narrow;
+            std::string unused;
+            if ((attached & ~likely) != 0 && render::gmemPlan(pass, &narrow, &unused, likely)) plan = narrow;
+        }
         if (gmem && gmemMaxTiles_ != 0 && plan.tiles() > gmemMaxTiles_) {
             // (redfin hmv3, HM_GMEM=N,T) too many bins: each loads and stores its share and replays the draws
             gmem = false;
             gmemWhy_ = std::to_string(plan.tiles()) + " tiles, more than HM_GMEM's limit of " + std::to_string(gmemMaxTiles_);
         }
-        if (gmem && gmemMinDraws_ != 0) {
-            // Both ways, unless this pass's like has had few draws for a while: then it is sysmem and recorded only so
-            // (a light pass is most of CoreAnimation's, and recording each of its draws twice was 7.5 us a draw on the
-            // phone). By the peak of its recent times, not the last: an animation's heavy passes come between light
-            // ones of the same place, and judged by the last time, passes of 80 to 92 draws went to sysmem (the tour's
-            // GPU time 2.98 s to 4.42). One that grows past the bar after all stays in sysmem this once.
+        if (gmem && (gmemMinDraws_ != 0 || tuning_)) {
             kind = render::tuneKeyOf(pass);
             ordinal = ordinals_[kind]++;
-            const uint32_t peak = queue_.peakDraws(kind, ordinal);
+        }
+        if (gmem && gmemMinDraws_ != 0) {
+            const uint32_t peak = queue_.peakDraws(kind, ordinal), last = queue_.lastDraws(kind, ordinal);
             uint32_t steady = 0;
             if (peak != 0 && peak < gmemMinDraws_ / 2) {
                 gmem = false;
-                gmemWhy_ = "its like had " + std::to_string(peak) + " draws at most lately";
+                gmemWhy_ = "its like weighed " + std::to_string(peak) + " at most lately (draws, fetching ones weighted)";
             } else if (!dualUpstream() && queue_.stableDraws(kind, ordinal, &steady)) {
-                // (redfin ws-hm-perf) its like had the same draws the last 4 times: decided now by that, and recorded
-                // one way only (both ways was each draw encoded twice: some 40% of a draw's CPU on the phone). One that
-                // changes after all is decided as it ends next time. HM_DUAL=upstream: both ways until the end.
                 if (steady < gmemMinDraws_) {
                     gmem = false;
                     gmemWhy_ = "its like had " + std::to_string(steady) + " draws the last 4 times";
                 }
+            } else if (last >= gmemMinDraws_ && !(gmemOff_ & kGmemAlwaysDual)) {
+                // (upstream 2c451a20a) last pass cleared bar: record for tiles alone
             } else {
                 dual = true;
             }
         } else if (gmem && tuning_) {
-            // (by what the pass draws into, not where: the plug-in draws into a fresh copy of a surface each frame; and by
-            // its place in the buffer and how many draws it had last time, as a class of 1, 2-15, 16-63, 64-127, more:
-            // SpringBoard's passes of 80 draws took 13.8 to 16 ms in GMEM against 18.6 to 30.7 in sysmem, its passes of
-            // 46 draws 8 to 10 against 7.7 to 8, its light passes 5 against 0.13)
-            kind = render::tuneKeyOf(pass);
-            ordinal = ordinals_[kind]++;
             const uint32_t last = queue_.lastDraws(kind, ordinal);
             const uint32_t cls = last <= 1 ? 0 : last < 16 ? 1 : last < 64 ? 2 : last < 128 ? 3 : 4;
             if (gmemAuto_ && last <= 5) {
-                // (redfin ws-hm-ubwc, HM_GMEM=auto) turnip's fallback_use_bypass: 5 draws or fewer (its like's last time, 0
-                // for one never seen) is sysmem, and never measured in GMEM -- a light full-screen pass in tiles still
-                // loads (unless Clear/DontCare) and stores the whole target, 2.5-5 ms against well under 1 in sysmem
                 gmem = false;
                 gmemWhy_ = "auto: its like had " + std::to_string(last) + " draws last time (5 or fewer: sysmem)";
             } else {
@@ -5119,6 +5166,7 @@ bool CommandBuffer::draw(const Program& program, const RenderPass& passGiven, co
         }
     }
     open_->lastFetched = program.fs.fbRead != 0;
+    if (program.fs.fbRead != 0) open_->fetches++;
     open_->draws++;
     pm4::Stream& into = open_->gmem ? open_->bodies : stream_;
     const bool timed = profileDraws_ && !open_->gmem && drawsProfiled_.size() < kMaxProfiledDraws;
@@ -6155,16 +6203,20 @@ void CommandBuffer::closePass(bool lazy) {
     }
     cullResolve();   // (ws-hm-cull) HM_CULL
     lastClosed_ = open_->pass.color0;
-    if (open_->kind != 0) queue_.noteDraws(open_->kind, open_->ordinal, open_->draws);
+    const uint32_t weight = gmemWeight(open_->draws, open_->fetches);
+    if (open_->kind != 0) queue_.noteDraws(open_->kind, open_->ordinal, weight);
+    if (open_->kind != 0 && open_->gmem) queue_.noteTouched(open_->kind, open_->ordinal, open_->written | open_->read | open_->clears | open_->missed);
     if (open_->dual) {
-        // recorded both ways: tiles for a pass of enough draws, else the sysmem words, head and all
-        if (open_->draws >= gmemMinDraws_) {
+        // recorded both ways: tiles for a pass of enough draws (gmemWeight), else the sysmem words, head and all
+        if (weight >= gmemMinDraws_) {
             appendStream(stream_, open_->headGmem);
         } else {
             appendStream(stream_, open_->sysStream);
             open_->gmem = false;
             if ((profile_ || tuning_) && !profiled_.empty()) {
-                profiled_.back().sysmemWhy = std::to_string(open_->draws) + " draws, fewer than metal_gmem_draws=" + std::to_string(gmemMinDraws_);
+                profiled_.back().sysmemWhy = std::to_string(open_->draws) + " draws" +
+                                             (open_->fetches ? " (" + std::to_string(open_->fetches) + " fetching, weighing " + std::to_string(weight) + ")" : "") +
+                                             ", fewer than metal_gmem_draws=" + std::to_string(gmemMinDraws_);
             }
         }
         open_->dual = false;
@@ -6189,8 +6241,13 @@ void CommandBuffer::closePass(bool lazy) {
         // (a Clear in the tiles clears what they cover: a pass that clears so is tiled over the whole window, as the
         // fill it stands in for covers it -- over the draws' area alone the rest kept its old pixels, probe "a Clear in
         // the tiles": 1224468 of them)
+        const uint32_t touched = (gmemOff_ & kGmemEveryAttachment) ? ~0u : (open_->written | open_->read | open_->clears);
+        const bool shared = !(gmemOff_ & kGmemNoShare) && render::gmemShare(&plan, touched);
         if (open_->area[0] <= open_->area[2] && open_->area[1] <= open_->area[3] && !(gmemOff_ & kGmemWholeArea) && open_->clears == 0) {
             render::gmemTiles(&plan, open_->area);
+        } else if (shared) {
+            const uint32_t whole[4] = {0, 0, W - 1, H - 1};
+            render::gmemTiles(&plan, whole);
         }
         // (past the right edge the granules land in the row's own padding, which gmemPlan saw the pitch hold; only the
         // rows past the bottom may be another layer's or level's)

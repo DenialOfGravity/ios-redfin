@@ -685,6 +685,26 @@ uint32_t CommandQueue::peakDraws(uint64_t kind, uint32_t ordinal) {
     return it == peakDraws_.end() ? 0 : it->second.draws;
 }
 
+uint32_t CommandQueue::likelyTouched(uint64_t kind, uint32_t ordinal) {
+    std::lock_guard<std::mutex> g(lock_);
+    auto it = touched_.find(kindKey(kind, ordinal));
+    if (it == touched_.end() || it->second.times == 0) return ~0u;
+    uint32_t mask = 0;
+    for (uint32_t i = 0; i < kMaxColorOutputs; i++) {
+        if (it->second.at[i] != 0 && it->second.times - it->second.at[i] < kLikelyTimes) mask |= 1u << i;
+    }
+    return mask;
+}
+
+void CommandQueue::noteTouched(uint64_t kind, uint32_t ordinal, uint32_t touched) {
+    std::lock_guard<std::mutex> g(lock_);
+    Touched& t = touched_[kindKey(kind, ordinal)];
+    t.times++;
+    for (uint32_t i = 0; i < kMaxColorOutputs; i++) {
+        if ((touched >> i) & 1) t.at[i] = t.times;
+    }
+}
+
 void CommandQueue::tuned(uint64_t key, bool gmem, double us) {
     if (!(us > 0)) return;
     std::lock_guard<std::mutex> g(lock_);

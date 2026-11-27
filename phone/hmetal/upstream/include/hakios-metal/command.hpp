@@ -315,8 +315,11 @@ public:
     // render::Options::gmem for this buffer's draws besides each draw's own (both must allow it): the C API's switch
     void setGmem(bool on) { gmem_ = on; }
     // GMEM's refinements off, for a bisect on the phone: kGmemWholeArea tiles the whole window whatever the draws touch,
-    // kGmemEveryAttachment loads and stores every attachment, kGmemFetchBarrier orders a fetch by the barrier
-    enum : uint32_t { kGmemWholeArea = 1, kGmemEveryAttachment = 2, kGmemFetchBarrier = 4 };
+    // kGmemEveryAttachment loads and stores every attachment, kGmemFetchBarrier orders a fetch by the barrier,
+    // kGmemFetchWeight counts fetches as plain draws, kGmemNoShare keeps full static shares, kGmemAlwaysDual records
+    // both paths even when last time cleared the bar, kGmemNoLikely shares among all attachments
+    enum : uint32_t { kGmemWholeArea = 1, kGmemEveryAttachment = 2, kGmemFetchBarrier = 4, kGmemFetchWeight = 512,
+                      kGmemNoShare = 8192, kGmemAlwaysDual = 32768, kGmemNoLikely = 65536 };
     void setGmemOff(uint32_t bits) { gmemOff_ = bits; }
     // GMEM or sysmem for each pass by CommandQueue::preferGmem (each pass stamped for it) rather than GMEM whenever a
     // pass can have it: what the plug-in asks; off by default, so that a test gets the mode it asks for
@@ -326,6 +329,11 @@ public:
     // 22 ms in GMEM against 17 to 31 in sysmem, its passes of 45 to 49 draws 8 to 10 against 6 to 8, its light ones 5
     // against 0.13.
     void setGmemMinDraws(uint32_t draws) { gmemMinDraws_ = draws; }
+    static constexpr uint32_t kFetchWeight = 8;
+    uint32_t gmemWeight(uint32_t draws, uint32_t fetches) const {
+        if ((gmemOff_ & kGmemFetchWeight) || fetches == 0) return draws;
+        return std::max(draws + kFetchWeight * fetches, gmemMinDraws_);
+    }
     // (redfin hmv3, HM_GMEM=N,T) GMEM only for a pass whose whole-window plan (as it opens) has at most TILES tiles (bins); 0: no limit. A620's
     // 512 KiB GMEM holds a full 1125x2436 BGRA8 screen in 52 tiles, each a load and a store of its bin and every draw
     // replayed: a pass of many tiles loses to drawing it straight into memory
@@ -600,6 +608,7 @@ private:
         uint32_t perfEnc = 0xffff;  // (ws-hm-perf) the encoder that opened it (HM_PASS)
         uint64_t kind = 0;          // render::tuneKeyOf the pass and its ordinal in the buffer among passes of that kind
         uint32_t ordinal = 0, draws = 0;
+        uint32_t fetches = 0, missed = 0;
         // (redfin hm-int4) HM_DEADFILL: the pass's last draw, when a later draw of the same geometry may take it back
         // (render.cpp deadFillKey): where its words are in the stream and the dedup state from before them
         struct DeadFill {
@@ -888,6 +897,10 @@ public:
     // only now and then (CoreAnimation's: light frames between the heavy ones of an animation) counts as heavy
     uint32_t peakDraws(uint64_t kind, uint32_t ordinal);
     void noteDraws(uint64_t kind, uint32_t ordinal, uint32_t draws);
+    // (upstream c9fee7b0e) attachments touched (mask) in any of last kLikelyTimes GMEM passes for this pass kind/ordinal
+    static constexpr uint32_t kLikelyTimes = 16;
+    uint32_t likelyTouched(uint64_t kind, uint32_t ordinal);
+    void noteTouched(uint64_t kind, uint32_t ordinal, uint32_t touched);
     // (redfin hmv8) until the GPU has run everything any client put on the ring before now (one ring, in order: an
     // empty submission's fence covers it), or TIMEOUT_NS: 0, ETIMEDOUT or an errno. HM_XR_SYNC's barrier.
     int ringBarrier(int64_t timeoutNs);
@@ -938,6 +951,8 @@ private:
     std::unordered_map<uint64_t, uint32_t> lastDraws_;   // (under lock_) noteDraws', by kind and ordinal
     struct Peak { uint32_t draws = 0, below = 0, last = ~0u, same = 0; };   // (redfin: last, same -- stableDraws')
     std::unordered_map<uint64_t, Peak> peakDraws_;        // (under lock_) noteDraws' too: peakDraws'
+    struct Touched { uint32_t times = 0; uint32_t at[kMaxColorOutputs] = {}; };
+    std::unordered_map<uint64_t, Touched> touched_;
     std::condition_variable changed_;
     std::deque<std::shared_ptr<CommandBuffer>> inFlight_;
     // (upstream ea329fcbd) hung command buffers whose GPU may still be reading their memory: never freed or pooled
