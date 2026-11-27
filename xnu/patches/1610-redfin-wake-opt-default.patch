@@ -1,0 +1,31 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Fri, 27 Nov 2026 12:12:00 +0100
+Subject: [PATCH] 1610 redfin: default kern.sweet_wake_opt=0x7b (PWR-01)
+
+Promote the safe idle wakeup gate mask 0x7b (0x1 adsp | 0x2 bb/ipa |
+0x8 gpu dcvs | 0x10 keys | 0x20 cpu gov | 0x40 ipa data-plane idle;
+0x4 vsync idle stop left off) as the compiled default in sweet_wakeprof.c.
+---
+diff --git a/bsd/dev/sweet_wakeprof.c b/bsd/dev/sweet_wakeprof.c
+index 0efa4c3..91b1d62 100644
+--- a/bsd/dev/sweet_wakeprof.c
++++ b/bsd/dev/sweet_wakeprof.c
+@@ -35,7 +35,7 @@ extern void sweet_wake_prof_reset(int on);
+ extern int sweet_wake_top_fmt(char *buf, size_t len);
+ extern int sweet_irq_top_fmt(char *buf, size_t len);
+ 
+-uint32_t sweet_wake_opt;                /* 1310: default 0 */
++uint32_t sweet_wake_opt = 0x7b;         /* 1310/1610: default 0x7b (adsp|bb|gpu_dcvs|keys|gov|ipa_idle; vsync 0x4 off) */
+ uint32_t sweet_vsync_idle_ms = 100;
+ uint32_t sweet_vsync_idle_pauses, sweet_vsync_idle_resumes, sweet_vsync_idle_held;     /* SweetFramebuffer.cpp */
+ 
+@@ -123,7 +123,7 @@ sysctl_sweet_wake_opt SYSCTL_HANDLER_ARGS
+ 	return 0;
+ }
+ SYSCTL_PROC(_kern, OID_AUTO, sweet_wake_opt, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, 0, 0, sysctl_sweet_wake_opt,
+-    "I", "redfin 1310: idle timer gates MASK (default 0 = as before; see bsd/dev/sweet_wakeprof.c)");
++    "I", "redfin 1310/1610: idle timer gates MASK (default 0x7b; see bsd/dev/sweet_wakeprof.c)");
+ 
+ static int
+ sysctl_sweet_vsync_idle_ms SYSCTL_HANDLER_ARGS
