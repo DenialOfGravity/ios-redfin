@@ -115,7 +115,8 @@ ir3_compiler* makeCompiler() {
     options.bindless_fb_read_descriptor = -1;
     // the GLSL type cache, which ir3 uses for the driver UBOs' types (get_driver_ubo_type: a module's constant table
     // is read through one); held for the life of the process, as the compiler is
-    glsl_type_singleton_init_or_ref();
+    static const bool glslInit = [] { glsl_type_singleton_init_or_ref(); return true; }();
+    (void)glslInit;
     return ir3_compiler_create(nullptr, &id, fd_dev_info_raw(&id), &options);
 }
 // (redfin hm-cache) HM_COMPILE_SPLIT=1 (default): a thread marked background (the pre-warm, the specialiser's queue,
@@ -137,7 +138,6 @@ struct ThreadCompiler {
         if (compiler != nullptr && chipId == want) return compiler;
         if (compiler != nullptr) {
             ir3_compiler_destroy(compiler);
-            glsl_type_singleton_decref();
             compiler = nullptr;
         }
         compiler = makeCompiler();
@@ -147,7 +147,6 @@ struct ThreadCompiler {
     ~ThreadCompiler() {
         if (compiler != nullptr) {
             ir3_compiler_destroy(compiler);
-            glsl_type_singleton_decref();
         }
     }
 };
@@ -161,6 +160,21 @@ ir3_compiler* theCompiler() {
     if (tCompilerSlot == 0) return compiler;
     static ir3_compiler* background = makeCompiler();
     return background;
+}
+// (redfin fix) nir_shader::options points at the compiler options used to build/clone a NIR shader. Because
+// FrontEndMemo caches m->nir across threads while ThreadCompiler frees per-thread ir3_compiler* on thread exit,
+// keeping a process-lifetime copy prevents dangling nir->options pointers across threads.
+const nir_shader_compiler_options* compilerOptions() {
+    static std::mutex lock;
+    static uint32_t cachedChip = 0;
+    static nir_shader_compiler_options cached{};
+    const uint32_t want = a6xx::chip().chipId;
+    std::lock_guard<std::mutex> g(lock);
+    if (cachedChip != want) {
+        cached = *ir3_get_compiler_options(theCompiler());
+        cachedChip = want;
+    }
+    return &cached;
 }
 
 bool refuse(std::string* why, const std::string& text) {
@@ -606,7 +620,7 @@ bool translate(const void* bitcode, size_t size, Translation& t, std::string* wh
             m->flags = codegenFlags() | (fePreOn() ? 4u : 0u);
             m->constants = key;
             m->mem = ralloc_context(nullptr);
-            m->nir = air_to_nir(m->mem, bitcode, size, nullptr, &options, ir3_get_compiler_options(theCompiler()), &m->info, &error);
+            m->nir = air_to_nir(m->mem, bitcode, size, nullptr, &options, compilerOptions(), &m->info, &error);
             if (m->nir == nullptr) {
                 ralloc_free(m->mem);
                 delete m;
@@ -619,12 +633,13 @@ bool translate(const void* bitcode, size_t size, Translation& t, std::string* wh
         }
         if (m != nullptr) {
             t.nir = nir_shader_clone(t.mem, m->nir);
+            t.nir->options = compilerOptions();
             t.info = m->info;   // (its arrays live in the memo's context, which is never freed)
             if (memoOut != nullptr) *memoOut = m;
             fromMemo = true;
         }
     }
-    if (!fromMemo) t.nir = air_to_nir(t.mem, bitcode, size, nullptr, &options, ir3_get_compiler_options(theCompiler()), &t.info, &error);
+    if (!fromMemo) t.nir = air_to_nir(t.mem, bitcode, size, nullptr, &options, compilerOptions(), &t.info, &error);
     const uint64_t t1 = monoNs();
     tTranslateNs += t1 - t0;
     if (t.nir == nullptr) return refuse(why, std::string("the front end refused it: ") + (error ? error : "no reason given"));
@@ -3075,7 +3090,7 @@ bool argumentBufferLayout(const void* bitcode, size_t size, uint32_t set, std::v
     air_to_nir_options options{};
     options.interface_only = true;
     const char* error = nullptr;
-    t.nir = air_to_nir(t.mem, bitcode, size, nullptr, &options, ir3_get_compiler_options(theCompiler()), &t.info, &error);
+    t.nir = air_to_nir(t.mem, bitcode, size, nullptr, &options, compilerOptions(), &t.info, &error);
     if (t.nir == nullptr) return refuse(why, std::string("the front end refused its interface: ") + (error ? error : "no reason given"));
     members->clear();
     for (unsigned i = 0; i < t.info.num_resources; i++) {
