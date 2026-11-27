@@ -1806,11 +1806,17 @@ static OSStatus create_instance(FourCharCode codec, CFAllocatorRef alloc, CMBase
 /* _VTLoadVideoDecoders: dlopen(RTLD_LOCAL), then this with no meaningful arguments. Registration only. */
 __attribute__((visibility("default"))) void ExampleIPBDecoderRegister(void)
 {
-	const void *k[] = { CFSTR("CMClassImplementationID") };
-	const void *val[] = { CFSTR("org.iosonpixel.venus") };
-	CFDictionaryRef info = CFDictionaryCreate(NULL, k, val, 1, &kCFTypeDictionaryKeyCallBacks,
+	/* MED-03: an explicit rating, as vtvenc registers its encoders (1000): at rating 0 the hvc1 entry lost to AVD's
+	 * (AVD.videodecoder registers hvc1 as hardware on the D22 identity but has no AppleAVD to run on), so
+	 * VT asked for hardware HEVC got -12906 without ever calling create_instance */
+	int rating = 1000;
+	CFNumberRef rn = CFNumberCreate(NULL, kCFNumberIntType, &rating);
+	const void *k[] = { CFSTR("CMClassImplementationID"), CFSTR("VTIsHardwareAccelerated"), CFSTR("VTRating") };
+	const void *val[] = { CFSTR("org.iosonpixel.venus"), kCFBooleanTrue, rn };
+	CFDictionaryRef info = CFDictionaryCreate(NULL, k, val, rn ? 3 : 2, &kCFTypeDictionaryKeyCallBacks,
 						  &kCFTypeDictionaryValueCallBacks);
-	/* hardware (VT's default) at rating 0: hardware wins a tie (_vtSortRegistryItemsByRating) */
+	if (rn)
+		CFRelease(rn);
 	OSStatus st = VTRegisterVideoDecoderWithInfo(kCMVideoCodecType_H264, info, (void *)create_instance);
 	if (st)
 		say("VTRegisterVideoDecoderWithInfo avc1: OSStatus %d", (int)st);
