@@ -47,7 +47,7 @@ std::shared_ptr<Texture> tex(Gpu& g, uint32_t w, uint32_t h, uint32_t usage) {
 }
 struct Bench {
     std::unique_ptr<Gpu> gpu;
-    std::unique_ptr<CommandQueue> queue;
+    std::shared_ptr<CommandQueue> queue;
     std::shared_ptr<Texture> screen, small[2], img[4];
     std::shared_ptr<Buffer> vb, ub;
     Sampler smp;

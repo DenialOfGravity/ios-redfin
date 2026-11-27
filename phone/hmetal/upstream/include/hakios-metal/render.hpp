@@ -584,18 +584,21 @@ struct GmemPlan {
     // alignment) and the bins over it
     uint32_t area[4] = {}, x0 = 0, y0 = 0;
     uint32_t binW = 0, binH = 0, cols = 0, rows = 0;
+    uint32_t unplanned = 0;   // (upstream c9fee7b0e) attached colour slots excluded from GMEM by likely mask
     uint32_t tiles() const { return cols * rows; }
 };
 // whether PASS can be drawn in GMEM and how: its colour attachments the window's size, linear, single-sampled, 4 or 8
 // bytes a pixel, their rows with room for the event blit's 16 x 4 granules past the edges; no depth or stencil. A bin
 // holds every attachment's pixels (CoreAnimation's main pass draws into two screens at once). False with *why
 // otherwise (the pass then runs in sysmem, as before).
-bool gmemPlan(const RenderPass& pass, GmemPlan* plan, std::string* why);
+bool gmemPlan(const RenderPass& pass, GmemPlan* plan, std::string* why, uint32_t likely = ~0u);
 // PLAN's bins over the render area AREA (X0 Y0 X1 Y1 inclusive, inside the window): turnip's tiling of a render area
 // (tu_tiling_config_update_tile_layout) -- the grid's corner at the area's aligned down, the bins as wide as the plan's
 // (gmemPlan picks the width; a fetch's descriptor holds it), as tall as every attachment's room holds. A pass whose draws touch a corner of the screen is drawn in the
 // tiles over that corner, and loads and stores no more. False when no bin fits (the plan unchanged).
 bool gmemTiles(GmemPlan* plan, const uint32_t area[4]);
+// (upstream 0461aebe1/c9fee7b0e) redistribute GMEM of untouched/unplanned slots to touched slots before them
+bool gmemShare(GmemPlan* plan, uint32_t touched);
 // the pixels a draw can touch, X0 Y0 X1 Y1 inclusive: its viewport clamped to the window, within its scissor (both as
 // encodeInPass writes them); false for a draw it would refuse for them
 bool drawArea(const RenderPass& pass, const Draw& draw, uint32_t area[4]);
@@ -604,6 +607,7 @@ uint64_t tuneKeyOf(const RenderPass& pass);
 // the colour attachments a draw of PROGRAM writes into, as a mask: a slot the stage writes, with an attachment, and a
 // write mask that lets something through
 uint32_t drawnAttachments(const Program& program, const RenderPass& pass);
+uint32_t gmemNeeds(const Program& program, const RenderPass& pass);
 // whether a draw may be replayed per tile: the replay runs its vertex stage once a tile and reads the targets' memory
 // as it was before the pass, so no stage that writes buffers (Program::ssboWrites), no visibility result, no texture over an attachment's
 // memory (a framebuffer fetch reads the attachment's bin in GMEM instead: encodeInPass)
@@ -616,8 +620,9 @@ bool gmemDrawOk(const Program& program, const RenderPass& pass, const Draw& draw
 // CLEAR: the attachments cleared in GMEM instead of loaded (gmemClearWords' packing in CLEAR_WORDS), which
 // encodeBegin was told to leave unfilled
 // VSC: with Options::gmemBinning, the visibility streams' memory (vscBytes'), the draws having been encoded USE_VISIBILITY
-void encodeGmem(pm4::Stream& stream, const RenderPass& pass, const GmemPlan& plan, uint64_t bodies, uint32_t bodyWords, uint64_t table, const Options& o,
-                uint32_t load, uint32_t store, bool fetch, uint32_t clear = 0, const uint32_t (*clearWords)[4] = nullptr, uint64_t vsc = 0);
+void encodeGmem(pm4::Stream& stream, const RenderPass& pass, const GmemPlan& plan, const std::vector<std::pair<uint64_t, uint32_t>>& bodies,
+                uint64_t table, const Options& o, uint32_t load, uint32_t store, bool fetch, uint32_t clear = 0,
+                const uint32_t (*clearWords)[4] = nullptr, uint64_t vsc = 0);
 // the visibility streams' memory a binned GMEM pass needs: each pipe's draw stream and its size word, each pipe's
 // primitive stream
 constexpr uint32_t kVscDrawPitch = 0x4000, kVscPrimPitch = 0x20000;

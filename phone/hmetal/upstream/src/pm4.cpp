@@ -6,6 +6,21 @@
 
 namespace hakios::metal::pm4 {
 
+std::vector<std::pair<uint32_t, uint32_t>> ibRuns(const std::vector<uint32_t>& words, uint32_t max) {
+    std::vector<std::pair<uint32_t, uint32_t>> runs;
+    uint32_t start = 0;
+    for (size_t i = 0; i < words.size();) {
+        const size_t next = i + 1 + decode(words[i]).count;
+        if (next - start > max && i > start) {
+            runs.emplace_back(start, uint32_t(i - start));
+            start = uint32_t(i);
+        }
+        i = next;
+    }
+    if (start < words.size()) runs.emplace_back(start, uint32_t(words.size() - start));
+    return runs;
+}
+
 Header decode(uint32_t word) {
     Header h;
     switch (word >> 28) {

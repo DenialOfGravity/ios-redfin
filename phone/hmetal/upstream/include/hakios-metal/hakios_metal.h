@@ -171,6 +171,7 @@ uint64_t hakios_metal_buffer_gpu_address(hakios_metal_buffer *buffer);
  * reads of buffer memory, [0] in place [1] their bytes [2] bulk copies [3] their bytes [4] from shadows [5] their bytes. */
 int hakios_metal_nouc(void);
 int hakios_metal_buffer_set_shadow(hakios_metal_buffer *buffer, const void *bytes, uint64_t length);
+int hakios_metal_buffer_set_shadow_at(hakios_metal_buffer *buffer, uint64_t offset, const void *bytes, uint64_t length);
 const void *hakios_metal_buffer_read(hakios_metal_buffer *buffer, uint64_t offset, uint64_t length, void *scratch);
 void hakios_metal_uc_stats(uint64_t out[6]);
 
@@ -398,6 +399,11 @@ int hakios_metal_known_read_mask(const void *fs_bitcode, size_t fs_size, const h
  * (or this one) filed in the stage cache, read back without translating anything: the count, or -2 when it is on no
  * disk (then hakios_metal_known_read_mask takes it, and files it) */
 int hakios_metal_known_read_mask_cached(const void *fs_bitcode, size_t fs_size, const hakios_metal_constant *fs_constants,
+    unsigned fs_count, unsigned binding, unsigned char *mask, size_t length);
+/* (upstream 1ed4bc4c0) control-flow-only variant of the read mask (HM_SPEC_CTRL_ONLY=1 default; 0 falls back to read mask) */
+int hakios_metal_known_control_mask(const void *fs_bitcode, size_t fs_size, const hakios_metal_constant *fs_constants,
+    unsigned fs_count, unsigned binding, unsigned char *mask, size_t length);
+int hakios_metal_known_control_mask_cached(const void *fs_bitcode, size_t fs_size, const hakios_metal_constant *fs_constants,
     unsigned fs_count, unsigned binding, unsigned char *mask, size_t length);
 /* (redfin hm-int4) this process's GPU memory in bytes: [0] the app's buffers, [1] textures, [2] the queues' pieces and slabs
  * (held or in their reuse pools), [3] program words, [4] private memory (spills), [5] tables (VSC, kernel tables), [6] of [2]

@@ -682,10 +682,12 @@ private:
     }
 
     int submit(MsmGemSubmit& s) {
-        if (s.nr_cmds != 1 || s.nr_bos == 0 || (s.queueid != 0 && queues_.count(s.queueid) == 0)) return EINVAL;
+        if (s.nr_cmds == 0 || s.nr_cmds > NativeAdrenoAbiMaxBuffers || s.nr_bos == 0 || (s.queueid != 0 && queues_.count(s.queueid) == 0)) return EINVAL;
         const auto* bos = reinterpret_cast<const MsmSubmitBo*>(uintptr_t(s.bos));
-        const auto* cmd = reinterpret_cast<const MsmSubmitCmd*>(uintptr_t(s.cmds));
-        if (cmd->type != kSubmitCmdBuf || cmd->submit_idx >= s.nr_bos || cmd->size == 0 || cmd->size % 4 != 0) return EINVAL;
+        const auto* cmds = reinterpret_cast<const MsmSubmitCmd*>(uintptr_t(s.cmds));
+        for (uint32_t i = 0; i < s.nr_cmds; i++) {
+            if (cmds[i].type != kSubmitCmdBuf || cmds[i].submit_idx >= s.nr_bos || cmds[i].size == 0 || cmds[i].size % 4 != 0) return EINVAL;
+        }
         std::vector<Bo*> named(s.nr_bos);
         for (uint32_t i = 0; i < s.nr_bos; i++) {
             auto b = bos_.find(bos[i].handle);
@@ -708,8 +710,11 @@ private:
             }
             named[i] = &b->second;
         }
-        const Bo& ib = *named[cmd->submit_idx];
-        if (uint64_t(cmd->submit_offset) + cmd->size > ib.bytes) return EINVAL;
+        for (uint32_t i = 0; i < s.nr_cmds; i++) {
+            const Bo& ib = *named[cmds[i].submit_idx];
+            if (uint64_t(cmds[i].submit_offset) + cmds[i].size > ib.bytes) return EINVAL;
+        }
+        const Bo& ib = *named[cmds[0].submit_idx];
         // (xnu 1314) the BO list first: a kernel-coherent submission needs it
         SubmitWithBos m{};
         const uint32_t nl = listBos(bos, named, s.nr_bos, m.bos);
@@ -727,14 +732,17 @@ private:
             dcacheFlush(b->importBase, b->bytes, true);
             b->invalPending = false;   // (ws-hm-int6) dc civac: cleaned and invalidated
         }
-        if (!rd_.dir.empty() && rdArmed() != 0) rdDump(s, bos, named, ib, *cmd);   // (ws-hm-csdiff) HM_RD_DUMP
+        if (!rd_.dir.empty() && rdArmed() != 0) rdDump(s, bos, named, ib, cmds[0]);   // (ws-hm-csdiff) HM_RD_DUMP
         NativeAdrenoAbiSubmit& q = m.q;
-        q.buffer_count = 1;
+        q.buffer_count = s.nr_cmds;
         q.queue = 0;   // one ring (xnu 0115: every queue is queue 0)
         q.reserved = gateFlag(bos, named, s.nr_bos);   // (redfin hm-int5) HM_GATE_FLAG
-        q.buffers[0].handle = ib.handle;
-        q.buffers[0].iova = ib.iova + cmd->submit_offset;
-        q.buffers[0].bytes = cmd->size;
+        for (uint32_t i = 0; i < s.nr_cmds; i++) {
+            const Bo& cb = *named[cmds[i].submit_idx];
+            q.buffers[i].handle = cb.handle;
+            q.buffers[i].iova = cb.iova + cmds[i].submit_offset;
+            q.buffers[i].bytes = cmds[i].size;
+        }
         NativeAdrenoAbiSubmitReply r{};
         kern_return_t k;
         {
