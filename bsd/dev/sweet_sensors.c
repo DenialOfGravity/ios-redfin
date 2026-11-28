@@ -43,6 +43,11 @@ bool sweet_sensors_qrtr_deliver(uint32_t from_node, uint32_t from_port, uint32_t
 
 #define SNS_KPORT_BASE          0x5020u
 #define SNS_NSENSORS            6u
+#define SNS_IDX_GYRO            1u
+#define SNS_IDX_COMPASS         4u
+#define SNS_IDX_MAG_CAL         6u
+#define SNS_IDX_GYRO_CAL        7u
+#define SNS_NTOTAL              8u
 #define SNS_RX_MAX_BYTES        (128u << 10)
 #define TICKS_PER_S             19200000ULL
 
@@ -66,6 +71,7 @@ bool sweet_sensors_qrtr_deliver(uint32_t from_node, uint32_t from_port, uint32_t
 #define SNS_MSG_PROX_EVENT      769u
 #define SNS_MSG_SUID_EVENT      768u
 #define SNS_MSG_PHYS_CFG_EVENT  768u
+#define SNS_MSG_CAL_EVENT       1022u
 
 #define SNS_PROC_APSS           1u
 #define SNS_DELIVERY_WAKEUP     0u
@@ -91,13 +97,15 @@ struct sns_kind {
 	int64_t default_mhz;
 };
 
-static const struct sns_kind sns_kinds[SNS_NSENSORS] = {
+static const struct sns_kind sns_kinds[SNS_NTOTAL] = {
 	{ "accel",         "accel",    13u, SWEET_SENSOR_ACCEL,    false, 50000 },
 	{ "gyro",          "gyro",     20u, SWEET_SENSOR_GYRO,     false, 50000 },
 	{ "ambient_light", "als",      12u, SWEET_SENSOR_ALS,      true,  0     },
 	{ "proximity",     "prox",     14u, SWEET_SENSOR_PROX,     true,  0     },
 	{ "mag",           "compass",  21u, SWEET_SENSOR_COMPASS,  false, 25000 },
 	{ "pressure",      "pressure", 31u, SWEET_SENSOR_PRESSURE, false, 5000  },
+	{ "mag_cal",       "mag_cal",  0u,  -1,                    true,  0     },
+	{ "gyro_cal",      "gyro_cal", 0u,  -1,                    true,  0     },
 };
 
 struct sns_rx_item {
@@ -126,12 +134,21 @@ static LCK_MTX_DECLARE(ss_mtx, &ss_grp);
 
 static int ss_enabled;
 static int ss_ready_cnt;
+static int ss_gyro_deg = 1;     /* 1510: default deg/s for CoreMotion */
+static int ss_cal_mask = 3;     /* 1510: bit 0 mag_cal, bit 1 gyro_cal */
+struct sns_cal_state {
+	int64_t bias_milli[3];
+	int status;
+	bool valid;
+	uint32_t updates;
+};
 static struct {
 	int chan;
 	bool demand_dirty, adsp_reset;
 	struct sns_rx_item *rx_head, *rx_tail;
 	uint32_t rx_bytes, rx_drops;
-	struct sns_stream st[SNS_NSENSORS];
+	struct sns_stream st[SNS_NTOTAL];
+	struct sns_cal_state mag_cal, gyro_cal;
 	int online_cnt;
 	int orient_cur, orient_cand;
 	uint64_t orient_cand_ts;
@@ -165,22 +182,67 @@ SYSCTL_INT(_kern, OID_AUTO, sweet_sensors_ready, CTLFLAG_RD | CTLFLAG_LOCKED, &s
     "redfin 1306: online SEE sensors (0..6)");
 
 static int
+sysctl_gyro_deg SYSCTL_HANDLER_ARGS
+{
+#pragma unused(oidp, arg1, arg2)
+	int v = ss_gyro_deg, changed = 0;
+	int e = sysctl_io_number(req, v, sizeof(v), &v, &changed);
+	if (e == 0 && changed) {
+		if (proc_suser(req->p) != 0) {
+			return EPERM;
+		}
+		ss_gyro_deg = v ? 1 : 0;
+		(void)sweet_hid_sensor_knob("gyrodeg", ss_gyro_deg);
+	}
+	return e;
+}
+SYSCTL_PROC(_kern, OID_AUTO, sweet_gyro_deg, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0,
+    sysctl_gyro_deg, "I", "redfin 1510: 1 = gyro HID events in deg/s (default), 0 = rad/s");
+
+static int
+sysctl_sensors_cal SYSCTL_HANDLER_ARGS
+{
+#pragma unused(oidp, arg1, arg2)
+	int v = ss_cal_mask, changed = 0;
+	int e = sysctl_io_number(req, v, sizeof(v), &v, &changed);
+	if (e == 0 && changed) {
+		if (proc_suser(req->p) != 0) {
+			return EPERM;
+		}
+		ss_cal_mask = v & 3;
+		sweet_sensors_wake();
+	}
+	return e;
+}
+SYSCTL_PROC(_kern, OID_AUTO, sweet_sensors_cal, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0,
+    sysctl_sensors_cal, "I", "redfin 1510: ADSP SEE cal streams (bit 0 mag_cal, bit 1 gyro_cal; default 3)");
+
+static int
 sysctl_sns_stats SYSCTL_HANDLER_ARGS
 {
 #pragma unused(oidp, arg1, arg2)
-	char buf[384];
+	char buf[512];
 	int at = snprintf(buf, sizeof(buf), "online %d posted %llu orient %llu drops %u resets %u |",
 	    ss_ready_cnt, (unsigned long long)ss.total_posted, (unsigned long long)ss.orient_posted,
 	    ss.rx_drops, ss.resets);
-	for (unsigned i = 0; i < SNS_NSENSORS && at < (int)sizeof(buf) - 32; i++) {
+	for (unsigned i = 0; i < SNS_NSENSORS && at < (int)sizeof(buf) - 96; i++) {
 		at += snprintf(buf + at, sizeof(buf) - (size_t)at, " %s=%s:%llu",
 		    sns_kinds[i].alias, ss.st[i].active ? "on" : "off",
 		    (unsigned long long)ss.st[i].samples);
 	}
+	if (at < (int)sizeof(buf) - 96) {
+		at += snprintf(buf + at, sizeof(buf) - (size_t)at,
+		    " | cal=%d mag_cal=%s:%d(%lld,%lld,%lld) gyro_cal=%s:%d",
+		    ss_cal_mask,
+		    ss.st[SNS_IDX_MAG_CAL].active ? "on" : "off", ss.mag_cal.status,
+		    (long long)ss.mag_cal.bias_milli[0], (long long)ss.mag_cal.bias_milli[1],
+		    (long long)ss.mag_cal.bias_milli[2],
+		    ss.st[SNS_IDX_GYRO_CAL].active ? "on" : "off", ss.gyro_cal.status);
+	}
 	return SYSCTL_OUT(req, buf, (size_t)at + 1);
 }
 SYSCTL_PROC(_kern, OID_AUTO, sweet_sensors_stats, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, NULL, 0,
-    sysctl_sns_stats, "A", "redfin 1306: kernel SEE sensor stats");
+    sysctl_sns_stats, "A", "redfin 1306/1510: kernel SEE sensor stats");
 
 /* ---- integer NanoPB ---- */
 
@@ -616,8 +678,24 @@ sns_post_sample(struct sns_stream *s, uint32_t msg_id, uint64_t ts, const uint8_
 			}
 		} else {
 			nv = nd < 3 ? nd : 3;
+			struct sns_cal_state *cal = NULL;
+			if (s->k->motion_index == SWEET_SENSOR_COMPASS && (ss_cal_mask & 1) &&
+			    ss.mag_cal.valid && ss.mag_cal.status >= 1) {
+				cal = &ss.mag_cal;
+			} else if (s->k->motion_index == SWEET_SENSOR_GYRO && (ss_cal_mask & 2) &&
+			    ss.gyro_cal.valid && ss.gyro_cal.status >= 1) {
+				cal = &ss.gyro_cal;
+			}
 			for (int i = 0; i < nv; i++) {
-				v[i] = d[i];
+				if (cal) {
+					int64_t val = sweet_f32_to_milli(d[i]) - cal->bias_milli[i];
+					v[i] = sweet_milli_to_f32(val);
+				} else {
+					v[i] = d[i];
+				}
+			}
+			if (cal && cal->status > status) {
+				status = cal->status;
 			}
 		}
 	}
@@ -640,6 +718,42 @@ sns_post_sample(struct sns_stream *s, uint32_t msg_id, uint64_t ts, const uint8_
 	}
 	if (s->k->motion_index == SWEET_SENSOR_ACCEL) {
 		sns_orient_filter(use_ts, v);
+	}
+}
+
+static void
+sns_handle_cal(struct sns_stream *s, const uint8_t *p, size_t n)
+{
+	uint32_t b[8];
+	int nb = 0, st = 0;
+	struct pb_rd r = { p, p + n };
+	struct pb_field f;
+	while (pb_next(&r, &f) == 1) {
+		if (f.num == 1 && (f.wt == PB_FIXED32 || f.wt == PB_LEN)) {
+			nb = pb_f32_bits(&f, b, nb, 8);
+		} else if (f.num == 4 && f.wt == PB_VARINT) {
+			st = (int)f.v;
+		}
+	}
+	if (nb < 3) {
+		return;
+	}
+	struct sns_cal_state *cal = (s == &ss.st[SNS_IDX_MAG_CAL]) ? &ss.mag_cal : &ss.gyro_cal;
+	int prev_st = cal->status;
+	bool first = !cal->valid;
+	for (int i = 0; i < 3; i++) {
+		cal->bias_milli[i] = sweet_f32_to_milli(b[i]);
+	}
+	cal->status = st;
+	cal->valid = true;
+	cal->updates++;
+	s->samples++;
+	s->last_data_ms = ss_now_ms();
+	if (first || st != prev_st) {
+		SNS_SAY("%s update #%u: status %d bias (%lld, %lld, %lld) milli\n",
+		    s->k->alias, cal->updates, st,
+		    (long long)cal->bias_milli[0], (long long)cal->bias_milli[1],
+		    (long long)cal->bias_milli[2]);
 	}
 }
 
@@ -729,7 +843,12 @@ sns_ev_cb(struct sns_stream *s, const struct sns_suid *suid, uint32_t msg_id,
 	if (msg_id == SNS_MSG_FLUSH_EVENT || msg_id == SNS_MSG_PHYS_CFG_EVENT) {
 		return;
 	}
-	if (msg_id >= 1024u || (msg_id == SNS_MSG_PROX_EVENT && s->k->motion_index == SWEET_SENSOR_PROX)) {
+	if (msg_id == SNS_MSG_CAL_EVENT && s->k->motion_index < 0) {
+		sns_handle_cal(s, p, n);
+		return;
+	}
+	if (s->k->motion_index >= 0 &&
+	    (msg_id >= 1024u || (msg_id == SNS_MSG_PROX_EVENT && s->k->motion_index == SWEET_SENSOR_PROX))) {
 		sns_post_sample(s, msg_id, ts, p, n);
 	}
 }
@@ -800,7 +919,7 @@ bool
 sweet_sensors_qrtr_deliver(uint32_t from_node __unused, uint32_t from_port __unused, uint32_t to_port,
     const uint8_t *data, uint32_t length)
 {
-	if (!ss_enabled || to_port < SNS_KPORT_BASE || to_port >= SNS_KPORT_BASE + SNS_NSENSORS) {
+	if (!ss_enabled || to_port < SNS_KPORT_BASE || to_port >= SNS_KPORT_BASE + SNS_NTOTAL) {
 		return false;
 	}
 	unsigned idx = to_port - SNS_KPORT_BASE;
@@ -862,7 +981,7 @@ ss_drain(int wait_idx, uint16_t wait_txn, bool *got_resp)
 	struct sns_rx_item *it;
 	while ((it = ss_rx_pop()) != NULL) {
 		unsigned idx = it->idx;
-		if (idx < SNS_NSENSORS && wait_idx >= 0 && (unsigned)idx == (unsigned)wait_idx &&
+		if (idx < SNS_NTOTAL && wait_idx >= 0 && (unsigned)idx == (unsigned)wait_idx &&
 		    it->length >= 7 && it->data[0] == QMI_RESPONSE &&
 		    le16(it->data + 3) == SNS_QMI_CLIENT_REQ && le16(it->data + 1) == wait_txn) {
 			uint16_t tlv_len = le16(it->data + 5);
@@ -878,7 +997,7 @@ ss_drain(int wait_idx, uint16_t wait_txn, bool *got_resp)
 			kfree_data(it, sizeof(*it) + it->length);
 			return rc;
 		}
-		if (idx < SNS_NSENSORS) {
+		if (idx < SNS_NTOTAL) {
 			sns_handle_qmi(&ss.st[idx], it->data, it->length);
 		}
 		kfree_data(it, sizeof(*it) + it->length);
@@ -1097,13 +1216,30 @@ ss_apply_demand(void)
 			}
 		}
 	}
+	/* 1510: best-effort on-change calibration streams only while compass/gyro are active (0 idle wakeups). */
+	const struct { unsigned cal_idx, phys_idx; int bit; } cals[2] = {
+		{ SNS_IDX_MAG_CAL,  SNS_IDX_COMPASS, 1 },
+		{ SNS_IDX_GYRO_CAL, SNS_IDX_GYRO,    2 },
+	};
+	for (unsigned c = 0; c < 2; c++) {
+		struct sns_stream *cs = &ss.st[cals[c].cal_idx];
+		if (!cs->node) {
+			continue;
+		}
+		bool want_cal = (ss_cal_mask & cals[c].bit) != 0 && ss.st[cals[c].phys_idx].active;
+		if (want_cal && !cs->active) {
+			(void)ss_start_sensor(cs, 0);
+		} else if (!want_cal && cs->active) {
+			(void)ss_stop_sensor(cs);
+		}
+	}
 	return 0;
 }
 
 static void
 ss_close_all(void)
 {
-	for (unsigned i = 0; i < SNS_NSENSORS; i++) {
+	for (unsigned i = 0; i < SNS_NTOTAL; i++) {
 		if (ss.st[i].node) {
 			(void)ss_stop_sensor(&ss.st[i]);
 			redwood_qrtr_del_client(ss.st[i].kport);
@@ -1144,6 +1280,13 @@ ss_thread(__unused void *param, __unused wait_result_t wr)
 			}
 		}
 		ss_ready_cnt = found;
+		for (unsigned i = SNS_NSENSORS; i < SNS_NTOTAL; i++) {
+			if (ss_setup_sensor(&ss.st[i], i, node, port) == 0) {
+				SNS_SAY("+%s online (cal)\n", sns_kinds[i].alias);
+			} else {
+				ss.st[i].node = 0;
+			}
+		}
 		SNS_SAY("ADSP SNS ready at node %u port %u (%d/%u sensors)\n", node, port, found, SNS_NSENSORS);
 		if (found == 0) {
 			ss_close_all();

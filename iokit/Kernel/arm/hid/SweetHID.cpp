@@ -799,7 +799,7 @@ static struct {
 	uint32_t logmax;        /* setProperties/copyEvent log lines per service */
 	uint32_t every;         /* log every Nth posted sample (the first 3 always) */
 	int alswr, alswg, alswb; /* 1298: TCS3701 R/G/B D65 white-balance milli-weights (1000 = 1.0) */
-} gSweetKnobs = { -1, 0, kIOHIDProximityDetectionLargeBodyContact | kIOHIDProximityDetectionReceiver, 100, 0, 64, 1000, 880, 1000, 1350 };
+} gSweetKnobs = { -1, 1, kIOHIDProximityDetectionLargeBodyContact | kIOHIDProximityDetectionReceiver, 100, 0, 64, 1000, 880, 1000, 1350 };
 
 /*
  * Default: everything but prox (0x77). On the phone (2026-10-26) backboardd crash-loops with
