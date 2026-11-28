@@ -1,0 +1,754 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: LOC-03 <noreply@anthropic.com>
+Date: Sat, 28 Nov 2026 19:24:00 +0100
+Subject: [PATCH] 1511 redfin: DeviceMotion {0xff0c,4/8} HID services with gyro-integrated NWU attitude (LOC-03)
+
+- iokit/Kernel/arm/hid/SweetHID.cpp + SweetMotion.h + KernelConfigTables.cpp:
+  register SweetHIDDeviceMotion ({0xff0c, 0x04}) and SweetHIDDeviceMotion10
+  ({0xff0c, 0x08}) IOHIDEventService instances with Transport "SPU" and
+  demand-driven sweet_sensors_wake() on open/close/ReportInterval.
+- bsd/dev/sweet_sensors.c:
+  - Construct R_world_from_device (NWU rows N, W, U) so pitch, roll, and yaw
+    match CoreMotion and the live gyro.
+  - Integrate every gyro sample into a Q16 3D attitude quaternion and blend
+    gently (1/16 NLERP) toward accel+mag reference whenever horizontal |B| >= 5 uT.
+  - Online 3D sphere-fit hard-iron estimator (1/20 step, +/-2.5 uT clamp,
+    20 uT horizontal cold-start seed) plus LIS2MDL Z-flip (kern.sweet_mag_zflip).
+- Add kern.sweet_sensors_devmotion (RW, default 1; 2 = reset fit) and
+  kern.sweet_mag_zflip (RW, default 1).
+---
+diff --git a/bsd/dev/sweet_sensors.c b/bsd/dev/sweet_sensors.c
+--- a/bsd/dev/sweet_sensors.c
++++ b/bsd/dev/sweet_sensors.c
+@@ -136,6 +136,8 @@
+ static int ss_ready_cnt;
+ static int ss_gyro_deg = 1;     /* 1510: default deg/s for CoreMotion */
+ static int ss_cal_mask = 3;     /* 1510: bit 0 mag_cal, bit 1 gyro_cal */
++static int ss_devmotion_en = 1; /* 1511: synthesize {0xff0c,4/8} from live gyro+accel+mag */
++static int ss_mag_zflip = 1;    /* 1511: negate LIS2MDL Z-axis for right-handed NWU */
+ struct sns_cal_state {
+ 	int64_t bias_milli[3];
+ 	int status;
+@@ -149,6 +151,14 @@
+ 	uint32_t rx_bytes, rx_drops;
+ 	struct sns_stream st[SNS_NTOTAL];
+ 	struct sns_cal_state mag_cal, gyro_cal;
++	int64_t acc_m[3], mag_lp_m[3], mag_bias_m[3], mag_lastu_m[3];
++	int64_t q_q16[4];               /* 1511: gyro-integrated NWU attitude (R_world_from_device), Q16 */
++	uint64_t gyro_last_ms;
++	uint32_t last_gyro_f32[3];
++	uint32_t mag_skip, mag_fit_n;
++	bool have_acc, have_mag, have_gyro, mag_lp_init, mag_fit_init, q_init;
++	int32_t last_hdg_mdeg;
++	uint64_t dm_posted;
+ 	int online_cnt;
+ 	int orient_cur, orient_cand;
+ 	uint64_t orient_cand_ts;
+@@ -218,6 +228,53 @@
+     sysctl_sensors_cal, "I", "redfin 1510: ADSP SEE cal streams (bit 0 mag_cal, bit 1 gyro_cal; default 3)");
+ 
+ static int
++sysctl_sensors_dm SYSCTL_HANDLER_ARGS
++{
++#pragma unused(oidp, arg1, arg2)
++	int v = ss_devmotion_en, changed = 0;
++	int e = sysctl_io_number(req, v, sizeof(v), &v, &changed);
++	if (e == 0 && changed) {
++		if (proc_suser(req->p) != 0) {
++			return EPERM;
++		}
++		if (v == 2) {
++			ss.mag_fit_init = false;
++			ss.mag_lp_init = false;
++			ss.mag_fit_n = 0;
++			ss.q_init = false;
++			ss_devmotion_en = 1;
++		} else {
++			ss_devmotion_en = v ? 1 : 0;
++		}
++		sweet_sensors_wake();
++	}
++	return e;
++}
++SYSCTL_PROC(_kern, OID_AUTO, sweet_sensors_devmotion, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0,
++    sysctl_sensors_dm, "I", "redfin 1511: 1 = feed DeviceMotion {0xff0c,4/8} from gyro+accel+mag (2 = reset fit)");
++
++static int
++sysctl_mag_zflip SYSCTL_HANDLER_ARGS
++{
++#pragma unused(oidp, arg1, arg2)
++	int v = ss_mag_zflip, changed = 0;
++	int e = sysctl_io_number(req, v, sizeof(v), &v, &changed);
++	if (e == 0 && changed) {
++		if (proc_suser(req->p) != 0) {
++			return EPERM;
++		}
++		ss_mag_zflip = v ? 1 : 0;
++		ss.mag_fit_init = false;
++		ss.mag_lp_init = false;
++		ss.mag_fit_n = 0;
++		ss.q_init = false;
++	}
++	return e;
++}
++SYSCTL_PROC(_kern, OID_AUTO, sweet_mag_zflip, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0,
++    sysctl_mag_zflip, "I", "redfin 1511: 1 = negate LIS2MDL Z axis for right-handed frame (default 1)");
++
++static int
+ sysctl_sns_stats SYSCTL_HANDLER_ARGS
+ {
+ #pragma unused(oidp, arg1, arg2)
+@@ -230,14 +287,13 @@
+ 		    sns_kinds[i].alias, ss.st[i].active ? "on" : "off",
+ 		    (unsigned long long)ss.st[i].samples);
+ 	}
+-	if (at < (int)sizeof(buf) - 96) {
++	if (at < (int)sizeof(buf) - 160) {
+ 		at += snprintf(buf + at, sizeof(buf) - (size_t)at,
+-		    " | cal=%d mag_cal=%s:%d(%lld,%lld,%lld) gyro_cal=%s:%d",
+-		    ss_cal_mask,
+-		    ss.st[SNS_IDX_MAG_CAL].active ? "on" : "off", ss.mag_cal.status,
+-		    (long long)ss.mag_cal.bias_milli[0], (long long)ss.mag_cal.bias_milli[1],
+-		    (long long)ss.mag_cal.bias_milli[2],
+-		    ss.st[SNS_IDX_GYRO_CAL].active ? "on" : "off", ss.gyro_cal.status);
++		    " | zf=%d dm=%d:%llu hdg=%d fit=%u bias=(%lld,%lld,%lld)",
++		    ss_mag_zflip, ss_devmotion_en, (unsigned long long)ss.dm_posted, (int)(ss.last_hdg_mdeg / 1000),
++		    ss.mag_fit_n,
++		    (long long)(ss.mag_bias_m[0] / 1000), (long long)(ss.mag_bias_m[1] / 1000),
++		    (long long)(ss.mag_bias_m[2] / 1000));
+ 	}
+ 	return SYSCTL_OUT(req, buf, (size_t)at + 1);
+ }
+@@ -597,6 +653,263 @@
+ 	}
+ }
+ 
++/* ---- 1511: integer 9-axis gyro-integrated NWU attitude + compass fusion -> {0xff0c,4/8} ---- */
++
++static int64_t
++ss_isqrt64(int64_t n)
++{
++	if (n <= 0) {
++		return 0;
++	}
++	uint64_t x = (uint64_t)n, r = 0, bit = 1ULL << 62;
++	while (bit > x) {
++		bit >>= 2;
++	}
++	while (bit != 0) {
++		if (x >= r + bit) {
++			x -= r + bit;
++			r = (r >> 1) + bit;
++		} else {
++			r >>= 1;
++		}
++		bit >>= 2;
++	}
++	return (int64_t)r;
++}
++
++static int32_t
++ss_atan2_mdeg(int64_t y, int64_t x)
++{
++	if (x == 0 && y == 0) {
++		return 0;
++	}
++	int64_t ax = x < 0 ? -x : x;
++	int64_t ay = y < 0 ? -y : y;
++	int64_t mn = ax < ay ? ax : ay;
++	int64_t mx = ax < ay ? ay : ax;
++	int64_t r = (mn * 1000LL) / mx;
++	int64_t deg = 45LL * r + ((r * (1000LL - r)) / 1000LL) * (14010LL + (3780LL * r) / 1000LL) / 1000LL;
++	if (ay > ax) {
++		deg = 90000LL - deg;
++	}
++	if (x < 0) {
++		deg = 180000LL - deg;
++	}
++	if (y < 0) {
++		deg = -deg;
++	}
++	while (deg < 0) {
++		deg += 360000LL;
++	}
++	while (deg >= 360000LL) {
++		deg -= 360000LL;
++	}
++	return (int32_t)deg;
++}
++
++static void
++ss_quat_norm_q16(int64_t q[4])
++{
++	int64_t sq = (q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3]) >> 16;
++	int64_t n = ss_isqrt64(sq << 16);
++	if (n < 100LL) {
++		q[0] = q[1] = q[2] = 0;
++		q[3] = 65536LL;
++		return;
++	}
++	for (int i = 0; i < 4; i++) {
++		q[i] = (q[i] << 16) / n;
++	}
++}
++
++/* Integrate gyro sample (mrad/s) into Q16 quaternion q (R_world_from_device): q += 0.5 * q * (0, gx, gy, gz) * dt. */
++static void
++sns_gyro_integrate(int64_t gx_mrad, int64_t gy_mrad, int64_t gz_mrad, uint64_t now_ms)
++{
++	if (!ss.q_init) {
++		ss.gyro_last_ms = now_ms;
++		return;
++	}
++	uint64_t dt_ms = (now_ms > ss.gyro_last_ms) ? (now_ms - ss.gyro_last_ms) : 0;
++	ss.gyro_last_ms = now_ms;
++	if (dt_ms == 0 || dt_ms > 100u) {
++		return;
++	}
++	/* half-angle in Q16: 0.5 * (g_mrad / 1000) * (dt_ms / 1000) * 65536 = (g_mrad * dt_ms * 32768) / 1000000 */
++	int64_t ax = (gx_mrad * (int64_t)dt_ms * 32768LL) / 1000000LL;
++	int64_t ay = (gy_mrad * (int64_t)dt_ms * 32768LL) / 1000000LL;
++	int64_t az = (gz_mrad * (int64_t)dt_ms * 32768LL) / 1000000LL;
++	int64_t qx = ss.q_q16[0], qy = ss.q_q16[1], qz = ss.q_q16[2], qw = ss.q_q16[3];
++	ss.q_q16[0] = qx + (( qw * ax + qy * az - qz * ay) >> 16);
++	ss.q_q16[1] = qy + (( qw * ay - qx * az + qz * ax) >> 16);
++	ss.q_q16[2] = qz + (( qw * az + qx * ay - qy * ax) >> 16);
++	ss.q_q16[3] = qw + ((-qx * ax - qy * ay - qz * az) >> 16);
++	ss_quat_norm_q16(ss.q_q16);
++}
++
++struct __attribute__((packed)) sweet_dm_report_v2 {
++	uint8_t  report_id;
++	uint8_t  level;
++	uint16_t status;
++	uint64_t client_id;
++	uint32_t pad_0c;
++	uint32_t mag_raw[3];
++	uint32_t quat[4];
++	uint32_t gyro[3];
++	uint32_t user_accel[3];
++	uint32_t heading;
++	uint32_t heading_acc;
++	uint32_t mag_bias[3];
++};
++
++static void
++sns_emit_devmotion(uint64_t ts)
++{
++	if (!ss_devmotion_en || !ss.have_acc || !ss.have_mag || !sweet_hid_devmotion_want(NULL)) {
++		return;
++	}
++	int64_t bias[3] = { ss.mag_bias_m[0], ss.mag_bias_m[1], ss.mag_bias_m[2] };
++	uint8_t level = (ss.mag_fit_n >= 40u) ? 3u : 2u;
++	if ((ss_cal_mask & 1) && ss.mag_cal.valid && ss.mag_cal.status >= 1) {
++		for (int i = 0; i < 3; i++) bias[i] = ss.mag_cal.bias_milli[i];
++		if (ss_mag_zflip) bias[2] = -bias[2];
++		level = (uint8_t)(ss.mag_cal.status > 3 ? 3 : ss.mag_cal.status);
++	}
++	int64_t mx = ss.mag_lp_m[0] - bias[0];
++	int64_t my = ss.mag_lp_m[1] - bias[1];
++	int64_t mz = ss.mag_lp_m[2] - bias[2];
++
++	/* Unit Up vector from low-pass accel (milli-units, scale 1000). */
++	int64_t ax = ss.acc_m[0], ay = ss.acc_m[1], az = ss.acc_m[2];
++	int64_t an = ss_isqrt64(ax * ax + ay * ay + az * az);
++	if (an < 1000LL) {
++		return;
++	}
++	int64_t ux = (ax * 1000LL) / an;
++	int64_t uy = (ay * 1000LL) / an;
++	int64_t uz = (az * 1000LL) / an;
++
++	/* East = mag x up, normalized (scale 1000). */
++	int64_t ex = (my * uz - mz * uy) / 1000LL;
++	int64_t ey = (mz * ux - mx * uz) / 1000LL;
++	int64_t ez = (mx * uy - my * ux) / 1000LL;
++	int64_t en = ss_isqrt64(ex * ex + ey * ey + ez * ez);
++	if (en < 100LL) {
++		return;
++	}
++	ex = (ex * 1000LL) / en;
++	ey = (ey * 1000LL) / en;
++	ez = (ez * 1000LL) / en;
++
++	/* North = up x east, West = -east (unit vectors, scale 1000). */
++	int64_t nx = (uy * ez - uz * ey) / 1000LL;
++	int64_t ny = (uz * ex - ux * ez) / 1000LL;
++	int64_t nz = (ux * ey - uy * ex) / 1000LL;
++	int64_t wx = -ex, wy = -ey, wz = -ez;
++
++	/* R_world_from_device (NWU rows: M[0]=N, M[1]=W, M[2]=U) -> reference quaternion q_ref (Q16). */
++	int64_t tr = nx + wy + uz;
++	int64_t rx, ry, rz, rw;
++	if (tr > 0) {
++		int64_t s = ss_isqrt64((tr + 1000LL) * 1000LL) * 2LL;
++		if (s < 1) s = 1;
++		rw = s / 4LL;
++		rx = ((uy - wz) * 1000LL) / s;
++		ry = ((nz - ux) * 1000LL) / s;
++		rz = ((wx - ny) * 1000LL) / s;
++	} else if (nx > wy && nx > uz) {
++		int64_t s = ss_isqrt64((1000LL + nx - wy - uz) * 1000LL) * 2LL;
++		if (s < 1) s = 1;
++		rw = ((uy - wz) * 1000LL) / s;
++		rx = s / 4LL;
++		ry = ((ny + wx) * 1000LL) / s;
++		rz = ((nz + ux) * 1000LL) / s;
++	} else if (wy > uz) {
++		int64_t s = ss_isqrt64((1000LL + wy - nx - uz) * 1000LL) * 2LL;
++		if (s < 1) s = 1;
++		rw = ((nz - ux) * 1000LL) / s;
++		rx = ((ny + wx) * 1000LL) / s;
++		ry = s / 4LL;
++		rz = ((wz + uy) * 1000LL) / s;
++	} else {
++		int64_t s = ss_isqrt64((1000LL + uz - nx - wy) * 1000LL) * 2LL;
++		if (s < 1) s = 1;
++		rw = ((wx - ny) * 1000LL) / s;
++		rx = ((nz + ux) * 1000LL) / s;
++		ry = ((wz + uy) * 1000LL) / s;
++		rz = s / 4LL;
++	}
++	int64_t qref[4] = {
++		(rx * 65536LL) / 1000LL,
++		(ry * 65536LL) / 1000LL,
++		(rz * 65536LL) / 1000LL,
++		(rw * 65536LL) / 1000LL,
++	};
++	ss_quat_norm_q16(qref);
++
++	/* Complementary NLERP: gyro-integrated q_q16 pulled gently (1/16) toward accel+mag qref
++	 * only when horizontal magnetic field is usable (>= 5 uT) so noise cannot drag yaw. */
++	if (!ss.q_init) {
++		for (int i = 0; i < 4; i++) ss.q_q16[i] = qref[i];
++		ss.q_init = true;
++	} else if (en >= 5000LL) {
++		int64_t dot = (ss.q_q16[0] * qref[0] + ss.q_q16[1] * qref[1] +
++		    ss.q_q16[2] * qref[2] + ss.q_q16[3] * qref[3]) >> 16;
++		if (dot < 0) {
++			for (int i = 0; i < 4; i++) qref[i] = -qref[i];
++		}
++		for (int i = 0; i < 4; i++) {
++			ss.q_q16[i] = (ss.q_q16[i] * 15LL + qref[i]) / 16LL;
++		}
++		ss_quat_norm_q16(ss.q_q16);
++	}
++
++	/* Derive gimbal-lock-free magnetic heading directly from fused quaternion q_q16 (NWU).
++	 * World direction of device +Y = col1 of R(q); world direction of device -Z = -col2 of R(q). */
++	int64_t qx = ss.q_q16[0], qy = ss.q_q16[1], qz = ss.q_q16[2], qw = ss.q_q16[3];
++	int64_t r22 = 65536LL - ((2LL * (qx * qx + qy * qy)) >> 16); /* device Z dot world Up */
++	int64_t r01 = (2LL * (qx * qy - qw * qz)) >> 16;             /* device +Y dot North (+X) */
++	int64_t r11 = 65536LL - ((2LL * (qx * qx + qz * qz)) >> 16); /* device +Y dot West (+Y) */
++	int64_t r02 = (2LL * (qx * qz + qw * qy)) >> 16;             /* device +Z dot North (+X) */
++	int64_t r12 = (2LL * (qy * qz - qw * qx)) >> 16;             /* device +Z dot West (+Y) */
++	int64_t ar22 = r22 < 0 ? -r22 : r22;
++	int32_t hdg = (ar22 >= 32768LL) ? ss_atan2_mdeg(-r11, r01) : ss_atan2_mdeg(r12, -r02);
++
++	struct sweet_dm_report_v2 rep;
++	memset(&rep, 0, sizeof(rep));
++	rep.report_id = 2;
++	rep.level = level;
++	rep.status = 0x0100u;
++	rep.client_id = 0;
++	for (int i = 0; i < 3; i++) {
++		rep.mag_raw[i] = sweet_milli_to_f32(ss.mag_lp_m[i]);
++		rep.mag_bias[i] = sweet_milli_to_f32(bias[i]);
++	}
++	for (int i = 0; i < 4; i++) {
++		rep.quat[i] = sweet_milli_to_f32((ss.q_q16[i] * 1000LL) >> 16);
++	}
++	if (ss.have_gyro) {
++		rep.gyro[0] = ss.last_gyro_f32[0];
++		rep.gyro[1] = ss.last_gyro_f32[1];
++		rep.gyro[2] = ss.last_gyro_f32[2];
++	}
++	rep.heading = sweet_milli_to_f32(hdg);
++	rep.heading_acc = sweet_milli_to_f32(level >= 3 ? 12000LL : 25000LL);
++
++	ss.last_hdg_mdeg = hdg;
++	sweet_hid_devmotion_post(ts, (const uint8_t *)&rep, (uint32_t)sizeof(rep));
++	ss.dm_posted++;
++	if (ss.dm_posted <= 3 || (ss.dm_posted % 500) == 0) {
++		SNS_SAY("dm #%llu: hdg=%d.%01d deg lvl=%u fit=%u q=(%lld,%lld,%lld,%lld) mag=(%lld,%lld,%lld) bias=(%lld,%lld,%lld)\n",
++		    (unsigned long long)ss.dm_posted, (int)(hdg / 1000), (int)((hdg % 1000) / 100),
++		    (unsigned)level, ss.mag_fit_n,
++		    (long long)((qx * 1000LL) >> 16), (long long)((qy * 1000LL) >> 16),
++		    (long long)((qz * 1000LL) >> 16), (long long)((qw * 1000LL) >> 16),
++		    (long long)(mx / 1000), (long long)(my / 1000), (long long)(mz / 1000),
++		    (long long)(bias[0] / 1000), (long long)(bias[1] / 1000), (long long)(bias[2] / 1000));
++	}
++}
++
+ /* ---- event & sample handlers ---- */
+ 
+ static void
+@@ -697,6 +1010,80 @@
+ 			if (cal && cal->status > status) {
+ 				status = cal->status;
+ 			}
++			if (s->k->motion_index == SWEET_SENSOR_COMPASS && nv >= 3 && ss_mag_zflip) {
++				v[2] ^= 0x80000000u; /* negate IEEE-754 f32 Z */
++			}
++			if (s->k->motion_index == SWEET_SENSOR_ACCEL && nv >= 3) {
++				for (int i = 0; i < 3; i++) {
++					int64_t am = sweet_f32_to_milli(d[i]);
++					ss.acc_m[i] = ss.have_acc ? ((ss.acc_m[i] * 7LL + am) / 8LL) : am;
++				}
++				ss.have_acc = true;
++			} else if (s->k->motion_index == SWEET_SENSOR_COMPASS && nv >= 3) {
++				int64_t vm[3];
++				bool sane = true;
++				for (int i = 0; i < 3; i++) {
++					vm[i] = sweet_f32_to_milli(d[i]);
++					if (i == 2 && ss_mag_zflip) vm[i] = -vm[i];
++					if (vm[i] > 300000LL || vm[i] < -300000LL) {
++						sane = false;
++					}
++				}
++				if (ss.mag_skip < 5u) {
++					ss.mag_skip++;
++					sane = false;
++				}
++				if (sane) {
++					if (!ss.mag_lp_init) {
++						for (int i = 0; i < 3; i++) ss.mag_lp_m[i] = vm[i];
++						ss.mag_lp_init = true;
++					} else {
++						for (int i = 0; i < 3; i++) {
++							ss.mag_lp_m[i] = (ss.mag_lp_m[i] * 3LL + vm[i]) / 4LL;
++						}
++					}
++					if (!ss.mag_fit_init) {
++						ss.mag_bias_m[0] = ss.mag_lp_m[0];
++						ss.mag_bias_m[1] = ss.mag_lp_m[1] - 20000LL;
++						ss.mag_bias_m[2] = ss.mag_lp_m[2] + 44000LL;
++						for (int i = 0; i < 3; i++) ss.mag_lastu_m[i] = ss.mag_lp_m[i];
++						ss.mag_fit_init = true;
++					} else {
++						int64_t move = 0;
++						for (int i = 0; i < 3; i++) {
++							int64_t df = ss.mag_lp_m[i] - ss.mag_lastu_m[i];
++							move += df < 0 ? -df : df;
++						}
++						if (move >= 3000LL) {
++							for (int i = 0; i < 3; i++) ss.mag_lastu_m[i] = ss.mag_lp_m[i];
++							int64_t dx = ss.mag_lp_m[0] - ss.mag_bias_m[0];
++							int64_t dy = ss.mag_lp_m[1] - ss.mag_bias_m[1];
++							int64_t dz = ss.mag_lp_m[2] - ss.mag_bias_m[2];
++							int64_t r = ss_isqrt64(dx * dx + dy * dy + dz * dz);
++							if (r >= 5000LL && r <= 180000LL) {
++								int64_t err = r - 48500LL;
++								int64_t dd[3] = { dx, dy, dz };
++								for (int i = 0; i < 3; i++) {
++									int64_t step = (err * dd[i]) / (r * 20LL);
++									if (step > 2500LL) step = 2500LL;
++									if (step < -2500LL) step = -2500LL;
++									ss.mag_bias_m[i] += step;
++								}
++								ss.mag_fit_n++;
++							}
++						}
++					}
++					ss.have_mag = true;
++				}
++			} else if (s->k->motion_index == SWEET_SENSOR_GYRO && nv >= 3) {
++				int64_t gm[3];
++				for (int i = 0; i < 3; i++) {
++					ss.last_gyro_f32[i] = v[i];
++					gm[i] = sweet_f32_to_milli(v[i]);
++				}
++				ss.have_gyro = true;
++				sns_gyro_integrate(gm[0], gm[1], gm[2], ss_now_ms());
++			}
+ 		}
+ 	}
+ 
+@@ -718,6 +1105,8 @@
+ 	}
+ 	if (s->k->motion_index == SWEET_SENSOR_ACCEL) {
+ 		sns_orient_filter(use_ts, v);
++	} else if (s->k->motion_index == SWEET_SENSOR_COMPASS) {
++		sns_emit_devmotion(use_ts);
+ 	}
+ }
+ 
+@@ -1162,6 +1551,8 @@
+ 	sweet_hid_sensor_want(&w);
+ 	bool orient_want = (w.present & (1u << SWEET_SENSOR_ORIENT)) != 0 &&
+ 	    w.clients[SWEET_SENSOR_ORIENT] > 0;
++	uint32_t dm_ivl = 20000u;
++	bool dm_want = ss_devmotion_en && (sweet_hid_devmotion_want(&dm_ivl) != 0);
+ 	if (orient_want && !ss.orient_clients_seen) {
+ 		ss.orient_cur = ss.orient_cand = 0;
+ 	}
+@@ -1194,7 +1585,12 @@
+ 				on = true;
+ 			}
+ 		}
+-		if (!on && orient_want && idx == SWEET_SENSOR_ACCEL) {
++		if (!on && dm_want && (idx == SWEET_SENSOR_ACCEL || idx == SWEET_SENSOR_GYRO || idx == SWEET_SENSOR_COMPASS)) {
++			on = true;
++			hz_mhz = dm_ivl ? (1000000000LL / (int64_t)dm_ivl) : 50000LL;
++			if (hz_mhz < 25000) hz_mhz = 25000;
++			if (hz_mhz > 50000) hz_mhz = 50000;
++		} else if (!on && orient_want && idx == SWEET_SENSOR_ACCEL) {
+ 			on = orient_only = true;
+ 			hz_mhz = 15000; /* 15 Hz */
+ 		}
+diff --git a/iokit/Kernel/arm/hid/SweetHID.cpp b/iokit/Kernel/arm/hid/SweetHID.cpp
+--- a/iokit/Kernel/arm/hid/SweetHID.cpp
++++ b/iokit/Kernel/arm/hid/SweetHID.cpp
+@@ -1819,3 +1819,219 @@
+ 	    gSweetKnobs.orientauto, gSweetKnobs.alswr, gSweetKnobs.alswg, gSweetKnobs.alswb,
+ 	    gSweetKnobs.logmax, gSweetKnobs.every);
+ }
++
++/* ---- 1511: AppleVendorMotion (0xff0c) DeviceMotion {4} / DeviceMotion10 {8} ---- */
++
++class SweetHIDDeviceMotionBase : public IOHIDEventService {
++	OSDeclareDefaultStructors(SweetHIDDeviceMotionBase);
++public:
++	virtual bool start(IOService *provider) APPLE_KEXT_OVERRIDE;
++	virtual bool open(IOService *forClient, IOOptionBits options, void *context, Action action) APPLE_KEXT_OVERRIDE;
++	virtual void close(IOService *forClient, IOOptionBits options) APPLE_KEXT_OVERRIDE;
++	virtual IOReturn setProperties(OSObject *properties) APPLE_KEXT_OVERRIDE;
++	virtual IOHIDEvent *copyEvent(IOHIDEventType type, IOHIDEvent *matching, IOOptionBits options) APPLE_KEXT_OVERRIDE;
++	virtual UInt32 getPrimaryUsagePage() APPLE_KEXT_OVERRIDE { return kHIDPage_AppleVendorMotion; }
++	virtual UInt32 getPrimaryUsage() APPLE_KEXT_OVERRIDE { return dmUsage(); }
++
++	bool isWanted(uint32_t *ivl_out);
++	void postReport(uint64_t ts, const uint8_t *report, uint32_t len);
++protected:
++	virtual int dmSlot() { return 0; }
++	virtual UInt32 dmUsage() { return kHIDUsage_AppleVendorMotion_DeviceMotion; }
++	virtual const char *dmName() { return "devmotion"; }
++	virtual OSString *getProduct() APPLE_KEXT_OVERRIDE { return OSString::withCString(dmName()); }
++	virtual UInt32 getProductID() APPLE_KEXT_OVERRIDE { return dmSlot() == 0 ? 0x17u : 0x18u; }
++	virtual UInt32 getReportInterval() APPLE_KEXT_OVERRIDE { return 20000u; }
++	virtual OSString *getTransport() APPLE_KEXT_OVERRIDE { return OSString::withCString("SPU"); }
++private:
++	IOLock     *fLock;
++	IOHIDEvent *fLast;
++	uint32_t    fClients, fInterval, fIntervalSet;
++	uint64_t    fEvents;
++};
++OSDefineMetaClassAndStructors(SweetHIDDeviceMotionBase, IOHIDEventService);
++
++class SweetHIDDeviceMotion : public SweetHIDDeviceMotionBase {
++	OSDeclareDefaultStructors(SweetHIDDeviceMotion);
++protected:
++	virtual int dmSlot() APPLE_KEXT_OVERRIDE { return 0; }
++	virtual UInt32 dmUsage() APPLE_KEXT_OVERRIDE { return kHIDUsage_AppleVendorMotion_DeviceMotion; }
++	virtual const char *dmName() APPLE_KEXT_OVERRIDE { return "devmotion"; }
++};
++OSDefineMetaClassAndStructors(SweetHIDDeviceMotion, SweetHIDDeviceMotionBase);
++
++class SweetHIDDeviceMotion10 : public SweetHIDDeviceMotionBase {
++	OSDeclareDefaultStructors(SweetHIDDeviceMotion10);
++protected:
++	virtual int dmSlot() APPLE_KEXT_OVERRIDE { return 1; }
++	virtual UInt32 dmUsage() APPLE_KEXT_OVERRIDE { return kHIDUsage_AppleVendorMotion_DeviceMotion10; }
++	virtual const char *dmName() APPLE_KEXT_OVERRIDE { return "devmotion10"; }
++};
++OSDefineMetaClassAndStructors(SweetHIDDeviceMotion10, SweetHIDDeviceMotionBase);
++
++static SweetHIDDeviceMotionBase *gSweetDM[2];
++
++bool
++SweetHIDDeviceMotionBase::start(IOService *provider)
++{
++	if (sweet_motion_mask() == 0) {
++		return false;
++	}
++	fLock = IOLockAlloc();
++	if (!fLock || !IOHIDEventService::start(provider)) {
++		return false;
++	}
++	fInterval = 20000u;
++	setProperty("SweetSensor", dmName());
++	setProperty(kIOHIDBatchIntervalKey, 0ULL, 32);
++	setProperty(kIOHIDSensorPropertySampleIntervalKey, 20000ULL, 32);
++	gSweetDM[dmSlot()] = this;
++	registerService();
++	IOLog("SWEET MOTION: %s registered: usage page 0x%x usage 0x%x, Transport SPU\n",
++	    dmName(), (unsigned)kHIDPage_AppleVendorMotion, (unsigned)dmUsage());
++	return true;
++}
++
++bool
++SweetHIDDeviceMotionBase::open(IOService *forClient, IOOptionBits options, void *context, Action action)
++{
++	bool ok = IOHIDEventService::open(forClient, options, context, action);
++	if (ok) {
++		IOLockLock(fLock);
++		fClients++;
++		IOLockUnlock(fLock);
++		sweet_sensors_wake();
++	}
++	return ok;
++}
++
++void
++SweetHIDDeviceMotionBase::close(IOService *forClient, IOOptionBits options)
++{
++	IOLockLock(fLock);
++	if (fClients > 0) {
++		fClients--;
++	}
++	IOLockUnlock(fLock);
++	sweet_sensors_wake();
++	IOHIDEventService::close(forClient, options);
++}
++
++IOReturn
++SweetHIDDeviceMotionBase::setProperties(OSObject *properties)
++{
++	OSDictionary *dict = OSDynamicCast(OSDictionary, properties);
++	if (!dict) {
++		return kIOReturnSuccess;
++	}
++	OSCollectionIterator *it = OSCollectionIterator::withCollection(dict);
++	if (!it) {
++		return kIOReturnSuccess;
++	}
++	bool wake = false;
++	IOLockLock(fLock);
++	while (const OSSymbol *key = OSDynamicCast(OSSymbol, it->getNextObject())) {
++		OSObject *value = dict->getObject(key);
++		OSNumber *n = OSDynamicCast(OSNumber, value);
++		if (n && key->isEqualTo(kIOHIDReportIntervalKey)) {
++			fInterval = n->unsigned32BitValue();
++			fIntervalSet = 1;
++			wake = true;
++		}
++		if (n && (key->isEqualTo(kIOHIDReportIntervalKey) || key->isEqualTo(kIOHIDBatchIntervalKey) ||
++		    key->isEqualTo(kIOHIDSensorPropertySampleIntervalKey) ||
++		    key->isEqualTo(kIOHIDSensorPropertyMaxFIFOEventsKey))) {
++			setProperty(key, n);
++		}
++	}
++	IOLockUnlock(fLock);
++	it->release();
++	if (wake) {
++		sweet_sensors_wake();
++	}
++	return kIOReturnSuccess;
++}
++
++IOHIDEvent *
++SweetHIDDeviceMotionBase::copyEvent(IOHIDEventType type, IOHIDEvent *matching __unused, IOOptionBits options __unused)
++{
++	IOHIDEvent *ev = NULL;
++	IOLockLock(fLock);
++	if (fLast && (type == kIOHIDEventTypeVendorDefined || type == kIOHIDEventTypeNULL)) {
++		ev = fLast;
++		ev->retain();
++	}
++	IOLockUnlock(fLock);
++	return ev;
++}
++
++bool
++SweetHIDDeviceMotionBase::isWanted(uint32_t *ivl_out)
++{
++	bool on = false;
++	uint32_t ivl = 20000u;
++	IOLockLock(fLock);
++	if (fClients > 0) {
++		if (fIntervalSet) {
++			on = (fInterval != 0);
++			if (on) {
++				ivl = fInterval;
++			}
++		} else {
++			on = false;
++		}
++	}
++	IOLockUnlock(fLock);
++	if (on && ivl_out) {
++		*ivl_out = ivl;
++	}
++	return on;
++}
++
++void
++SweetHIDDeviceMotionBase::postReport(uint64_t ts, const uint8_t *report, uint32_t len)
++{
++	IOHIDEvent *ev = IOHIDEvent::vendorDefinedEvent(ts, kHIDPage_AppleVendorMotion, dmUsage(), 0,
++	    const_cast<UInt8 *>(report), len, 0);
++	if (!ev) {
++		return;
++	}
++	IOLockLock(fLock);
++	OSSafeReleaseNULL(fLast);
++	fLast = ev;
++	fLast->retain();
++	fEvents++;
++	IOLockUnlock(fLock);
++	dispatchEvent(ev);
++	ev->release();
++}
++
++extern "C" int
++sweet_hid_devmotion_want(uint32_t *interval_us_out)
++{
++	int mask = 0;
++	uint32_t best = 0;
++	for (int i = 0; i < 2; i++) {
++		uint32_t ivl = 20000u;
++		if (gSweetDM[i] && gSweetDM[i]->isWanted(&ivl)) {
++			mask |= (1 << i);
++			if (best == 0 || ivl < best) {
++				best = ivl;
++			}
++		}
++	}
++	if (interval_us_out) {
++		*interval_us_out = best ? best : 20000u;
++	}
++	return mask;
++}
++
++extern "C" void
++sweet_hid_devmotion_post(uint64_t ts, const uint8_t *report, uint32_t len)
++{
++	for (int i = 0; i < 2; i++) {
++		if (gSweetDM[i] && gSweetDM[i]->isWanted(NULL)) {
++			gSweetDM[i]->postReport(ts, report, len);
++		}
++	}
++}
+diff --git a/iokit/Kernel/arm/hid/SweetMotion.h b/iokit/Kernel/arm/hid/SweetMotion.h
+--- a/iokit/Kernel/arm/hid/SweetMotion.h
++++ b/iokit/Kernel/arm/hid/SweetMotion.h
+@@ -52,6 +52,9 @@
+ uint32_t sweet_milli_to_f32(int64_t milli);
+ int64_t sweet_f32_to_milli(uint32_t u);
+ void sweet_sensors_wake(void);
++/* 1511: AppleVendorMotion (0xff0c) DeviceMotion {4} / DeviceMotion10 {8} HID services */
++int sweet_hid_devmotion_want(uint32_t *interval_us_out);
++void sweet_hid_devmotion_post(uint64_t ts, const uint8_t *report, uint32_t len);
+ 
+ #ifdef __cplusplus
+ }
+diff --git a/iokit/KernelConfigTables.cpp b/iokit/KernelConfigTables.cpp
+--- a/iokit/KernelConfigTables.cpp
++++ b/iokit/KernelConfigTables.cpp
+@@ -113,6 +113,16 @@
+     "     'IOMatchCategory' = SweetHIDOrientation;"
+     "   },"
+     "   {"
++    "     'IOClass'         = SweetHIDDeviceMotion;"
++    "     'IOProviderClass' = IOResources;"
++    "     'IOMatchCategory' = SweetHIDDeviceMotion;"
++    "   },"
++    "   {"
++    "     'IOClass'         = SweetHIDDeviceMotion10;"
++    "     'IOProviderClass' = IOResources;"
++    "     'IOMatchCategory' = SweetHIDDeviceMotion10;"
++    "   },"
++    "   {"
+     "     'IOClass'         = SweetBattery;"
+     "     'IOProviderClass' = IOResources;"
+     "     'IOMatchCategory' = SweetBattery;"
