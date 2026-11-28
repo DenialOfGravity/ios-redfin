@@ -1819,3 +1819,219 @@ sweet_hid_sensor_knobs_print(void)
 	    gSweetKnobs.orientauto, gSweetKnobs.alswr, gSweetKnobs.alswg, gSweetKnobs.alswb,
 	    gSweetKnobs.logmax, gSweetKnobs.every);
 }
+
+/* ---- 1511: AppleVendorMotion (0xff0c) DeviceMotion {4} / DeviceMotion10 {8} ---- */
+
+class SweetHIDDeviceMotionBase : public IOHIDEventService {
+	OSDeclareDefaultStructors(SweetHIDDeviceMotionBase);
+public:
+	virtual bool start(IOService *provider) APPLE_KEXT_OVERRIDE;
+	virtual bool open(IOService *forClient, IOOptionBits options, void *context, Action action) APPLE_KEXT_OVERRIDE;
+	virtual void close(IOService *forClient, IOOptionBits options) APPLE_KEXT_OVERRIDE;
+	virtual IOReturn setProperties(OSObject *properties) APPLE_KEXT_OVERRIDE;
+	virtual IOHIDEvent *copyEvent(IOHIDEventType type, IOHIDEvent *matching, IOOptionBits options) APPLE_KEXT_OVERRIDE;
+	virtual UInt32 getPrimaryUsagePage() APPLE_KEXT_OVERRIDE { return kHIDPage_AppleVendorMotion; }
+	virtual UInt32 getPrimaryUsage() APPLE_KEXT_OVERRIDE { return dmUsage(); }
+
+	bool isWanted(uint32_t *ivl_out);
+	void postReport(uint64_t ts, const uint8_t *report, uint32_t len);
+protected:
+	virtual int dmSlot() { return 0; }
+	virtual UInt32 dmUsage() { return kHIDUsage_AppleVendorMotion_DeviceMotion; }
+	virtual const char *dmName() { return "devmotion"; }
+	virtual OSString *getProduct() APPLE_KEXT_OVERRIDE { return OSString::withCString(dmName()); }
+	virtual UInt32 getProductID() APPLE_KEXT_OVERRIDE { return dmSlot() == 0 ? 0x17u : 0x18u; }
+	virtual UInt32 getReportInterval() APPLE_KEXT_OVERRIDE { return 20000u; }
+	virtual OSString *getTransport() APPLE_KEXT_OVERRIDE { return OSString::withCString("SPU"); }
+private:
+	IOLock     *fLock;
+	IOHIDEvent *fLast;
+	uint32_t    fClients, fInterval, fIntervalSet;
+	uint64_t    fEvents;
+};
+OSDefineMetaClassAndStructors(SweetHIDDeviceMotionBase, IOHIDEventService);
+
+class SweetHIDDeviceMotion : public SweetHIDDeviceMotionBase {
+	OSDeclareDefaultStructors(SweetHIDDeviceMotion);
+protected:
+	virtual int dmSlot() APPLE_KEXT_OVERRIDE { return 0; }
+	virtual UInt32 dmUsage() APPLE_KEXT_OVERRIDE { return kHIDUsage_AppleVendorMotion_DeviceMotion; }
+	virtual const char *dmName() APPLE_KEXT_OVERRIDE { return "devmotion"; }
+};
+OSDefineMetaClassAndStructors(SweetHIDDeviceMotion, SweetHIDDeviceMotionBase);
+
+class SweetHIDDeviceMotion10 : public SweetHIDDeviceMotionBase {
+	OSDeclareDefaultStructors(SweetHIDDeviceMotion10);
+protected:
+	virtual int dmSlot() APPLE_KEXT_OVERRIDE { return 1; }
+	virtual UInt32 dmUsage() APPLE_KEXT_OVERRIDE { return kHIDUsage_AppleVendorMotion_DeviceMotion10; }
+	virtual const char *dmName() APPLE_KEXT_OVERRIDE { return "devmotion10"; }
+};
+OSDefineMetaClassAndStructors(SweetHIDDeviceMotion10, SweetHIDDeviceMotionBase);
+
+static SweetHIDDeviceMotionBase *gSweetDM[2];
+
+bool
+SweetHIDDeviceMotionBase::start(IOService *provider)
+{
+	if (sweet_motion_mask() == 0) {
+		return false;
+	}
+	fLock = IOLockAlloc();
+	if (!fLock || !IOHIDEventService::start(provider)) {
+		return false;
+	}
+	fInterval = 20000u;
+	setProperty("SweetSensor", dmName());
+	setProperty(kIOHIDBatchIntervalKey, 0ULL, 32);
+	setProperty(kIOHIDSensorPropertySampleIntervalKey, 20000ULL, 32);
+	gSweetDM[dmSlot()] = this;
+	registerService();
+	IOLog("SWEET MOTION: %s registered: usage page 0x%x usage 0x%x, Transport SPU\n",
+	    dmName(), (unsigned)kHIDPage_AppleVendorMotion, (unsigned)dmUsage());
+	return true;
+}
+
+bool
+SweetHIDDeviceMotionBase::open(IOService *forClient, IOOptionBits options, void *context, Action action)
+{
+	bool ok = IOHIDEventService::open(forClient, options, context, action);
+	if (ok) {
+		IOLockLock(fLock);
+		fClients++;
+		IOLockUnlock(fLock);
+		sweet_sensors_wake();
+	}
+	return ok;
+}
+
+void
+SweetHIDDeviceMotionBase::close(IOService *forClient, IOOptionBits options)
+{
+	IOLockLock(fLock);
+	if (fClients > 0) {
+		fClients--;
+	}
+	IOLockUnlock(fLock);
+	sweet_sensors_wake();
+	IOHIDEventService::close(forClient, options);
+}
+
+IOReturn
+SweetHIDDeviceMotionBase::setProperties(OSObject *properties)
+{
+	OSDictionary *dict = OSDynamicCast(OSDictionary, properties);
+	if (!dict) {
+		return kIOReturnSuccess;
+	}
+	OSCollectionIterator *it = OSCollectionIterator::withCollection(dict);
+	if (!it) {
+		return kIOReturnSuccess;
+	}
+	bool wake = false;
+	IOLockLock(fLock);
+	while (const OSSymbol *key = OSDynamicCast(OSSymbol, it->getNextObject())) {
+		OSObject *value = dict->getObject(key);
+		OSNumber *n = OSDynamicCast(OSNumber, value);
+		if (n && key->isEqualTo(kIOHIDReportIntervalKey)) {
+			fInterval = n->unsigned32BitValue();
+			fIntervalSet = 1;
+			wake = true;
+		}
+		if (n && (key->isEqualTo(kIOHIDReportIntervalKey) || key->isEqualTo(kIOHIDBatchIntervalKey) ||
+		    key->isEqualTo(kIOHIDSensorPropertySampleIntervalKey) ||
+		    key->isEqualTo(kIOHIDSensorPropertyMaxFIFOEventsKey))) {
+			setProperty(key, n);
+		}
+	}
+	IOLockUnlock(fLock);
+	it->release();
+	if (wake) {
+		sweet_sensors_wake();
+	}
+	return kIOReturnSuccess;
+}
+
+IOHIDEvent *
+SweetHIDDeviceMotionBase::copyEvent(IOHIDEventType type, IOHIDEvent *matching __unused, IOOptionBits options __unused)
+{
+	IOHIDEvent *ev = NULL;
+	IOLockLock(fLock);
+	if (fLast && (type == kIOHIDEventTypeVendorDefined || type == kIOHIDEventTypeNULL)) {
+		ev = fLast;
+		ev->retain();
+	}
+	IOLockUnlock(fLock);
+	return ev;
+}
+
+bool
+SweetHIDDeviceMotionBase::isWanted(uint32_t *ivl_out)
+{
+	bool on = false;
+	uint32_t ivl = 20000u;
+	IOLockLock(fLock);
+	if (fClients > 0) {
+		if (fIntervalSet) {
+			on = (fInterval != 0);
+			if (on) {
+				ivl = fInterval;
+			}
+		} else {
+			on = false;
+		}
+	}
+	IOLockUnlock(fLock);
+	if (on && ivl_out) {
+		*ivl_out = ivl;
+	}
+	return on;
+}
+
+void
+SweetHIDDeviceMotionBase::postReport(uint64_t ts, const uint8_t *report, uint32_t len)
+{
+	IOHIDEvent *ev = IOHIDEvent::vendorDefinedEvent(ts, kHIDPage_AppleVendorMotion, dmUsage(), 0,
+	    const_cast<UInt8 *>(report), len, 0);
+	if (!ev) {
+		return;
+	}
+	IOLockLock(fLock);
+	OSSafeReleaseNULL(fLast);
+	fLast = ev;
+	fLast->retain();
+	fEvents++;
+	IOLockUnlock(fLock);
+	dispatchEvent(ev);
+	ev->release();
+}
+
+extern "C" int
+sweet_hid_devmotion_want(uint32_t *interval_us_out)
+{
+	int mask = 0;
+	uint32_t best = 0;
+	for (int i = 0; i < 2; i++) {
+		uint32_t ivl = 20000u;
+		if (gSweetDM[i] && gSweetDM[i]->isWanted(&ivl)) {
+			mask |= (1 << i);
+			if (best == 0 || ivl < best) {
+				best = ivl;
+			}
+		}
+	}
+	if (interval_us_out) {
+		*interval_us_out = best ? best : 20000u;
+	}
+	return mask;
+}
+
+extern "C" void
+sweet_hid_devmotion_post(uint64_t ts, const uint8_t *report, uint32_t len)
+{
+	for (int i = 0; i < 2; i++) {
+		if (gSweetDM[i] && gSweetDM[i]->isWanted(NULL)) {
+			gSweetDM[i]->postReport(ts, report, len);
+		}
+	}
+}

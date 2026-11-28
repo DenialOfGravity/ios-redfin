@@ -52,6 +52,9 @@ int sweet_motion_index(uint32_t type);
 uint32_t sweet_milli_to_f32(int64_t milli);
 int64_t sweet_f32_to_milli(uint32_t u);
 void sweet_sensors_wake(void);
+/* 1511: AppleVendorMotion (0xff0c) DeviceMotion {4} / DeviceMotion10 {8} HID services */
+int sweet_hid_devmotion_want(uint32_t *interval_us_out);
+void sweet_hid_devmotion_post(uint64_t ts, const uint8_t *report, uint32_t len);
 
 #ifdef __cplusplus
 }
