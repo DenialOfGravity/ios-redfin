@@ -55,13 +55,18 @@ note_1116 = "Re-baselined from claude/redfin-handover-2026-11-16.md sections 1 a
 # 2026-11-29 (Phase 0 integration): kernel int-1129 69451a29d4 (local, bundle agent/stage/int-1129.bundle) =
 # rsen01c (1520 SEN-01) + 1430 (TEL-01 ipa_cfg_qtime) + 1440 (TEL-02 IODeviceTree:/baseband) + 1510/1511 (LOC-03
 # gyro deg/s, cal bias, DeviceMotion {0xff0c,4/8}); image rint1129 (base rsen01c, same cmdline). Previous: rsen01c.
-image = "rint1129"
-base = "rsen01c"
-kernel_dir = "builds/xnu/int-1129-69451a29d4"
-kernel_branch = "int-1129"
-kernel_sha = "69451a29d4"
-kernel_uuid = "89361010-C214-3D1C-AD55-E8439D8C94FD"
-cmdline_file = "rint1129/rint1129.cmdline"
+# 2026-11-29 (Phase 1 integration, owner promoted + flashed to boot_a per SYS-05 Option 1):
+# kernel int-1129-p1 73e73f4708 (local, bundle agent/stage/int-1129-p1.bundle) = rint1129 +
+# 1400 (SYS-01 UFS-backed 64 KiB crash record SWEETCR1) + 1410 (SYS-02 cam/fpc/rpmh/vmmu MMIO breadcrumbs) +
+# 1640/1641 (PWR-06 UI Slide to Power Off via PMIC PON_SHUTDOWN + PSCI SYSTEM_OFF, EFS vnode shutdown, UI Restart -> fastboot).
+# Previous: rint1129.
+image = "rint1129p1c"
+base = "rint1129"
+kernel_dir = "builds/xnu/int-1129-p1-73e73f4708"
+kernel_branch = "int-1129-p1"
+kernel_sha = "73e73f4708"
+kernel_uuid = "B1442C30-DA50-37F0-88DB-99E3E8741EC6"
+cmdline_file = "rint1129p1c/rint1129p1c.cmdline"
 bootargs = "debug=0xc serial=3 cpus=8 rd=ufsroot0 ufsrw=1 rootrw=1 unentitled_ios_sim_launch=1 ignition_level=1 launchd_unsecure_cache=1 wdt=-1 sweetfb_noconsole=1 sweetfb_hz=90 sweetusb=2 sweetgpufreq=4 sweetbattery=1 sweetgpu=1 sweetmtl=2 sectouch=1 sweethaptic=2 sweetbl=1 sweetnull=backboardd sweettorch=2 sweetcam=2 sweetcamdev=1 flamecpufreq=2 sweetbig=2 adsp=2 adsp_sleep=1 sndgpio=1 sound=4 mic=1 micgain=51 sweetbtnub=7 btbridge=1 sweetfbx=263 sectouchx=0xd sweetfbflip=1 sweetgov=4060 sweetrtcoff=1792779327 xram=15 sweetabp=15 sweetbb=31 sweetufs=15 sweetubwc=2 sweettouchid=1 sweetui90=29"
 
 [managed]
@@ -179,6 +184,8 @@ scratch = "/var/local/scratch"
 # Runtime values diff checks but that are NOT written to the conf (kernel defaults, boot-args); apply sets them with sctl.
 [sysctl_expect]
 # 2026-11-18 baseline: set at boot by sweettouchid=1 (xnu ws-tid-k), checked only (kern.sweet_touchid_boot lists each errno)
+# 2026-11-29: kernel defaults from int-1129-p1 (1640 PWR-06), checked only
+"kern.sweet_reboot_fastboot" = 1
 # 2026-11-29: kernel defaults from int-1129 (1430 TEL-01, 1440 TEL-02, 1510/1511 LOC-03), checked only
 "kern.sweet_ipa_qtime" = 1
 "kern.sweet_dt_baseband" = 1
