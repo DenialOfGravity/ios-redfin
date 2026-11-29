@@ -1,0 +1,184 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Gemini <noreply@google.com>
+Date: Sun, 29 Nov 2026 21:46:00 +0100
+Subject: [PATCH] 1640 redfin: wire PE_halt_restart for iOS UI power off (PSCI SYSTEM_OFF) and restart (PWR-06)
+
+- Wire PE_halt_restart = sweet_halt_restart in SweetPlatformExpert::start().
+- kPEHaltCPU (Slide to power off): invokes PSCI SYSTEM_OFF (0x84000008), with
+  PMIC PON_SHUTDOWN (0x4) + PS_HOLD low fallback.
+- kPERestartCPU (UI Restart): controlled by kern.sweet_reboot_fastboot
+  (default 1, boot-arg sweetrebootfb): 1 reboots into fastboot (keeps
+  PON_REASON_BOOTLOADER + IMEM cookie), 0 clears both for normal PC-less reboot
+  into boot_a, then invokes PSCI SYSTEM_RESET (0x84000009).
+- kPEPanicRestartCPU: always keeps fastboot cookie and resets immediately.
+---
+diff --git a/bsd/dev/sweet_spmi.c b/bsd/dev/sweet_spmi.c
+--- a/bsd/dev/sweet_spmi.c
++++ b/bsd/dev/sweet_spmi.c
+@@ -495,4 +495,78 @@
+ 	    same ? "ok" : "MISMATCH");
+ 	return same ? 0 : -2;
+ }
++/*
++ * 1640 (PWR-06): PM8150 PON helpers for clean UI Shutdown (kPEHaltCPU) and Restart (kPERestartCPU).
++ * - kern.sweet_reboot_fastboot (default 1, boot-arg sweetrebootfb):
++ *     1 = UI Restart keeps PON_REASON_BOOTLOADER + IMEM cookie so ABL enters fastboot (current RAM-boot default).
++ *     0 = UI Restart clears PON_SOFT_RB_SPARE[7:1] + IMEM cookie for normal PC-less reboot into boot_a.
++ */
++#define SWEET_PON_PS_HOLD_CTL   0x085au
++#define SWEET_PON_PS_HOLD_CTL2  0x085bu
++#define SWEET_PON_SOFT_RB_SPARE 0x088fu
++#define SWEET_PON_RESET_EN      0x80u
++#define SWEET_PON_SHUTDOWN      0x4u
++
++int sweet_reboot_fastboot = 1;
++SYSCTL_INT(_kern, OID_AUTO, sweet_reboot_fastboot, CTLFLAG_RW | CTLFLAG_LOCKED,
++    &sweet_reboot_fastboot, 0,
++    "1640 (PWR-06): 1 = UI Restart reboots to fastboot (default); 0 = normal reboot to boot_a");
++
++static int
++sp_pon_write_reg(unsigned addr, uint8_t val)
++{
++	if (addr != SWEET_PON_PS_HOLD_CTL && addr != SWEET_PON_PS_HOLD_CTL2 && addr != SWEET_PON_SOFT_RB_SPARE) {
++		return -1;
++	}
++	if (!sp_ready) {
++		return -1;
++	}
++	uint16_t apid = sp_find_apid(0x0008u); /* SID 0, peripheral 0x08 (PON) */
++	unsigned owner = apid == SP_NO_APID ? 7 : (sp_rd(sp_cfg, 0x700u + 4u * apid) & 7u);
++	vm_offset_t ch = (apid == SP_NO_APID || owner != 0 || sp_poisoned[apid]) ? 0 : sp_chnl_va(apid);
++	if (!ch) {
++		return -1;
++	}
++	uint32_t status = 0;
++	__asm__ volatile ("dmb oshst" ::: "memory");
++	*(volatile uint32_t *)(ch + 0x10u) = val;
++	__asm__ volatile ("dmb oshst" ::: "memory");
++	*(volatile uint32_t *)(ch + 0x00u) = ((addr & 0xffu) << 4);
++	__asm__ volatile ("dsb osh" ::: "memory");
++	for (unsigned t = 0; t < 1000; ++t) {
++		status = sp_rd(ch, 0x08u);
++		if (status & 1u) {
++			break;
++		}
++		delay(1);
++	}
++	return (!(status & 1u) || (status & 0x0eu)) ? -1 : 0;
++}
++
++int sweet_pon_set_reboot_reason(uint8_t reason);
++int
++sweet_pon_set_reboot_reason(uint8_t reason)
++{
++	uint8_t cur = 0;
++	if (sweet_spmi_read(0, SWEET_PON_SOFT_RB_SPARE, &cur) != 0) {
++		return -1;
++	}
++	return sp_pon_write_reg(SWEET_PON_SOFT_RB_SPARE, (uint8_t)((cur & 1u) | ((reason & 0x7fu) << 1)));
++}
++
++int sweet_pon_set_ps_hold_shutdown(void);
++int
++sweet_pon_set_ps_hold_shutdown(void)
++{
++	uint8_t ctl = 0, ctl2 = 0;
++	if (sweet_spmi_read(0, SWEET_PON_PS_HOLD_CTL, &ctl) != 0 ||
++	    sweet_spmi_read(0, SWEET_PON_PS_HOLD_CTL2, &ctl2) != 0) {
++		return -1;
++	}
++	int rc = sp_pon_write_reg(SWEET_PON_PS_HOLD_CTL2, (uint8_t)(ctl2 & ~SWEET_PON_RESET_EN));
++	delay(1000);
++	rc |= sp_pon_write_reg(SWEET_PON_PS_HOLD_CTL, (uint8_t)((ctl & ~0x0fu) | SWEET_PON_SHUTDOWN));
++	rc |= sp_pon_write_reg(SWEET_PON_PS_HOLD_CTL2, (uint8_t)(ctl2 | SWEET_PON_RESET_EN));
++	return rc;
++}
+ #endif /* ARM64_BOARD_CONFIG_SWEET */
+diff --git a/iokit/Kernel/arm/SweetPlatformExpert.cpp b/iokit/Kernel/arm/SweetPlatformExpert.cpp
+--- a/iokit/Kernel/arm/SweetPlatformExpert.cpp
++++ b/iokit/Kernel/arm/SweetPlatformExpert.cpp
+@@ -152,6 +152,70 @@
+ extern "C" void sweet_log_mirror_start(void);
+ extern "C" void sweet_poke_start(void);
+ extern "C" void sweet_stall_start(void);        /* 1313: osfmk/arm64/sweet_stall.c */
++extern "C" int sweet_reboot_fastboot;
++extern "C" int sweet_pon_set_reboot_reason(uint8_t reason);
++extern "C" int sweet_pon_set_ps_hold_shutdown(void);
++
++#define SWEET_PSCI_SYSTEM_OFF   0x84000008ULL
++#define SWEET_PSCI_SYSTEM_RESET 0x84000009ULL
++#define SWEET_PS_HOLD_PA        0x0c264000ULL
++#define SWEET_IMEM_REASON_PA    0x146ab65cULL
++#define SWEET_RESTART_BOOTLDR   0x77665500U
++
++static volatile uint32_t *sweet_ps_hold_va;
++static volatile uint32_t *sweet_imem_reason_va;
++
++static int
++sweet_halt_restart(unsigned int type)
++{
++	if (type == kPEHaltCPU || type == kPEUPSDelayHaltCPU) {
++		IOLog("SWEET POWER: kPEHaltCPU -> PSCI SYSTEM_OFF\n");
++		__asm__ volatile ("dsb sy" ::: "memory");
++		{
++			register uint64_t x0 __asm__("x0") = SWEET_PSCI_SYSTEM_OFF;
++			__asm__ volatile ("smc #0" : "+r"(x0) :: "x1", "x2", "x3", "memory");
++		}
++		/* Fallback if PSCI_SYSTEM_OFF returns: program PMIC SHUTDOWN and drop PS_HOLD */
++		(void)sweet_pon_set_ps_hold_shutdown();
++		if (sweet_ps_hold_va != NULL) {
++			*sweet_ps_hold_va = 0;
++			__asm__ volatile ("dsb sy" ::: "memory");
++		}
++		for (;;) {
++			__asm__ volatile ("wfe");
++		}
++	}
++	if (type == kPERestartCPU || type == kPEPanicRestartCPU || type == kPEPanicRestartCPUNoCallouts) {
++		bool to_fb = (type != kPERestartCPU) || (sweet_reboot_fastboot != 0);
++		if (to_fb) {
++			(void)sweet_pon_set_reboot_reason(0x02u); /* PON_REASON_BOOTLOADER */
++			if (sweet_imem_reason_va != NULL) {
++				*sweet_imem_reason_va = SWEET_RESTART_BOOTLDR;
++			}
++		} else {
++			(void)sweet_pon_set_reboot_reason(0x00u); /* normal reboot into boot_a */
++			if (sweet_imem_reason_va != NULL) {
++				*sweet_imem_reason_va = 0;
++			}
++		}
++		IOLog("SWEET POWER: %s -> PSCI SYSTEM_RESET (%s)\n",
++		    type == kPERestartCPU ? "kPERestartCPU" : "kPEPanicRestartCPU",
++		    to_fb ? "fastboot" : "normal");
++		__asm__ volatile ("dsb sy" ::: "memory");
++		{
++			register uint64_t x0 __asm__("x0") = SWEET_PSCI_SYSTEM_RESET;
++			__asm__ volatile ("smc #0" : "+r"(x0) :: "x1", "x2", "x3", "memory");
++		}
++		if (sweet_ps_hold_va != NULL) {
++			*sweet_ps_hold_va = 0;
++			__asm__ volatile ("dsb sy" ::: "memory");
++		}
++		for (;;) {
++			__asm__ volatile ("wfe");
++		}
++	}
++	return 0;
++}
+ 
+ bool
+ SweetPlatformExpert::start(IOService *provider)
+@@ -163,6 +227,13 @@
+ 		return false;
+ 	}
+ 	flame_wdt_start();
++	sweet_ps_hold_va = (volatile uint32_t *)ml_io_map(SWEET_PS_HOLD_PA, 0x1000);
++	sweet_imem_reason_va = (volatile uint32_t *)ml_io_map(SWEET_IMEM_REASON_PA & ~0xfffULL, 0x1000);
++	if (sweet_imem_reason_va != NULL) {
++		sweet_imem_reason_va = (volatile uint32_t *)((uintptr_t)sweet_imem_reason_va + (SWEET_IMEM_REASON_PA & 0xfffULL));
++	}
++	PE_parse_boot_argn("sweetrebootfb", &sweet_reboot_fastboot, sizeof(sweet_reboot_fastboot));
++	PE_halt_restart = sweet_halt_restart;
+ 	sweet_poke_start();             /* register scripts: bsd/dev/sweet_poke.c */
+ 	uint32_t rtc = 0;
+ 	uint8_t ctrl = 0;
