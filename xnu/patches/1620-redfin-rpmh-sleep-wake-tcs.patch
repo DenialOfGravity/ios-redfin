@@ -1,13 +1,13 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Gemini <noreply@google.com>
-Date: Mon, 30 Nov 2026 00:26:30 +0100
+Date: Mon, 30 Nov 2026 00:28:00 +0100
 Subject: [PATCH] 1620 redfin: RPMh sleep/wake TCS programming & flush status (PWR-02)
 
 ---
 diff --git a/bsd/dev/sweet_rpmh.c b/bsd/dev/sweet_rpmh.c
 --- a/bsd/dev/sweet_rpmh.c
 +++ b/bsd/dev/sweet_rpmh.c
-@@ -25,6 +25,18 @@
+@@ -25,6 +25,208 @@
  #define RH_DRV          2u
  #define RH_ACTIVE_N     2u       /* DT order: ACTIVE 2, SLEEP 3, WAKE 3 */
  #define RH_NORMAL_N     8u       /* hidden CONTROL TCS is not in this bank */
@@ -23,13 +23,7 @@ diff --git a/bsd/dev/sweet_rpmh.c b/bsd/dev/sweet_rpmh.c
 +static unsigned rh_sw_cnt;
 +static uint32_t rh_sw_flushes;
 +static bool rh_sw_dirty;
- #define RH_TCS_STRIDE   0x2a0u
- #define RH_CMD_STRIDE   0x14u
- #define RH_IRQ_EN       0x00u
-@@ -1137,4 +1149,193 @@
- 	return ENODEV;
- }
- 
++
 +/*
 + * 1620 (PWR-02): Sleep/Wake TCS (TCS 2..4 = SLEEP, TCS 5..7 = WAKE) vote cache & programming.
 + * kern.sweet_rpmh_sw (default 0):
@@ -219,4 +213,6 @@ diff --git a/bsd/dev/sweet_rpmh.c b/bsd/dev/sweet_rpmh.c
 +SYSCTL_PROC(_kern, OID_AUTO, sweet_rpmh_sw_state, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, NULL, 0,
 +    sysctl_sweet_rpmh_sw_state, "A", "1620 (PWR-02): RPMh sleep/wake TCS programming status");
 +
- #endif /* ARM64_BOARD_CONFIG_SWEET */
+ #define RH_TCS_STRIDE   0x2a0u
+ #define RH_CMD_STRIDE   0x14u
+ #define RH_IRQ_EN       0x00u
