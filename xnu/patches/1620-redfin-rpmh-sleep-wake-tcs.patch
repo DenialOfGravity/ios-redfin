@@ -1,6 +1,6 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Gemini <noreply@google.com>
-Date: Sun, 29 Nov 2026 23:52:00 +0100
+Date: Mon, 30 Nov 2026 00:16:00 +0100
 Subject: [PATCH] 1620 redfin: RPMh SLEEP/WAKE TCS programming and screen-off bus vote relaxation (PWR-02)
 
 ---
@@ -40,7 +40,7 @@ diff --git a/bsd/dev/sweet_rpmh.c b/bsd/dev/sweet_rpmh.c
  	rh_seq_begin(&rh_votes_seq);
  	unsigned i;
  	for (i = 0; i < rh_last_n && rh_last[i].addr != addr; i++) {
-@@ -1129,4 +1148,199 @@
+@@ -1129,4 +1148,194 @@
  	}
  	return ENODEV;
  }
@@ -72,6 +72,12 @@ diff --git a/bsd/dev/sweet_rpmh.c b/bsd/dev/sweet_rpmh.c
 +	}
 +	uint32_t total_cmds = t_count * rh_ncpt;
 +	uint32_t idx = 0;
++	for (unsigned t = t_start; t < t_start + t_count; ++t) {
++		uint32_t b = t * RH_TCS_STRIDE;
++		rh_write(rh_tcs, b + RH_ENABLE, 0);
++		rh_write(rh_tcs, b + RH_CONTROL, 0);
++		rh_write(rh_tcs, b + RH_MSGID, 0x10108u);
++	}
 +	for (unsigned i = 0; i < rh_sw_cnt && idx < total_cmds; ++i) {
 +		if (!rh_sw_tab[i].valid) {
 +			continue;
@@ -84,11 +90,6 @@ diff --git a/bsd/dev/sweet_rpmh.c b/bsd/dev/sweet_rpmh.c
 +		unsigned c = idx % rh_ncpt;
 +		uint32_t b = t * RH_TCS_STRIDE;
 +		uint32_t co = b + RH_ADDR + c * RH_CMD_STRIDE;
-+		if (c == 0) {
-+			(void)rh_sync(b + RH_ENABLE, 0);
-+			rh_write(rh_tcs, b + RH_CONTROL, 0);
-+			rh_write(rh_tcs, b + RH_MSGID, 0x10108u);
-+		}
 +		rh_write(rh_tcs, co, rh_sw_tab[i].addr);
 +		rh_write(rh_tcs, co + 4u, val);
 +		idx++;
@@ -100,15 +101,9 @@ diff --git a/bsd/dev/sweet_rpmh.c b/bsd/dev/sweet_rpmh.c
 +		uint32_t en_mask = 0;
 +		if (first_c < idx) {
 +			uint32_t n_in_tcs = (idx < end_c) ? (idx - first_c) : rh_ncpt;
-+			en_mask = (n_in_tcs == rh_ncpt) ? ((1u << rh_ncpt) - 1u) : ((1u << n_in_tcs) - 1u);
++			en_mask = (1u << n_in_tcs) - 1u;
 +		}
-+		if (en_mask != 0) {
-+			rh_write(rh_tcs, b + RH_CONTROL, 0);
-+			rh_write(rh_tcs, b + RH_MSGID, 0x10108u);
-+			(void)rh_sync(b + RH_ENABLE, en_mask);
-+		} else {
-+			(void)rh_sync(b + RH_ENABLE, 0);
-+		}
++		rh_write(rh_tcs, b + RH_ENABLE, en_mask);
 +	}
 +	if (is_sleep) {
 +		rh_sw_sleep_cmds = idx;
