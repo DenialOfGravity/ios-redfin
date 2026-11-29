@@ -25,6 +25,18 @@ int sweet_rpmh_vreg_enable(const char *res, unsigned mv);
 #define RH_DRV          2u
 #define RH_ACTIVE_N     2u       /* DT order: ACTIVE 2, SLEEP 3, WAKE 3 */
 #define RH_NORMAL_N     8u       /* hidden CONTROL TCS is not in this bank */
+#define RH_SLEEP_START  2u
+#define RH_SLEEP_N      3u
+#define RH_WAKE_START   5u
+#define RH_WAKE_N       3u
+#define RH_SW_MAX       48u      /* 3 TCS * 16 commands max per sleep/wake set */
+
+static void rh_sw_program_bank(unsigned t_start, unsigned t_count, bool is_sleep);
+static void rh_sw_record_locked(uint32_t addr, uint32_t val);
+static unsigned rh_sw_mode;
+static unsigned rh_sw_cnt;
+static uint32_t rh_sw_flushes;
+static bool rh_sw_dirty;
 #define RH_TCS_STRIDE   0x2a0u
 #define RH_CMD_STRIDE   0x14u
 #define RH_IRQ_EN       0x00u
@@ -84,6 +96,13 @@ rh_seq_end(unsigned *seq)
 static void
 rh_last_note(uint32_t addr, uint32_t val)      /* under rh_lock */
 {
+	rh_sw_record_locked(addr, val);
+	if ((rh_sw_mode & 1u) && rh_sw_dirty && rh_sw_cnt > 0) {
+		rh_sw_program_bank(RH_SLEEP_START, RH_SLEEP_N, true);
+		rh_sw_program_bank(RH_WAKE_START, RH_WAKE_N, false);
+		rh_sw_flushes++;
+		rh_sw_dirty = false;
+	}
 	rh_seq_begin(&rh_votes_seq);
 	unsigned i;
 	for (i = 0; i < rh_last_n && rh_last[i].addr != addr; i++) {
@@ -1129,4 +1148,194 @@ sweet_rpmh_arc_top(const char *res, uint32_t *top_out)
 	}
 	return ENODEV;
 }
+
+/*
+ * 1620 (PWR-02): Sleep/Wake TCS (TCS 2..4 = SLEEP, TCS 5..7 = WAKE) vote cache & programming.
+ * kern.sweet_rpmh_sw (default 0):
+ *   bit 0 (1): program SLEEP/WAKE TCS sets on vote updates and flush when display turns off.
+ *   bit 1 (2): also drop GPU MC0/SH0 active votes to keepalive minimum (0x60004001) while
+ *              sweet_display_off is active, restoring active vote on display wake.
+ */
+struct rh_sw_entry {
+	uint32_t addr;
+	uint32_t active_val;
+	uint32_t sleep_val;
+	uint32_t wake_val;
+	bool valid;
+};
+
+static struct rh_sw_entry rh_sw_tab[RH_SW_MAX];
+static uint32_t rh_sw_flush_errs, rh_sw_sleep_cmds, rh_sw_wake_cmds;
+static int rh_sw_last_disp;
+
+static void
+rh_sw_program_bank(unsigned t_start, unsigned t_count, bool is_sleep)
+{
+	if (!rh_tcs || rh_ncpt == 0) {
+		return;
+	}
+	uint32_t total_cmds = t_count * rh_ncpt;
+	uint32_t idx = 0;
+	for (unsigned t = t_start; t < t_start + t_count; ++t) {
+		uint32_t b = t * RH_TCS_STRIDE;
+		rh_write(rh_tcs, b + RH_ENABLE, 0);
+		rh_write(rh_tcs, b + RH_CONTROL, 0);
+		rh_write(rh_tcs, b + RH_WAIT, 0);
+	}
+	for (unsigned i = 0; i < rh_sw_cnt && idx < total_cmds; ++i) {
+		if (!rh_sw_tab[i].valid) {
+			continue;
+		}
+		uint32_t val = is_sleep ? rh_sw_tab[i].sleep_val : rh_sw_tab[i].wake_val;
+		if (val == 0 && !is_sleep) {
+			continue;
+		}
+		unsigned t = t_start + (idx / rh_ncpt);
+		unsigned c = idx % rh_ncpt;
+		uint32_t b = t * RH_TCS_STRIDE;
+		uint32_t cmd = b + c * RH_CMD_STRIDE;
+		rh_write(rh_tcs, cmd + RH_MSGID, RH_WRITE_ACK);
+		rh_write(rh_tcs, cmd + RH_ADDR, rh_sw_tab[i].addr);
+		rh_write(rh_tcs, cmd + RH_DATA, val);
+		idx++;
+	}
+	for (unsigned t = t_start; t < t_start + t_count; ++t) {
+		uint32_t b = t * RH_TCS_STRIDE;
+		uint32_t first_c = (t - t_start) * rh_ncpt;
+		uint32_t end_c = (t - t_start + 1u) * rh_ncpt;
+		uint32_t en_mask = 0;
+		if (first_c < idx) {
+			uint32_t n_in_tcs = (idx < end_c) ? (idx - first_c) : rh_ncpt;
+			en_mask = (1u << n_in_tcs) - 1u;
+		}
+		rh_write(rh_tcs, b + RH_ENABLE, en_mask);
+	}
+	if (is_sleep) {
+		rh_sw_sleep_cmds = idx;
+	} else {
+		rh_sw_wake_cmds = idx;
+	}
+}
+
+/* Caller holds rh_lock. */
+static void
+rh_sw_record_locked(uint32_t addr, uint32_t val)
+{
+	if (!addr) {
+		return;
+	}
+	int slot = -1;
+	for (unsigned i = 0; i < rh_sw_cnt; ++i) {
+		if (rh_sw_tab[i].valid && rh_sw_tab[i].addr == addr) {
+			slot = (int)i;
+			break;
+		}
+		if (slot < 0 && !rh_sw_tab[i].valid) {
+			slot = (int)i;
+		}
+	}
+	if (slot < 0) {
+		if (rh_sw_cnt >= RH_SW_MAX) {
+			return;
+		}
+		slot = (int)rh_sw_cnt++;
+	}
+	struct rh_sw_entry *e = &rh_sw_tab[slot];
+	e->addr = addr;
+	e->active_val = val;
+	e->wake_val = val;
+	uint8_t slave = (uint8_t)((addr >> 16) & 0xffu);
+	if (slave != RH_BCM) {
+		e->sleep_val = val;
+	} else if (addr == 0x50000u || addr == 0x50004u || addr == 0x50074u) {
+		e->sleep_val = (val != 0) ? 0x60004001u : 0u;
+	} else {
+		e->sleep_val = 0u;
+	}
+	e->valid = true;
+	rh_sw_dirty = true;
+}
+
+int sweet_rpmh_sw_flush(void);
+int
+sweet_rpmh_sw_flush(void)
+{
+	if (__atomic_exchange_n(&rh_lock, 1, __ATOMIC_ACQUIRE)) {
+		return EBUSY;
+	}
+	int err = 0;
+	if (!rh_tcs) {
+		err = rh_map();
+	}
+	if (!err && rh_sw_cnt > 0) {
+		rh_sw_program_bank(RH_SLEEP_START, RH_SLEEP_N, true);
+		rh_sw_program_bank(RH_WAKE_START, RH_WAKE_N, false);
+		rh_sw_flushes++;
+		rh_sw_dirty = false;
+	}
+	__atomic_store_n(&rh_lock, 0, __ATOMIC_RELEASE);
+	if (err) {
+		rh_sw_flush_errs++;
+	}
+	return err;
+}
+
+extern volatile int sweet_display_off;
+void sweet_rpmh_sw_tick(void);
+void
+sweet_rpmh_sw_tick(void)
+{
+	if ((rh_sw_mode & 1u) == 0) {
+		return;
+	}
+	int disp = sweet_display_off ? 1 : 0;
+	if (rh_sw_dirty || disp != rh_sw_last_disp || rh_sw_flushes == 0) {
+		rh_sw_last_disp = disp;
+		(void)sweet_rpmh_sw_flush();
+	}
+}
+
+unsigned sweet_rpmh_sw_flags(void);
+unsigned
+sweet_rpmh_sw_flags(void)
+{
+	return rh_sw_mode;
+}
+
+extern void sweet_gpu_bus_pm_tick(void);
+static int
+sysctl_sweet_rpmh_sw SYSCTL_HANDLER_ARGS
+{
+#pragma unused(oidp, arg1, arg2)
+	unsigned val = rh_sw_mode;
+	int err = sysctl_handle_int(oidp, &val, 0, req);
+	if (err || req->newptr == USER_ADDR_NULL) {
+		return err;
+	}
+	rh_sw_mode = val;
+	sweet_gpu_bus_pm_tick();
+	return 0;
+}
+static int
+sysctl_sweet_rpmh_sw_state SYSCTL_HANDLER_ARGS
+{
+#pragma unused(oidp, arg1, arg2)
+	char buf[384];
+	int n = snprintf(buf, sizeof(buf),
+	    "mode=%u entries=%u/%u sleep_cmds=%u wake_cmds=%u flushes=%u errs=%u dirty=%d disp_off=%d",
+	    rh_sw_mode, rh_sw_cnt, RH_SW_MAX, rh_sw_sleep_cmds, rh_sw_wake_cmds,
+	    rh_sw_flushes, rh_sw_flush_errs, rh_sw_dirty ? 1 : 0, sweet_display_off ? 1 : 0);
+	if (n < 0) {
+		return EINVAL;
+	}
+	if (n >= (int)sizeof(buf)) {
+		n = (int)sizeof(buf) - 1;
+	}
+	return SYSCTL_OUT(req, buf, (size_t)n + 1);
+}
+SYSCTL_PROC(_kern, OID_AUTO, sweet_rpmh_sw, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0,
+    sysctl_sweet_rpmh_sw, "I", "1620 (PWR-02): RPMh sleep/wake TCS mode (0=off, 1=program SLEEP/WAKE TCS 2..7, +2=drop MC0/SH0 on screen-off)");
+SYSCTL_PROC(_kern, OID_AUTO, sweet_rpmh_sw_state, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, NULL, 0,
+    sysctl_sweet_rpmh_sw_state, "A", "1620 (PWR-02): RPMh sleep/wake TCS programming status");
+
 #endif /* ARM64_BOARD_CONFIG_SWEET */

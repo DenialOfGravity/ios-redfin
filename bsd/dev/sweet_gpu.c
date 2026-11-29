@@ -287,8 +287,13 @@ int sweet_rpmh_vote(unsigned client, const char *res, unsigned n, const uint32_t
  * (19.6 GB/s voted up) and the present blit 35% slower. BCM command: commit | valid | x (avg) | y (peak).
  * Boot-arg sweetddr=0 leaves them alone.
  */
+extern volatile int sweet_display_off;
+extern unsigned sweet_rpmh_sw_flags(void);
+extern void sweet_rpmh_sw_tick(void);
+static int gpu_bus_sleep_voted;
+
 static void
-gpu_bus_vote(void)
+gpu_bus_vote_level(bool low_power)
 {
 	uint32_t on = 1;
 	PE_parse_boot_argn("sweetddr", &on, sizeof(on));
@@ -296,11 +301,35 @@ gpu_bus_vote(void)
 		return;
 	}
 	static const char *const bcm[] = { "MC0", "SH0" };
+	uint32_t val = low_power
+	    ? (1u << 30 | 1u << 29 | 1u << 14 | 1u)
+	    : (1u << 30 | 1u << 29 | 0x3fffu << 14 | 0x3fffu);
 	for (unsigned i = 0; i < sizeof(bcm) / sizeof(bcm[0]); i++) {
-		uint32_t off = 0, val = 1u << 30 | 1u << 29 | 0x3fffu << 14 | 0x3fffu;
-		int rc = sweet_rpmh_vote(1, bcm[i], 1, &off, &val);   /* 1269: client 1 (GPU), see sweet_rpmh.c */
-		a6_log("bus vote %s top -> %d\n", bcm[i], rc);
+		uint32_t off = 0;
+		int rc = sweet_rpmh_vote(1, bcm[i], 1, &off, &val);
+		a6_log("bus vote %s %s -> %d\n", bcm[i], low_power ? "low" : "top", rc);
 	}
+}
+
+static void
+gpu_bus_vote(void)
+{
+	gpu_bus_vote_level(false);
+}
+
+void sweet_gpu_bus_pm_tick(void);
+void
+sweet_gpu_bus_pm_tick(void)
+{
+	if (gpu_ready) {
+		bool want_low = (sweet_display_off != 0) && ((sweet_rpmh_sw_flags() & 2u) != 0);
+		if (want_low && !__atomic_exchange_n(&gpu_bus_sleep_voted, 1, __ATOMIC_ACQ_REL)) {
+			gpu_bus_vote_level(true);
+		} else if (!want_low && __atomic_exchange_n(&gpu_bus_sleep_voted, 0, __ATOMIC_ACQ_REL)) {
+			gpu_bus_vote_level(false);
+		}
+	}
+	sweet_rpmh_sw_tick();
 }
 
 /*

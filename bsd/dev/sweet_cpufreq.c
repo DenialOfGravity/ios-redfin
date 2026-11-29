@@ -303,6 +303,7 @@ extern int sweet_idle_mode_set(int mode);
 static uint32_t cf_silver_floor_khz = 576000u;
 static uint32_t cf_silver_sleep_khz = 300000u;
 
+extern void sweet_gpu_bus_pm_tick(void);
 void sweet_cpufreq_display_changed(void);
 void
 sweet_cpufreq_display_changed(void)
@@ -310,6 +311,7 @@ sweet_cpufreq_display_changed(void)
 	if (!sweet_display_off) {
 		thread_wakeup(&cf_gov_chan);
 	}
+	sweet_gpu_bus_pm_tick();
 }
 
 static int
