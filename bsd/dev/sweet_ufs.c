@@ -230,7 +230,7 @@ ufs_guard_check(uint64_t lba, uint64_t rel, uint32_t count, int who)
 	}
 	uint64_t end = rel + count, lo, hi;
 	if (who == UFS_W_LOG) {
-		lo = su.nblocks - UFS_LOG_TAIL_BLOCKS;
+		lo = su.nblocks - UFS_LOG_TAIL_BLOCKS - 17u; /* 1400: 17-block UFS crash slot right below SWEETLOG */
 		hi = su.nblocks;
 	} else {
 		lo = 0;
@@ -2759,6 +2759,164 @@ sweet_log_thread(__unused void *arg, __unused wait_result_t wr)
 	}
 }
 
+/*
+ * 1400 (SYS-01): UFS-backed crash record ("SWEETCR1") in the last 17 blocks of the
+ * reserved scratch region right below SWEETLOG (1 header block + 16 data blocks = 64 KiB).
+ * Survives TZ/XBL hard resets and WDT bites where RAM (alt_ramoops) is wiped.
+ * Synchronous polled UFS write callable from panic() and WDT bark IRQ without taking mutexes.
+ */
+#define SWEET_CRASH_DATA_BLOCKS 16u
+#define SWEET_CRASH_BLOCKS      (1u + SWEET_CRASH_DATA_BLOCKS)
+#define SWEET_CRASH_MAX         (SWEET_CRASH_DATA_BLOCKS * UFS_BLOCK)
+
+struct sweet_crash_header {
+	char     magic[8];      /* "SWEETCR1" */
+	uint32_t version;       /* 1 */
+	uint32_t len;           /* bytes of text in blocks 1..16 (<= 65536) */
+	uint32_t crc32;         /* CRC32 over text[0..len-1] */
+	uint32_t seq;           /* monotonic crash sequence */
+	uint64_t uptime_ns;     /* mach_absolute_time() in ns */
+	char     reason[32];    /* "panic", "wdt-bark", "manual" */
+	char     uuid[40];      /* kern.uuid */
+};
+
+static char sweet_crash_prev_text[SWEET_CRASH_MAX + 1];
+static uint32_t sweet_crash_prev_len;
+static uint32_t sweet_crash_seq;
+static uint32_t _Atomic sweet_crash_busy;
+
+static uint32_t
+sweet_crc32(const void *buf, uint32_t len)
+{
+	const uint8_t *p = (const uint8_t *)buf;
+	uint32_t c = 0xffffffffu;
+	for (uint32_t i = 0; i < len; i++) {
+		c ^= p[i];
+		for (int b = 0; b < 8; b++) {
+			c = (c >> 1) ^ (0xedb88320u & (0u - (c & 1u)));
+		}
+	}
+	return ~c;
+}
+
+static uint64_t
+sweet_crash_lba(void)
+{
+	return su.first_block + su.nblocks - UFS_LOG_TAIL_BLOCKS - SWEET_CRASH_BLOCKS;
+}
+
+void sweet_ufs_crash_flush(const char *reason);
+void
+sweet_ufs_crash_flush(const char *reason)
+{
+	if (!su.ready || !su.writable || su.nblocks < UFS_TAIL_BLOCKS) {
+		return;
+	}
+	if (!os_atomic_cmpxchg(&sweet_crash_busy, 0u, 1u, acquire)) {
+		return;
+	}
+	/* Wait up to 200 ms for any in-flight UFS transfer without sleeping or locking */
+	for (int i = 0; i < 2000 && (ufs_rd(REG_UTRLDBR) != 0); i++) {
+		delay(100);
+	}
+	if (ufs_rd(REG_UTRLDBR) != 0) {
+		os_atomic_store(&sweet_crash_busy, 0u, release);
+		return;
+	}
+	uint8_t *bounce = (uint8_t *)(su.dma + DMA_BOUNCE);
+	uint8_t *dst = bounce + UFS_BLOCK;
+	uint64_t total = os_atomic_load(&sweet_log_total, relaxed);
+	uint32_t len = total > SWEET_CRASH_MAX ? SWEET_CRASH_MAX : (uint32_t)total;
+	uint64_t from = total - len;
+	bzero(bounce, SWEET_CRASH_BLOCKS * UFS_BLOCK);
+	for (uint32_t i = 0; i < len; i++) {
+		dst[i] = (uint8_t)sweet_log_ring[(from + i) % SWEET_LOG_SIZE];
+	}
+	struct sweet_crash_header h;
+	bzero(&h, sizeof(h));
+	memcpy(h.magic, "SWEETCR1", 8);
+	h.version = 1;
+	h.len = len;
+	h.crc32 = sweet_crc32(dst, len);
+	h.seq = ++sweet_crash_seq;
+	absolutetime_to_nanoseconds(mach_absolute_time(), &h.uptime_ns);
+	strlcpy(h.reason, reason ? reason : "unknown", sizeof(h.reason));
+	{
+		extern char kernel_uuid_string[];
+		strlcpy(h.uuid, kernel_uuid_string, sizeof(h.uuid));
+	}
+	memcpy(bounce, &h, sizeof(h));
+	uint64_t lba = sweet_crash_lba();
+	if (ufs_write_blocks(lba, SWEET_CRASH_BLOCKS, UFS_W_LOG) == 0) {
+		(void)ufs_sync_cache();
+	}
+	os_atomic_store(&sweet_crash_busy, 0u, release);
+}
+
+static void
+sweet_crash_read_boot(void)
+{
+	if (!su.ready || su.nblocks < UFS_TAIL_BLOCKS) {
+		return;
+	}
+	uint64_t lba = sweet_crash_lba();
+	lck_mtx_lock(&sweet_ufs_lock);
+	int err = ufs_read_blocks(lba, SWEET_CRASH_BLOCKS);
+	if (err == 0) {
+		const uint8_t *bounce = (const uint8_t *)(su.dma + DMA_BOUNCE);
+		struct sweet_crash_header h;
+		memcpy(&h, bounce, sizeof(h));
+		if (memcmp(h.magic, "SWEETCR1", 8) == 0 && h.version == 1 && h.len <= SWEET_CRASH_MAX) {
+			uint32_t calc = sweet_crc32(bounce + UFS_BLOCK, h.len);
+			if (calc == h.crc32) {
+				sweet_crash_seq = h.seq;
+				sweet_crash_prev_len = h.len;
+				memcpy(sweet_crash_prev_text, bounce + UFS_BLOCK, h.len);
+				sweet_crash_prev_text[h.len] = '\0';
+				h.reason[sizeof(h.reason) - 1] = '\0';
+				h.uuid[sizeof(h.uuid) - 1] = '\0';
+				snprintf(sweet_ll_prev, sizeof(sweet_ll_prev),
+				    "ufs crash #%u (%s), %u bytes, uptime %llu.%03llu s, uuid %s",
+				    h.seq, h.reason, h.len,
+				    h.uptime_ns / NSEC_PER_SEC, (h.uptime_ns % NSEC_PER_SEC) / NSEC_PER_MSEC,
+				    h.uuid);
+				printf("SWEET LASTLOG: %s\n", sweet_ll_prev);
+			} else {
+				printf("SWEET LASTLOG: UFS crash CRC mismatch (got 0x%x want 0x%x)\n", calc, h.crc32);
+			}
+		}
+	}
+	lck_mtx_unlock(&sweet_ufs_lock);
+}
+
+static int
+sysctl_sweet_lastlog_text SYSCTL_HANDLER_ARGS
+{
+#pragma unused(oidp, arg1, arg2)
+	if (sweet_crash_prev_len == 0) {
+		return SYSCTL_OUT(req, "", 1);
+	}
+	return SYSCTL_OUT(req, sweet_crash_prev_text, sweet_crash_prev_len + 1);
+}
+SYSCTL_PROC(_kern, OID_AUTO, sweet_lastlog_text, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED,
+    0, 0, sysctl_sweet_lastlog_text, "A",
+    "1400 (SYS-01): previous boot's UFS crash record text (up to 64 KiB)");
+
+static int
+sysctl_sweet_crash_flush SYSCTL_HANDLER_ARGS
+{
+#pragma unused(oidp, arg1, arg2)
+	int val = 0, changed = 0;
+	int err = sysctl_io_number(req, val, sizeof(val), &val, &changed);
+	if (err == 0 && changed && val == 1) {
+		sweet_ufs_crash_flush("manual");
+	}
+	return err;
+}
+SYSCTL_PROC(_kern, OID_AUTO, sweet_crash_flush, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED,
+    0, 0, sysctl_sweet_crash_flush, "I",
+    "1400 (SYS-01): write 1 to flush last 64 KiB of klog to UFS crash slot now");
+
 static void
 sweet_log_start(void)
 {
@@ -2773,6 +2931,7 @@ sweet_log_start(void)
 	if (sweet_log_secs == 0 || sweet_log_secs > 60) {
 		sweet_log_secs = SWEET_LOG_SECS;
 	}
+	sweet_crash_read_boot();        /* 1400 (SYS-01): read previous UFS crash record if present */
 	if (kernel_thread_start(sweet_log_thread, NULL, &thread) == KERN_SUCCESS) {
 		thread_deallocate(thread);
 	}

@@ -95,6 +95,7 @@
 #include <kern/processor.h>
 #if defined(ARM64_BOARD_CONFIG_SWEET)
 extern void sweet_netlog_panic_flush(void);
+extern void sweet_ufs_crash_flush(const char *reason);
 #endif
 
 #if defined(__i386__) || defined(__x86_64__)
@@ -1318,6 +1319,7 @@ debugger_collect_diagnostics(unsigned int exception, unsigned int code, unsigned
 #if defined(ARM64_BOARD_CONFIG_SWEET)
 	paniclog_append_noflush("\nSWEET NETLOG: panic flush\n");
 	sweet_netlog_panic_flush();
+	sweet_ufs_crash_flush("panic");
 #endif
 
 #if DEVELOPMENT || DEBUG
