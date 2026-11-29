@@ -1,0 +1,177 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Gemini <noreply@google.com>
+Date: Sun, 29 Nov 2026 18:35:00 +0100
+Subject: [PATCH] 1520 redfin: Auto-Brightness new-backlight-architecture + marketing table + brightness-nits & ALS rate throttle (SEN-01)
+
+- AppleARMBacklight (kern.sweet_bl_nits, default 1, boot-arg sweetblnits):
+  Publish "new-backlight-architecture" = true and a 101-entry 16.16 nits
+  "backlight-marketing-table" (2..500 nits, mid ~155 nits) so CoreBrightness's
+  _DisplayCreateWithID succeeds in new-backlight-architecture mode and routes
+  live Auto-Brightness ramps through _SetBLDriverNitsValue -> "brightness-nits".
+  Handle "brightness-nits" (16.16 fixed-point nits) in setProperties() by
+  mapping 0..500 nits to panel DBV (fFB->blSet + publish).
+- SweetHIDALS::post (kern.sweet_als_throttle, default 1, boot-arg sweetalsthrottle):
+  Throttle real ADSP on_change TCS3701 ALS dispatches (~55 Hz) to the client's
+  ReportInterval us while caching fLastReal and passing wake-repost/synthetic
+  samples immediately.
+---
+diff --git a/bsd/dev/sweet_motion.c b/bsd/dev/sweet_motion.c
+--- a/bsd/dev/sweet_motion.c
++++ b/bsd/dev/sweet_motion.c
+@@ -27,6 +27,7 @@
+ #include <sys/ioccom.h>
+ #include <sys/proc.h>
+ #include <sys/uio.h>
++#include <sys/sysctl.h>
+ #include <miscfs/devfs/devfs.h>
+ #include <kern/clock.h>
+ #include <kern/locks.h>
+@@ -515,4 +516,11 @@
+ 		printf("SWEET MOTION: m fake SENSOR [V...] | rot N | stop | secs N | status | log | knob NAME V | knobs\n");
+ 	}
+ }
++/* 1520 (SEN-01): AppleARMBacklight new-backlight-architecture + brightness-nits & ALS throttle */
++extern uint32_t sweet_bl_nits;
++extern uint32_t sweet_als_throttle;
++SYSCTL_UINT(_kern, OID_AUTO, sweet_bl_nits, CTLFLAG_RW | CTLFLAG_LOCKED, &sweet_bl_nits, 0,
++    "1520: 1 = publish new-backlight-architecture & handle brightness-nits (16.16) (default 1); 0 = legacy");
++SYSCTL_UINT(_kern, OID_AUTO, sweet_als_throttle, CTLFLAG_RW | CTLFLAG_LOCKED, &sweet_als_throttle, 0,
++    "1520: 1 = throttle real ALS dispatches to client ReportInterval (default 1); 0 = unthrottled");
+ #endif /* ARM64_BOARD_CONFIG_SWEET */
+diff --git a/iokit/Kernel/arm/SweetFramebuffer.cpp b/iokit/Kernel/arm/SweetFramebuffer.cpp
+--- a/iokit/Kernel/arm/SweetFramebuffer.cpp
++++ b/iokit/Kernel/arm/SweetFramebuffer.cpp
+@@ -617,6 +617,7 @@
+ extern "C" {
+ uint32_t sweet_bl_trace = 3;
+ uint32_t sweet_bl_fix = 59;     /* 1 + 2 + 8 + 16 (wake cached ALS) + 32 (True Tone); bit 4 keep-alive off */
++uint32_t sweet_bl_nits = 1;     /* 1520 (SEN-01): new-backlight-architecture + brightness-nits writes */
+ }
+ static IOSimpleLock *sweet_blt_lock;
+ static uint64_t sweet_blt_refill;
+@@ -1423,6 +1424,27 @@
+ 	OSNumber *b = d ? OSDynamicCast(OSNumber, d->getObject("brightness")) : NULL;
+ 	sweet_blt_props("AppleARMBacklight", properties);       /* 1099 */
+ 	if (b == NULL) {
++		OSNumber *bn = (d && sweet_bl_nits) ? OSDynamicCast(OSNumber, d->getObject("brightness-nits")) : NULL;
++		if (bn != NULL) {
++			uint64_t nits_q16 = bn->unsigned64BitValue();
++			uint64_t max_q16 = (uint64_t)SWEET_BL_MAX_NITS << 16;
++			uint32_t level;
++			if (nits_q16 == 0) {
++				level = 0;
++			} else if (nits_q16 >= max_q16) {
++				level = SWEET_BL_MAX;
++			} else {
++				level = SWEET_BL_MIN + (uint32_t)((nits_q16 * (SWEET_BL_MAX - SWEET_BL_MIN)) / max_q16);
++			}
++			static uint32_t nlogs;
++			if (nlogs++ < 8 || (sweet_bl_trace & 1)) {
++				IOLog("SWEET BL: backlight brightness-nits %llu.%02llu -> level %u\n",
++				    nits_q16 >> 16, ((nits_q16 & 0xffff) * 100) >> 16, level);
++			}
++			fFB->blSet(level);
++			publish(level);
++			return kIOReturnSuccess;
++		}
+ 		return d ? kIOReturnSuccess : kIOReturnBadArgument;
+ 	}
+ 	int32_t v = (int32_t)b->unsigned32BitValue();
+@@ -1596,6 +1618,7 @@
+ 	}
+ 	PE_parse_boot_argn("sweetbltrace", &sweet_bl_trace, sizeof(sweet_bl_trace));
+ 	PE_parse_boot_argn("sweetblfix", &sweet_bl_fix, sizeof(sweet_bl_fix));
++	PE_parse_boot_argn("sweetblnits", &sweet_bl_nits, sizeof(sweet_bl_nits));
+ 	if (blStart()) {
+ 		uint32_t blOn = 0;
+ 		PE_parse_boot_argn("sweetbl", &blOn, sizeof(blOn));
+@@ -1605,6 +1628,29 @@
+ 			sweet_bl_service = bl;  /* 1101 */
+ 			bl->retain();
+ 			bl->setProperty("backlight-control", true);
++			if (sweet_bl_nits) {
++				static const uint32_t mkt[101] = {
++				0x0020000u, 0x00232c1u, 0x002a4e6u, 0x0034888u, 0x00417c3u, 0x0050eecu, 0x0062b66u, 0x0076b31u,
++				0x008ccb2u, 0x00a4e94u, 0x00befb8u, 0x00daf24u, 0x00f8bfdu, 0x0118580u, 0x0139afeu, 0x015cbdcu,
++				0x0181788u, 0x01a7d7eu, 0x01cfd47u, 0x01f9670u, 0x0224892u, 0x025134bu, 0x027f63fu, 0x02af118u,
++				0x02e0386u, 0x0312d3bu, 0x0346defu, 0x037c55du, 0x03b3344u, 0x03eb765u, 0x0425185u, 0x046016au,
++				0x049c6dfu, 0x04da1aeu, 0x05191a5u, 0x0559695u, 0x059b04eu, 0x05ddea4u, 0x062216cu, 0x066787cu,
++				0x06ae3abu, 0x06f62d3u, 0x073f5cfu, 0x0789c78u, 0x07d56acu, 0x0822449u, 0x087052du, 0x08bf938u,
++				0x091004au, 0x0961a44u, 0x09b4709u, 0x0a0867bu, 0x0a5d87fu, 0x0ab3cf9u, 0x0b0b3cdu, 0x0b63ce1u,
++				0x0bbd81du, 0x0c18566u, 0x0c744a4u, 0x0cd15c0u, 0x0d2f8a2u, 0x0d8ed32u, 0x0def35cu, 0x0e50b08u,
++				0x0eb3421u, 0x0f16e92u, 0x0f7ba47u, 0x0fe172cu, 0x104852cu, 0x10b0435u, 0x1119432u, 0x1183512u,
++				0x11ee6c2u, 0x125a930u, 0x12c7c4bu, 0x1336000u, 0x13a5440u, 0x14158f8u, 0x1486e1au, 0x14f9393u,
++				0x156c955u, 0x15e0f50u, 0x1656573u, 0x16ccbb1u, 0x17441fau, 0x17bc840u, 0x1835e73u, 0x18b0486u,
++				0x192ba6au, 0x19a8012u, 0x1a25570u, 0x1aa3a77u, 0x1b22f18u, 0x1ba3348u, 0x1c246fau, 0x1ca6a1fu,
++				0x1d29cadu, 0x1dade97u, 0x1e32fd0u, 0x1eb904cu, 0x1f40000u,
++				};
++				bl->setProperty("new-backlight-architecture", true);
++				OSData *mktd = OSData::withBytes(mkt, sizeof(mkt));
++				if (mktd != NULL) {
++					bl->setProperty("backlight-marketing-table", mktd);
++					mktd->release();
++				}
++			}
+ 			bl->publish(SWEET_BL_MAX / 2);
+ 			bl->registerService();
+ 			fBlSvc = true;
+diff --git a/iokit/Kernel/arm/hid/SweetHID.cpp b/iokit/Kernel/arm/hid/SweetHID.cpp
+--- a/iokit/Kernel/arm/hid/SweetHID.cpp
++++ b/iokit/Kernel/arm/hid/SweetHID.cpp
+@@ -787,6 +787,7 @@
+ 
+ /* Runtime knobs (`poke m knob NAME VALUE`); the defaults are guesses the phone has to confirm. */
+ extern "C" uint32_t sweet_bl_fix;
++extern "C" { uint32_t sweet_als_throttle = 1; }
+ extern "C" volatile int sweet_display_off;
+ extern "C" uint32_t sweet_pm_idle_flags;
+ static struct {
+@@ -1067,6 +1068,7 @@
+ 	uint64_t        fKeep;          /* 1099: keep-alive samples sent */
+ 	void            keepAliveArm(void);
+ 	struct sweet_motion_sample fLastReal;   /* 1298: cached real ALS sample for instant wake repost */
++	uint64_t        fLastDispatch;          /* 1520: last real ALS dispatch time (abstime) */
+ 	bool            fHasReal, fWakePending;
+ };
+ OSDefineMetaClassAndStructors(SweetHIDSensor, IOHIDEventService);
+@@ -1112,6 +1114,7 @@
+ 	}
+ 	fInterval = info->interval;
+ 	if (i == SWEET_SENSOR_ALS) {
++		PE_parse_boot_argn("sweetalsthrottle", &sweet_als_throttle, sizeof(sweet_als_throttle));
+ 		fInitTimer = IOTimerEventSource::timerEventSource(this, &SweetHIDSensor::initialFired);
+ 		if (fInitTimer && _hidWorkLoop->addEventSource(fInitTimer) != kIOReturnSuccess) {
+ 			OSSafeReleaseNULL(fInitTimer);
+@@ -1285,6 +1288,7 @@
+ 			    newInt != 0 && (!fIntervalSet || fInterval == 0);
+ 			fInterval = newInt;
+ 			fIntervalSet = 1;
++			fLastDispatch = 0;
+ 			armKeep = true;
+ 			if (wake && fInitTimer) {
+ 				fWakePending = true;
+@@ -1611,11 +1615,24 @@
+ 		}
+ 		int64_t lux = (lux_q16 + 32768) >> 16;
+ 		if (!built && !synthetic) {
++			bool drop = false;
+ 			IOLockLock(fLock);
+ 			fLastReal = *s;
+ 			fHasReal = true;
+ 			fWakePending = false;
++			if (sweet_als_throttle && fInterval > 0) {
++				uint64_t min_dt;
++				nanoseconds_to_absolutetime((uint64_t)fInterval * NSEC_PER_USEC, &min_dt);
++				if (fLastDispatch != 0 && now >= fLastDispatch && (now - fLastDispatch) < min_dt) {
++					drop = true;
++				} else {
++					fLastDispatch = now;
++				}
++			}
+ 			IOLockUnlock(fLock);
++			if (drop) {
++				return 0;
++			}
+ 		}
+ 		if (sweet_bl_fix & 32) {
+ 			int64_t c0_q16, c1_q16, c2_q16, cct;
