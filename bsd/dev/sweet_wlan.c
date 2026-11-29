@@ -993,7 +993,25 @@ static struct {
 	uint32_t n;
 } wlfw_pend;
 
+/* 1560 (NET-02): Wi-Fi watchdogs & WLFW mode OFF/ON Wi-Fi-only recovery */
+#define SW_SCAN_TMO_MS   20000ULL
+#define SW_WMI_TMO_MS    10000ULL
+#define SW_CE_TMO_MS     15000ULL
+#define SW_RECOVER_MIN_MS 5000ULL
+#define WLFW_MODE_MISSION 0U
+#define WLFW_MODE_OFF     4U
+
+static volatile int sw_recover_req;
+static const char *sw_recover_reason = "none";
+static uint32_t sw_recover_cnt;
+static uint32_t sw_wd_scan_tmo, sw_wd_wmi_tmo, sw_wd_ce_tmo;
+static uint32_t sw_scan_consec_tmo;
+static uint64_t sw_last_recover_ms;
+static uint64_t scan_start_ms;
+static uint64_t wmi_tx_wait_ms, ce_tx_stuck_ms;
+
 static void wlfw_reset_state(void);
+static void wlfw_reset_state_soft(void);
 
 static void
 sw_qrtr_process_one(const struct sw_qslot *s)
@@ -1355,6 +1373,30 @@ out:
 	return rc;
 }
 
+static int
+wlfw_mode_off(void)
+{
+	if (!wlfw_up) {
+		return -1;
+	}
+	struct qmi_buf *q = kalloc_data(sizeof(*q), Z_WAITOK);
+	uint8_t *rbuf = kalloc_data(SW_Q_MAX, Z_WAITOK);
+	if (!q || !rbuf) {
+		if (q) kfree_data(q, sizeof(*q));
+		if (rbuf) kfree_data(rbuf, SW_Q_MAX);
+		return -1;
+	}
+	uint32_t rlen = 0;
+	qmi_start(q, 0x00, 0, WLFW_WLAN_MODE);
+	qmi_tlv_u32(q, 0x01, WLFW_MODE_OFF);
+	qmi_tlv_u8(q, 0x10, 0);
+	int rc = wlfw_request(q, rbuf, &rlen, 5000);
+	WLOG("wlfw: mode OFF -> rc %d", rc);
+	kfree_data(q, sizeof(*q));
+	kfree_data(rbuf, SW_Q_MAX);
+	return rc;
+}
+
 /* ---- Copy Engines, HTC, WMI, HTT, STA, WPA2 ---- */
 
 #define CE_COUNT        12
@@ -1498,8 +1540,12 @@ ce_send(uint32_t c, const void *data, uint32_t len, uint32_t transfer_id)
 	uint32_t sw = rd32(rri_pa + 4ULL * c) & 0xffffU;
 	if (((sw - 1 - s->src_wr) & mask) == 0 || ((s->src_wr - sw) & mask) >= ce_tx_slots(c) - 1) {
 		s->tx_full++;
+		if (!ce_tx_stuck_ms) {
+			ce_tx_stuck_ms = now_ms();
+		}
 		return -1;
 	}
+	ce_tx_stuck_ms = 0;
 	uint32_t slot = s->src_wr;
 	uint64_t bpa = s->tx_pa + (uint64_t)(slot % ce_tx_slots(c)) * ce_tx_sz(c);
 	mem_wr(bpa, data, len);
@@ -1608,6 +1654,9 @@ htc_wmi_send(const void *data, uint32_t len)
 	}
 	if (wmiq_tail - wmiq_head >= WMIQ_LEN) {
 		return -1;
+	}
+	if (!wmi_tx_wait_ms) {
+		wmi_tx_wait_ms = now_ms();
 	}
 	uint32_t i = wmiq_tail++ % WMIQ_LEN;
 	memcpy(wmiq[i], data, len);
@@ -2051,6 +2100,7 @@ scan_start(void)
 		(void)wmi_send(0x5008, rm, sizeof(rm));
 	}
 	scanning = !scan_send_start();
+	scan_start_ms = scanning ? now_ms() : 0;
 	WLOG("scan: vdev 0 + initial passive scan %s", scanning ? "started" : "FAIL");
 }
 
@@ -2074,6 +2124,8 @@ scan_event(const uint8_t *t, uint32_t len)
 	}
 	if (e[0] == 0x002 || e[0] == 0x040 || e[0] == 0x010) {
 		scanning = 0;
+		scan_start_ms = 0;
+		sw_scan_consec_tmo = 0;
 		scans++;
 		if (!sw_hello_sent) {
 			sw_hello_pend = true;
@@ -3222,6 +3274,9 @@ wmi_rx(const uint8_t *d, uint32_t len)
 	if (len < 4) {
 		return;
 	}
+	if (wmiq_head == wmiq_tail) {
+		wmi_tx_wait_ms = 0;
+	}
 	memcpy(&id, d, 4);
 	id &= 0xffffffU;
 	switch (id) {
@@ -3387,6 +3442,64 @@ wlfw_reset_state(void)
 	s_state = S_IDLE;
 	s_ptk_set = 0;
 	s_qos = 0;
+	s_join_asked = 0;
+	scan_start_ms = 0;
+	wmi_tx_wait_ms = 0;
+	ce_tx_stuck_ms = 0;
+	wmiq_head = 0;
+	wmiq_tail = 0;
+	bzero(ep, sizeof(ep));
+	htt_ring_pa = htt_idx_pa = htt_bank_pa = htt_buf_pa = 0;
+	tx_busy = 0;
+	tx_pool_pa = 0;
+	s_mgmt_pa = 0;
+	rri_pa = 0;
+	bzero(ce, sizeof(ce));
+	pool_next = POOL_PA;
+	lck_mtx_unlock(&sw_lock);
+}
+
+/* Soft reset for Wi-Fi-only recovery: keeps wlfw_up/node/port and en0 hello intact */
+static void
+wlfw_reset_state_soft(void)
+{
+	lck_mtx_lock(&sw_lock);
+	wlfw_started = false;
+	wlfw_done = false;
+	wlfw_fw_ready = false;
+	ce_up = false;
+	htc_ready = 0;
+	htc_setup = 0;
+	wmi_eid = 0xff;
+	htt_eid = 0xff;
+	wmi_init_sent = 0;
+	wmi_ready = 0;
+	wmi_seen_bmap = 0;
+	wmi_seen_reqs = 0;
+	wmi_nreq = 0;
+	wmiq_head = 0;
+	wmiq_tail = 0;
+	bzero(ep, sizeof(ep));
+	htt_state = 0;
+	htt_alloc = 0;
+	htt_ring_pa = htt_idx_pa = htt_bank_pa = htt_buf_pa = 0;
+	tx_busy = 0;
+	tx_pool_pa = 0;
+	s_mgmt_pa = 0;
+	rri_pa = 0;
+	bzero(ce, sizeof(ce));
+	pool_next = POOL_PA;
+	scan_started = 0;
+	scanning = 0;
+	scan_start_ms = 0;
+	next_scan_ms = 0;
+	sw_scan_consec_tmo = 0;
+	wmi_tx_wait_ms = 0;
+	ce_tx_stuck_ms = 0;
+	s_state = S_IDLE;
+	s_ptk_set = 0;
+	s_qos = 0;
+	s_join_asked = 0;
 	lck_mtx_unlock(&sw_lock);
 }
 
@@ -3448,6 +3561,7 @@ sw_process_reqs_and_timers_locked(uint64_t now)
 					br_last_bg_scan = now;
 					if (scan_started && !scanning && !s_join_asked) {
 						scanning = !scan_send_start();
+						scan_start_ms = scanning ? now : 0;
 					}
 				} else {
 					next_scan_ms = now;
@@ -3750,6 +3864,39 @@ sweet_wlan_thread(void *arg __unused, wait_result_t wr __unused)
 				WLOG("wlfw: found server %#x at %u:%x", WLFW_SERVICE, wlfw_node, wlfw_port);
 			}
 		}
+		if (sw_recover_req && wlfw_up) {
+			int force_req = sw_recover_req;
+			uint64_t rnow = now_ms();
+			if (force_req == 2 || sw_last_recover_ms == 0 || rnow - sw_last_recover_ms >= SW_RECOVER_MIN_MS) {
+				sw_recover_req = 0;
+				sw_last_recover_ms = rnow;
+				sw_recover_cnt++;
+				WLOG("recover #%u: Wi-Fi-only WLFW mode OFF/ON (reason=%s)", sw_recover_cnt, sw_recover_reason);
+				sweet_stall_idle(SWEET_STALL_WLAN, "wlan:recover");
+				lck_mtx_lock(&sw_lock);
+				ce_up = false;
+				radio_start_ms = 0;
+				if (s_state == S_UP) {
+					w_queue_link(0);
+				}
+				if (br_scan_pend) {
+					br_scan_pend = false;
+					ev_scan_status = 0;
+					ev_scan_done_pend = true;
+				}
+				if (br_join_pend) {
+					br_join_pend = false;
+					bzero(br_join_key, sizeof(br_join_key));
+					ev_join_status = ETIMEDOUT;
+					ev_join_done_pend = true;
+				}
+				lck_mtx_unlock(&sw_lock);
+				sw_flush_events_unlocked();
+				(void)wlfw_mode_off();
+				sleep_us(100000);
+				wlfw_reset_state_soft();
+			}
+		}
 		if (wlfw_up && !wlfw_started) {
 			sweet_stall_idle(SWEET_STALL_WLAN, "wlan:wlfw_start");  /* 1311: bring-up (QMI waits), not watched */
 			if (wlfw_start() == 0) {
@@ -3774,12 +3921,52 @@ sweet_wlan_thread(void *arg __unused, wait_result_t wr __unused)
 			}
 			if (!htc_ready && radio_start_ms && now - radio_start_ms > 5000ULL) {
 				radio_start_ms = 0;
-				WLOG("ce: no HTC READY in 5 s");
+				sw_wd_wmi_tmo++;
+				WLOG("watchdog: no HTC READY in 5 s -> recover");
+				sw_recover_reason = "htc-tmo";
+				sw_recover_req = 1;
+			} else if (htc_ready && !wmi_ready && radio_start_ms && now - radio_start_ms > SW_WMI_TMO_MS) {
+				radio_start_ms = 0;
+				sw_wd_wmi_tmo++;
+				WLOG("watchdog: no WMI READY in 10 s -> recover");
+				sw_recover_reason = "wmi-ready-tmo";
+				sw_recover_req = 1;
+			}
+			if (wmi_ready && wmiq_tail != wmiq_head && wmi_tx_wait_ms && now - wmi_tx_wait_ms > SW_WMI_TMO_MS) {
+				wmi_tx_wait_ms = 0;
+				sw_wd_wmi_tmo++;
+				WLOG("watchdog: WMI credit stall >10 s (queued %u) -> recover", wmiq_tail - wmiq_head);
+				sw_recover_reason = "wmi-stall";
+				sw_recover_req = 1;
+			}
+			if (ce_tx_stuck_ms && now - ce_tx_stuck_ms > SW_CE_TMO_MS) {
+				ce_tx_stuck_ms = 0;
+				sw_wd_ce_tmo++;
+				WLOG("watchdog: CE TX ring stall >15 s -> recover");
+				sw_recover_reason = "ce-stall";
+				sw_recover_req = 1;
+			}
+			if (scanning && scan_start_ms && now - scan_start_ms > SW_SCAN_TMO_MS) {
+				scanning = 0;
+				scan_start_ms = 0;
+				sw_wd_scan_tmo++;
+				sw_scan_consec_tmo++;
+				WLOG("watchdog: scan stalled >20 s (total %u, consec %u)", sw_wd_scan_tmo, sw_scan_consec_tmo);
+				if (br_scan_pend) {
+					br_scan_pend = false;
+					ev_scan_status = 0;
+					ev_scan_done_pend = true;
+				}
+				if (sw_scan_consec_tmo >= 2) {
+					sw_recover_reason = "scan-stall";
+					sw_recover_req = 1;
+				}
 			}
 			if (scan_started && !scanning && next_scan_ms && now >= next_scan_ms) {
 				next_scan_ms = 0;
 				if (s_state == S_IDLE && !s_join_asked) {
 					scanning = !scan_send_start();
+					scan_start_ms = scanning ? now : 0;
 				}
 			}
 			SWEET_WHERE(SWEET_STALL_WLAN, "wlan:sta_poll");  /* 1311 */
@@ -3916,17 +4103,18 @@ static int
 sysctl_sweet_wlan_stats SYSCTL_HANDLER_ARGS
 {
 #pragma unused(oidp, arg1, arg2)
-	char buf[512];
+	char buf[640];
 	int n = snprintf(buf, sizeof(buf),
 	    "on %d smmu %d rails %d crypto %d wlfw %d/%d ce %d htc %d/%d wmi %d htt %u hello %d | state %u ht %d qos %d bss %u scans %u | tx %u/%u fail %u rx %u msdus %u qdrop %u rxdrop %u | sleep %u ms wakes %llu"
-	    " | kick %llu tmo %llu | bk busy %llu up %llu off %llu setup %llu",
+	    " | kick %llu tmo %llu | bk busy %llu up %llu off %llu setup %llu | rec %u wd %u/%u/%u",
 	    sweet_wlan_on() ? 1 : 0, sw_smmu_ok ? 1 : 0, sw_rails_ok ? 1 : 0, sw_crypto_ok ? 1 : 0,
 	    wlfw_up ? 1 : 0, wlfw_done ? 1 : 0, ce_up ? 1 : 0, htc_ready, htc_setup, wmi_ready, htt_state,
 	    sw_hello_sent ? 1 : 0, (unsigned)s_state, s_ht, s_qos, nbss, scans, tx_sent, tx_done, tx_fail,
 	    rx_up, htt_msdus, sw_q_drop, sw_rx_drop, sw_last_sleep_ms, (unsigned long long)sw_wake_count,
 	    (unsigned long long)sw_wake_kick, (unsigned long long)sw_wake_tmo,
 	    (unsigned long long)sw_wake_bk[SW_BK_BUSY], (unsigned long long)sw_wake_bk[SW_BK_UP],
-	    (unsigned long long)sw_wake_bk[SW_BK_OFF], (unsigned long long)sw_wake_bk[SW_BK_SETUP]);
+	    (unsigned long long)sw_wake_bk[SW_BK_OFF], (unsigned long long)sw_wake_bk[SW_BK_SETUP],
+	    sw_recover_cnt, sw_wd_scan_tmo, sw_wd_wmi_tmo, sw_wd_ce_tmo);
 	if (n < 0) {
 		return EINVAL;
 	}
@@ -3980,6 +4168,25 @@ SYSCTL_PROC(_kern, OID_AUTO, sweet_wlan_off_ms, CTLTYPE_INT | CTLFLAG_RW | CTLFL
     &sw_off_ms, 3, sysctl_sweet_wlan_tune, "I", "redfin 1309: idle poll interval, associated, display off (1-1000, default 50)");
 SYSCTL_PROC(_kern, OID_AUTO, sweet_wlan_act_mode, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED,
     &sw_act_mode, 4, sysctl_sweet_wlan_tune, "I", "redfin 1309: 0 any CE rx is activity (1308), 1 data path only");
+
+static int
+sysctl_sweet_wlan_recover SYSCTL_HANDLER_ARGS
+{
+#pragma unused(oidp, arg1, arg2)
+	int v = (int)sw_recover_cnt;
+	int err = sysctl_handle_int(oidp, &v, 0, req);
+	if (err || req->newptr == USER_ADDR_NULL) {
+		return err;
+	}
+	if (v > 0) {
+		sw_recover_reason = "sysctl";
+		sw_recover_req = 2;
+		sw_kick();
+	}
+	return 0;
+}
+SYSCTL_PROC(_kern, OID_AUTO, sweet_wlan_recover, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED,
+    NULL, 0, sysctl_sweet_wlan_recover, "I", "redfin 1560 (NET-02): read recovery count; write 1 to force Wi-Fi-only WLFW recovery");
 
 void sweet_wlan_init(void);
 
