@@ -48,13 +48,17 @@ note_1116 = "Re-baselined from claude/redfin-handover-2026-11-16.md sections 1 a
 # ca253bfe (1670) + wq/KMV-05 3aafcd53 (1680 kern.sweet_cam_* / kern.sweet_venus_* flag sysctls) + wq/PWR-01 (1610
 # kern.sweet_wake_opt default 0x7b); image rdef1127 (base rkmv04, same cmdline). Camera/Venus flag files retired (see
 # [[retired]] 2026-11-27); userland wq/KMV-05-u 7c2f8bb1. Previous default: wq/KMV-04 ca253bfe3c / rkmv04.
-image = "rdef1127"
-base = "rkmv04"
-kernel_dir = "builds/xnu/def-1127-78d36c3391"
-kernel_branch = "def-1127"
-kernel_sha = "78d36c3391"
-kernel_uuid = "2C4D363E-D58C-34B7-B9D6-7A1EF0F74F37"
-cmdline_file = "rdef1127/rdef1127.cmdline"
+# 2026-11-29 (owner: promoted SEN-01): kernel wq/SEN-01 9343f28025 (local, bundle agent/stage/wq-SEN-01.bundle) =
+# def-1127 78d36c3391 + 1520 Auto-Brightness (AppleARMBacklight new-backlight-architecture + 101-entry 16.16
+# backlight-marketing-table + brightness-nits handler, kern.sweet_bl_nits=1; SweetHIDALS ReportInterval throttle,
+# kern.sweet_als_throttle=1); image rsen01c (base rdef1127, same cmdline). Previous default: def-1127 78d36c3391 / rdef1127.
+image = "rsen01c"
+base = "rdef1127"
+kernel_dir = "builds/xnu/wq_SEN-01-9343f28025"
+kernel_branch = "wq/SEN-01"
+kernel_sha = "9343f28025"
+kernel_uuid = "84DF5F47-6493-3249-9DA7-D44B7CA69F47"
+cmdline_file = "rsen01c/rsen01c.cmdline"
 bootargs = "debug=0xc serial=3 cpus=8 rd=ufsroot0 ufsrw=1 rootrw=1 unentitled_ios_sim_launch=1 ignition_level=1 launchd_unsecure_cache=1 wdt=-1 sweetfb_noconsole=1 sweetfb_hz=90 sweetusb=2 sweetgpufreq=4 sweetbattery=1 sweetgpu=1 sweetmtl=2 sectouch=1 sweethaptic=2 sweetbl=1 sweetnull=backboardd sweettorch=2 sweetcam=2 sweetcamdev=1 flamecpufreq=2 sweetbig=2 adsp=2 adsp_sleep=1 sndgpio=1 sound=4 mic=1 micgain=51 sweetbtnub=7 btbridge=1 sweetfbx=263 sectouchx=0xd sweetfbflip=1 sweetgov=4060 sweetrtcoff=1792779327 xram=15 sweetabp=15 sweetbb=31 sweetufs=15 sweetubwc=2 sweettouchid=1 sweetui90=29"
 
 [managed]
@@ -171,6 +175,9 @@ scratch = "/var/local/scratch"
 # Runtime values diff checks but that are NOT written to the conf (kernel defaults, boot-args); apply sets them with sctl.
 [sysctl_expect]
 # 2026-11-18 baseline: set at boot by sweettouchid=1 (xnu ws-tid-k), checked only (kern.sweet_touchid_boot lists each errno)
+# 2026-11-29: kernel defaults from 1520 (SEN-01), checked only
+"kern.sweet_bl_nits" = 1
+"kern.sweet_als_throttle" = 1
 # 2026-11-27: kernel defaults from 1680 (KMV-05) and 1610 (PWR-01), checked only
 "kern.sweet_cam_aesettle" = 2
 "kern.sweet_cam_afdone" = 1
