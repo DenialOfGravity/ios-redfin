@@ -862,4 +862,8 @@ sysctl_abm_stats(__unused struct sysctl_oid *oidp, __unused void *arg1, __unused
 }
 SYSCTL_PROC(_kern, OID_AUTO, sweet_abm_stats, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, NULL, 0, sysctl_abm_stats, "A",
     "redfin 1071: real ABM boot emulation (BHI/Sahara) state and counters");
+
+extern int sweet_dt_baseband;
+SYSCTL_INT(_kern, OID_AUTO, sweet_dt_baseband, CTLFLAG_RD | CTLFLAG_LOCKED, &sweet_dt_baseband, 0,
+    "redfin 1440: 1 = IODeviceTree:/baseband node synthesized at boot (boot-arg sweetdtbb=0 to disable)");
 #endif /* ARM64_BOARD_CONFIG_SWEET */

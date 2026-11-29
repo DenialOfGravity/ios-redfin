@@ -186,7 +186,7 @@ SweetPlatformExpert::deleteList(void)
 const char *
 SweetPlatformExpert::excludeList(void)
 {
-	return "('chosen', 'defaults', 'cpus', 'options')";
+	return "('chosen', 'defaults', 'cpus', 'options', 'baseband')";
 }
 
 void

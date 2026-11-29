@@ -37,6 +37,11 @@
 #include <IOKit/IOKitKeys.h>
 
 #include <pexpert/device_tree.h>
+#ifdef ARM64_BOARD_CONFIG_SWEET
+#include <pexpert/pexpert.h>
+extern "C" int sweet_dt_baseband;
+int sweet_dt_baseband = 1;
+#endif
 
 #if __arm64__
 typedef UInt64  dtptr_t;
@@ -219,6 +224,59 @@ IODeviceTreeAlloc( void * dtTop )
 		parent->setName( parent->getName(), gIODTPlane );
 		parent->setName((const char *) prop->getBytesNoCopy());
 	}
+
+#ifdef ARM64_BOARD_CONFIG_SWEET
+	/* redfin 1440 (TEL-02): native IODeviceTree:/baseband node (D22AP properties) for MobileGestalt / CoreTelephony */
+	PE_parse_boot_argn("sweetdtbb", &sweet_dt_baseband, sizeof(sweet_dt_baseband));
+	if (sweet_dt_baseband) {
+		IORegistryEntry *existing = parent->childFromPath("baseband", gIODTPlane);
+		if (existing != NULL) {
+			existing->release();
+		} else {
+			IORegistryEntry *bb = OSTypeAlloc(IORegistryEntry);
+			if (bb && bb->init((OSDictionary *)NULL)) {
+				static const char bb_name[] = "baseband";
+				static const char bb_compat[] = "baseband,n41";
+				static const uint32_t bb_class = 3;
+				static const uint32_t bb_imeisv = 0x39;
+				static const uint8_t bb_imei[32] = { 0 };
+				static const uint32_t bb_config[10] = {
+					0xfa, 0x1f4, 0x4844, 0x3e8, 0x64, 0x64, 0x83, 0x25, 0x14, 0x64
+				};
+				OSData *d;
+				if ((d = OSData::withBytes(bb_name, sizeof(bb_name)))) {
+					bb->setProperty("name", d);
+					bb->setProperty("device_type", d);
+					d->release();
+				}
+				if ((d = OSData::withBytes(bb_compat, sizeof(bb_compat)))) {
+					bb->setProperty("compatible", d);
+					d->release();
+				}
+				if ((d = OSData::withBytes(&bb_class, sizeof(bb_class)))) {
+					bb->setProperty("class", d);
+					d->release();
+				}
+				if ((d = OSData::withBytes(&bb_imeisv, sizeof(bb_imeisv)))) {
+					bb->setProperty("imeisv", d);
+					d->release();
+				}
+				if ((d = OSData::withBytes(bb_imei, sizeof(bb_imei)))) {
+					bb->setProperty("device-imei", d);
+					d->release();
+				}
+				if ((d = OSData::withBytes(bb_config, sizeof(bb_config)))) {
+					bb->setProperty("config", d);
+					d->release();
+				}
+				bb->setName("baseband", gIODTPlane);
+				bb->attachToParent(parent, gIODTPlane);
+				IOLog("SWEET DT: added IODeviceTree:/baseband (baseband,n41, sweetdtbb=%d)\n", sweet_dt_baseband);
+			}
+			OSSafeReleaseNULL(bb);
+		}
+	}
+#endif
 
 	// attach tree to meta root
 	parent->attachToParent( IORegistryEntry::getRegistryRoot(), gIODTPlane);
