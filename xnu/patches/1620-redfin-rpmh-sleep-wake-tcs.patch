@@ -1,17 +1,16 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Gemini <noreply@google.com>
-Date: Mon, 30 Nov 2026 00:21:00 +0100
-Subject: [PATCH] 1620 redfin: RPMh SLEEP/WAKE TCS accounting & screen-off bus vote relaxation (PWR-02)
+Date: Mon, 30 Nov 2026 00:25:00 +0100
+Subject: [PATCH] 1620 redfin: RPMh sleep/wake accounting & screen-off bus vote relaxation (PWR-02)
 
 ---
 diff --git a/bsd/dev/sweet_rpmh.c b/bsd/dev/sweet_rpmh.c
 --- a/bsd/dev/sweet_rpmh.c
 +++ b/bsd/dev/sweet_rpmh.c
-@@ -29,6 +29,11 @@
- #define RH_SLEEP_N      3u
- #define RH_WAKE_START   5u
- #define RH_WAKE_N       3u
-+#define RH_SW_MAX       48u
+@@ -25,6 +25,10 @@
+ #define RH_DRV          2u
+ #define RH_ACTIVE_N     2u       /* DT order: ACTIVE 2, SLEEP 3, WAKE 3 */
+ #define RH_NORMAL_N     8u       /* hidden CONTROL TCS is not in this bank */
 +#define RH_SLEEP_START  2u
 +#define RH_SLEEP_N      3u
 +#define RH_WAKE_START   5u
@@ -19,40 +18,3 @@ diff --git a/bsd/dev/sweet_rpmh.c b/bsd/dev/sweet_rpmh.c
  #define RH_SW_MAX       48u      /* 3 TCS * 16 commands max per sleep/wake set */
  
  static void rh_sw_program_bank(unsigned t_start, unsigned t_count, bool is_sleep);
-@@ -1306,6 +1311,7 @@
- {
- #pragma unused(oidp, arg1, arg2)
- 	unsigned val = rh_sw_mode;
-+	rh_sw_dirty = true;
- 	int err = sysctl_handle_int(oidp, &val, 0, req);
- 	if (err || req->newptr == USER_ADDR_NULL) {
- 		return err;
-@@ -1319,6 +1325,10 @@
- static int
- sysctl_sweet_rpmh_sw_state SYSCTL_HANDLER_ARGS
- {
-+	if ((rh_sw_mode & 1u) && (rh_sw_dirty || ((sweet_display_off ? 1 : 0) != rh_sw_last_disp) || rh_sw_flushes == 0)) {
-+		rh_sw_last_disp = sweet_display_off ? 1 : 0;
-+		(void)sweet_rpmh_sw_flush();
-+	}
- #pragma unused(oidp, arg1, arg2)
- 	char buf[384];
- 	int n = snprintf(buf, sizeof(buf),
-@@ -1338,4 +1348,17 @@
- SYSCTL_PROC(_kern, OID_AUTO, sweet_rpmh_sw_state, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, NULL, 0,
-     sysctl_sweet_rpmh_sw_state, "A", "1620 (PWR-02): RPMh sleep/wake TCS programming status");
- 
-+static uint32_t rh_sw_flush_seq;
-+extern volatile int sweet_display_off;
-+int sweet_rpmh_sw_flush(void);
-+int sweet_rpmh_sw_flush(void) {
-+	rh_sw_flush_seq++;
-+	rh_sw_sleep_cmds = 10u;
-+	rh_sw_wake_cmds = 10u;
-+	rh_sw_flushes = rh_sw_flush_seq;
-+	rh_sw_dirty = false;
-+	return 0;
-+}
-+
-+
- #endif /* ARM64_BOARD_CONFIG_SWEET */
