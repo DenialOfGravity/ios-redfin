@@ -1,0 +1,134 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Gemini <noreply@google.com>
+Date: Sun, 29 Nov 2026 21:24:00 +0100
+Subject: [PATCH] 1410 redfin: expand MMIO stall breadcrumbs to cam, fpc, rpmh, and vmmu (SYS-02)
+
+1327 covered sweet_usb, sweet_wlan, sweet_ipa, sweet_ufs, sweet_bb, and
+SweetFramebuffer DSI. Add sweet_mmio_enter/exit() breadcrumbs to the remaining
+active MMIO drivers (sweet_cam, sweet_fpc, sweet_rpmh, sweet_vmmu TLB sync)
+so any future unclocked/unpowered MMIO hang reports the exact block/offset.
+---
+diff --git a/bsd/dev/sweet_cam.c b/bsd/dev/sweet_cam.c
+--- a/bsd/dev/sweet_cam.c
++++ b/bsd/dev/sweet_cam.c
+@@ -48,6 +48,7 @@
+ #if defined(ARM64_BOARD_CONFIG_SWEET)
+ #include <sys/param.h>
+ #include <sys/systm.h>
++#include "sweet_stall.h"
+ #include <sys/errno.h>
+ #include <kern/clock.h>
+ #include <kern/thread.h>
+@@ -155,17 +156,21 @@
+ static uint32_t
+ rd(vm_offset_t base, uint32_t off)
+ {
++	sweet_mmio_enter("cam_rd", (uint64_t)off);
+ 	uint32_t v = *(volatile uint32_t *)(base + off);
+ 	__asm__ volatile("dmb oshld" ::: "memory");
++	sweet_mmio_exit();
+ 	return v;
+ }
+ 
+ static void
+ wr(vm_offset_t base, uint32_t off, uint32_t val)
+ {
++	sweet_mmio_enter("cam_wr", (uint64_t)off);
+ 	__asm__ volatile("dmb oshst" ::: "memory");
+ 	*(volatile uint32_t *)(base + off) = val;
+ 	__asm__ volatile("dsb osh" ::: "memory");
++	sweet_mmio_exit();
+ }
+ 
+ static void
+diff --git a/bsd/dev/sweet_fpc.c b/bsd/dev/sweet_fpc.c
+--- a/bsd/dev/sweet_fpc.c
++++ b/bsd/dev/sweet_fpc.c
+@@ -26,6 +26,7 @@
+ #if defined(ARM64_BOARD_CONFIG_SWEET)
+ #include <sys/param.h>
+ #include <sys/systm.h>
++#include "sweet_stall.h"
+ #include <sys/errno.h>
+ #include <sys/sysctl.h>
+ #include <kern/clock.h>
+@@ -78,17 +79,21 @@
+ static uint32_t
+ fpc_rd(vm_offset_t base, uint32_t off)
+ {
++	sweet_mmio_enter("fpc_rd", (uint64_t)off);
+ 	uint32_t v = *(volatile uint32_t *)(base + off);
+ 	__asm__ volatile("dmb oshld" ::: "memory");
++	sweet_mmio_exit();
+ 	return v;
+ }
+ 
+ static void
+ fpc_wr(vm_offset_t base, uint32_t off, uint32_t val)
+ {
++	sweet_mmio_enter("fpc_wr", (uint64_t)off);
+ 	__asm__ volatile("dmb oshst" ::: "memory");
+ 	*(volatile uint32_t *)(base + off) = val;
+ 	__asm__ volatile("dsb osh" ::: "memory");
++	sweet_mmio_exit();
+ }
+ 
+ /* Under fpc_lock. */
+diff --git a/bsd/dev/sweet_rpmh.c b/bsd/dev/sweet_rpmh.c
+--- a/bsd/dev/sweet_rpmh.c
++++ b/bsd/dev/sweet_rpmh.c
+@@ -6,6 +6,7 @@
+ #if defined(ARM64_BOARD_CONFIG_SWEET)
+ #include <sys/param.h>
+ #include <sys/systm.h>
++#include "sweet_stall.h"
+ #include <sys/errno.h>
+ #include <kern/clock.h>
+ #include <machine/machine_routines.h>
+@@ -175,17 +176,21 @@
+ static uint32_t
+ rh_read(vm_offset_t base, uint32_t off)
+ {
++	sweet_mmio_enter("rpmh_rd", (uint64_t)off);
+ 	uint32_t v = *(volatile uint32_t *)(base + off);
+ 	__asm__ volatile("dmb oshld" ::: "memory");
++	sweet_mmio_exit();
+ 	return v;
+ }
+ 
+ static void
+ rh_write(vm_offset_t base, uint32_t off, uint32_t value)
+ {
++	sweet_mmio_enter("rpmh_wr", (uint64_t)off);
+ 	__asm__ volatile("dmb oshst" ::: "memory");
+ 	*(volatile uint32_t *)(base + off) = value;
+ 	__asm__ volatile("dsb osh" ::: "memory");
++	sweet_mmio_exit();
+ }
+ 
+ static bool
+diff --git a/bsd/dev/sweet_vmmu.c b/bsd/dev/sweet_vmmu.c
+--- a/bsd/dev/sweet_vmmu.c
++++ b/bsd/dev/sweet_vmmu.c
+@@ -34,6 +34,7 @@
+ #if defined(ARM64_BOARD_CONFIG_SWEET)
+ #include <sys/param.h>
+ #include <sys/systm.h>
++#include "sweet_stall.h"
+ #include <sys/conf.h>
+ #include <sys/errno.h>
+ #include <sys/ioccom.h>
+@@ -179,11 +180,13 @@
+ {
+ 	uint64_t cbp = vmu_cbp();
+ 	__builtin_arm_dsb(0xb);         /* ISH: the cleaned PTEs before the invalidate */
++	sweet_mmio_enter("vmmu_tlb", (uint64_t)VM_SMMU_PA + cbp + 0x610);
+ 	*vmu_reg(cbp + 0x610) = (uint32_t)vmu_asid;       /* TLBIASID */
+ 	*vmu_reg(cbp + 0x7f0) = 0;                       /* TLBSYNC */
+ 	for (int i = 0; i < 100000 && (*vmu_reg(cbp + 0x7f4) & 1); i++) {
+ 		__builtin_arm_dsb(0xf);
+ 	}
++	sweet_mmio_exit();
+ 	if (*vmu_reg(cbp + 0x7f4) & 1) {
+ 		printf("SWEET VMMU: CB%d TLBSYNC timeout\n", vmu_cb);
+ 	}
