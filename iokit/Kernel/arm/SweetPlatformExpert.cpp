@@ -152,6 +152,75 @@ SweetPlatformExpert::setGMTTimeOfDay(long secs)
 extern "C" void sweet_log_mirror_start(void);
 extern "C" void sweet_poke_start(void);
 extern "C" void sweet_stall_start(void);        /* 1313: osfmk/arm64/sweet_stall.c */
+extern "C" int sweet_reboot_fastboot;
+extern "C" int sweet_pon_set_reboot_reason(uint8_t reason);
+extern "C" int sweet_pon_set_ps_hold_shutdown(void);
+
+#define SWEET_PSCI_SYSTEM_OFF   0x84000008ULL
+#define SWEET_PSCI_SYSTEM_RESET 0x84000009ULL
+#define SWEET_PS_HOLD_PA        0x0c264000ULL
+#define SWEET_IMEM_REASON_PA    0x146ab65cULL
+#define SWEET_RESTART_BOOTLDR   0x77665500U
+
+static volatile uint32_t *sweet_ps_hold_va;
+static volatile uint32_t *sweet_imem_reason_va;
+
+static int
+sweet_halt_restart(unsigned int type)
+{
+	if (type == kPEHaltCPU || type == kPEUPSDelayHaltCPU) {
+		/* Program PM8150 PS_HOLD = SHUTDOWN (0x4) and clear bootloader cookie BEFORE PSCI_SYSTEM_OFF:
+		 * Qualcomm TZ drops PS_HOLD directly and shim.c leaves PON_PS_HOLD_RESET_CTL = HARD_RESET (0x7). */
+		(void)sweet_pon_set_reboot_reason(0x00u);
+		if (sweet_imem_reason_va != NULL) {
+			*sweet_imem_reason_va = 0;
+		}
+		(void)sweet_pon_set_ps_hold_shutdown();
+		IOLog("SWEET POWER: kPEHaltCPU -> PMIC SHUTDOWN + PSCI SYSTEM_OFF\n");
+		__asm__ volatile ("dsb sy" ::: "memory");
+		{
+			register uint64_t x0 __asm__("x0") = SWEET_PSCI_SYSTEM_OFF;
+			__asm__ volatile ("smc #0" : "+r"(x0) :: "x1", "x2", "x3", "memory");
+		}
+		if (sweet_ps_hold_va != NULL) {
+			*sweet_ps_hold_va = 0;
+			__asm__ volatile ("dsb sy" ::: "memory");
+		}
+		for (;;) {
+			__asm__ volatile ("wfe");
+		}
+	}
+	if (type == kPERestartCPU || type == kPEPanicRestartCPU || type == kPEPanicRestartCPUNoCallouts) {
+		bool to_fb = (type != kPERestartCPU) || (sweet_reboot_fastboot != 0);
+		if (to_fb) {
+			(void)sweet_pon_set_reboot_reason(0x02u); /* PON_REASON_BOOTLOADER */
+			if (sweet_imem_reason_va != NULL) {
+				*sweet_imem_reason_va = SWEET_RESTART_BOOTLDR;
+			}
+		} else {
+			(void)sweet_pon_set_reboot_reason(0x00u); /* normal reboot into boot_a */
+			if (sweet_imem_reason_va != NULL) {
+				*sweet_imem_reason_va = 0;
+			}
+		}
+		IOLog("SWEET POWER: %s -> PSCI SYSTEM_RESET (%s)\n",
+		    type == kPERestartCPU ? "kPERestartCPU" : "kPEPanicRestartCPU",
+		    to_fb ? "fastboot" : "normal");
+		__asm__ volatile ("dsb sy" ::: "memory");
+		{
+			register uint64_t x0 __asm__("x0") = SWEET_PSCI_SYSTEM_RESET;
+			__asm__ volatile ("smc #0" : "+r"(x0) :: "x1", "x2", "x3", "memory");
+		}
+		if (sweet_ps_hold_va != NULL) {
+			*sweet_ps_hold_va = 0;
+			__asm__ volatile ("dsb sy" ::: "memory");
+		}
+		for (;;) {
+			__asm__ volatile ("wfe");
+		}
+	}
+	return 0;
+}
 
 bool
 SweetPlatformExpert::start(IOService *provider)
@@ -163,6 +232,13 @@ SweetPlatformExpert::start(IOService *provider)
 		return false;
 	}
 	flame_wdt_start();
+	sweet_ps_hold_va = (volatile uint32_t *)ml_io_map(SWEET_PS_HOLD_PA, 0x1000);
+	sweet_imem_reason_va = (volatile uint32_t *)ml_io_map(SWEET_IMEM_REASON_PA & ~0xfffULL, 0x1000);
+	if (sweet_imem_reason_va != NULL) {
+		sweet_imem_reason_va = (volatile uint32_t *)((uintptr_t)sweet_imem_reason_va + (SWEET_IMEM_REASON_PA & 0xfffULL));
+	}
+	PE_parse_boot_argn("sweetrebootfb", &sweet_reboot_fastboot, sizeof(sweet_reboot_fastboot));
+	PE_halt_restart = sweet_halt_restart;
 	sweet_poke_start();             /* register scripts: bsd/dev/sweet_poke.c */
 	uint32_t rtc = 0;
 	uint8_t ctrl = 0;

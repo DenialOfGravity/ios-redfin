@@ -494,4 +494,78 @@ sweet_spmi_write(unsigned sid, unsigned addr, uint8_t val)
 	    same ? "ok" : "MISMATCH");
 	return same ? 0 : -2;
 }
+/*
+ * 1640 (PWR-06): PM8150 PON helpers for clean UI Shutdown (kPEHaltCPU) and Restart (kPERestartCPU).
+ * - kern.sweet_reboot_fastboot (default 1, boot-arg sweetrebootfb):
+ *     1 = UI Restart keeps PON_REASON_BOOTLOADER + IMEM cookie so ABL enters fastboot (current RAM-boot default).
+ *     0 = UI Restart clears PON_SOFT_RB_SPARE[7:1] + IMEM cookie for normal PC-less reboot into boot_a.
+ */
+#define SWEET_PON_PS_HOLD_CTL   0x085au
+#define SWEET_PON_PS_HOLD_CTL2  0x085bu
+#define SWEET_PON_SOFT_RB_SPARE 0x088fu
+#define SWEET_PON_RESET_EN      0x80u
+#define SWEET_PON_SHUTDOWN      0x4u
+
+int sweet_reboot_fastboot = 1;
+SYSCTL_INT(_kern, OID_AUTO, sweet_reboot_fastboot, CTLFLAG_RW | CTLFLAG_LOCKED,
+    &sweet_reboot_fastboot, 0,
+    "1640 (PWR-06): 1 = UI Restart reboots to fastboot (default); 0 = normal reboot to boot_a");
+
+static int
+sp_pon_write_reg(unsigned addr, uint8_t val)
+{
+	if (addr != SWEET_PON_PS_HOLD_CTL && addr != SWEET_PON_PS_HOLD_CTL2 && addr != SWEET_PON_SOFT_RB_SPARE) {
+		return -1;
+	}
+	if (!sp_ready) {
+		return -1;
+	}
+	uint16_t apid = sp_find_apid(0x0008u); /* SID 0, peripheral 0x08 (PON) */
+	unsigned owner = apid == SP_NO_APID ? 7 : (sp_rd(sp_cfg, 0x700u + 4u * apid) & 7u);
+	vm_offset_t ch = (apid == SP_NO_APID || owner != 0 || sp_poisoned[apid]) ? 0 : sp_chnl_va(apid);
+	if (!ch) {
+		return -1;
+	}
+	uint32_t status = 0;
+	__asm__ volatile ("dmb oshst" ::: "memory");
+	*(volatile uint32_t *)(ch + 0x10u) = val;
+	__asm__ volatile ("dmb oshst" ::: "memory");
+	*(volatile uint32_t *)(ch + 0x00u) = ((addr & 0xffu) << 4);
+	__asm__ volatile ("dsb osh" ::: "memory");
+	for (unsigned t = 0; t < 1000; ++t) {
+		status = sp_rd(ch, 0x08u);
+		if (status & 1u) {
+			break;
+		}
+		delay(1);
+	}
+	return (!(status & 1u) || (status & 0x0eu)) ? -1 : 0;
+}
+
+int sweet_pon_set_reboot_reason(uint8_t reason);
+int
+sweet_pon_set_reboot_reason(uint8_t reason)
+{
+	uint8_t cur = 0;
+	if (sweet_spmi_read(0, SWEET_PON_SOFT_RB_SPARE, &cur) != 0) {
+		return -1;
+	}
+	return sp_pon_write_reg(SWEET_PON_SOFT_RB_SPARE, (uint8_t)((cur & 1u) | ((reason & 0x7fu) << 1)));
+}
+
+int sweet_pon_set_ps_hold_shutdown(void);
+int
+sweet_pon_set_ps_hold_shutdown(void)
+{
+	uint8_t ctl = 0, ctl2 = 0;
+	if (sweet_spmi_read(0, SWEET_PON_PS_HOLD_CTL, &ctl) != 0 ||
+	    sweet_spmi_read(0, SWEET_PON_PS_HOLD_CTL2, &ctl2) != 0) {
+		return -1;
+	}
+	int rc = sp_pon_write_reg(SWEET_PON_PS_HOLD_CTL2, (uint8_t)(ctl2 & ~SWEET_PON_RESET_EN));
+	delay(1000);
+	rc |= sp_pon_write_reg(SWEET_PON_PS_HOLD_CTL, (uint8_t)((ctl & ~0x0fu) | SWEET_PON_SHUTDOWN));
+	rc |= sp_pon_write_reg(SWEET_PON_PS_HOLD_CTL2, (uint8_t)(ctl2 | SWEET_PON_RESET_EN));
+	return rc;
+}
 #endif /* ARM64_BOARD_CONFIG_SWEET */
