@@ -97,7 +97,7 @@ diff --git a/bsd/dev/sweet_spmi.c b/bsd/dev/sweet_spmi.c
 diff --git a/iokit/Kernel/arm/SweetPlatformExpert.cpp b/iokit/Kernel/arm/SweetPlatformExpert.cpp
 --- a/iokit/Kernel/arm/SweetPlatformExpert.cpp
 +++ b/iokit/Kernel/arm/SweetPlatformExpert.cpp
-@@ -152,6 +152,70 @@
+@@ -152,6 +152,75 @@
  extern "C" void sweet_log_mirror_start(void);
  extern "C" void sweet_poke_start(void);
  extern "C" void sweet_stall_start(void);        /* 1313: osfmk/arm64/sweet_stall.c */
@@ -118,14 +118,19 @@ diff --git a/iokit/Kernel/arm/SweetPlatformExpert.cpp b/iokit/Kernel/arm/SweetPl
 +sweet_halt_restart(unsigned int type)
 +{
 +	if (type == kPEHaltCPU || type == kPEUPSDelayHaltCPU) {
-+		IOLog("SWEET POWER: kPEHaltCPU -> PSCI SYSTEM_OFF\n");
++		/* Program PM8150 PS_HOLD = SHUTDOWN (0x4) and clear bootloader cookie BEFORE PSCI_SYSTEM_OFF:
++		 * Qualcomm TZ drops PS_HOLD directly and shim.c leaves PON_PS_HOLD_RESET_CTL = HARD_RESET (0x7). */
++		(void)sweet_pon_set_reboot_reason(0x00u);
++		if (sweet_imem_reason_va != NULL) {
++			*sweet_imem_reason_va = 0;
++		}
++		(void)sweet_pon_set_ps_hold_shutdown();
++		IOLog("SWEET POWER: kPEHaltCPU -> PMIC SHUTDOWN + PSCI SYSTEM_OFF\n");
 +		__asm__ volatile ("dsb sy" ::: "memory");
 +		{
 +			register uint64_t x0 __asm__("x0") = SWEET_PSCI_SYSTEM_OFF;
 +			__asm__ volatile ("smc #0" : "+r"(x0) :: "x1", "x2", "x3", "memory");
 +		}
-+		/* Fallback if PSCI_SYSTEM_OFF returns: program PMIC SHUTDOWN and drop PS_HOLD */
-+		(void)sweet_pon_set_ps_hold_shutdown();
 +		if (sweet_ps_hold_va != NULL) {
 +			*sweet_ps_hold_va = 0;
 +			__asm__ volatile ("dsb sy" ::: "memory");
