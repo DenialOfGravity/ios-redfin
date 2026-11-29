@@ -617,6 +617,7 @@ OSDefineMetaClassAndStructors(IOMobileFramebufferUserClient, IOUserClient);
 extern "C" {
 uint32_t sweet_bl_trace = 3;
 uint32_t sweet_bl_fix = 59;     /* 1 + 2 + 8 + 16 (wake cached ALS) + 32 (True Tone); bit 4 keep-alive off */
+uint32_t sweet_bl_nits = 1;     /* 1520 (SEN-01): new-backlight-architecture + brightness-nits writes */
 }
 static IOSimpleLock *sweet_blt_lock;
 static uint64_t sweet_blt_refill;
@@ -1423,6 +1424,27 @@ AppleARMBacklight::setProperties(OSObject *properties)
 	OSNumber *b = d ? OSDynamicCast(OSNumber, d->getObject("brightness")) : NULL;
 	sweet_blt_props("AppleARMBacklight", properties);       /* 1099 */
 	if (b == NULL) {
+		OSNumber *bn = (d && sweet_bl_nits) ? OSDynamicCast(OSNumber, d->getObject("brightness-nits")) : NULL;
+		if (bn != NULL) {
+			uint64_t nits_q16 = bn->unsigned64BitValue();
+			uint64_t max_q16 = (uint64_t)SWEET_BL_MAX_NITS << 16;
+			uint32_t level;
+			if (nits_q16 == 0) {
+				level = 0;
+			} else if (nits_q16 >= max_q16) {
+				level = SWEET_BL_MAX;
+			} else {
+				level = SWEET_BL_MIN + (uint32_t)((nits_q16 * (SWEET_BL_MAX - SWEET_BL_MIN)) / max_q16);
+			}
+			static uint32_t nlogs;
+			if (nlogs++ < 8 || (sweet_bl_trace & 1)) {
+				IOLog("SWEET BL: backlight brightness-nits %llu.%02llu -> level %u\n",
+				    nits_q16 >> 16, ((nits_q16 & 0xffff) * 100) >> 16, level);
+			}
+			fFB->blSet(level);
+			publish(level);
+			return kIOReturnSuccess;
+		}
 		return d ? kIOReturnSuccess : kIOReturnBadArgument;
 	}
 	int32_t v = (int32_t)b->unsigned32BitValue();
@@ -1596,6 +1618,7 @@ AppleCLCD::start(IOService *provider)
 	}
 	PE_parse_boot_argn("sweetbltrace", &sweet_bl_trace, sizeof(sweet_bl_trace));
 	PE_parse_boot_argn("sweetblfix", &sweet_bl_fix, sizeof(sweet_bl_fix));
+	PE_parse_boot_argn("sweetblnits", &sweet_bl_nits, sizeof(sweet_bl_nits));
 	if (blStart()) {
 		uint32_t blOn = 0;
 		PE_parse_boot_argn("sweetbl", &blOn, sizeof(blOn));
@@ -1605,6 +1628,29 @@ AppleCLCD::start(IOService *provider)
 			sweet_bl_service = bl;  /* 1101 */
 			bl->retain();
 			bl->setProperty("backlight-control", true);
+			if (sweet_bl_nits) {
+				static const uint32_t mkt[101] = {
+				0x0020000u, 0x00232c1u, 0x002a4e6u, 0x0034888u, 0x00417c3u, 0x0050eecu, 0x0062b66u, 0x0076b31u,
+				0x008ccb2u, 0x00a4e94u, 0x00befb8u, 0x00daf24u, 0x00f8bfdu, 0x0118580u, 0x0139afeu, 0x015cbdcu,
+				0x0181788u, 0x01a7d7eu, 0x01cfd47u, 0x01f9670u, 0x0224892u, 0x025134bu, 0x027f63fu, 0x02af118u,
+				0x02e0386u, 0x0312d3bu, 0x0346defu, 0x037c55du, 0x03b3344u, 0x03eb765u, 0x0425185u, 0x046016au,
+				0x049c6dfu, 0x04da1aeu, 0x05191a5u, 0x0559695u, 0x059b04eu, 0x05ddea4u, 0x062216cu, 0x066787cu,
+				0x06ae3abu, 0x06f62d3u, 0x073f5cfu, 0x0789c78u, 0x07d56acu, 0x0822449u, 0x087052du, 0x08bf938u,
+				0x091004au, 0x0961a44u, 0x09b4709u, 0x0a0867bu, 0x0a5d87fu, 0x0ab3cf9u, 0x0b0b3cdu, 0x0b63ce1u,
+				0x0bbd81du, 0x0c18566u, 0x0c744a4u, 0x0cd15c0u, 0x0d2f8a2u, 0x0d8ed32u, 0x0def35cu, 0x0e50b08u,
+				0x0eb3421u, 0x0f16e92u, 0x0f7ba47u, 0x0fe172cu, 0x104852cu, 0x10b0435u, 0x1119432u, 0x1183512u,
+				0x11ee6c2u, 0x125a930u, 0x12c7c4bu, 0x1336000u, 0x13a5440u, 0x14158f8u, 0x1486e1au, 0x14f9393u,
+				0x156c955u, 0x15e0f50u, 0x1656573u, 0x16ccbb1u, 0x17441fau, 0x17bc840u, 0x1835e73u, 0x18b0486u,
+				0x192ba6au, 0x19a8012u, 0x1a25570u, 0x1aa3a77u, 0x1b22f18u, 0x1ba3348u, 0x1c246fau, 0x1ca6a1fu,
+				0x1d29cadu, 0x1dade97u, 0x1e32fd0u, 0x1eb904cu, 0x1f40000u,
+				};
+				bl->setProperty("new-backlight-architecture", true);
+				OSData *mktd = OSData::withBytes(mkt, sizeof(mkt));
+				if (mktd != NULL) {
+					bl->setProperty("backlight-marketing-table", mktd);
+					mktd->release();
+				}
+			}
 			bl->publish(SWEET_BL_MAX / 2);
 			bl->registerService();
 			fBlSvc = true;

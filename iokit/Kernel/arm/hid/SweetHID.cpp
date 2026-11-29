@@ -787,6 +787,7 @@ static const SweetSensorInfo gSweetSensorInfo[SWEET_SENSOR_COUNT] = {
 
 /* Runtime knobs (`poke m knob NAME VALUE`); the defaults are guesses the phone has to confirm. */
 extern "C" uint32_t sweet_bl_fix;
+extern "C" { uint32_t sweet_als_throttle = 1; }
 extern "C" volatile int sweet_display_off;
 extern "C" uint32_t sweet_pm_idle_flags;
 static struct {
@@ -1067,6 +1068,7 @@ private:
 	uint64_t        fKeep;          /* 1099: keep-alive samples sent */
 	void            keepAliveArm(void);
 	struct sweet_motion_sample fLastReal;   /* 1298: cached real ALS sample for instant wake repost */
+	uint64_t        fLastDispatch;          /* 1520: last real ALS dispatch time (abstime) */
 	bool            fHasReal, fWakePending;
 };
 OSDefineMetaClassAndStructors(SweetHIDSensor, IOHIDEventService);
@@ -1112,6 +1114,7 @@ SweetHIDSensor::start(IOService *provider)
 	}
 	fInterval = info->interval;
 	if (i == SWEET_SENSOR_ALS) {
+		PE_parse_boot_argn("sweetalsthrottle", &sweet_als_throttle, sizeof(sweet_als_throttle));
 		fInitTimer = IOTimerEventSource::timerEventSource(this, &SweetHIDSensor::initialFired);
 		if (fInitTimer && _hidWorkLoop->addEventSource(fInitTimer) != kIOReturnSuccess) {
 			OSSafeReleaseNULL(fInitTimer);
@@ -1285,6 +1288,7 @@ SweetHIDSensor::setProperties(OSObject *properties)
 			    newInt != 0 && (!fIntervalSet || fInterval == 0);
 			fInterval = newInt;
 			fIntervalSet = 1;
+			fLastDispatch = 0;
 			armKeep = true;
 			if (wake && fInitTimer) {
 				fWakePending = true;
@@ -1611,11 +1615,24 @@ SweetHIDSensor::post(const struct sweet_motion_sample *s, IOHIDEvent **built)
 		}
 		int64_t lux = (lux_q16 + 32768) >> 16;
 		if (!built && !synthetic) {
+			bool drop = false;
 			IOLockLock(fLock);
 			fLastReal = *s;
 			fHasReal = true;
 			fWakePending = false;
+			if (sweet_als_throttle && fInterval > 0) {
+				uint64_t min_dt;
+				nanoseconds_to_absolutetime((uint64_t)fInterval * NSEC_PER_USEC, &min_dt);
+				if (fLastDispatch != 0 && now >= fLastDispatch && (now - fLastDispatch) < min_dt) {
+					drop = true;
+				} else {
+					fLastDispatch = now;
+				}
+			}
 			IOLockUnlock(fLock);
+			if (drop) {
+				return 0;
+			}
 		}
 		if (sweet_bl_fix & 32) {
 			int64_t c0_q16, c1_q16, c2_q16, cct;

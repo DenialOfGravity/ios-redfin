@@ -27,6 +27,7 @@
 #include <sys/ioccom.h>
 #include <sys/proc.h>
 #include <sys/uio.h>
+#include <sys/sysctl.h>
 #include <miscfs/devfs/devfs.h>
 #include <kern/clock.h>
 #include <kern/locks.h>
@@ -515,4 +516,11 @@ sweet_motion_cmd(const char *s, const char *end)
 		printf("SWEET MOTION: m fake SENSOR [V...] | rot N | stop | secs N | status | log | knob NAME V | knobs\n");
 	}
 }
+/* 1520 (SEN-01): AppleARMBacklight new-backlight-architecture + brightness-nits & ALS throttle */
+extern uint32_t sweet_bl_nits;
+extern uint32_t sweet_als_throttle;
+SYSCTL_UINT(_kern, OID_AUTO, sweet_bl_nits, CTLFLAG_RW | CTLFLAG_LOCKED, &sweet_bl_nits, 0,
+    "1520: 1 = publish new-backlight-architecture & handle brightness-nits (16.16) (default 1); 0 = legacy");
+SYSCTL_UINT(_kern, OID_AUTO, sweet_als_throttle, CTLFLAG_RW | CTLFLAG_LOCKED, &sweet_als_throttle, 0,
+    "1520: 1 = throttle real ALS dispatches to client ReportInterval (default 1); 0 = unthrottled");
 #endif /* ARM64_BOARD_CONFIG_SWEET */
