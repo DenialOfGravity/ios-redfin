@@ -26,6 +26,7 @@
 #if defined(ARM64_BOARD_CONFIG_SWEET)
 #include <sys/param.h>
 #include <sys/systm.h>
+#include "sweet_stall.h"
 #include <sys/errno.h>
 #include <sys/sysctl.h>
 #include <kern/clock.h>
@@ -78,17 +79,21 @@ static int fpc_wait_last;
 static uint32_t
 fpc_rd(vm_offset_t base, uint32_t off)
 {
+	sweet_mmio_enter("fpc_rd", (uint64_t)off);
 	uint32_t v = *(volatile uint32_t *)(base + off);
 	__asm__ volatile("dmb oshld" ::: "memory");
+	sweet_mmio_exit();
 	return v;
 }
 
 static void
 fpc_wr(vm_offset_t base, uint32_t off, uint32_t val)
 {
+	sweet_mmio_enter("fpc_wr", (uint64_t)off);
 	__asm__ volatile("dmb oshst" ::: "memory");
 	*(volatile uint32_t *)(base + off) = val;
 	__asm__ volatile("dsb osh" ::: "memory");
+	sweet_mmio_exit();
 }
 
 /* Under fpc_lock. */

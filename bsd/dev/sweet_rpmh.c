@@ -6,6 +6,7 @@
 #if defined(ARM64_BOARD_CONFIG_SWEET)
 #include <sys/param.h>
 #include <sys/systm.h>
+#include "sweet_stall.h"
 #include <sys/errno.h>
 #include <kern/clock.h>
 #include <machine/machine_routines.h>
@@ -175,17 +176,21 @@ SYSCTL_UINT(_kern, OID_AUTO, sweet_rpmh_recover, CTLFLAG_RW | CTLFLAG_LOCKED, &r
 static uint32_t
 rh_read(vm_offset_t base, uint32_t off)
 {
+	sweet_mmio_enter("rpmh_rd", (uint64_t)off);
 	uint32_t v = *(volatile uint32_t *)(base + off);
 	__asm__ volatile("dmb oshld" ::: "memory");
+	sweet_mmio_exit();
 	return v;
 }
 
 static void
 rh_write(vm_offset_t base, uint32_t off, uint32_t value)
 {
+	sweet_mmio_enter("rpmh_wr", (uint64_t)off);
 	__asm__ volatile("dmb oshst" ::: "memory");
 	*(volatile uint32_t *)(base + off) = value;
 	__asm__ volatile("dsb osh" ::: "memory");
+	sweet_mmio_exit();
 }
 
 static bool

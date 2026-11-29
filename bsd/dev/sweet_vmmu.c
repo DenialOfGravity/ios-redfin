@@ -34,6 +34,7 @@
 #if defined(ARM64_BOARD_CONFIG_SWEET)
 #include <sys/param.h>
 #include <sys/systm.h>
+#include "sweet_stall.h"
 #include <sys/conf.h>
 #include <sys/errno.h>
 #include <sys/ioccom.h>
@@ -179,11 +180,13 @@ vmu_tlb_flush(void)
 {
 	uint64_t cbp = vmu_cbp();
 	__builtin_arm_dsb(0xb);         /* ISH: the cleaned PTEs before the invalidate */
+	sweet_mmio_enter("vmmu_tlb", (uint64_t)VM_SMMU_PA + cbp + 0x610);
 	*vmu_reg(cbp + 0x610) = (uint32_t)vmu_asid;       /* TLBIASID */
 	*vmu_reg(cbp + 0x7f0) = 0;                       /* TLBSYNC */
 	for (int i = 0; i < 100000 && (*vmu_reg(cbp + 0x7f4) & 1); i++) {
 		__builtin_arm_dsb(0xf);
 	}
+	sweet_mmio_exit();
 	if (*vmu_reg(cbp + 0x7f4) & 1) {
 		printf("SWEET VMMU: CB%d TLBSYNC timeout\n", vmu_cb);
 	}
