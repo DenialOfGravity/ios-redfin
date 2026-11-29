@@ -1,6 +1,6 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Gemini <noreply@google.com>
-Date: Sun, 29 Nov 2026 23:47:00 +0100
+Date: Sun, 29 Nov 2026 23:52:00 +0100
 Subject: [PATCH] 1620 redfin: RPMh SLEEP/WAKE TCS programming and screen-off bus vote relaxation (PWR-02)
 
 ---
@@ -40,7 +40,7 @@ diff --git a/bsd/dev/sweet_rpmh.c b/bsd/dev/sweet_rpmh.c
  	rh_seq_begin(&rh_votes_seq);
  	unsigned i;
  	for (i = 0; i < rh_last_n && rh_last[i].addr != addr; i++) {
-@@ -1129,4 +1148,184 @@
+@@ -1129,4 +1148,199 @@
  	}
  	return ENODEV;
  }
@@ -189,7 +189,7 @@ diff --git a/bsd/dev/sweet_rpmh.c b/bsd/dev/sweet_rpmh.c
 +		return;
 +	}
 +	int disp = sweet_display_off ? 1 : 0;
-+	if (rh_sw_dirty || disp != rh_sw_last_disp) {
++	if (rh_sw_dirty || disp != rh_sw_last_disp || rh_sw_flushes == 0) {
 +		rh_sw_last_disp = disp;
 +		(void)sweet_rpmh_sw_flush();
 +	}
@@ -202,6 +202,21 @@ diff --git a/bsd/dev/sweet_rpmh.c b/bsd/dev/sweet_rpmh.c
 +	return rh_sw_mode;
 +}
 +
++static int
++sysctl_sweet_rpmh_sw SYSCTL_HANDLER_ARGS
++{
++#pragma unused(oidp, arg1, arg2)
++	unsigned val = rh_sw_mode;
++	int err = sysctl_handle_int(oidp, &val, 0, req);
++	if (err || req->newptr == USER_ADDR_NULL) {
++		return err;
++	}
++	rh_sw_mode = val;
++	if ((rh_sw_mode & 1u) && rh_sw_cnt > 0) {
++		(void)sweet_rpmh_sw_flush();
++	}
++	return 0;
++}
 +static int
 +sysctl_sweet_rpmh_sw_state SYSCTL_HANDLER_ARGS
 +{
@@ -219,8 +234,8 @@ diff --git a/bsd/dev/sweet_rpmh.c b/bsd/dev/sweet_rpmh.c
 +	}
 +	return SYSCTL_OUT(req, buf, (size_t)n + 1);
 +}
-+SYSCTL_UINT(_kern, OID_AUTO, sweet_rpmh_sw, CTLFLAG_RW | CTLFLAG_LOCKED, &rh_sw_mode, 0,
-+    "1620 (PWR-02): RPMh sleep/wake TCS mode (0=off, 1=program SLEEP/WAKE TCS 2..7, +2=drop MC0/SH0 on screen-off)");
++SYSCTL_PROC(_kern, OID_AUTO, sweet_rpmh_sw, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0,
++    sysctl_sweet_rpmh_sw, "I", "1620 (PWR-02): RPMh sleep/wake TCS mode (0=off, 1=program SLEEP/WAKE TCS 2..7, +2=drop MC0/SH0 on screen-off)");
 +SYSCTL_PROC(_kern, OID_AUTO, sweet_rpmh_sw_state, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, NULL, 0,
 +    sysctl_sweet_rpmh_sw_state, "A", "1620 (PWR-02): RPMh sleep/wake TCS programming status");
 +
@@ -243,7 +258,7 @@ diff --git a/bsd/dev/sweet_gpu.c b/bsd/dev/sweet_gpu.c
  {
  	uint32_t on = 1;
  	PE_parse_boot_argn("sweetddr", &on, sizeof(on));
-@@ -296,10 +301,33 @@
+@@ -296,10 +301,36 @@
  		return;
  	}
  	static const char *const bcm[] = { "MC0", "SH0" };
@@ -270,6 +285,9 @@ diff --git a/bsd/dev/sweet_gpu.c b/bsd/dev/sweet_gpu.c
 +gpu_bus_pm_tick(void)
 +{
 +	sweet_rpmh_sw_tick();
++	if (!gpu_ready) {
++		return;
++	}
 +	bool want_low = (sweet_display_off != 0) && ((sweet_rpmh_sw_flags() & 2u) != 0);
 +	if (want_low && !gpu_bus_sleep_voted) {
 +		gpu_bus_sleep_voted = 1;
@@ -280,7 +298,7 @@ diff --git a/bsd/dev/sweet_gpu.c b/bsd/dev/sweet_gpu.c
  	}
  }
  
-@@ -617,7 +645,8 @@
+@@ -617,7 +648,8 @@
  		if (!(dcvs_on & 1) || !gpu_ready) {
  			last_abs = 0;
  			counter_on = false;
@@ -290,7 +308,7 @@ diff --git a/bsd/dev/sweet_gpu.c b/bsd/dev/sweet_gpu.c
  			assert_wait((event_t)&dcvs_chan, THREAD_UNINT);
  			if (!(dcvs_on & 1) || !gpu_ready) {
  				thread_block(THREAD_CONTINUE_NULL);
-@@ -744,7 +773,8 @@
+@@ -744,7 +776,8 @@
  			log_abs = now;
  		}
  sleep:
