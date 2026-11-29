@@ -1,59 +1,9 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Gemini <noreply@google.com>
-Date: Mon, 30 Nov 2026 00:23:00 +0100
-Subject: [PATCH] 1620 redfin: RPMh sleep/wake accounting & screen-off bus vote relaxation (PWR-02)
+Date: Mon, 30 Nov 2026 00:23:30 +0100
+Subject: [PATCH] 1620 redfin: RPMh sleep/wake TCS accounting & flush state (PWR-02)
 
 ---
-diff --git a/bsd/dev/sweet_gpu.c b/bsd/dev/sweet_gpu.c
-index e30cd28..8794afa 100644
---- a/bsd/dev/sweet_gpu.c
-+++ b/bsd/dev/sweet_gpu.c
-@@ -290,2 +290,25 @@ int sweet_rpmh_vote(unsigned client, const char *res, unsigned n, const uint32_t
- extern volatile int sweet_display_off;
-+extern unsigned sweet_rpmh_sw_flags(void);
-+extern void sweet_rpmh_sw_tick(void);
-+static int gpu_bus_sleep_voted;
-+
-+static void
-+gpu_bus_vote_level(bool low_power)
-+{
-+	uint32_t on = 1;
-+	PE_parse_boot_argn("sweetddr", &on, sizeof(on));
-+	if (!on) {
-+		return;
-+	}
-+	static const char *const bcm[] = { "MC0", "SH0" };
-+	uint32_t val = low_power
-+	    ? (1u << 30 | 1u << 29 | 1u << 14 | 1u)
-+	    : (1u << 30 | 1u << 29 | 0x3fffu << 14 | 0x3fffu);
-+	for (unsigned i = 0; i < sizeof(bcm) / sizeof(bcm[0]); i++) {
-+		uint32_t off = 0;
-+		int rc = sweet_rpmh_vote(1, bcm[i], 1, &off, &val);
-+		a6_log("bus vote %s %s -> %d\n", bcm[i], low_power ? "low" : "top", rc);
-+	}
-+}
-+
- static void
-@@ -296,2 +319,15 @@ gpu_bus_vote(void)
- 
-+static void
-+gpu_bus_pm_tick(void)
-+{
-+	sweet_rpmh_sw_tick();
-+	if (!gpu_ready) {
-+		return;
-+	}
-+	bool want_low = (sweet_display_off != 0) && ((sweet_rpmh_sw_flags() & 2u) != 0);
-+	if (want_low && !gpu_bus_sleep_voted) {
-+		gpu_bus_sleep_voted = 1;
-+		gpu_bus_vote_level(true);
-+	} else if (!want_low && gpu_bus_sleep_voted) {
-+		gpu_bus_sleep_voted = 0;
- 		gpu_bus_vote_level(false);
-@@ -739,2 +775,3 @@ dcvs_thread(void *arg __unused, wait_result_t wr __unused)
- 			win_busy = win_ticks = 0;
-+			log_abs = now;
- 		}
 diff --git a/bsd/dev/sweet_rpmh.c b/bsd/dev/sweet_rpmh.c
 index 5ca67f0..af1a503 100644
 --- a/bsd/dev/sweet_rpmh.c
