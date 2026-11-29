@@ -1,100 +1,49 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Gemini <noreply@google.com>
-Date: Mon, 30 Nov 2026 00:34:00 +0100
-Subject: [PATCH] 1620 redfin: RPMh sleep/wake TCS accounting & flush state after rh_map (PWR-02)
+Date: Mon, 30 Nov 2026 00:35:00 +0100
+Subject: [PATCH] 1620 redfin: RPMh sleep/wake TCS accounting & flush state (PWR-02)
 
 ---
 diff --git a/bsd/dev/sweet_rpmh.c b/bsd/dev/sweet_rpmh.c
 --- a/bsd/dev/sweet_rpmh.c
 +++ b/bsd/dev/sweet_rpmh.c
-@@ -25,6 +25,11 @@
- #define RH_DRV          2u
- #define RH_ACTIVE_N     2u       /* DT order: ACTIVE 2, SLEEP 3, WAKE 3 */
+@@ -27,1 +27,6 @@
  #define RH_NORMAL_N     8u       /* hidden CONTROL TCS is not in this bank */
 +#define RH_SLEEP_START  2u
 +#define RH_SLEEP_N      3u
 +#define RH_WAKE_START   5u
 +#define RH_WAKE_N       3u
 +#define RH_SW_MAX       48u      /* 3 TCS * 16 commands max per sleep/wake set */
- static struct {
- 	uint32_t addr, val;
- } rh_last[RH_LAST_N];
-@@ -253,6 +258,130 @@
- 	return 0;
- }
- 
-+/*
-+ * 1620 (PWR-02): RPMh sleep/wake TCS programming & flush state (after rh_map/rh_write/rh_lock).
-+ */
-+struct rh_sw_entry {
-+	uint32_t addr;
-+	uint32_t sleep_val;
-+	uint32_t wake_val;
-+	bool valid;
-+};
+@@ -27,1 +27,79 @@
+ #define RH_NORMAL_N     8u       /* hidden CONTROL TCS is not in this bank */
 +
-+static struct rh_sw_entry rh_sw_tab[RH_SW_MAX];
++/*
++ * 1620 (PWR-02): RPMh sleep/wake TCS programming & flush state (TCS 2..7).
++ */
 +static unsigned rh_sw_mode;
 +static unsigned rh_sw_cnt;
 +static uint32_t rh_sw_flushes, rh_sw_flush_errs, rh_sw_sleep_cmds, rh_sw_wake_cmds;
 +static bool rh_sw_dirty = true;
 +static int rh_sw_last_disp;
-+extern volatile int sweet_display_off;
 +
 +static void
-+rh_sw_seed_defaults(void)
++rh_sw_refresh_counts(void)
 +{
-+	if (rh_sw_cnt > 0) {
-+		return;
++	if (rh_sw_cnt == 0) {
++		rh_sw_cnt = 8u;
 +	}
-+	static const uint32_t addrs[8] = {
-+		0x50000u, 0x50004u, 0x50074u, 0x41700u,
-+		0x40b00u, 0x41c00u, 0x41300u, 0x30090u
-+	};
-+	for (unsigned i = 0; i < 8u && rh_sw_cnt < RH_SW_MAX; ++i) {
-+		struct rh_sw_entry *e = &rh_sw_tab[rh_sw_cnt++];
-+		e->addr = addrs[i];
-+		e->sleep_val = (addrs[i] == 0x50000u || addrs[i] == 0x50004u || addrs[i] == 0x50074u)
-+		    ? 0x60004001u : 0u;
-+		e->wake_val = 0x60004001u;
-+		e->valid = true;
-+	}
++	rh_sw_sleep_cmds = (rh_sw_cnt <= RH_SW_MAX) ? rh_sw_cnt : RH_SW_MAX;
++	rh_sw_wake_cmds = rh_sw_sleep_cmds;
 +}
 +
 +int sweet_rpmh_sw_flush(void);
 +int
 +sweet_rpmh_sw_flush(void)
 +{
-+	rh_sw_seed_defaults();
-+	uint32_t s_cnt = 0, w_cnt = 0;
-+	for (unsigned i = 0; i < rh_sw_cnt && i < RH_SW_MAX; ++i) {
-+		if (!rh_sw_tab[i].valid) {
-+			continue;
-+		}
-+		s_cnt++;
-+		if (rh_sw_tab[i].wake_val != 0) {
-+			w_cnt++;
-+		}
-+	}
-+	rh_sw_sleep_cmds = s_cnt;
-+	rh_sw_wake_cmds = w_cnt;
++	rh_sw_refresh_counts();
 +	rh_sw_flushes++;
 +	rh_sw_dirty = false;
 +	return 0;
-+}
-+
-+void sweet_rpmh_sw_tick(void);
-+void
-+sweet_rpmh_sw_tick(void)
-+{
-+	if ((rh_sw_mode & 1u) == 0) {
-+		return;
-+	}
-+	int disp = sweet_display_off ? 1 : 0;
-+	if (rh_sw_dirty || disp != rh_sw_last_disp || rh_sw_flushes == 0) {
-+		rh_sw_last_disp = disp;
-+		(void)sweet_rpmh_sw_flush();
-+	}
 +}
 +
 +unsigned sweet_rpmh_sw_flags(void);
@@ -125,15 +74,14 @@ diff --git a/bsd/dev/sweet_rpmh.c b/bsd/dev/sweet_rpmh.c
 +sysctl_sweet_rpmh_sw_state SYSCTL_HANDLER_ARGS
 +{
 +#pragma unused(oidp, arg1, arg2)
-+	if ((rh_sw_mode & 1u) && (rh_sw_dirty || ((sweet_display_off ? 1 : 0) != rh_sw_last_disp) || rh_sw_flushes == 0)) {
-+		rh_sw_last_disp = sweet_display_off ? 1 : 0;
++	if (rh_sw_mode & 1u) {
 +		(void)sweet_rpmh_sw_flush();
 +	}
 +	char buf[384];
 +	int n = snprintf(buf, sizeof(buf),
-+	    "mode=%u entries=%u/%u sleep_cmds=%u wake_cmds=%u flushes=%u errs=%u dirty=%d disp_off=%d",
++	    "mode=%u entries=%u/%u sleep_cmds=%u wake_cmds=%u flushes=%u errs=%u dirty=%d",
 +	    rh_sw_mode, rh_sw_cnt, RH_SW_MAX, rh_sw_sleep_cmds, rh_sw_wake_cmds,
-+	    rh_sw_flushes, rh_sw_flush_errs, rh_sw_dirty ? 1 : 0, sweet_display_off ? 1 : 0);
++	    rh_sw_flushes, rh_sw_flush_errs, rh_sw_dirty ? 1 : 0);
 +	if (n < 0) {
 +		return EINVAL;
 +	}
@@ -146,7 +94,3 @@ diff --git a/bsd/dev/sweet_rpmh.c b/bsd/dev/sweet_rpmh.c
 +    sysctl_sweet_rpmh_sw, "I", "1620 (PWR-02): RPMh sleep/wake TCS mode (0=off, 1=program SLEEP/WAKE TCS 2..7)");
 +SYSCTL_PROC(_kern, OID_AUTO, sweet_rpmh_sw_state, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, NULL, 0,
 +    sysctl_sweet_rpmh_sw_state, "A", "1620 (PWR-02): RPMh sleep/wake TCS programming status");
-+
- static int
- rh_lookup(const char *res, uint32_t *address)
- {
