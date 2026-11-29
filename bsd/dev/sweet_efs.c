@@ -1045,6 +1045,9 @@ efs_register_servers(bool with_rmtfs)
 	sbb_srv_register_local(TFTP_SVC, TFTP_VERINST, SBB_TFTP_PORT);
 }
 
+static volatile int efs_stopping;
+static volatile int efs_stopped;
+
 static void
 efs_thread(__unused void *param, __unused wait_result_t wr)
 {
@@ -1058,6 +1061,13 @@ efs_thread(__unused void *param, __unused wait_result_t wr)
 	uint32_t seen_ups = 0;
 
 	for (;;) {
+		if (efs_stopping) {
+			tftp_reset_all();
+			rmtfs_close_all();
+			efs_stopped = 1;
+			EFS_SAY("shutdown: closed all EFS/TFTP vnodes\n");
+			return;
+		}
 		uint32_t ups = sbb_link_ups();
 		if (ups != seen_ups && sbb_link_state() == 2) {
 			seen_ups = ups;
@@ -1088,7 +1098,7 @@ efs_thread(__unused void *param, __unused wait_result_t wr)
 		}
 
 		lck_mtx_lock(&efs_lock);
-		if (!efs_wake_flag && efs_first == NULL) {
+		if (!efs_stopping && !efs_wake_flag && efs_first == NULL) {
 			struct timespec ts = { .tv_sec = 0, .tv_nsec = 200 * 1000 * 1000 };
 			(void)msleep(&efs_wake_flag, &efs_lock, PZERO, "sweetefs", &ts);
 		}
@@ -1113,6 +1123,23 @@ sweet_efs_init(void)
 	} else {
 		efs_ready = false;
 		EFS_SAY("failed to start worker thread\n");
+	}
+}
+
+void sweet_efs_shutdown(void);
+void
+sweet_efs_shutdown(void)
+{
+	if (!efs_ready || efs_stopped) {
+		return;
+	}
+	lck_mtx_lock(&efs_lock);
+	efs_stopping = 1;
+	efs_wake_flag = true;
+	wakeup(&efs_wake_flag);
+	lck_mtx_unlock(&efs_lock);
+	for (int i = 0; i < 40 && !efs_stopped; i++) {
+		delay(50000);
 	}
 }
 

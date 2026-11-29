@@ -245,6 +245,12 @@ reboot_kernel(int howto, char *message)
 		}
 #endif
 
+#if defined(ARM64_BOARD_CONFIG_SWEET)
+		{
+			extern void sweet_efs_shutdown(void);
+			sweet_efs_shutdown();
+		}
+#endif
 		startTime = mach_absolute_time();
 		sync((proc_t)NULL, (void *)NULL, (int *)NULL);
 
