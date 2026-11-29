@@ -1,0 +1,54 @@
+--- a/bsd/dev/sweet_ipa.c
++++ b/bsd/dev/sweet_ipa.c
+@@ -82,6 +82,9 @@
+ #define SHARED_MEM_SIZE         0x054
+ #define FILT_ROUT_HASH_FLUSH    0x14c
+ #define LOCAL_PKT_PROC_CNTXT    0x1e8
++#define QTIME_TIMESTAMP_CFG     0x24c
++#define TIMERS_XO_CLK_DIV_CFG   0x250
++#define TIMERS_PULSE_GRAN_CFG   0x254
+ #define EP_BASE(ep)             (0x0800u + 0x70u * (ep))
+ #define EP_CTRL                 0x00
+ #define EP_CFG                  0x08
+@@ -186,6 +189,7 @@
+ static volatile int ipa_state;                  /* kern.sweet_ipa_state */
+ static volatile int ipa_drv;                    /* kern.sweet_ipa_drv: 1 INIT_DRIVER accepted, -1 refused/none */
+ static bool started;
++static int ipa_qtime_en = 1;            /* 1430 (TEL-01): downstream ipa_cfg_qtime() before modem INIT_DRIVER */
+ static vm_offset_t ipa_va, sh_va, gsi_va, ee1_va;
+ static uint32_t refused_mmio;
+ 
+@@ -779,6 +783,18 @@
+ 	__asm__ volatile ("dsb sy" ::: "memory");
+ 	SAY("hw up: IPA v4.7, local memory zeroed 0x280..0x3000, 25 canaries, LOCAL_PKT_PROC_CNTXT %#x (was %#x), "
+ 	    "filter bitmap %#x, all filter/route slots -> zero rule %#llx\n", base + 0xad0, was, FLT_EP_BITMAP, zero_rule);
++	if (ipa_qtime_en) {
++		uint32_t xo_was = ipa_rd(TIMERS_XO_CLK_DIV_CFG);
++		ipa_wr(QTIME_TIMESTAMP_CFG, 0x00180e8eu);
++		ipa_wr(TIMERS_PULSE_GRAN_CFG, 0x00000123u);
++		if (xo_was & (1u << 31)) {
++			ipa_wr(TIMERS_XO_CLK_DIV_CFG, xo_was & ~(1u << 31));
++		}
++		ipa_wr(TIMERS_XO_CLK_DIV_CFG, xo_was | (1u << 31));
++		uint32_t xo_now = ipa_rd(TIMERS_XO_CLK_DIV_CFG);
++		SAY("qtime: QTIME_TIMESTAMP_CFG=%#x PULSE_GRAN=%#x XO_CLK_DIV %#x -> %#x\n",
++		    ipa_rd(QTIME_TIMESTAMP_CFG), ipa_rd(TIMERS_PULSE_GRAN_CFG), xo_was, xo_now);
++	}
+ 	return 0;
+ }
+ 
+@@ -1873,6 +1889,7 @@
+ 	if (!(sweet_bb & SBB_DATA) || started) {
+ 		return;
+ 	}
++	PE_parse_boot_argn("sweetipaqtime", &ipa_qtime_en, sizeof(ipa_qtime_en));
+ 	started = true;
+ 	sweet_pdp_set_output(ipa_output);
+ 	if (kernel_thread_start(ipa_thread, NULL, &th) == KERN_SUCCESS) {
+@@ -2086,4 +2103,6 @@
+ }
+ SYSCTL_PROC(_kern, OID_AUTO, sweet_ipa_stats, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, NULL, 0, sysctl_ipa_stats, "A",
+     "redfin 1076: kernel IPA data path state and counters");
++SYSCTL_INT(_kern, OID_AUTO, sweet_ipa_qtime, CTLFLAG_RW | CTLFLAG_LOCKED, &ipa_qtime_en, 0,
++    "redfin 1430: 1 (default) = run downstream ipa_cfg_qtime() at IPA hw init so WDS Stop Network / airplane LPM survive (boot-arg sweetipaqtime=0 disables)");
+ #endif /* ARM64_BOARD_CONFIG_SWEET */
