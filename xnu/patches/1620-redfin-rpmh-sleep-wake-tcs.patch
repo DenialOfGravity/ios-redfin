@@ -1,6 +1,6 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Gemini <noreply@google.com>
-Date: Mon, 30 Nov 2026 00:22:00 +0100
+Date: Mon, 30 Nov 2026 00:20:00 +0100
 Subject: [PATCH] 1620 redfin: RPMh sleep/wake accounting & screen-off bus vote relaxation (PWR-02)
 
 ---
@@ -39,11 +39,10 @@ diff --git a/bsd/dev/sweet_rpmh.c b/bsd/dev/sweet_rpmh.c
  	rh_seq_begin(&rh_votes_seq);
  	unsigned i;
  	for (i = 0; i < rh_last_n && rh_last[i].addr != addr; i++) {
-@@ -1131,5 +1149,193 @@
- 	return ENODEV;
+@@ -1134,5 +1152,192 @@
  }
  
-+/*
+ /*
 + * 1620 (PWR-02): Sleep/Wake TCS (TCS 2..4 = SLEEP, TCS 5..7 = WAKE) vote cache & programming.
 + * kern.sweet_rpmh_sw (default 0):
 + *   bit 0 (1): program SLEEP/WAKE TCS sets on vote updates and flush when display turns off.
@@ -285,11 +284,14 @@ diff --git a/bsd/dev/sweet_gpu.c b/bsd/dev/sweet_gpu.c
  		gpu_bus_vote_level(false);
  	}
  }
-@@ -737,6 +773,7 @@
- 			bzero(at_ms, sizeof(at_ms));
+@@ -617,3 +646,4 @@
+ 	for (;;) {
++		if (!(dcvs_on & 1) || !gpu_ready) {
+ 			last_abs = 0;
+ 			counter_on = false;
+@@ -744,3 +774,5 @@
  			switches = boosts = capped = 0;
- 			win_busy = win_ticks = 0;
-+			log_abs = now;
- 		}
++			win_busy = win_ticks = 0;
+ 			log_abs = now;
++		}
  sleep:
- 		gpu_bus_pm_tick();
