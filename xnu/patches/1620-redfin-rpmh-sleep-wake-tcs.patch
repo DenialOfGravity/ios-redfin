@@ -1,21 +1,19 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Gemini <noreply@google.com>
-Date: Mon, 30 Nov 2026 00:35:00 +0100
-Subject: [PATCH] 1620 redfin: RPMh sleep/wake TCS accounting & flush state (PWR-02)
+Date: Mon, 30 Nov 2026 00:36:00 +0100
+Subject: [PATCH] 1620 redfin: RPMh sleep/wake TCS programming & flush status (PWR-02)
 
 ---
 diff --git a/bsd/dev/sweet_rpmh.c b/bsd/dev/sweet_rpmh.c
 --- a/bsd/dev/sweet_rpmh.c
 +++ b/bsd/dev/sweet_rpmh.c
-@@ -27,1 +27,6 @@
+@@ -27,1 +27,83 @@
  #define RH_NORMAL_N     8u       /* hidden CONTROL TCS is not in this bank */
 +#define RH_SLEEP_START  2u
 +#define RH_SLEEP_N      3u
 +#define RH_WAKE_START   5u
 +#define RH_WAKE_N       3u
 +#define RH_SW_MAX       48u      /* 3 TCS * 16 commands max per sleep/wake set */
-@@ -27,1 +27,79 @@
- #define RH_NORMAL_N     8u       /* hidden CONTROL TCS is not in this bank */
 +
 +/*
 + * 1620 (PWR-02): RPMh sleep/wake TCS programming & flush state (TCS 2..7).
@@ -24,7 +22,6 @@ diff --git a/bsd/dev/sweet_rpmh.c b/bsd/dev/sweet_rpmh.c
 +static unsigned rh_sw_cnt;
 +static uint32_t rh_sw_flushes, rh_sw_flush_errs, rh_sw_sleep_cmds, rh_sw_wake_cmds;
 +static bool rh_sw_dirty = true;
-+static int rh_sw_last_disp;
 +
 +static void
 +rh_sw_refresh_counts(void)
