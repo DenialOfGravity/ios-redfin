@@ -52,13 +52,16 @@ note_1116 = "Re-baselined from claude/redfin-handover-2026-11-16.md sections 1 a
 # def-1127 78d36c3391 + 1520 Auto-Brightness (AppleARMBacklight new-backlight-architecture + 101-entry 16.16
 # backlight-marketing-table + brightness-nits handler, kern.sweet_bl_nits=1; SweetHIDALS ReportInterval throttle,
 # kern.sweet_als_throttle=1); image rsen01c (base rdef1127, same cmdline). Previous default: def-1127 78d36c3391 / rdef1127.
-image = "rsen01c"
-base = "rdef1127"
-kernel_dir = "builds/xnu/wq_SEN-01-9343f28025"
-kernel_branch = "wq/SEN-01"
-kernel_sha = "9343f28025"
-kernel_uuid = "84DF5F47-6493-3249-9DA7-D44B7CA69F47"
-cmdline_file = "rsen01c/rsen01c.cmdline"
+# 2026-11-29 (Phase 0 integration): kernel int-1129 69451a29d4 (local, bundle agent/stage/int-1129.bundle) =
+# rsen01c (1520 SEN-01) + 1430 (TEL-01 ipa_cfg_qtime) + 1440 (TEL-02 IODeviceTree:/baseband) + 1510/1511 (LOC-03
+# gyro deg/s, cal bias, DeviceMotion {0xff0c,4/8}); image rint1129 (base rsen01c, same cmdline). Previous: rsen01c.
+image = "rint1129"
+base = "rsen01c"
+kernel_dir = "builds/xnu/int-1129-69451a29d4"
+kernel_branch = "int-1129"
+kernel_sha = "69451a29d4"
+kernel_uuid = "89361010-C214-3D1C-AD55-E8439D8C94FD"
+cmdline_file = "rint1129/rint1129.cmdline"
 bootargs = "debug=0xc serial=3 cpus=8 rd=ufsroot0 ufsrw=1 rootrw=1 unentitled_ios_sim_launch=1 ignition_level=1 launchd_unsecure_cache=1 wdt=-1 sweetfb_noconsole=1 sweetfb_hz=90 sweetusb=2 sweetgpufreq=4 sweetbattery=1 sweetgpu=1 sweetmtl=2 sectouch=1 sweethaptic=2 sweetbl=1 sweetnull=backboardd sweettorch=2 sweetcam=2 sweetcamdev=1 flamecpufreq=2 sweetbig=2 adsp=2 adsp_sleep=1 sndgpio=1 sound=4 mic=1 micgain=51 sweetbtnub=7 btbridge=1 sweetfbx=263 sectouchx=0xd sweetfbflip=1 sweetgov=4060 sweetrtcoff=1792779327 xram=15 sweetabp=15 sweetbb=31 sweetufs=15 sweetubwc=2 sweettouchid=1 sweetui90=29"
 
 [managed]
@@ -96,6 +99,7 @@ volatile = [
   "/var/local/hmetal/ca/trace-go",
   "/var/local/hmetal/ca/dd-go",
   "/var/local/loc.status",
+  "/var/local/xtra/xtra3.bin",
   "/var/local/locd.lock-kept",
   "/var/local/tz/qsee.lock",
   "/var/local/tz/gk/*",
@@ -175,6 +179,11 @@ scratch = "/var/local/scratch"
 # Runtime values diff checks but that are NOT written to the conf (kernel defaults, boot-args); apply sets them with sctl.
 [sysctl_expect]
 # 2026-11-18 baseline: set at boot by sweettouchid=1 (xnu ws-tid-k), checked only (kern.sweet_touchid_boot lists each errno)
+# 2026-11-29: kernel defaults from int-1129 (1430 TEL-01, 1440 TEL-02, 1510/1511 LOC-03), checked only
+"kern.sweet_ipa_qtime" = 1
+"kern.sweet_dt_baseband" = 1
+"kern.sweet_gyro_deg" = 1
+"kern.sweet_sensors_devmotion" = 1
 # 2026-11-29: kernel defaults from 1520 (SEN-01), checked only
 "kern.sweet_bl_nits" = 1
 "kern.sweet_als_throttle" = 1
@@ -392,8 +401,8 @@ note = "vmd disabled 2026-10-29; job restored into /System/Library/xpc/launchd.p
 
 [[file]]
 path = "/System/Library/xpc/launchd.plist"
-source = "state/files/sweetearly/launchd.plist-91fd8f050c"
-sha256 = "91fd8f050cd3816f7dfd5c1af4877e483469fc97ae635e12ae3d4678fcbd8a9f"
+source = "state/files/int-1129/launchd.plist-001d7747ee"
+sha256 = "001d7747ee5af9d7cf5596ee4228e5be922017610ce92bee50f358782bc5d8b8"
 mode = "644"
 owner = "0:0"
 restart = "reboot"
@@ -890,23 +899,23 @@ owner = "0:0"
 
 [[file]]
 path = "/var/local/lib/vtvenus.dylib"
-source = "builds/userland/wq_KMV-05-u-7c2f8bb1f8/vtvenus.dylib"
-sha256 = "696ac5b6fdb8a499c8b425a98f33b075e0bf4298824c5f201f4e7452e8305c47"
+source = "builds/userland/wq_MED-u-1296c39dd6/vtvenus.dylib"
+sha256 = "3bb995ee067a2602293f0c72f9b1573c18967239484fdfaa8ea45e24811ec05d"
 mode = "644"
 owner = "0:0"
 target = "userland"
-ref = "wq/KMV-05-u"
-sha = "7c2f8bb1f8"
+ref = "wq/MED-u"
+sha = "1296c39dd6"
 
 [[file]]
 path = "/var/local/lib/vtvenc.dylib"
-source = "builds/userland/wq_KMV-05-u-7c2f8bb1f8/vtvenc.dylib"
-sha256 = "643af4b94d6e2c836379a43d1d97bb268f7b225e46062220615de714a630c9c8"
+source = "builds/userland/wq_MED-u-1296c39dd6/vtvenc.dylib"
+sha256 = "4fe8b6a1a55737ac2d0e00cbe7da3708f6a2d4559bac2a8c9484ee479572b8a0"
 mode = "644"
 owner = "0:0"
 target = "userland"
-ref = "wq/KMV-05-u"
-sha = "7c2f8bb1f8"
+ref = "wq/MED-u"
+sha = "1296c39dd6"
 restart = "mediaserverd"
 note = "2026-11-27 (KMV-05): settings from kern.sweet_venus_on / kern.sweet_venus_hevc / kern.sweet_venus_hwrc (kernel defaults 1); a /var/local/venus.on or vtvenc-env file still overrides (deprecated). Off: kern.sweet_venus_on=0 or /var/local/vtvenc-off. 2026-11-21: redfin-int bc3f7e0 (ws-vtvenc-rc): firmware rate control; CBR for ConstantBitRate / DataRateLimits == AverageBitRate, else VBR. 2026-11-20: Venus hardware VideoToolbox encoder, loaded into mediaserverd by RedwoodAudio (inject_media.c), registers avc1 + hvc1."
 
@@ -932,12 +941,26 @@ ref = ""
 sha = ""
 
 [[file]]
-path = "/var/local/xtra/xtra3.bin"
-source = "phone-only"
-sha256 = "59ce46a32563e33dad7e168c2d93d43dd35497682fd0e3eb3e6b32bec80c937e"
+path = "/System/Library/VideoDecoders/ExampleIPB.videodecoder"
+source = "builds/userland/wq_MED-u-1296c39dd6/vtvenus.dylib"
+sha256 = "3bb995ee067a2602293f0c72f9b1573c18967239484fdfaa8ea45e24811ec05d"
 mode = "644"
 owner = "0:0"
-note = "Google XTRA assistance data (not in git; copy Stock/xtra/xtra3Mgrbeji-20261124T1618Z.bin); refreshed 2026-11-24 (previous a8f501f30d)"
+target = "userland"
+ref = "wq/MED-u"
+sha = "1296c39dd6"
+note = "2026-11-27 (MED-03): vtvenus in VideoToolbox's own decoder slot (1080p area limit, hvc1 Main profile)"
+
+[[file]]
+path = "/var/local/bin/xtrafetch"
+source = "builds/userland/int-1129-u-f7321b8ac7/xtrafetch"
+sha256 = "cc54edbd0e5d4f1d8fcf2b1bfa710f317d6ee274e48c9abeb2a95237e0844987"
+mode = "755"
+owner = "0:0"
+target = "userland"
+ref = "int-1129-u"
+sha = "f7321b8ac7"
+note = "2026-11-29 (LOC-02): on-device XTRA3 auto-refresh daemon (launched by org.iosonpixel.xtrafetch)"
 
 [[file]]
 path = "/var/local/hmetal/env.default"
@@ -992,15 +1015,15 @@ files = { "AppIcon60x60@2x.png" = "bafb34036ef3e903128e7e839af6f71074a1befc211a4
 
 [[bundle]]
 path = "/System/Library/Audio/Plug-Ins/HAL/RedwoodAudio.driver"
-source = "builds/userland/wq_KMV-05-u-7c2f8bb1f8/RedwoodAudio.driver"
+source = "builds/userland/wq_MED-u-1296c39dd6/RedwoodAudio.driver"
 target = "userland"
-ref = "wq/KMV-05-u"
-sha = "7c2f8bb1f8"
+ref = "wq/MED-u"
+sha = "1296c39dd6"
 note = "2026-11-27 (KMV-05): camera/inject_media settings from kern.sweet_cam_* sysctls (flag files only as deprecated overrides); built from wq/KMV-05-u 7c2f8bb1 (redfin-int-audit1 line + 5f8738eb video60 fix + KMV-05). 2026-11-24 (audit1): fix IMX363 video60 advertised dimensions 4224x2376 -> 4032x2268 in camera_device.c (plus 53ab91e1 spk[] ring barriers & all redfin-int vtvenc/cam/video paths). Previous 50891bcf (31f3372311)."
 restart = "mediaserverd"
 CFBundleIdentifier = "com.redwood.audio"
 CFBundleVersion = "1"
-files = { "Info.plist" = "8737f502b722742a6a37bce8c512220fabc18add88717f4eb8fae5524a08d6fd", RedwoodAudio = "14241724ab8ba686782bf852684cc766353543b6871a34f531e49197099d4077", "_CodeSignature/CodeResources" = "d2e2111153b1577826830721700db06230437bdd60d4373f633f81f227ab3155" }
+files = { "Info.plist" = "8737f502b722742a6a37bce8c512220fabc18add88717f4eb8fae5524a08d6fd", RedwoodAudio = "f009c13e96e02e73a38cd6daa49daadec8f6ebd645586ed3fe480a42337c38ea", "_CodeSignature/CodeResources" = "d2e2111153b1577826830721700db06230437bdd60d4373f633f81f227ab3155" }
 
 [[bundle]]
 path = "/System/Library/Extensions/SweetMetal2.bundle"
@@ -3970,7 +3993,7 @@ note = "STOP-GAP enrol credential (gk-test-file) until the kernel-derived GK pas
 [[flag]]
 path = "/private/var/containers/Shared/SystemGroup/systemgroup.com.apple.mobilegestaltcache/Library/Caches/com.apple.MobileGestalt.plist"
 secret = true
-sha256 = "eb6298de721602b222f147982c1a7936a0c6fb550b8fe251976d02110426c69a"
+sha256 = "8800e186306a0d8a6c117ba58884d8948d01b95d63e3d68a071fffc0bbdd575a"
 source = "<PF copy of the phone's MG cache with the keys below>"
 restart = "reboot"
 note = "CacheExtra 8Shl+AdVKo09f1Sldkb0kA (touch-id) = true (isTouchIDPlatform, libBKDM1 init), z5G/N9jcMdgPm8UegLwbKg = true (lock-screen padlock, touchid-lockui), and lo3szoQ4sLy7o3+ZD0GcAQ (ambient-light-sensor) = true (SEN-01 Settings Auto-Brightness switch). MG rewrites this file: re-adopt after any MG rebuild"
@@ -4007,13 +4030,6 @@ source = "builds/tools/surfinuse-1258"
 sha256 = "278079d94a5e28c9d215b528e372088200dc7de0a9cd91c31f9948042bba556f"
 mode = "755"
 
-[[file]]
-path = "/var/local/loc.on"
-source = "state/files/locd/loc.on"
-sha256 = "6fa03144ff1b7bc9b2b30d140d0c083d74ab27d945c87bd5f3f50f0bc6a1dbed"
-mode = "644"
-owner = "0:0"
-note = "2026-11-19 locreset fix: pds=1 = sweetlocd (ws-gnss-pdsfix 653d3d4) answers locationd's PDS via the kernel relay (kern.sweet_qmux_pds 1, kern.sweet_mqrtr_aux 1). locationd's PDS ping needs reported (GPS_SERVICE_STATE_IND 0x0020) and queried (GET 0x0020 TLV1 byte1) tracking state == 2 while tracking; the canned policy answered 1 and sent no indication -> 'wrong state track' TIMEOUT -> CommCenter HardReset 'AP-triggered: locationd PDS - wrong tracking state' ~2-3 min after every boot. 2026-11-19 evening: + unlock=mi-keep (GNSS engine lock 0x3 -> 0x2, MI open, NI/E911 locked, kept in modem EFS; original in /var/local/locd.lock-kept; undo with the word unlock=restore), time=1, xtra=. sweetlocd ws-gnss-fix 1348045."
 
 # 2026-11-26 (manifest adopted from the phone): stale copies and test leftovers found by state diff; cleanup = pa state apply --retire (owner OK first)
 [[retired]]
@@ -4569,3 +4585,7 @@ reason = "2026-11-27 HK-01 (owner OK): private 1257 camera test tool, not used; 
 [[retired]]
 path = "/var/local/sweetpin.off"
 reason = "2026-11-27 HK-01 (owner OK): nothing reads it: the installed SweetFPS only enables SweetPIN with /var/local/sweetpin.on"
+
+[[retired]]
+path = "/var/local/loc.on"
+reason = "2026-11-29 SYS-03/LOC-02: kernel GNSS bridge 1307 supersedes legacy userland sweetlocd; xtrafetch runs unconditionally"

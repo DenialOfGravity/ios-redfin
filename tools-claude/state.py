@@ -234,7 +234,7 @@ class Direct:
     def put(self, local, remote, mode, owner):
         tmp = remote + '.st-new'
         cmd = (f"{T} mkdir -p {shlex.quote(os.path.dirname(remote))} && {T} rm -f {shlex.quote(tmp)} && cat > {shlex.quote(tmp)} && "
-               f"{T} chmod {mode} {shlex.quote(tmp)} && {T} chown {owner} {shlex.quote(tmp)} && "
+               f"{T} chown {owner} {shlex.quote(tmp)} && {T} chmod {mode} {shlex.quote(tmp)} && "
                f"{T} mv -f {shlex.quote(tmp)} {shlex.quote(remote)} && {T} sha256sum {shlex.quote(remote)}")
         with open(local, 'rb') as f:
             return self.sh(cmd, stdin=f.read())
@@ -242,7 +242,7 @@ class Direct:
     def write(self, data, remote, mode='644', owner='0:0'):
         tmp = remote + '.st-new'
         cmd = (f"{T} mkdir -p {shlex.quote(os.path.dirname(remote))} && {T} rm -f {shlex.quote(tmp)} && "
-               f"cat > {shlex.quote(tmp)} && {T} chmod {mode} {shlex.quote(tmp)} && {T} chown {owner} {shlex.quote(tmp)}"
+               f"cat > {shlex.quote(tmp)} && {T} chown {owner} {shlex.quote(tmp)} && {T} chmod {mode} {shlex.quote(tmp)}"
                f" && {T} mv -f {shlex.quote(tmp)} {shlex.quote(remote)}")
         return self.sh(cmd, stdin=data)
 
@@ -316,7 +316,7 @@ class Agent:
         out += o1
         if rc:
             return rc, out
-        rc, o2 = self.sh(f'{T} chmod {mode} {shlex.quote(tmp)} && {T} chown {owner} {shlex.quote(tmp)} && '
+        rc, o2 = self.sh(f'{T} chown {owner} {shlex.quote(tmp)} && {T} chmod {mode} {shlex.quote(tmp)} && '
                          f'{T} mv -f {shlex.quote(tmp)} {shlex.quote(remote)} && {T} sha256sum {shlex.quote(remote)}')
         return rc, out + o2
 
@@ -636,7 +636,7 @@ while IFS= read -r l || [ -n "$l" ]; do
 done <<'ST_TEMPLATE_EOF'
 %(template)s
 ST_TEMPLATE_EOF
-$T chmod %(mode)s "$out" && $T chown %(owner)s "$out" && $T mv -f "$out" "$f" && echo "filled $f"
+$T chown %(owner)s "$out" && $T chmod %(mode)s "$out" && $T mv -f "$out" "$f" && echo "filled $f"
 '''
 
 
