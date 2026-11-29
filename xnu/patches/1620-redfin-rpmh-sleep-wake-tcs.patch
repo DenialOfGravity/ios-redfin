@@ -1,24 +1,15 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Gemini <noreply@google.com>
-Date: Sun, 29 Nov 2026 23:28:00 +0100
+Date: Sun, 29 Nov 2026 23:47:00 +0100
 Subject: [PATCH] 1620 redfin: RPMh SLEEP/WAKE TCS programming and screen-off bus vote relaxation (PWR-02)
 
-- Program RPMh SLEEP (TCS 2..4) and WAKE (TCS 5..7) command registers and enable
-  masks from recorded votes without modifying ACTIVE (TCS 0..1) or CPU0/APSS
-  cluster PSCI collapse states.
-- Keepalive BCMs (MC0, SH0, CN0) sleep at 0x60004001 (1/1); non-keepalive BCMs
-  sleep at 0; VRM/ARC rails stay at active level to protect power rails.
-- Add kern.sweet_rpmh_sw (RW uint, default 0: bit 0 enables SLEEP/WAKE TCS
-  programming & display-off flush, bit 1 relaxes GPU MC0/SH0 active votes to
-  keepalive 0x60004001 while sweet_display_off is set) and read-only
-  kern.sweet_rpmh_sw_state.
 ---
 diff --git a/bsd/dev/sweet_rpmh.c b/bsd/dev/sweet_rpmh.c
 --- a/bsd/dev/sweet_rpmh.c
 +++ b/bsd/dev/sweet_rpmh.c
-@@ -29,6 +29,18 @@
- #define RH_WAKE_START   5u
- #define RH_WAKE_N       3u
+@@ -25,6 +25,18 @@
+ #define RH_DRV          2u
+ #define RH_ACTIVE_N     2u       /* DT order: ACTIVE 2, SLEEP 3, WAKE 3 */
  #define RH_NORMAL_N     8u       /* hidden CONTROL TCS is not in this bank */
 +#define RH_SLEEP_START  2u
 +#define RH_SLEEP_N      3u
@@ -32,13 +23,13 @@ diff --git a/bsd/dev/sweet_rpmh.c b/bsd/dev/sweet_rpmh.c
 +static unsigned rh_sw_cnt;
 +static uint32_t rh_sw_flushes;
 +static bool rh_sw_dirty;
- #define RH_SW_MAX       48u      /* 3 TCS * 16 commands max per sleep/wake set */
  #define RH_TCS_STRIDE   0x2a0u
  #define RH_CMD_STRIDE   0x14u
-@@ -96,6 +108,13 @@
- 		rh_sw_flushes++;
- 		rh_sw_dirty = false;
- 	}
+ #define RH_IRQ_EN       0x00u
+@@ -84,6 +96,13 @@
+ static void
+ rh_last_note(uint32_t addr, uint32_t val)      /* under rh_lock */
+ {
 +	rh_sw_record_locked(addr, val);
 +	if ((rh_sw_mode & 1u) && rh_sw_dirty && rh_sw_cnt > 0) {
 +		rh_sw_program_bank(RH_SLEEP_START, RH_SLEEP_N, true);
@@ -49,10 +40,13 @@ diff --git a/bsd/dev/sweet_rpmh.c b/bsd/dev/sweet_rpmh.c
  	rh_seq_begin(&rh_votes_seq);
  	unsigned i;
  	for (i = 0; i < rh_last_n && rh_last[i].addr != addr; i++) {
-@@ -403,6 +422,185 @@
- 
- /*
-  * 1620 (PWR-02): Sleep/Wake TCS (TCS 2..4 = SLEEP, TCS 5..7 = WAKE) vote cache & programming.
+@@ -1129,4 +1148,184 @@
+ 	}
+ 	return ENODEV;
+ }
++
++/*
++ * 1620 (PWR-02): Sleep/Wake TCS (TCS 2..4 = SLEEP, TCS 5..7 = WAKE) vote cache & programming.
 + * kern.sweet_rpmh_sw (default 0):
 + *   bit 0 (1): program SLEEP/WAKE TCS sets on vote updates and flush when display turns off.
 + *   bit 1 (2): also drop GPU MC0/SH0 active votes to keepalive minimum (0x60004001) while
@@ -230,49 +224,48 @@ diff --git a/bsd/dev/sweet_rpmh.c b/bsd/dev/sweet_rpmh.c
 +SYSCTL_PROC(_kern, OID_AUTO, sweet_rpmh_sw_state, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, NULL, 0,
 +    sysctl_sweet_rpmh_sw_state, "A", "1620 (PWR-02): RPMh sleep/wake TCS programming status");
 +
-+/*
-+ * 1620 (PWR-02): Sleep/Wake TCS (TCS 2..4 = SLEEP, TCS 5..7 = WAKE) vote cache & programming.
-  * kern.sweet_rpmh_sw (default 0):
-  *   bit 0 (1): program SLEEP/WAKE TCS sets on vote updates and flush when display turns off.
-  *   bit 1 (2): also drop GPU MC0/SH0 active votes to keepalive minimum (0x60004001) while
+ #endif /* ARM64_BOARD_CONFIG_SWEET */
 diff --git a/bsd/dev/sweet_gpu.c b/bsd/dev/sweet_gpu.c
 --- a/bsd/dev/sweet_gpu.c
 +++ b/bsd/dev/sweet_gpu.c
-@@ -310,6 +310,30 @@
- 	}
- }
- 
+@@ -287,8 +287,13 @@
+  * (19.6 GB/s voted up) and the present blit 35% slower. BCM command: commit | valid | x (avg) | y (peak).
+  * Boot-arg sweetddr=0 leaves them alone.
+  */
 +extern volatile int sweet_display_off;
 +extern unsigned sweet_rpmh_sw_flags(void);
 +extern void sweet_rpmh_sw_tick(void);
 +static int gpu_bus_sleep_voted;
 +
-+static void
+ static void
+-gpu_bus_vote(void)
 +gpu_bus_vote_level(bool low_power)
-+{
-+	uint32_t on = 1;
-+	PE_parse_boot_argn("sweetddr", &on, sizeof(on));
-+	if (!on) {
-+		return;
-+	}
-+	static const char *const bcm[] = { "MC0", "SH0" };
+ {
+ 	uint32_t on = 1;
+ 	PE_parse_boot_argn("sweetddr", &on, sizeof(on));
+@@ -296,10 +301,33 @@
+ 		return;
+ 	}
+ 	static const char *const bcm[] = { "MC0", "SH0" };
 +	uint32_t val = low_power
 +	    ? (1u << 30 | 1u << 29 | 1u << 14 | 1u)
 +	    : (1u << 30 | 1u << 29 | 0x3fffu << 14 | 0x3fffu);
-+	for (unsigned i = 0; i < sizeof(bcm) / sizeof(bcm[0]); i++) {
+ 	for (unsigned i = 0; i < sizeof(bcm) / sizeof(bcm[0]); i++) {
+-		uint32_t off = 0, val = 1u << 30 | 1u << 29 | 0x3fffu << 14 | 0x3fffu;
+-		int rc = sweet_rpmh_vote(1, bcm[i], 1, &off, &val);   /* 1269: client 1 (GPU), see sweet_rpmh.c */
+-		a6_log("bus vote %s top -> %d\n", bcm[i], rc);
 +		uint32_t off = 0;
-+		int rc = sweet_rpmh_vote(1, bcm[i], 1, &off, &val);   /* 1269: client 1 (GPU), see sweet_rpmh.c */
++		int rc = sweet_rpmh_vote(1, bcm[i], 1, &off, &val);
 +		a6_log("bus vote %s %s -> %d\n", bcm[i], low_power ? "low" : "top", rc);
 +	}
 +}
 +
- static void
- gpu_bus_vote(void)
- {
-@@ -329,6 +353,19 @@
- 		gpu_bus_vote_level(false);
- 	}
- }
++static void
++gpu_bus_vote(void)
++{
++	gpu_bus_vote_level(false);
++}
++
 +static void
 +gpu_bus_pm_tick(void)
 +{
@@ -284,24 +277,26 @@ diff --git a/bsd/dev/sweet_gpu.c b/bsd/dev/sweet_gpu.c
 +	} else if (!want_low && gpu_bus_sleep_voted) {
 +		gpu_bus_sleep_voted = 0;
 +		gpu_bus_vote_level(false);
-+	}
-+}
+ 	}
+ }
  
- /*
-  * ---- 0999: fence waits on the GPU interrupt (boot-arg sweetgpuirq=1, or p gpuirq 1; default off) ----
-@@ -645,6 +682,7 @@
+@@ -617,7 +645,8 @@
+ 		if (!(dcvs_on & 1) || !gpu_ready) {
  			last_abs = 0;
  			counter_on = false;
- 			gpu_bus_pm_tick();
-+		gpu_bus_pm_tick();
- 		sweet_stall_idle(SWEET_STALL_GPU, "dcvs:off");  /* 1311: not watched while off */
+-			sweet_stall_idle(SWEET_STALL_GPU, "dcvs:off");  /* 1311: not watched while off */
++			gpu_bus_pm_tick();
++	sweet_stall_idle(SWEET_STALL_GPU, "dcvs:off");  /* 1311: not watched while off */
  			assert_wait((event_t)&dcvs_chan, THREAD_UNINT);
  			if (!(dcvs_on & 1) || !gpu_ready) {
-@@ -773,6 +811,7 @@
+ 				thread_block(THREAD_CONTINUE_NULL);
+@@ -744,7 +773,8 @@
+ 			log_abs = now;
  		}
  sleep:
- 		gpu_bus_pm_tick();
+-		SWEET_WHERE(SWEET_STALL_GPU, "dcvs:sleep");      /* 1311 */
 +		gpu_bus_pm_tick();
- 		SWEET_WHERE(SWEET_STALL_GPU, "dcvs:sleep");      /* 1311 */
++			SWEET_WHERE(SWEET_STALL_GPU, "dcvs:sleep");      /* 1311 */
  		{
  			uint64_t dl;
+ 			clock_interval_to_deadline(asleep_idle ? 100u : 16u, NSEC_PER_MSEC, &dl);
