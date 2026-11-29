@@ -3970,10 +3970,10 @@ note = "STOP-GAP enrol credential (gk-test-file) until the kernel-derived GK pas
 [[flag]]
 path = "/private/var/containers/Shared/SystemGroup/systemgroup.com.apple.mobilegestaltcache/Library/Caches/com.apple.MobileGestalt.plist"
 secret = true
-sha256 = "99ffd4fcdd65c434cb822a8465707db2918c819b26ac9a2a5677765274e01bf1"
+sha256 = "eb6298de721602b222f147982c1a7936a0c6fb550b8fe251976d02110426c69a"
 source = "<PF copy of the phone's MG cache with the keys below>"
 restart = "reboot"
-note = "CacheExtra 8Shl+AdVKo09f1Sldkb0kA (touch-id) = true (isTouchIDPlatform, libBKDM1 init) and z5G/N9jcMdgPm8UegLwbKg = true (lock-screen padlock, touchid-lockui). MG rewrites this file: re-adopt after any MG rebuild"
+note = "CacheExtra 8Shl+AdVKo09f1Sldkb0kA (touch-id) = true (isTouchIDPlatform, libBKDM1 init), z5G/N9jcMdgPm8UegLwbKg = true (lock-screen padlock, touchid-lockui), and lo3szoQ4sLy7o3+ZD0GcAQ (ambient-light-sensor) = true (SEN-01 Settings Auto-Brightness switch). MG rewrites this file: re-adopt after any MG rebuild"
 
 [[flag]]
 path = "/var/local/sweettidui"
