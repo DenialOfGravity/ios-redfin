@@ -327,6 +327,20 @@ exp_dir() { [ -f $EXPLOG ] && sed -n 's/.* -> \(\/.*\)$/\1/p' "$(cat $EXPLOG)" 2
 CYCPID=/tmp/phone-agent-cycle.pid CYCLOG=/tmp/phone-agent-cycle.log CYCSTOP=/tmp/phone-agent-cycle.stop
 cycle_running() { [ -f $CYCPID ] && kill -0 "$(cat $CYCPID)" 2>/dev/null; }
 phone_up() { ping -c 1 -W 2 192.168.7.2 >/dev/null 2>&1; }
+# iOS -> fastboot. With USB: the kernel command server (flame-cmd reboot). Without USB (a normal boot from the flashed
+# boot slot: ABL leaves the DWC3 off, so iOS is on Wi-Fi only): `sweetctl reboot` over ssh, which lands in fastboot
+# while kern.sweet_reboot_fastboot=1 (1640, default).
+to_fastboot_any() {
+	date +%s > /tmp/pa-intentional-fb
+	if phone_up; then (cd "$REPO" && timeout 20 python3 -I tools/flame-cmd.py --wait 2 reboot) 2>&1 | tail -3; return 0; fi
+	local w; w=$(curl -s -m 2 localhost:8765/api/now 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin)["link"].get("wifi_host") or "")' 2>/dev/null)
+	w=${w:-${WIFI_HOST:-192.168.0.238}}
+	ping -c 1 -W 2 "$w" >/dev/null 2>&1 || { echo "to-fastboot: no USB and no answer on Wi-Fi $w"; return 1; }
+	echo "to-fastboot: no USB (boot from the flashed slot?): sweetctl reboot over Wi-Fi $w"
+	timeout 20 ssh -i ~/.ssh/redfin-claude -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=10 \
+		-o LogLevel=ERROR -o BatchMode=yes "root@$w" /var/local/bin/sweetctl reboot >/dev/null 2>&1
+	return 0
+}
 fb_here() { [ -n "$FB" ] && timeout 10 "$FB" devices 2>/dev/null | grep -q fastboot; }
 cy_brief() {	# short cycle-status: <= ~20 lines
 	[ -f $CYCLOG ] || { echo "no cycle started by this agent"; return 0; }
@@ -377,12 +391,10 @@ cycle_job() {	# NAME SRC BASE CLFILE SETTLE CHECK   (runs in a background subshe
 
 	cy_stage fastboot
 	if fb_here; then echo "already in fastboot"
-	elif phone_up; then
-		date +%s > /tmp/pa-intentional-fb
-		(cd "$REPO" && timeout 20 python3 -I tools/flame-cmd.py --wait 2 reboot) 2>&1 | tail -3
-		cy_wait 60 fb_here || cy_fail "not in fastboot 60 s after to-fastboot (kernel hung?): the user holds Power + Vol-"
+	elif to_fastboot_any; then
+		cy_wait 90 fb_here || cy_fail "not in fastboot 90 s after to-fastboot (kernel hung?): the user holds Power + Vol-"
 	else
-		cy_wait 30 fb_here || cy_fail "phone neither answers nor is in fastboot: the user holds Power + Vol-"
+		cy_wait 30 fb_here || cy_fail "phone neither answers (USB or Wi-Fi) nor is in fastboot: the user holds Power + Vol-"
 	fi
 	cy_stop
 
@@ -493,11 +505,9 @@ run_action() {	# one request line
 		(cd "$P/$rest" && sha256sum -c "redfin-$rest.sha256" 2>&1 | grep "redfin-$rest.img") || { echo "checksum failed"; return 1; }
 		P="$P" python3 -I "$T/phonelog.py" use-approval flash-boot "$rest" || return 1
 		if ! fb_here; then
-			phone_up || { echo "the phone neither answers nor is in fastboot"; return 1; }
-			date +%s > /tmp/pa-intentional-fb
-			(cd "$REPO" && timeout 20 python3 -I tools/flame-cmd.py --wait 2 reboot) 2>&1 | tail -2
-			for i in $(seq 30); do fb_here && break; sleep 2; done
-			fb_here || { echo "not in fastboot 60 s after to-fastboot: the owner holds Power + Vol-"; return 1; }
+			to_fastboot_any || return 1
+			for i in $(seq 45); do fb_here && break; sleep 2; done
+			fb_here || { echo "not in fastboot 90 s after to-fastboot: the owner holds Power + Vol-"; return 1; }
 		fi
 		fslot=$(timeout 10 "$FB" getvar current-slot 2>&1 | sed -n 's/^current-slot: *\([ab]\).*/\1/p'); fslot=${fslot:-a}
 		timeout 180 "$FB" flash "boot_$fslot" "$(winpath "$FB" "$fimg")"; frc=$?
@@ -512,7 +522,7 @@ run_action() {	# one request line
 			>>"$P/logs/phonelog-observe.log" 2>&1 </dev/null 8>&- 9>&- &
 		echo "boot_$fslot now holds $rest; rebooting into it, verified when iOS answers (pa snap, pa log)";;
 	boot-twrp) timeout 120 "$FB" boot "$(winpath "$FB" "$P/twrp-3.7.0_11-0-redfin.img")";;
-	to-fastboot) date +%s > /tmp/pa-intentional-fb; (cd "$REPO" && timeout 20 python3 -I tools/flame-cmd.py --wait 2 reboot);;
+	to-fastboot) to_fastboot_any;;
 	adb-to-fastboot) timeout 20 "$ADB" -d reboot bootloader;;
 	fb-info) for v in product current-slot is-userspace battery-voltage battery-soc-ok off-mode-charge unlocked; do timeout 10 "$FB" getvar $v 2>&1 | grep -v -E '^(Finished|Total time)'; done;;
 	fb-reboot-bootloader) timeout 30 "$FB" reboot bootloader;;
