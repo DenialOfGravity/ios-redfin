@@ -135,6 +135,23 @@ static void enc_reset(void), enc_log_end(void);	/* venusd_enc.inc */	/* 4e: the 
 static jmp_buf stop_jb, rec_jb;	/* vdstop: the main loop; recover() itself */
 static int stop_armed, recovering, opening = -1, ending, warmed;
 static int nopay;	/* vdnopay: NOPAY_FILE at this session's OPEN */
+
+static int venus_on_enabled(void)
+{
+	static int warned;
+	int v = 0;
+	size_t sz = sizeof(v);
+	int on = sysctlbyname("kern.sweet_venus_on", &v, &sz, NULL, 0) == 0 ? (v != 0) : 0;
+	struct stat sb;
+	if (stat(ON_FILE, &sb) == 0) {
+		if (!warned) {
+			warned = 1;
+			printf("venusd: DEPRECATED flag %s (use sysctl kern.sweet_venus_on)\n", ON_FILE);
+		}
+		on = 1;
+	}
+	return on;
+}
 static unsigned nstops, test_frame, test_k;	/* VENUSD_TEST_CLKOFF / TEST_FILE: frame F, K reads */
 /* vdcredit: the owner's credits (FIFO), the surfaces looked up for them, the one a frame is being read into */
 static int surf_on = 1;	/* VENUSD_SURF */
@@ -758,8 +775,8 @@ static int32_t open_common(int i, const struct venusd_msg *m, int enc)
 				     hevc_ok ? " or HEVC (2)" : " (VENUSD_HEVC=0)");
 	else if (!stat(OFF_FILE, &sb))
 		rc = -ENODEV, printf("venusd: OPEN refused: %s exists\n", OFF_FILE);
-	else if (stat(ON_FILE, &sb))
-		rc = -ENODEV, printf("venusd: OPEN refused: no %s\n", ON_FILE);
+	else if (!venus_on_enabled())
+		rc = -ENODEV, printf("venusd: OPEN refused: kern.sweet_venus_on=0 and no %s\n", ON_FILE);
 	else if (fault)
 		rc = -EIO, printf("venusd: OPEN refused: Venus was left powered after a failed shutdown (reboot)\n");
 	else if (!up && up_for(i))
@@ -1140,9 +1157,8 @@ int main(int argc, char **argv)
 		fprintf(stderr, "usage: venusd [--log FILE]\n");
 		return 2;
 	}
-	struct stat onsb;
-	if (stat(ON_FILE, &onsb)) {	/* redfin: off by default */
-		fprintf(stderr, "venusd: %s missing: Venus stays off\n", ON_FILE);
+	if (!venus_on_enabled()) {
+		fprintf(stderr, "venusd: kern.sweet_venus_on=0 and %s missing: Venus stays off\n", ON_FILE);
 		return 0;
 	}
 	int lk = open(LOCKF, O_RDWR | O_CREAT, 0644);

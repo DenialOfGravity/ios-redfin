@@ -86,6 +86,7 @@
 #include <string.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/sysctl.h>
 #include <sys/un.h>
 #include <time.h>
 #include <unistd.h>
@@ -1260,16 +1261,20 @@ static OSStatus parse_format(struct vd *v, CMFormatDescriptionRef fmt, uint8_t *
 	CMVideoDimensions d = CMVideoFormatDescriptionGetDimensions(fmt);
 	int big = d.width > d.height ? d.width : d.height, small = d.width > d.height ? d.height : d.width;
 	/* 8-bit 4:2:0 only (High 10 110, High 4:2:2 122, High 4:4:4 244; HEVC: Main / Main Still Picture, an SPS that
-	 * says 4:2:0 8-bit, none parsed = refused), up to 1920x1088 */
-	if (profile == 110 || profile == 122 || profile == 244 || !main8 || d.width <= 0 || d.height <= 0 || big > 1920 ||
-	    small > 1088) {
+	 * says 4:2:0 8-bit, none parsed = refused), up to 1920x1088's area with the long side <= 2048 (MED-03: was
+	 * <= 1920 x <= 1088, which refused Camera's own 4:3 1504x1128 movies) */
+	(void)small;
+	if (profile == 110 || profile == 122 || profile == 244 || !main8 || d.width <= 0 || d.height <= 0 || big > 2048 ||
+	    (long)d.width * d.height > 1920L * 1088) {
 		if (v->hevc)
 			ERRLOG(v, "format: hvc1 profile %d (chroma format %d, %d/%d bit), %dx%d: not for Venus here", profile,
 			       hs.chroma, hs.depth_y, hs.depth_c, d.width, d.height);
 		else
 			ERRLOG(v, "format: profile %d, %dx%d: not for Venus here", profile, d.width, d.height);
 		free(b);
-		return ERR_FORMAT;
+		/* MED-03: "no decoder" (as CreateInstance says it), not a format error, so VT can still go on to the
+		 * software decoder for a stream Venus doesn't take here */
+		return ERR_NO_DECODER;
 	}
 	*ps = b, *ps_len = total, *nal_len = nl, *w = d.width, *h = d.height;
 	return 0;
@@ -1764,8 +1769,17 @@ static OSStatus create_instance(FourCharCode codec, CFAllocatorRef alloc, CMBase
 		snprintf(why, sizeof why, "codec %#x", (unsigned)codec);
 	else if (!stat(OFF_FILE, &sb))
 		snprintf(why, sizeof why, "%s exists", OFF_FILE);
-	else if (stat(ON_FILE, &sb))
-		snprintf(why, sizeof why, "no %s", ON_FILE);
+	else if (!({
+		int v = 0; size_t sz = sizeof(v);
+		int on = sysctlbyname("kern.sweet_venus_on", &v, &sz, NULL, 0) == 0 ? (v != 0) : 0;
+		if (stat(ON_FILE, &sb) == 0) {
+			static int on_warned;
+			if (!on_warned) { on_warned = 1; say("DEPRECATED flag %s (use sysctl kern.sweet_venus_on)", ON_FILE); }
+			on = 1;
+		}
+		on;
+	}))
+		snprintf(why, sizeof why, "kern.sweet_venus_on=0 and no %s", ON_FILE);
 	else if ((fd = venusd_connect()) < 0)
 		snprintf(why, sizeof why, "no venusd at %s (%s)", VENUSD_SOCK, strerror(errno));
 	if (!__atomic_exchange_n(&process_logged, 1, __ATOMIC_ACQ_REL))
@@ -1796,17 +1810,41 @@ static OSStatus create_instance(FourCharCode codec, CFAllocatorRef alloc, CMBase
 /* _VTLoadVideoDecoders: dlopen(RTLD_LOCAL), then this with no meaningful arguments. Registration only. */
 __attribute__((visibility("default"))) void ExampleIPBDecoderRegister(void)
 {
-	const void *k[] = { CFSTR("CMClassImplementationID") };
-	const void *val[] = { CFSTR("org.iosonpixel.venus") };
-	CFDictionaryRef info = CFDictionaryCreate(NULL, k, val, 1, &kCFTypeDictionaryKeyCallBacks,
+	/* MED-03: an explicit rating, as vtvenc registers its encoders (1000): at rating 0 the hvc1 entry lost to AVD's
+	 * (AVD.videodecoder registers hvc1 as hardware on the D22 identity but has no AppleAVD to run on), so
+	 * VT asked for hardware HEVC got -12906 without ever calling create_instance */
+	int rating = 1000;
+	CFNumberRef rn = CFNumberCreate(NULL, kCFNumberIntType, &rating);
+	const void *k[] = { CFSTR("CMClassImplementationID"), CFSTR("VTIsHardwareAccelerated"), CFSTR("VTRating") };
+	const void *val[] = { CFSTR("org.iosonpixel.venus"), kCFBooleanTrue, rn };
+	CFDictionaryRef info = CFDictionaryCreate(NULL, k, val, rn ? 3 : 2, &kCFTypeDictionaryKeyCallBacks,
 						  &kCFTypeDictionaryValueCallBacks);
-	/* hardware (VT's default) at rating 0: hardware wins a tie (_vtSortRegistryItemsByRating) */
+	if (rn)
+		CFRelease(rn);
 	OSStatus st = VTRegisterVideoDecoderWithInfo(kCMVideoCodecType_H264, info, (void *)create_instance);
 	if (st)
 		say("VTRegisterVideoDecoderWithInfo avc1: OSStatus %d", (int)st);
 	pthread_once(&cfg_once, cfg_load);
-	if (cfg.hevc && (st = VTRegisterVideoDecoderWithInfo(kCMVideoCodecType_HEVC, info, (void *)create_instance)))
-		say("VTRegisterVideoDecoderWithInfo hvc1: OSStatus %d", (int)st);	/* 4e; VTVENUS_HEVC=0: not registered */
+	if (cfg.hevc) {
+		/* MED-03: VT only offers an HEVC stream to decoders whose VTSupportedProfileArray lists its
+		 * general_profile_idc (without it create_instance was never called for hvc1: -12906 with
+		 * hardware required). Venus here: 8-bit 4:2:0 Main (1) only; Main10 etc. stay with the software decoder */
+		int main_profile = 1;
+		CFNumberRef pn = CFNumberCreate(NULL, kCFNumberIntType, &main_profile);
+		CFArrayRef profiles = pn ? CFArrayCreate(NULL, (const void **)&pn, 1, &kCFTypeArrayCallBacks) : NULL;
+		CFMutableDictionaryRef hinfo = info ? CFDictionaryCreateMutableCopy(NULL, 0, info) : NULL;
+
+		if (hinfo && profiles)
+			CFDictionarySetValue(hinfo, CFSTR("VTSupportedProfileArray"), profiles);
+		if ((st = VTRegisterVideoDecoderWithInfo(kCMVideoCodecType_HEVC, hinfo ? hinfo : info, (void *)create_instance)))
+			say("VTRegisterVideoDecoderWithInfo hvc1: OSStatus %d", (int)st);	/* 4e; VTVENUS_HEVC=0: not registered */
+		if (hinfo)
+			CFRelease(hinfo);
+		if (profiles)
+			CFRelease(profiles);
+		if (pn)
+			CFRelease(pn);
+	}
 	if (info)
 		CFRelease(info);
 }

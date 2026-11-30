@@ -576,13 +576,34 @@ static IMP original_audio_source_start, original_audio_source_stop;
  * switch, _silenceFramesFillingDisabled, is set instead (the render proc then skips the gap check).
  * The cost: a real dropout is no longer padded with silence (the next buffer just follows).
  */
+static bool
+im_flag_bool(const char *sc, const char *path, bool def, uint32_t bit)
+{
+	static uint32_t warned;
+	int v = 0;
+	size_t sz = sizeof(v);
+	bool val = sysctlbyname(sc, &v, &sz, NULL, 0) == 0 ? (v != 0) : def;
+	int fd = open(path, O_RDONLY);
+	if (fd >= 0) {
+		char c = 0;
+		ssize_t n = read(fd, &c, 1);
+		close(fd);
+		if (!(warned & (1u << bit))) {
+			warned |= 1u << bit;
+			say("redwood: mediaserverd: DEPRECATED flag %s (use sysctl %s)\n", path, sc);
+		}
+		val = (n == 1 && c == '0') ? false : true;
+	}
+	return val;
+}
+
 static void
 audio_source_no_silence_fill(id self)
 {
 	static Ivar ivar;
 	static bool looked;
 
-	if (access("/private/var/local/camera-tsfix", F_OK) != 0) {
+	if (!im_flag_bool("kern.sweet_cam_tsfix", "/private/var/local/camera-tsfix", false, 0)) {
 		return;
 	}
 	if (!looked) {
@@ -1342,7 +1363,7 @@ register_hevc_encoder(void)
 /*
  * redfin (ws-vt-venc): Venus's hardware encoders, 'avc1' and 'hvc1' (phone/video/vtvenc.c, a venusd client), registered
  * as hardware encoders as the iPhone's AVE ones are, so a recording encodes on Venus in real time instead of in VCPHEVC's
- * software encoder (~1 s a 1080p frame). It registers nothing without /private/var/local/venus.on or with
+ * software encoder (~1 s a 1080p frame). It registers nothing with kern.sweet_venus_on=0 (and no /private/var/local/venus.on) or with
  * /private/var/local/vtvenc-off; /private/var/local/camera-no-venc: not loaded at all (the software encoder as before).
  * With it, a recording's avc1 stays avc1, the bit rate is not capped and the compressor's drop gate is off (below).
  */
@@ -1363,7 +1384,7 @@ register_venus_encoder(void)
 	n = reg != NULL ? reg() : -1;
 	venus_encoder = n > 0;
 	say("redwood: mediaserverd: Venus video encoder: %s (%d registered)\n", lib == NULL ? dlerror() : reg == NULL ?
-	    "no VTVenusEncRegister" : venus_encoder ? "registered for avc1/hvc1" : "not registered (venus.on? vtvenc-off?)", n);
+	    "no VTVenusEncRegister" : venus_encoder ? "registered for avc1/hvc1" : "not registered (kern.sweet_venus_on=0? vtvenc-off?)", n);
 }
 
 /*
@@ -1665,17 +1686,7 @@ flashlight_classes(void)
 static bool
 noml_on(void)
 {
-	char c = 0;
-	int fd = open("/private/var/local/camera-noml", O_RDONLY);
-
-	if (fd < 0) {
-		return false;
-	}
-	if (read(fd, &c, 1) != 1) {
-		c = 0;
-	}
-	close(fd);
-	return c == '1';
+	return im_flag_bool("kern.sweet_cam_noml", "/private/var/local/camera-noml", false, 1);
 }
 
 #define NOML_SWITCH(fn, what)                                                                                     \

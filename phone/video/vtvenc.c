@@ -29,7 +29,7 @@
  *   no peak cap of its own here); a new AverageBitRate/DataRateLimits/ConstantBitRate mid-session -> ENC_RATE
  *   (the mode, VBR or CBR, stays as opened).  VTVENC_EARLY_MS (40): the venusd session opens this
  *   long after StartSession (in the background), not at the first frame; -1 = at the first frame.
- * Off: /var/local/vtvenc-off (nothing registered) or no /var/local/venus.on.
+ * Off: /var/local/vtvenc-off (nothing registered) or kern.sweet_venus_on=0 with no /var/local/venus.on (KMV-05).
  */
 #include <CoreFoundation/CoreFoundation.h>
 #include <CoreMedia/CoreMedia.h>
@@ -47,6 +47,7 @@
 #include <string.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/sysctl.h>
 #include <sys/un.h>
 #include <time.h>
 #include <unistd.h>
@@ -167,17 +168,26 @@ static void cfg_load(void)
 	static const char *const keys[] = { "VTVENC_HEVC", "VTVENC_ATTR", "VTVENC_QP", "VTVENC_SEQHDR", "VTVENC_INFLIGHT",
 		"VTVENC_LOG", "VTVENC_HW", "VTVENC_RATING", "VTVENC_ID",
 		"VTVENC_RC", "VTVENC_EARLY_MS" };
+	int hv = 0;
+	size_t hsz = sizeof(hv);
+	if (sysctlbyname("kern.sweet_venus_hevc", &hv, &hsz, NULL, 0) == 0)
+		cfg.hevc = hv != 0;
 	for (unsigned i = 0; i < sizeof keys / sizeof keys[0]; i++)
 		if (getenv(keys[i]))
 			cfg_set(keys[i], getenv(keys[i]));
 	FILE *f = fopen(ENV_FILE, "r");
 	char l[160];
+	int hevc_warned = 0;
 	while (f && fgets(l, sizeof l, f)) {
 		char *eq = strchr(l, '=');
 		if (!eq || l[0] == '#')
 			continue;
 		*eq = 0;
 		eq[strcspn(eq + 1, "\r\n") + 1] = 0;
+		if (!strcmp(l, "VTVENC_HEVC") && !hevc_warned) {
+			hevc_warned = 1;
+			say("DEPRECATED flag %s VTVENC_HEVC (use sysctl kern.sweet_venus_hevc)", ENV_FILE);
+		}
 		cfg_set(l, eq + 1);
 	}
 	if (f)
@@ -230,7 +240,7 @@ struct ve {
 	int inflight;
 	uint32_t seq;
 	unsigned n_in, n_out, n_drop, n_err, n_zc;
-	double t_first, t_open, bytes;
+	double t_first, t_last, t_open, bytes;	/* t_last: MED-01, the last frame out */
 	int force_next, early;
 };
 
@@ -589,8 +599,9 @@ static void on_data(struct ve *v, const struct venusd_msg *m, const uint8_t *dat
 	}
 	void *token = p->token;
 	VTEncoderSessionRef s = v->session;
+	v->t_last = mono();
 	if (!v->n_out++)
-		v->t_first = mono();
+		v->t_first = v->t_last;
 	v->bytes += c.len;
 	p->emitted = 1;
 	int newqp = rc_step(v, c.len);
@@ -1220,8 +1231,8 @@ static OSStatus enc_invalidate(CMBaseObjectRef o)
 	else if (v->reader_on)
 		pthread_detach(v->reader);
 	v->reader_on = 0;
-	double span = v->n_out > 1 ? mono() - v->t_first : 0;
-	say("invalidated: %u frames in, %u out (%.1f fps from the first), %u zero-copy, %u dropped, %u refused, %.0f kbit/s",
+	double span = v->n_out > 1 ? v->t_last - v->t_first : 0;	/* MED-01: first to last frame out (was: to the invalidate) */
+	say("invalidated: %u frames in, %u out (%.1f fps first to last out), %u zero-copy, %u dropped, %u refused, %.0f kbit/s",
 	    v->n_in, v->n_out, span > 0 ? (v->n_out - 1) / span : 0.0, v->n_zc, v->n_drop, v->n_err,
 	    span > 0 ? v->bytes * 8 / span / 1e3 : 0.0);
 	return 0;
@@ -1244,6 +1255,25 @@ static CFStringRef enc_description(CMBaseObjectRef o)
 					(void *)o, v && v->codec == kCMVideoCodecType_HEVC ? "HEVC" : "H.264",
 					v ? v->n_in : 0, v ? v->n_out : 0, v ? v->n_drop : 0);
 }
+/* KMV-05: Venus on = kern.sweet_venus_on (kernel default 1); a /var/local/venus.on file still forces it on (deprecated) */
+static int
+venus_on(void)
+{
+	struct stat sb;
+	int v = 0;
+	size_t sz = sizeof(v);
+	int on = sysctlbyname("kern.sweet_venus_on", &v, &sz, NULL, 0) == 0 ? (v != 0) : 0;
+	if (stat(ON_FILE, &sb) == 0) {
+		static int on_warned;
+		if (!on_warned) {
+			on_warned = 1;
+			say("DEPRECATED flag %s (use sysctl kern.sweet_venus_on)", ON_FILE);
+		}
+		on = 1;
+	}
+	return on;
+}
+
 
 static const struct base_class enc_base = {
 	1, sizeof(struct storage), NULL, enc_invalidate, enc_finalize, enc_description, enc_copy_property, enc_set_property,
@@ -1267,8 +1297,8 @@ static OSStatus create_instance(FourCharCode codec, CFAllocatorRef alloc, CMBase
 		snprintf(why, sizeof why, "codec %#x", (unsigned)codec);
 	else if (!stat(OFF_FILE, &sb))
 		snprintf(why, sizeof why, "%s exists", OFF_FILE);
-	else if (stat(ON_FILE, &sb))
-		snprintf(why, sizeof why, "no %s", ON_FILE);
+	else if (!venus_on())
+		snprintf(why, sizeof why, "kern.sweet_venus_on=0 and no %s", ON_FILE);
 	else if ((fd = venusd_connect()) < 0)
 		snprintf(why, sizeof why, "no venusd at %s (%s)", VENUSD_SOCK, strerror(errno));
 	say("CreateInstance %c%c%c%c: %s%s", codec >> 24, codec >> 16 & 255, codec >> 8 & 255, codec & 255,
@@ -1299,8 +1329,8 @@ __attribute__((visibility("default"))) int VTVenusEncRegister(void)
 {
 	struct stat sb;
 	pthread_once(&cfg_once, cfg_load);
-	if (!stat(OFF_FILE, &sb) || stat(ON_FILE, &sb)) {
-		say("not registered: %s", !stat(OFF_FILE, &sb) ? OFF_FILE " exists" : "no " ON_FILE);
+	if (!stat(OFF_FILE, &sb) || !venus_on()) {
+		say("not registered: %s", !stat(OFF_FILE, &sb) ? OFF_FILE " exists" : "kern.sweet_venus_on=0 and no " ON_FILE);
 		return 0;
 	}
 	int n = 0;

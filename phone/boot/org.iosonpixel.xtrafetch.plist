@@ -3,11 +3,19 @@
 <!--
   xtrafetch (LOC-02): daily Qualcomm/Google XTRA3 GNSS assistance refresh.
   Merged into /System/Library/xpc/launchd.plist under /System/Library/LaunchDaemons/org.iosonpixel.xtrafetch.plist
-  via tools/launchd-add-job.py. Runs only while /var/local/loc.on exists; prefers Wi-Fi, falls back to cellular
-  after 72 h, writes /var/local/xtra/xtra3.bin atomically (never in git), and pokes kern.sweet_loc_reload=1.
+  via tools/launchd-add-job.py. Runs at load and is kept alive (f7321b8a, LOC-02/SYS-03: no longer gated on
+  /var/local/loc.on); prefers Wi-Fi, falls back to cellular after 72 h, writes /var/local/xtra/xtra3.bin atomically
+  (never in git), and pokes kern.sweet_loc_reload=1.
 -->
 <plist version="1.0">
 <dict>
+	<key>EnvironmentVariables</key>
+	<dict>
+		<key>PATH</key>
+		<string>/var/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+	</dict>
+	<key>KeepAlive</key>
+	<true/>
 	<key>Label</key>
 	<string>org.iosonpixel.xtrafetch</string>
 	<key>ProgramArguments</key>
@@ -16,25 +24,12 @@
 		<string>--daemon</string>
 	</array>
 	<key>RunAtLoad</key>
-	<false/>
-	<key>KeepAlive</key>
-	<dict>
-		<key>PathState</key>
-		<dict>
-			<key>/var/local/loc.on</key>
-			<true/>
-		</dict>
-	</dict>
+	<true/>
+	<key>StandardErrorPath</key>
+	<string>/var/local/xtrafetch.log</string>
 	<key>ThrottleInterval</key>
 	<integer>30</integer>
 	<key>UserName</key>
 	<string>root</string>
-	<key>StandardErrorPath</key>
-	<string>/var/local/xtrafetch.log</string>
-	<key>EnvironmentVariables</key>
-	<dict>
-		<key>PATH</key>
-		<string>/var/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
-	</dict>
 </dict>
 </plist>
