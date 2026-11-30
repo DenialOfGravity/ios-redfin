@@ -36,7 +36,7 @@ sh ../sweetctl/build.sh || echo "WARN phone/sweetctl build failed"
 for c in membw pstack pvm psx sweettrace simpin sctl; do build $c $c.c; done
 # sweetstate: helper of the state dump (phone/tools/sweetstate.sh; tools/agent/state.py); optional, so it cannot fail the build
 build sweetstate sweetstate.c || echo "WARN sweetstate failed"
-for m in autolock expt exq nettest openapp oslog oslogshow prefs runmigrator; do build $m $m.m -fobjc-arc -framework Foundation; done
+for m in autolock expt exq nettest openapp oslog oslogshow prefs runmigrator xtrafetch; do build $m $m.m -fobjc-arc -framework Foundation; done
 build imgtest imgtest.m -fobjc-arc -framework Foundation -framework ImageIO -framework CoreGraphics
 build lsreg lsreg.m -fobjc-arc -framework Foundation -framework MobileCoreServices
 build netsvc netsvc.m -fobjc-arc -framework Foundation -framework SystemConfiguration
