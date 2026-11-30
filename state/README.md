@@ -57,8 +57,7 @@ that branch first), or `--manifest PATH|git:REF:PATH` on the command line.
 - `hold = "reason"` on an entry: the target state is recorded but not applied (shown as `held` by `diff`) until a
   window allows it; `apply --include-held` applies it. `apply --only-new` writes only paths that do not exist yet and
   restarts nothing (the safe mode while someone else is testing on the phone).
-- Status docs: start with the `state diff` / `state snapshot` line, and also save every status/handover doc under
-  `PF/claude-docs/` (subagents cannot read the claude.ai project docs, only files).
+- Status: a task's result (`pa checkpoint`, tasks/README.md) quotes the `state diff` / `state snapshot` line.
 
 - Change the phone by changing this file (in a worktree branch), pushing, and `state apply`. No hand `files put`,
   no hand-edited flags or conf files, except under `/var/local/scratch/` (ignored by diff; emptied at boot by sweet-early.sh).

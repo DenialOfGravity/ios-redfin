@@ -381,12 +381,6 @@ if mode == "long" and key[2]:
             if '"put"' in l and "HakiosMetal" in l and "sha " + key[2] in l:
                 m = re.search(r"from (\S+?) sha", l); build = m.group(1) if m else build
     except OSError: pass
-if mode == "long" and key[2] and not build:
-    try:
-        for l in open(os.path.join(P, "KNOWN-GOOD.txt"), errors="replace"):
-            if "HakiosMetal" in l and "sha " + key[2] in l:
-                m = re.search(r"from (\S+?);", l); build = m.group(1) if m else l[:120]
-    except OSError: pass
 out = []
 trips = [l for l in L if l[0] == "trip" and l[2] == "held"]
 tripped = {l[1] for l in trips}
@@ -415,7 +409,7 @@ if mode == "short":
     if trips or recent: out.append("  (details: pa fallback; back to hm: pa fallback clear NAME)")
     print("\n".join(out)); sys.exit()
 print("\n".join(out))
-print(f"hm bundle: {key[1]} sha {key[2] or '?'}" + (f" = {build}" if build else " (no KNOWN-GOOD.txt line for it)"))
+print(f"hm bundle: {key[1]} sha {key[2] or '?'}" + (f" = {build}" if build else " (no pa put of it in the journal)"))
 for l in L:
     if l[0] == "trip":
         print(f"  marker {l[4]}: {l[1]} {l[2]}{' (bundle changed: ends at its next start)' if l[2] == 'expired' else ''}, {age(l[3])} old")

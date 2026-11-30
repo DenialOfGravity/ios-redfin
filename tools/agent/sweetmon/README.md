@@ -80,7 +80,7 @@ Agent actions (`agent/inbox/NAME.req`):
     mon stop | mon traces                      stop the trace / list traces
     mon link usb|wifi|auto | mon speed [MB]    link choice / speed test (teaches auto)
     mon frames on|off | mon rate MS            light frame mode / sample period
-    mon klog-pa PA | mon klog-pa auto          the kernel log ring address (default: the KNOWN-GOOD kernel's KLOG_PA.txt,
+    mon klog-pa PA | mon klog-pa auto          the kernel log ring address (default: the running kernel's KLOG_PA.txt,
                                                then 0x101d0ef08 of r63a)
     mon install                                daemon + key onto the phone, start it
 

@@ -587,17 +587,6 @@ class Collector:
                     c.append((pm.group(0), 'booted ' + img))
         except Exception:
             pass
-        try:
-            for ln in open(os.path.join(self.root, 'KNOWN-GOOD.txt'), errors='replace'):
-                m = re.match(r'\s*Kernel:\s*(builds/xnu/[^\s/]+)', ln)
-                if m:
-                    t = open(os.path.join(self.root, m.group(1), 'KLOG_PA.txt')).read()
-                    pm = re.search(r'0x[0-9a-fA-F]+', t)
-                    if pm:
-                        c.append((pm.group(0), 'KNOWN-GOOD ' + m.group(1)))
-                    break
-        except OSError:
-            pass
         c.append((DEFAULT_KLOG_PA, 'built-in default (r63a)'))
         seen, out = set(), []
         for pa, src in c:

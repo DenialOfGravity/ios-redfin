@@ -51,7 +51,6 @@ chmod +x "$W/fakebin/sctl" "$W/fakebin/ssh"
 echo 210434 > "$W/sysctl/kern.sweet_usb_tx_frames"; echo 144198 > "$W/sysctl/kern.sweet_usb_tx_xfers"
 cp "$TOOLS"/sweet-trace.py "$TOOLS"/sweet-prof.py "$W/tools-claude/" 2>/dev/null || echo "(no analyzers in $TOOLS)"
 echo 'klog PA 0x101d0ef08  (_sweet_log_total 0xfffffe0007d0ef08)' > "$W/builds/xnu/ws-y-ram-aca60f47b8/KLOG_PA.txt"
-printf 'KNOWN GOOD\nKernel:   builds/xnu/ws-y-ram-aca60f47b8/ (branch ws-y-ram)\n' > "$W/KNOWN-GOOD.txt"
 python3 "$H/collector.py" --root "$W" --make-key >/dev/null && [ -s "$W/agent/sweetmon.key" ] && ok "--make-key" || bad "--make-key"
 python3 "$H/fakephone.py" --key-file "$W/agent/sweetmon.key" --trace "$SRC" --speedup 5 --ctl-port $CTL --nproc 298 --link-mbps usb=4 --link-mbps wifi=60 \
 	--klog-dump "$W/fake-klog.txt" > "$W/fake.log" 2>&1 &
@@ -213,7 +212,7 @@ post /api/frames '{"on":false}' >/dev/null; sleep 4
 # 8. rate + klog-pa
 [ "$(post /api/rate '{"ms":500}' | j 'd["ok"]')" = True ] && ok "POST /api/rate" || bad "rate"
 [ "$(post /api/klog-pa '{"pa":"0xdeadbeef00"}' | j '"refused" in d["msg"]')" = True ] && ok "klog-pa wrong PA -> refused message, falls back" || bad "klog-pa wrong"
-[ "$(post /api/klog-pa '{"pa":"auto"}' | j 'd["msg"].startswith("ok")')" = True ] && ok "klog-pa auto (KNOWN-GOOD kernel's KLOG_PA.txt)" || bad "klog-pa auto"
+[ "$(post /api/klog-pa '{"pa":"auto"}' | j 'd["msg"].startswith("ok")')" = True ] && ok "klog-pa auto" || bad "klog-pa auto"
 
 # 9. link switching: wifi, back to usb, auto fallback when USB dies, auto back to USB
 post /api/link '{"link":"wifi"}' >/dev/null
