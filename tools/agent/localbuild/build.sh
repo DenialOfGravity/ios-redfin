@@ -30,7 +30,7 @@ SHA=$(git -C "$MIRROR" rev-parse "refs/lb/$T")
 [ -d "$R/.git" ] || git clone -q --shared --no-checkout "$MIRROR" "$R"
 git -C "$R" fetch -q "$MIRROR" "$SHA" && git -C "$R" checkout -q -f "$SHA" && git -C "$R" clean -fdxq -e work/ || die "checkout $SHA"
 SAFE=$(echo "$REF" | tr '/' '_')
-OUT=$P/builds/$T/$SAFE-${SHA:0:10}
+OUT=$P/builds/$T/$SAFE-${SHA:0:10}${LB_SUFFIX:-}	# LB_SUFFIX: a second build of the same commit (e.g. -public)
 mkdir -p "$OUT"
 say "$T at $REF = $SHA -> ${OUT#$P/}"
 stamp() {
