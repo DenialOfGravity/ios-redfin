@@ -253,7 +253,7 @@ diff --git a/bsd/dev/sweet_gpu.c b/bsd/dev/sweet_gpu.c
  {
  	uint32_t on = 1;
  	PE_parse_boot_argn("sweetddr", &on, sizeof(on));
-@@ -296,10 +301,35 @@
+@@ -296,11 +301,35 @@
  		return;
  	}
  	static const char *const bcm[] = { "MC0", "SH0" };
@@ -295,7 +295,7 @@ diff --git a/bsd/dev/sweet_gpu.c b/bsd/dev/sweet_gpu.c
 diff --git a/bsd/dev/sweet_cpufreq.c b/bsd/dev/sweet_cpufreq.c
 --- a/bsd/dev/sweet_cpufreq.c
 +++ b/bsd/dev/sweet_cpufreq.c
-@@ -303,10 +303,12 @@
+@@ -303,11 +303,13 @@
  static uint32_t cf_silver_floor_khz = 576000u;
  static uint32_t cf_silver_sleep_khz = 300000u;
  
