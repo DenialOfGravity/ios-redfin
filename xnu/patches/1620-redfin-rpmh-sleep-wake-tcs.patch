@@ -40,7 +40,7 @@ diff --git a/bsd/dev/sweet_rpmh.c b/bsd/dev/sweet_rpmh.c
  	rh_seq_begin(&rh_votes_seq);
  	unsigned i;
  	for (i = 0; i < rh_last_n && rh_last[i].addr != addr; i++) {
-@@ -1129,4 +1148,194 @@
+@@ -1129,4 +1148,195 @@
  	}
  	return ENODEV;
  }
@@ -76,7 +76,7 @@ diff --git a/bsd/dev/sweet_rpmh.c b/bsd/dev/sweet_rpmh.c
 +		uint32_t b = t * RH_TCS_STRIDE;
 +		rh_write(rh_tcs, b + RH_ENABLE, 0);
 +		rh_write(rh_tcs, b + RH_CONTROL, 0);
-+		rh_write(rh_tcs, b + RH_MSGID, 0x10108u);
++		rh_write(rh_tcs, b + RH_WAIT, 0);
 +	}
 +	for (unsigned i = 0; i < rh_sw_cnt && idx < total_cmds; ++i) {
 +		if (!rh_sw_tab[i].valid) {
@@ -89,9 +89,10 @@ diff --git a/bsd/dev/sweet_rpmh.c b/bsd/dev/sweet_rpmh.c
 +		unsigned t = t_start + (idx / rh_ncpt);
 +		unsigned c = idx % rh_ncpt;
 +		uint32_t b = t * RH_TCS_STRIDE;
-+		uint32_t co = b + RH_ADDR + c * RH_CMD_STRIDE;
-+		rh_write(rh_tcs, co, rh_sw_tab[i].addr);
-+		rh_write(rh_tcs, co + 4u, val);
++		uint32_t cmd = b + c * RH_CMD_STRIDE;
++		rh_write(rh_tcs, cmd + RH_MSGID, RH_WRITE_ACK);
++		rh_write(rh_tcs, cmd + RH_ADDR, rh_sw_tab[i].addr);
++		rh_write(rh_tcs, cmd + RH_DATA, val);
 +		idx++;
 +	}
 +	for (unsigned t = t_start; t < t_start + t_count; ++t) {
