@@ -1,101 +1,1098 @@
-; xr_encode (redfin hm-int5, HM_XR_WB=gpu): an extended-range target's RGBA16Float companion written back into its
-; IOSurface's rows (BGR10_XR / BGRA10_XR / RGB10A8_2P_XR10, 'w30r' / '&w4a' / 'b3a8') on the GPU, the Texture::xrWriteBack loop as a kernel.
-; The AIR a Metal compiler emits for
-;
-;     struct P { uint w, h, srcPitch /*companion words*/, dstPitch /*plane0 words*/, wide /*0: BGR10_XR, 1: BGRA10_XR, 2: RGB10A8_2P_XR10*/,
-;                lut /*0 | 65536*/, alphaOff /*bytes (0..3)*/, alphaPitch /*bytes*/; };
-;     kernel void xr_encode(constant P& p [[buffer(0)]], device const uint* src [[buffer(1)]], device uint* dst [[buffer(2)]],
-;                           device const uint* tab [[buffer(3)]], device uchar* alpha [[buffer(4)]],
-;                           uint2 gid [[thread_position_in_grid]])
-;     {
-;       if (gid.x >= p.w || gid.y >= p.h) return;
-;       uint i = gid.y * p.srcPitch + 2 * gid.x;
-;       uint lo = src[i], hi = src[i + 1];                      // R | G << 16, B | A << 16 (halves)
-;       uint r = tab[p.lut + (lo & 0xffff)], g = tab[p.lut + (lo >> 16)], b = tab[p.lut + (hi & 0xffff)];
-;       if (p.wide == 1) {
-;         uint a = tab[hi >> 16]; uint o = gid.y * p.dstPitch + 2 * gid.x;
-;         dst[o] = b << 6 | g << 22; dst[o + 1] = r << 6 | a << 22;
-;       } else {
-;         dst[gid.y * p.dstPitch + gid.x] = b | g << 10 | r << 20;
-;         if (p.wide == 2) alpha[p.alphaOff + gid.y * p.alphaPitch + gid.x] = (uchar)tab[131072 + (hi >> 16)];
-;       }
-;     }
-;
-; TAB: Texture::xrEncodeTable's 196608 words: 10-bit code of every half (linear [0,65536), sRGB [65536,131072)),
-; then [131072,196608) 'b3a8' A8 unorm byte (0..255) for every half -- the processor write-back's tables, bit for bit.
-; Hand-written, ours, MIT; the metadata's shape is Apple's convention, as in xr_decode.ll.
-
-source_filename = "xr_encode"
 target datalayout = "e-p:64:64:64-i1:8:8-i8:8:8-i16:16:16-i32:32:32-i64:64:64-f32:32:32-f64:64:64-v16:16:16-v24:32:32-v32:32:32-v48:64:64-v64:64:64-v96:128:128-v128:128:128-v192:256:256-v256:256:256-v512:512:512-v1024:1024:1024-n8:16:32"
-target triple = "air64-apple-ios16.5.0"
+target triple = "air64-apple-macosx14.0.0"
 
-define void @xr_encode(ptr addrspace(2) %p, ptr addrspace(1) %src, ptr addrspace(1) %dst, ptr addrspace(1) %tab, ptr addrspace(1) %alpha, <2 x i32> %gid) local_unnamed_addr {
+declare float @air.fast_log2.f32(float) nounwind readnone
+declare float @air.fast_exp2.f32(float) nounwind readnone
+
+define void @xr_encode(ptr addrspace(2) %p, ptr addrspace(1) %src, ptr addrspace(1) %dst, ptr addrspace(1) %tab, ptr addrspace(1) %alpha, <2 x i32> %gid) {
 entry:
   %gx = extractelement <2 x i32> %gid, i32 0
   %gy = extractelement <2 x i32> %gid, i32 1
   %w = load i32, ptr addrspace(2) %p, align 4
   %ph = getelementptr inbounds i32, ptr addrspace(2) %p, i64 1
   %h = load i32, ptr addrspace(2) %ph, align 4
-  %psp = getelementptr inbounds i32, ptr addrspace(2) %p, i64 2
-  %sp = load i32, ptr addrspace(2) %psp, align 4
-  %pdp = getelementptr inbounds i32, ptr addrspace(2) %p, i64 3
-  %dp = load i32, ptr addrspace(2) %pdp, align 4
-  %pwide = getelementptr inbounds i32, ptr addrspace(2) %p, i64 4
-  %wide = load i32, ptr addrspace(2) %pwide, align 4
-  %plut = getelementptr inbounds i32, ptr addrspace(2) %p, i64 5
-  %lut = load i32, ptr addrspace(2) %plut, align 4
-  %inx = icmp ult i32 %gx, %w
-  %iny = icmp ult i32 %gy, %h
-  %in = and i1 %inx, %iny
-  br i1 %in, label %body, label %done
+  %iy = icmp ult i32 %gy, %h
+  br i1 %iy, label %chk_mode, label %done
+
+chk_mode:
+  %pm = getelementptr inbounds i32, ptr addrspace(2) %p, i64 4
+  %mode = load i32, ptr addrspace(2) %pm, align 4
+  %is_x4 = icmp eq i32 %mode, 3
+  br i1 %is_x4, label %b3a8_x4, label %scalar_chk
+
+b3a8_x4:
+  %x4_ps = getelementptr inbounds i32, ptr addrspace(2) %p, i64 2
+  %x4_sstride = load i32, ptr addrspace(2) %x4_ps, align 4
+  %x4_pd = getelementptr inbounds i32, ptr addrspace(2) %p, i64 3
+  %x4_dstride = load i32, ptr addrspace(2) %x4_pd, align 4
+  %x4_po = getelementptr inbounds i32, ptr addrspace(2) %p, i64 5
+  %x4_soff = load i32, ptr addrspace(2) %x4_po, align 4
+  %x4_srgb = icmp ne i32 %x4_soff, 0
+  %x4_srow = mul i32 %gy, %x4_sstride
+  %x4_drow = mul i32 %gy, %x4_dstride
+  %x4_pao = getelementptr inbounds i32, ptr addrspace(2) %p, i64 6
+  %x4_aoff = load i32, ptr addrspace(2) %x4_pao, align 4
+  %x4_pap = getelementptr inbounds i32, ptr addrspace(2) %p, i64 7
+  %x4_apitch = load i32, ptr addrspace(2) %x4_pap, align 4
+  %x4_ay = mul i32 %gy, %x4_apitch
+  %x4_a0 = add i32 %x4_aoff, %x4_ay
+  ; (v3) the row's groups shifted by its alpha phase: x0 = 4*gx - phase, so a0 + x0 is 4-aligned for any pitch;
+  ; x0 below 0 wraps above w (unsigned), so ult w is the whole validity check of a pixel
+  %x4_ph = and i32 %x4_a0, 3
+  %x4_g4 = shl i32 %gx, 2
+  %x0 = sub i32 %x4_g4, %x4_ph
+  %x3 = add i32 %x0, 3
+  %x0_in = icmp ult i32 %x0, %w
+  %x3_in = icmp ult i32 %x3, %w
+  %full4 = and i1 %x0_in, %x3_in
+  br i1 %full4, label %x4_full, label %x4_edge
+
+x4_full:
+  %x1 = add i32 %x0, 1
+  %x2 = add i32 %x0, 2
+
+  %q0_sx = shl i32 %x0, 1
+  %q0_si = add i32 %x4_srow, %q0_sx
+  %q0_sz = zext i32 %q0_si to i64
+  %q0_sp0 = getelementptr inbounds i32, ptr addrspace(1) %src, i64 %q0_sz
+  %q0_lo = load i32, ptr addrspace(1) %q0_sp0, align 4
+  %q0_sp1 = getelementptr inbounds i32, ptr addrspace(1) %q0_sp0, i64 1
+  %q0_hi = load i32, ptr addrspace(1) %q0_sp1, align 4
+  %q0_hr = and i32 %q0_lo, 65535
+  %q0_hg = lshr i32 %q0_lo, 16
+  %q0_hb = and i32 %q0_hi, 65535
+  %q0_r_t16 = trunc i32 %q0_hr to i16
+  %q0_r_hf = bitcast i16 %q0_r_t16 to half
+  %q0_r_v0 = fpext half %q0_r_hf to float
+  %q0_r_neg = fcmp olt float %q0_r_v0, 0.0
+  %q0_r_nv = fneg float %q0_r_v0
+  %q0_r_a = select i1 %q0_r_neg, float %q0_r_nv, float %q0_r_v0
+  %q0_r_small = fcmp ole float %q0_r_a, 0x3F69A5C380000000
+  %q0_r_lin = fmul float %q0_r_a, 0x4029D70A40000000
+  %q0_r_safe = select i1 %q0_r_small, float 1.0, float %q0_r_a
+  %q0_r_lg = call float @air.fast_log2.f32(float %q0_r_safe)
+  %q0_r_lgp = fmul float %q0_r_lg, 0x3FDAAAAAA0000000
+  %q0_r_pw = call float @air.fast_exp2.f32(float %q0_r_lgp)
+  %q0_r_sc = fmul float %q0_r_pw, 0x3FF0E147A0000000
+  %q0_r_hi = fsub float %q0_r_sc, 0x3FAC28F5C0000000
+  %q0_r_e = select i1 %q0_r_small, float %q0_r_lin, float %q0_r_hi
+  %q0_r_ne = fneg float %q0_r_e
+  %q0_r_vs = select i1 %q0_r_neg, float %q0_r_ne, float %q0_r_e
+  %q0_r_v = select i1 %x4_srgb, float %q0_r_vs, float %q0_r_v0
+  %q0_r_sc0 = fmul float %q0_r_v, 0x407FE00000000000
+  %q0_r_sc1 = fadd float %q0_r_sc0, 0x4078080000000000
+  %q0_r_le0 = fcmp ole float %q0_r_sc1, 0.0
+  %q0_r_c0 = select i1 %q0_r_le0, float 0.0, float %q0_r_sc1
+  %q0_r_ge = fcmp oge float %q0_r_c0, 0x408FF80000000000
+  %q0_r_c1 = select i1 %q0_r_ge, float 0x408FF80000000000, float %q0_r_c0
+  %q0_r = fptoui float %q0_r_c1 to i32
+  %q0_g_t16 = trunc i32 %q0_hg to i16
+  %q0_g_hf = bitcast i16 %q0_g_t16 to half
+  %q0_g_v0 = fpext half %q0_g_hf to float
+  %q0_g_neg = fcmp olt float %q0_g_v0, 0.0
+  %q0_g_nv = fneg float %q0_g_v0
+  %q0_g_a = select i1 %q0_g_neg, float %q0_g_nv, float %q0_g_v0
+  %q0_g_small = fcmp ole float %q0_g_a, 0x3F69A5C380000000
+  %q0_g_lin = fmul float %q0_g_a, 0x4029D70A40000000
+  %q0_g_safe = select i1 %q0_g_small, float 1.0, float %q0_g_a
+  %q0_g_lg = call float @air.fast_log2.f32(float %q0_g_safe)
+  %q0_g_lgp = fmul float %q0_g_lg, 0x3FDAAAAAA0000000
+  %q0_g_pw = call float @air.fast_exp2.f32(float %q0_g_lgp)
+  %q0_g_sc = fmul float %q0_g_pw, 0x3FF0E147A0000000
+  %q0_g_hi = fsub float %q0_g_sc, 0x3FAC28F5C0000000
+  %q0_g_e = select i1 %q0_g_small, float %q0_g_lin, float %q0_g_hi
+  %q0_g_ne = fneg float %q0_g_e
+  %q0_g_vs = select i1 %q0_g_neg, float %q0_g_ne, float %q0_g_e
+  %q0_g_v = select i1 %x4_srgb, float %q0_g_vs, float %q0_g_v0
+  %q0_g_sc0 = fmul float %q0_g_v, 0x407FE00000000000
+  %q0_g_sc1 = fadd float %q0_g_sc0, 0x4078080000000000
+  %q0_g_le0 = fcmp ole float %q0_g_sc1, 0.0
+  %q0_g_c0 = select i1 %q0_g_le0, float 0.0, float %q0_g_sc1
+  %q0_g_ge = fcmp oge float %q0_g_c0, 0x408FF80000000000
+  %q0_g_c1 = select i1 %q0_g_ge, float 0x408FF80000000000, float %q0_g_c0
+  %q0_g = fptoui float %q0_g_c1 to i32
+  %q0_b_t16 = trunc i32 %q0_hb to i16
+  %q0_b_hf = bitcast i16 %q0_b_t16 to half
+  %q0_b_v0 = fpext half %q0_b_hf to float
+  %q0_b_neg = fcmp olt float %q0_b_v0, 0.0
+  %q0_b_nv = fneg float %q0_b_v0
+  %q0_b_a = select i1 %q0_b_neg, float %q0_b_nv, float %q0_b_v0
+  %q0_b_small = fcmp ole float %q0_b_a, 0x3F69A5C380000000
+  %q0_b_lin = fmul float %q0_b_a, 0x4029D70A40000000
+  %q0_b_safe = select i1 %q0_b_small, float 1.0, float %q0_b_a
+  %q0_b_lg = call float @air.fast_log2.f32(float %q0_b_safe)
+  %q0_b_lgp = fmul float %q0_b_lg, 0x3FDAAAAAA0000000
+  %q0_b_pw = call float @air.fast_exp2.f32(float %q0_b_lgp)
+  %q0_b_sc = fmul float %q0_b_pw, 0x3FF0E147A0000000
+  %q0_b_hi = fsub float %q0_b_sc, 0x3FAC28F5C0000000
+  %q0_b_e = select i1 %q0_b_small, float %q0_b_lin, float %q0_b_hi
+  %q0_b_ne = fneg float %q0_b_e
+  %q0_b_vs = select i1 %q0_b_neg, float %q0_b_ne, float %q0_b_e
+  %q0_b_v = select i1 %x4_srgb, float %q0_b_vs, float %q0_b_v0
+  %q0_b_sc0 = fmul float %q0_b_v, 0x407FE00000000000
+  %q0_b_sc1 = fadd float %q0_b_sc0, 0x4078080000000000
+  %q0_b_le0 = fcmp ole float %q0_b_sc1, 0.0
+  %q0_b_c0 = select i1 %q0_b_le0, float 0.0, float %q0_b_sc1
+  %q0_b_ge = fcmp oge float %q0_b_c0, 0x408FF80000000000
+  %q0_b_c1 = select i1 %q0_b_ge, float 0x408FF80000000000, float %q0_b_c0
+  %q0_b = fptoui float %q0_b_c1 to i32
+  %q0_gs = shl i32 %q0_g, 10
+  %q0_rs = shl i32 %q0_r, 20
+  %q0_bg = or i32 %q0_b, %q0_gs
+  %q0_bgr = or i32 %q0_bg, %q0_rs
+  %q0_di = add i32 %x4_drow, %x0
+  %q0_dz = zext i32 %q0_di to i64
+  %q0_dp = getelementptr inbounds i32, ptr addrspace(1) %dst, i64 %q0_dz
+  store i32 %q0_bgr, ptr addrspace(1) %q0_dp, align 4
+  %q0_ha = lshr i32 %q0_hi, 16
+  %q0_at16 = trunc i32 %q0_ha to i16
+  %q0_ahf = bitcast i16 %q0_at16 to half
+  %q0_af = fpext half %q0_ahf to float
+  %q0_am = fmul float %q0_af, 0x406FE00000000000
+  %q0_ac = fadd float %q0_am, 0x3FE0000000000000
+  %q0_ale0 = fcmp ole float %q0_ac, 0.0
+  %q0_ac0 = select i1 %q0_ale0, float 0.0, float %q0_ac
+  %q0_age = fcmp oge float %q0_ac0, 0x406FE00000000000
+  %q0_ac1 = select i1 %q0_age, float 0x406FE00000000000, float %q0_ac0
+  %q0_au = fptoui float %q0_ac1 to i32
+
+
+  %q1_sx = shl i32 %x1, 1
+  %q1_si = add i32 %x4_srow, %q1_sx
+  %q1_sz = zext i32 %q1_si to i64
+  %q1_sp0 = getelementptr inbounds i32, ptr addrspace(1) %src, i64 %q1_sz
+  %q1_lo = load i32, ptr addrspace(1) %q1_sp0, align 4
+  %q1_sp1 = getelementptr inbounds i32, ptr addrspace(1) %q1_sp0, i64 1
+  %q1_hi = load i32, ptr addrspace(1) %q1_sp1, align 4
+  %q1_hr = and i32 %q1_lo, 65535
+  %q1_hg = lshr i32 %q1_lo, 16
+  %q1_hb = and i32 %q1_hi, 65535
+  %q1_r_t16 = trunc i32 %q1_hr to i16
+  %q1_r_hf = bitcast i16 %q1_r_t16 to half
+  %q1_r_v0 = fpext half %q1_r_hf to float
+  %q1_r_neg = fcmp olt float %q1_r_v0, 0.0
+  %q1_r_nv = fneg float %q1_r_v0
+  %q1_r_a = select i1 %q1_r_neg, float %q1_r_nv, float %q1_r_v0
+  %q1_r_small = fcmp ole float %q1_r_a, 0x3F69A5C380000000
+  %q1_r_lin = fmul float %q1_r_a, 0x4029D70A40000000
+  %q1_r_safe = select i1 %q1_r_small, float 1.0, float %q1_r_a
+  %q1_r_lg = call float @air.fast_log2.f32(float %q1_r_safe)
+  %q1_r_lgp = fmul float %q1_r_lg, 0x3FDAAAAAA0000000
+  %q1_r_pw = call float @air.fast_exp2.f32(float %q1_r_lgp)
+  %q1_r_sc = fmul float %q1_r_pw, 0x3FF0E147A0000000
+  %q1_r_hi = fsub float %q1_r_sc, 0x3FAC28F5C0000000
+  %q1_r_e = select i1 %q1_r_small, float %q1_r_lin, float %q1_r_hi
+  %q1_r_ne = fneg float %q1_r_e
+  %q1_r_vs = select i1 %q1_r_neg, float %q1_r_ne, float %q1_r_e
+  %q1_r_v = select i1 %x4_srgb, float %q1_r_vs, float %q1_r_v0
+  %q1_r_sc0 = fmul float %q1_r_v, 0x407FE00000000000
+  %q1_r_sc1 = fadd float %q1_r_sc0, 0x4078080000000000
+  %q1_r_le0 = fcmp ole float %q1_r_sc1, 0.0
+  %q1_r_c0 = select i1 %q1_r_le0, float 0.0, float %q1_r_sc1
+  %q1_r_ge = fcmp oge float %q1_r_c0, 0x408FF80000000000
+  %q1_r_c1 = select i1 %q1_r_ge, float 0x408FF80000000000, float %q1_r_c0
+  %q1_r = fptoui float %q1_r_c1 to i32
+  %q1_g_t16 = trunc i32 %q1_hg to i16
+  %q1_g_hf = bitcast i16 %q1_g_t16 to half
+  %q1_g_v0 = fpext half %q1_g_hf to float
+  %q1_g_neg = fcmp olt float %q1_g_v0, 0.0
+  %q1_g_nv = fneg float %q1_g_v0
+  %q1_g_a = select i1 %q1_g_neg, float %q1_g_nv, float %q1_g_v0
+  %q1_g_small = fcmp ole float %q1_g_a, 0x3F69A5C380000000
+  %q1_g_lin = fmul float %q1_g_a, 0x4029D70A40000000
+  %q1_g_safe = select i1 %q1_g_small, float 1.0, float %q1_g_a
+  %q1_g_lg = call float @air.fast_log2.f32(float %q1_g_safe)
+  %q1_g_lgp = fmul float %q1_g_lg, 0x3FDAAAAAA0000000
+  %q1_g_pw = call float @air.fast_exp2.f32(float %q1_g_lgp)
+  %q1_g_sc = fmul float %q1_g_pw, 0x3FF0E147A0000000
+  %q1_g_hi = fsub float %q1_g_sc, 0x3FAC28F5C0000000
+  %q1_g_e = select i1 %q1_g_small, float %q1_g_lin, float %q1_g_hi
+  %q1_g_ne = fneg float %q1_g_e
+  %q1_g_vs = select i1 %q1_g_neg, float %q1_g_ne, float %q1_g_e
+  %q1_g_v = select i1 %x4_srgb, float %q1_g_vs, float %q1_g_v0
+  %q1_g_sc0 = fmul float %q1_g_v, 0x407FE00000000000
+  %q1_g_sc1 = fadd float %q1_g_sc0, 0x4078080000000000
+  %q1_g_le0 = fcmp ole float %q1_g_sc1, 0.0
+  %q1_g_c0 = select i1 %q1_g_le0, float 0.0, float %q1_g_sc1
+  %q1_g_ge = fcmp oge float %q1_g_c0, 0x408FF80000000000
+  %q1_g_c1 = select i1 %q1_g_ge, float 0x408FF80000000000, float %q1_g_c0
+  %q1_g = fptoui float %q1_g_c1 to i32
+  %q1_b_t16 = trunc i32 %q1_hb to i16
+  %q1_b_hf = bitcast i16 %q1_b_t16 to half
+  %q1_b_v0 = fpext half %q1_b_hf to float
+  %q1_b_neg = fcmp olt float %q1_b_v0, 0.0
+  %q1_b_nv = fneg float %q1_b_v0
+  %q1_b_a = select i1 %q1_b_neg, float %q1_b_nv, float %q1_b_v0
+  %q1_b_small = fcmp ole float %q1_b_a, 0x3F69A5C380000000
+  %q1_b_lin = fmul float %q1_b_a, 0x4029D70A40000000
+  %q1_b_safe = select i1 %q1_b_small, float 1.0, float %q1_b_a
+  %q1_b_lg = call float @air.fast_log2.f32(float %q1_b_safe)
+  %q1_b_lgp = fmul float %q1_b_lg, 0x3FDAAAAAA0000000
+  %q1_b_pw = call float @air.fast_exp2.f32(float %q1_b_lgp)
+  %q1_b_sc = fmul float %q1_b_pw, 0x3FF0E147A0000000
+  %q1_b_hi = fsub float %q1_b_sc, 0x3FAC28F5C0000000
+  %q1_b_e = select i1 %q1_b_small, float %q1_b_lin, float %q1_b_hi
+  %q1_b_ne = fneg float %q1_b_e
+  %q1_b_vs = select i1 %q1_b_neg, float %q1_b_ne, float %q1_b_e
+  %q1_b_v = select i1 %x4_srgb, float %q1_b_vs, float %q1_b_v0
+  %q1_b_sc0 = fmul float %q1_b_v, 0x407FE00000000000
+  %q1_b_sc1 = fadd float %q1_b_sc0, 0x4078080000000000
+  %q1_b_le0 = fcmp ole float %q1_b_sc1, 0.0
+  %q1_b_c0 = select i1 %q1_b_le0, float 0.0, float %q1_b_sc1
+  %q1_b_ge = fcmp oge float %q1_b_c0, 0x408FF80000000000
+  %q1_b_c1 = select i1 %q1_b_ge, float 0x408FF80000000000, float %q1_b_c0
+  %q1_b = fptoui float %q1_b_c1 to i32
+  %q1_gs = shl i32 %q1_g, 10
+  %q1_rs = shl i32 %q1_r, 20
+  %q1_bg = or i32 %q1_b, %q1_gs
+  %q1_bgr = or i32 %q1_bg, %q1_rs
+  %q1_di = add i32 %x4_drow, %x1
+  %q1_dz = zext i32 %q1_di to i64
+  %q1_dp = getelementptr inbounds i32, ptr addrspace(1) %dst, i64 %q1_dz
+  store i32 %q1_bgr, ptr addrspace(1) %q1_dp, align 4
+  %q1_ha = lshr i32 %q1_hi, 16
+  %q1_at16 = trunc i32 %q1_ha to i16
+  %q1_ahf = bitcast i16 %q1_at16 to half
+  %q1_af = fpext half %q1_ahf to float
+  %q1_am = fmul float %q1_af, 0x406FE00000000000
+  %q1_ac = fadd float %q1_am, 0x3FE0000000000000
+  %q1_ale0 = fcmp ole float %q1_ac, 0.0
+  %q1_ac0 = select i1 %q1_ale0, float 0.0, float %q1_ac
+  %q1_age = fcmp oge float %q1_ac0, 0x406FE00000000000
+  %q1_ac1 = select i1 %q1_age, float 0x406FE00000000000, float %q1_ac0
+  %q1_au = fptoui float %q1_ac1 to i32
+
+
+  %q2_sx = shl i32 %x2, 1
+  %q2_si = add i32 %x4_srow, %q2_sx
+  %q2_sz = zext i32 %q2_si to i64
+  %q2_sp0 = getelementptr inbounds i32, ptr addrspace(1) %src, i64 %q2_sz
+  %q2_lo = load i32, ptr addrspace(1) %q2_sp0, align 4
+  %q2_sp1 = getelementptr inbounds i32, ptr addrspace(1) %q2_sp0, i64 1
+  %q2_hi = load i32, ptr addrspace(1) %q2_sp1, align 4
+  %q2_hr = and i32 %q2_lo, 65535
+  %q2_hg = lshr i32 %q2_lo, 16
+  %q2_hb = and i32 %q2_hi, 65535
+  %q2_r_t16 = trunc i32 %q2_hr to i16
+  %q2_r_hf = bitcast i16 %q2_r_t16 to half
+  %q2_r_v0 = fpext half %q2_r_hf to float
+  %q2_r_neg = fcmp olt float %q2_r_v0, 0.0
+  %q2_r_nv = fneg float %q2_r_v0
+  %q2_r_a = select i1 %q2_r_neg, float %q2_r_nv, float %q2_r_v0
+  %q2_r_small = fcmp ole float %q2_r_a, 0x3F69A5C380000000
+  %q2_r_lin = fmul float %q2_r_a, 0x4029D70A40000000
+  %q2_r_safe = select i1 %q2_r_small, float 1.0, float %q2_r_a
+  %q2_r_lg = call float @air.fast_log2.f32(float %q2_r_safe)
+  %q2_r_lgp = fmul float %q2_r_lg, 0x3FDAAAAAA0000000
+  %q2_r_pw = call float @air.fast_exp2.f32(float %q2_r_lgp)
+  %q2_r_sc = fmul float %q2_r_pw, 0x3FF0E147A0000000
+  %q2_r_hi = fsub float %q2_r_sc, 0x3FAC28F5C0000000
+  %q2_r_e = select i1 %q2_r_small, float %q2_r_lin, float %q2_r_hi
+  %q2_r_ne = fneg float %q2_r_e
+  %q2_r_vs = select i1 %q2_r_neg, float %q2_r_ne, float %q2_r_e
+  %q2_r_v = select i1 %x4_srgb, float %q2_r_vs, float %q2_r_v0
+  %q2_r_sc0 = fmul float %q2_r_v, 0x407FE00000000000
+  %q2_r_sc1 = fadd float %q2_r_sc0, 0x4078080000000000
+  %q2_r_le0 = fcmp ole float %q2_r_sc1, 0.0
+  %q2_r_c0 = select i1 %q2_r_le0, float 0.0, float %q2_r_sc1
+  %q2_r_ge = fcmp oge float %q2_r_c0, 0x408FF80000000000
+  %q2_r_c1 = select i1 %q2_r_ge, float 0x408FF80000000000, float %q2_r_c0
+  %q2_r = fptoui float %q2_r_c1 to i32
+  %q2_g_t16 = trunc i32 %q2_hg to i16
+  %q2_g_hf = bitcast i16 %q2_g_t16 to half
+  %q2_g_v0 = fpext half %q2_g_hf to float
+  %q2_g_neg = fcmp olt float %q2_g_v0, 0.0
+  %q2_g_nv = fneg float %q2_g_v0
+  %q2_g_a = select i1 %q2_g_neg, float %q2_g_nv, float %q2_g_v0
+  %q2_g_small = fcmp ole float %q2_g_a, 0x3F69A5C380000000
+  %q2_g_lin = fmul float %q2_g_a, 0x4029D70A40000000
+  %q2_g_safe = select i1 %q2_g_small, float 1.0, float %q2_g_a
+  %q2_g_lg = call float @air.fast_log2.f32(float %q2_g_safe)
+  %q2_g_lgp = fmul float %q2_g_lg, 0x3FDAAAAAA0000000
+  %q2_g_pw = call float @air.fast_exp2.f32(float %q2_g_lgp)
+  %q2_g_sc = fmul float %q2_g_pw, 0x3FF0E147A0000000
+  %q2_g_hi = fsub float %q2_g_sc, 0x3FAC28F5C0000000
+  %q2_g_e = select i1 %q2_g_small, float %q2_g_lin, float %q2_g_hi
+  %q2_g_ne = fneg float %q2_g_e
+  %q2_g_vs = select i1 %q2_g_neg, float %q2_g_ne, float %q2_g_e
+  %q2_g_v = select i1 %x4_srgb, float %q2_g_vs, float %q2_g_v0
+  %q2_g_sc0 = fmul float %q2_g_v, 0x407FE00000000000
+  %q2_g_sc1 = fadd float %q2_g_sc0, 0x4078080000000000
+  %q2_g_le0 = fcmp ole float %q2_g_sc1, 0.0
+  %q2_g_c0 = select i1 %q2_g_le0, float 0.0, float %q2_g_sc1
+  %q2_g_ge = fcmp oge float %q2_g_c0, 0x408FF80000000000
+  %q2_g_c1 = select i1 %q2_g_ge, float 0x408FF80000000000, float %q2_g_c0
+  %q2_g = fptoui float %q2_g_c1 to i32
+  %q2_b_t16 = trunc i32 %q2_hb to i16
+  %q2_b_hf = bitcast i16 %q2_b_t16 to half
+  %q2_b_v0 = fpext half %q2_b_hf to float
+  %q2_b_neg = fcmp olt float %q2_b_v0, 0.0
+  %q2_b_nv = fneg float %q2_b_v0
+  %q2_b_a = select i1 %q2_b_neg, float %q2_b_nv, float %q2_b_v0
+  %q2_b_small = fcmp ole float %q2_b_a, 0x3F69A5C380000000
+  %q2_b_lin = fmul float %q2_b_a, 0x4029D70A40000000
+  %q2_b_safe = select i1 %q2_b_small, float 1.0, float %q2_b_a
+  %q2_b_lg = call float @air.fast_log2.f32(float %q2_b_safe)
+  %q2_b_lgp = fmul float %q2_b_lg, 0x3FDAAAAAA0000000
+  %q2_b_pw = call float @air.fast_exp2.f32(float %q2_b_lgp)
+  %q2_b_sc = fmul float %q2_b_pw, 0x3FF0E147A0000000
+  %q2_b_hi = fsub float %q2_b_sc, 0x3FAC28F5C0000000
+  %q2_b_e = select i1 %q2_b_small, float %q2_b_lin, float %q2_b_hi
+  %q2_b_ne = fneg float %q2_b_e
+  %q2_b_vs = select i1 %q2_b_neg, float %q2_b_ne, float %q2_b_e
+  %q2_b_v = select i1 %x4_srgb, float %q2_b_vs, float %q2_b_v0
+  %q2_b_sc0 = fmul float %q2_b_v, 0x407FE00000000000
+  %q2_b_sc1 = fadd float %q2_b_sc0, 0x4078080000000000
+  %q2_b_le0 = fcmp ole float %q2_b_sc1, 0.0
+  %q2_b_c0 = select i1 %q2_b_le0, float 0.0, float %q2_b_sc1
+  %q2_b_ge = fcmp oge float %q2_b_c0, 0x408FF80000000000
+  %q2_b_c1 = select i1 %q2_b_ge, float 0x408FF80000000000, float %q2_b_c0
+  %q2_b = fptoui float %q2_b_c1 to i32
+  %q2_gs = shl i32 %q2_g, 10
+  %q2_rs = shl i32 %q2_r, 20
+  %q2_bg = or i32 %q2_b, %q2_gs
+  %q2_bgr = or i32 %q2_bg, %q2_rs
+  %q2_di = add i32 %x4_drow, %x2
+  %q2_dz = zext i32 %q2_di to i64
+  %q2_dp = getelementptr inbounds i32, ptr addrspace(1) %dst, i64 %q2_dz
+  store i32 %q2_bgr, ptr addrspace(1) %q2_dp, align 4
+  %q2_ha = lshr i32 %q2_hi, 16
+  %q2_at16 = trunc i32 %q2_ha to i16
+  %q2_ahf = bitcast i16 %q2_at16 to half
+  %q2_af = fpext half %q2_ahf to float
+  %q2_am = fmul float %q2_af, 0x406FE00000000000
+  %q2_ac = fadd float %q2_am, 0x3FE0000000000000
+  %q2_ale0 = fcmp ole float %q2_ac, 0.0
+  %q2_ac0 = select i1 %q2_ale0, float 0.0, float %q2_ac
+  %q2_age = fcmp oge float %q2_ac0, 0x406FE00000000000
+  %q2_ac1 = select i1 %q2_age, float 0x406FE00000000000, float %q2_ac0
+  %q2_au = fptoui float %q2_ac1 to i32
+
+
+  %q3_sx = shl i32 %x3, 1
+  %q3_si = add i32 %x4_srow, %q3_sx
+  %q3_sz = zext i32 %q3_si to i64
+  %q3_sp0 = getelementptr inbounds i32, ptr addrspace(1) %src, i64 %q3_sz
+  %q3_lo = load i32, ptr addrspace(1) %q3_sp0, align 4
+  %q3_sp1 = getelementptr inbounds i32, ptr addrspace(1) %q3_sp0, i64 1
+  %q3_hi = load i32, ptr addrspace(1) %q3_sp1, align 4
+  %q3_hr = and i32 %q3_lo, 65535
+  %q3_hg = lshr i32 %q3_lo, 16
+  %q3_hb = and i32 %q3_hi, 65535
+  %q3_r_t16 = trunc i32 %q3_hr to i16
+  %q3_r_hf = bitcast i16 %q3_r_t16 to half
+  %q3_r_v0 = fpext half %q3_r_hf to float
+  %q3_r_neg = fcmp olt float %q3_r_v0, 0.0
+  %q3_r_nv = fneg float %q3_r_v0
+  %q3_r_a = select i1 %q3_r_neg, float %q3_r_nv, float %q3_r_v0
+  %q3_r_small = fcmp ole float %q3_r_a, 0x3F69A5C380000000
+  %q3_r_lin = fmul float %q3_r_a, 0x4029D70A40000000
+  %q3_r_safe = select i1 %q3_r_small, float 1.0, float %q3_r_a
+  %q3_r_lg = call float @air.fast_log2.f32(float %q3_r_safe)
+  %q3_r_lgp = fmul float %q3_r_lg, 0x3FDAAAAAA0000000
+  %q3_r_pw = call float @air.fast_exp2.f32(float %q3_r_lgp)
+  %q3_r_sc = fmul float %q3_r_pw, 0x3FF0E147A0000000
+  %q3_r_hi = fsub float %q3_r_sc, 0x3FAC28F5C0000000
+  %q3_r_e = select i1 %q3_r_small, float %q3_r_lin, float %q3_r_hi
+  %q3_r_ne = fneg float %q3_r_e
+  %q3_r_vs = select i1 %q3_r_neg, float %q3_r_ne, float %q3_r_e
+  %q3_r_v = select i1 %x4_srgb, float %q3_r_vs, float %q3_r_v0
+  %q3_r_sc0 = fmul float %q3_r_v, 0x407FE00000000000
+  %q3_r_sc1 = fadd float %q3_r_sc0, 0x4078080000000000
+  %q3_r_le0 = fcmp ole float %q3_r_sc1, 0.0
+  %q3_r_c0 = select i1 %q3_r_le0, float 0.0, float %q3_r_sc1
+  %q3_r_ge = fcmp oge float %q3_r_c0, 0x408FF80000000000
+  %q3_r_c1 = select i1 %q3_r_ge, float 0x408FF80000000000, float %q3_r_c0
+  %q3_r = fptoui float %q3_r_c1 to i32
+  %q3_g_t16 = trunc i32 %q3_hg to i16
+  %q3_g_hf = bitcast i16 %q3_g_t16 to half
+  %q3_g_v0 = fpext half %q3_g_hf to float
+  %q3_g_neg = fcmp olt float %q3_g_v0, 0.0
+  %q3_g_nv = fneg float %q3_g_v0
+  %q3_g_a = select i1 %q3_g_neg, float %q3_g_nv, float %q3_g_v0
+  %q3_g_small = fcmp ole float %q3_g_a, 0x3F69A5C380000000
+  %q3_g_lin = fmul float %q3_g_a, 0x4029D70A40000000
+  %q3_g_safe = select i1 %q3_g_small, float 1.0, float %q3_g_a
+  %q3_g_lg = call float @air.fast_log2.f32(float %q3_g_safe)
+  %q3_g_lgp = fmul float %q3_g_lg, 0x3FDAAAAAA0000000
+  %q3_g_pw = call float @air.fast_exp2.f32(float %q3_g_lgp)
+  %q3_g_sc = fmul float %q3_g_pw, 0x3FF0E147A0000000
+  %q3_g_hi = fsub float %q3_g_sc, 0x3FAC28F5C0000000
+  %q3_g_e = select i1 %q3_g_small, float %q3_g_lin, float %q3_g_hi
+  %q3_g_ne = fneg float %q3_g_e
+  %q3_g_vs = select i1 %q3_g_neg, float %q3_g_ne, float %q3_g_e
+  %q3_g_v = select i1 %x4_srgb, float %q3_g_vs, float %q3_g_v0
+  %q3_g_sc0 = fmul float %q3_g_v, 0x407FE00000000000
+  %q3_g_sc1 = fadd float %q3_g_sc0, 0x4078080000000000
+  %q3_g_le0 = fcmp ole float %q3_g_sc1, 0.0
+  %q3_g_c0 = select i1 %q3_g_le0, float 0.0, float %q3_g_sc1
+  %q3_g_ge = fcmp oge float %q3_g_c0, 0x408FF80000000000
+  %q3_g_c1 = select i1 %q3_g_ge, float 0x408FF80000000000, float %q3_g_c0
+  %q3_g = fptoui float %q3_g_c1 to i32
+  %q3_b_t16 = trunc i32 %q3_hb to i16
+  %q3_b_hf = bitcast i16 %q3_b_t16 to half
+  %q3_b_v0 = fpext half %q3_b_hf to float
+  %q3_b_neg = fcmp olt float %q3_b_v0, 0.0
+  %q3_b_nv = fneg float %q3_b_v0
+  %q3_b_a = select i1 %q3_b_neg, float %q3_b_nv, float %q3_b_v0
+  %q3_b_small = fcmp ole float %q3_b_a, 0x3F69A5C380000000
+  %q3_b_lin = fmul float %q3_b_a, 0x4029D70A40000000
+  %q3_b_safe = select i1 %q3_b_small, float 1.0, float %q3_b_a
+  %q3_b_lg = call float @air.fast_log2.f32(float %q3_b_safe)
+  %q3_b_lgp = fmul float %q3_b_lg, 0x3FDAAAAAA0000000
+  %q3_b_pw = call float @air.fast_exp2.f32(float %q3_b_lgp)
+  %q3_b_sc = fmul float %q3_b_pw, 0x3FF0E147A0000000
+  %q3_b_hi = fsub float %q3_b_sc, 0x3FAC28F5C0000000
+  %q3_b_e = select i1 %q3_b_small, float %q3_b_lin, float %q3_b_hi
+  %q3_b_ne = fneg float %q3_b_e
+  %q3_b_vs = select i1 %q3_b_neg, float %q3_b_ne, float %q3_b_e
+  %q3_b_v = select i1 %x4_srgb, float %q3_b_vs, float %q3_b_v0
+  %q3_b_sc0 = fmul float %q3_b_v, 0x407FE00000000000
+  %q3_b_sc1 = fadd float %q3_b_sc0, 0x4078080000000000
+  %q3_b_le0 = fcmp ole float %q3_b_sc1, 0.0
+  %q3_b_c0 = select i1 %q3_b_le0, float 0.0, float %q3_b_sc1
+  %q3_b_ge = fcmp oge float %q3_b_c0, 0x408FF80000000000
+  %q3_b_c1 = select i1 %q3_b_ge, float 0x408FF80000000000, float %q3_b_c0
+  %q3_b = fptoui float %q3_b_c1 to i32
+  %q3_gs = shl i32 %q3_g, 10
+  %q3_rs = shl i32 %q3_r, 20
+  %q3_bg = or i32 %q3_b, %q3_gs
+  %q3_bgr = or i32 %q3_bg, %q3_rs
+  %q3_di = add i32 %x4_drow, %x3
+  %q3_dz = zext i32 %q3_di to i64
+  %q3_dp = getelementptr inbounds i32, ptr addrspace(1) %dst, i64 %q3_dz
+  store i32 %q3_bgr, ptr addrspace(1) %q3_dp, align 4
+  %q3_ha = lshr i32 %q3_hi, 16
+  %q3_at16 = trunc i32 %q3_ha to i16
+  %q3_ahf = bitcast i16 %q3_at16 to half
+  %q3_af = fpext half %q3_ahf to float
+  %q3_am = fmul float %q3_af, 0x406FE00000000000
+  %q3_ac = fadd float %q3_am, 0x3FE0000000000000
+  %q3_ale0 = fcmp ole float %q3_ac, 0.0
+  %q3_ac0 = select i1 %q3_ale0, float 0.0, float %q3_ac
+  %q3_age = fcmp oge float %q3_ac0, 0x406FE00000000000
+  %q3_ac1 = select i1 %q3_age, float 0x406FE00000000000, float %q3_ac0
+  %q3_au = fptoui float %q3_ac1 to i32
+
+  %qa1s = shl i32 %q1_au, 8
+  %qa2s = shl i32 %q2_au, 16
+  %qa3s = shl i32 %q3_au, 24
+  %qa01 = or i32 %q0_au, %qa1s
+  %qa23 = or i32 %qa2s, %qa3s
+  %qa32 = or i32 %qa01, %qa23
+  %x4_ai8 = add i32 %x4_a0, %x0
+  %x4_ai32 = lshr i32 %x4_ai8, 2
+  %x4_az32 = zext i32 %x4_ai32 to i64
+  %x4_ap32 = getelementptr inbounds i32, ptr addrspace(1) %alpha, i64 %x4_az32
+  store i32 %qa32, ptr addrspace(1) %x4_ap32, align 4
+  br label %done
+
+x4_edge:
+  %ex0 = add i32 %x0, 0
+  %ev0 = icmp ult i32 %ex0, %w
+  br i1 %ev0, label %e0, label %e0n
+
+e0:
+
+  %qe0_sx = shl i32 %ex0, 1
+  %qe0_si = add i32 %x4_srow, %qe0_sx
+  %qe0_sz = zext i32 %qe0_si to i64
+  %qe0_sp0 = getelementptr inbounds i32, ptr addrspace(1) %src, i64 %qe0_sz
+  %qe0_lo = load i32, ptr addrspace(1) %qe0_sp0, align 4
+  %qe0_sp1 = getelementptr inbounds i32, ptr addrspace(1) %qe0_sp0, i64 1
+  %qe0_hi = load i32, ptr addrspace(1) %qe0_sp1, align 4
+  %qe0_hr = and i32 %qe0_lo, 65535
+  %qe0_hg = lshr i32 %qe0_lo, 16
+  %qe0_hb = and i32 %qe0_hi, 65535
+  %qe0_r_t16 = trunc i32 %qe0_hr to i16
+  %qe0_r_hf = bitcast i16 %qe0_r_t16 to half
+  %qe0_r_v0 = fpext half %qe0_r_hf to float
+  %qe0_r_neg = fcmp olt float %qe0_r_v0, 0.0
+  %qe0_r_nv = fneg float %qe0_r_v0
+  %qe0_r_a = select i1 %qe0_r_neg, float %qe0_r_nv, float %qe0_r_v0
+  %qe0_r_small = fcmp ole float %qe0_r_a, 0x3F69A5C380000000
+  %qe0_r_lin = fmul float %qe0_r_a, 0x4029D70A40000000
+  %qe0_r_safe = select i1 %qe0_r_small, float 1.0, float %qe0_r_a
+  %qe0_r_lg = call float @air.fast_log2.f32(float %qe0_r_safe)
+  %qe0_r_lgp = fmul float %qe0_r_lg, 0x3FDAAAAAA0000000
+  %qe0_r_pw = call float @air.fast_exp2.f32(float %qe0_r_lgp)
+  %qe0_r_sc = fmul float %qe0_r_pw, 0x3FF0E147A0000000
+  %qe0_r_hi = fsub float %qe0_r_sc, 0x3FAC28F5C0000000
+  %qe0_r_e = select i1 %qe0_r_small, float %qe0_r_lin, float %qe0_r_hi
+  %qe0_r_ne = fneg float %qe0_r_e
+  %qe0_r_vs = select i1 %qe0_r_neg, float %qe0_r_ne, float %qe0_r_e
+  %qe0_r_v = select i1 %x4_srgb, float %qe0_r_vs, float %qe0_r_v0
+  %qe0_r_sc0 = fmul float %qe0_r_v, 0x407FE00000000000
+  %qe0_r_sc1 = fadd float %qe0_r_sc0, 0x4078080000000000
+  %qe0_r_le0 = fcmp ole float %qe0_r_sc1, 0.0
+  %qe0_r_c0 = select i1 %qe0_r_le0, float 0.0, float %qe0_r_sc1
+  %qe0_r_ge = fcmp oge float %qe0_r_c0, 0x408FF80000000000
+  %qe0_r_c1 = select i1 %qe0_r_ge, float 0x408FF80000000000, float %qe0_r_c0
+  %qe0_r = fptoui float %qe0_r_c1 to i32
+  %qe0_g_t16 = trunc i32 %qe0_hg to i16
+  %qe0_g_hf = bitcast i16 %qe0_g_t16 to half
+  %qe0_g_v0 = fpext half %qe0_g_hf to float
+  %qe0_g_neg = fcmp olt float %qe0_g_v0, 0.0
+  %qe0_g_nv = fneg float %qe0_g_v0
+  %qe0_g_a = select i1 %qe0_g_neg, float %qe0_g_nv, float %qe0_g_v0
+  %qe0_g_small = fcmp ole float %qe0_g_a, 0x3F69A5C380000000
+  %qe0_g_lin = fmul float %qe0_g_a, 0x4029D70A40000000
+  %qe0_g_safe = select i1 %qe0_g_small, float 1.0, float %qe0_g_a
+  %qe0_g_lg = call float @air.fast_log2.f32(float %qe0_g_safe)
+  %qe0_g_lgp = fmul float %qe0_g_lg, 0x3FDAAAAAA0000000
+  %qe0_g_pw = call float @air.fast_exp2.f32(float %qe0_g_lgp)
+  %qe0_g_sc = fmul float %qe0_g_pw, 0x3FF0E147A0000000
+  %qe0_g_hi = fsub float %qe0_g_sc, 0x3FAC28F5C0000000
+  %qe0_g_e = select i1 %qe0_g_small, float %qe0_g_lin, float %qe0_g_hi
+  %qe0_g_ne = fneg float %qe0_g_e
+  %qe0_g_vs = select i1 %qe0_g_neg, float %qe0_g_ne, float %qe0_g_e
+  %qe0_g_v = select i1 %x4_srgb, float %qe0_g_vs, float %qe0_g_v0
+  %qe0_g_sc0 = fmul float %qe0_g_v, 0x407FE00000000000
+  %qe0_g_sc1 = fadd float %qe0_g_sc0, 0x4078080000000000
+  %qe0_g_le0 = fcmp ole float %qe0_g_sc1, 0.0
+  %qe0_g_c0 = select i1 %qe0_g_le0, float 0.0, float %qe0_g_sc1
+  %qe0_g_ge = fcmp oge float %qe0_g_c0, 0x408FF80000000000
+  %qe0_g_c1 = select i1 %qe0_g_ge, float 0x408FF80000000000, float %qe0_g_c0
+  %qe0_g = fptoui float %qe0_g_c1 to i32
+  %qe0_b_t16 = trunc i32 %qe0_hb to i16
+  %qe0_b_hf = bitcast i16 %qe0_b_t16 to half
+  %qe0_b_v0 = fpext half %qe0_b_hf to float
+  %qe0_b_neg = fcmp olt float %qe0_b_v0, 0.0
+  %qe0_b_nv = fneg float %qe0_b_v0
+  %qe0_b_a = select i1 %qe0_b_neg, float %qe0_b_nv, float %qe0_b_v0
+  %qe0_b_small = fcmp ole float %qe0_b_a, 0x3F69A5C380000000
+  %qe0_b_lin = fmul float %qe0_b_a, 0x4029D70A40000000
+  %qe0_b_safe = select i1 %qe0_b_small, float 1.0, float %qe0_b_a
+  %qe0_b_lg = call float @air.fast_log2.f32(float %qe0_b_safe)
+  %qe0_b_lgp = fmul float %qe0_b_lg, 0x3FDAAAAAA0000000
+  %qe0_b_pw = call float @air.fast_exp2.f32(float %qe0_b_lgp)
+  %qe0_b_sc = fmul float %qe0_b_pw, 0x3FF0E147A0000000
+  %qe0_b_hi = fsub float %qe0_b_sc, 0x3FAC28F5C0000000
+  %qe0_b_e = select i1 %qe0_b_small, float %qe0_b_lin, float %qe0_b_hi
+  %qe0_b_ne = fneg float %qe0_b_e
+  %qe0_b_vs = select i1 %qe0_b_neg, float %qe0_b_ne, float %qe0_b_e
+  %qe0_b_v = select i1 %x4_srgb, float %qe0_b_vs, float %qe0_b_v0
+  %qe0_b_sc0 = fmul float %qe0_b_v, 0x407FE00000000000
+  %qe0_b_sc1 = fadd float %qe0_b_sc0, 0x4078080000000000
+  %qe0_b_le0 = fcmp ole float %qe0_b_sc1, 0.0
+  %qe0_b_c0 = select i1 %qe0_b_le0, float 0.0, float %qe0_b_sc1
+  %qe0_b_ge = fcmp oge float %qe0_b_c0, 0x408FF80000000000
+  %qe0_b_c1 = select i1 %qe0_b_ge, float 0x408FF80000000000, float %qe0_b_c0
+  %qe0_b = fptoui float %qe0_b_c1 to i32
+  %qe0_gs = shl i32 %qe0_g, 10
+  %qe0_rs = shl i32 %qe0_r, 20
+  %qe0_bg = or i32 %qe0_b, %qe0_gs
+  %qe0_bgr = or i32 %qe0_bg, %qe0_rs
+  %qe0_di = add i32 %x4_drow, %ex0
+  %qe0_dz = zext i32 %qe0_di to i64
+  %qe0_dp = getelementptr inbounds i32, ptr addrspace(1) %dst, i64 %qe0_dz
+  store i32 %qe0_bgr, ptr addrspace(1) %qe0_dp, align 4
+  %qe0_ha = lshr i32 %qe0_hi, 16
+  %qe0_at16 = trunc i32 %qe0_ha to i16
+  %qe0_ahf = bitcast i16 %qe0_at16 to half
+  %qe0_af = fpext half %qe0_ahf to float
+  %qe0_am = fmul float %qe0_af, 0x406FE00000000000
+  %qe0_ac = fadd float %qe0_am, 0x3FE0000000000000
+  %qe0_ale0 = fcmp ole float %qe0_ac, 0.0
+  %qe0_ac0 = select i1 %qe0_ale0, float 0.0, float %qe0_ac
+  %qe0_age = fcmp oge float %qe0_ac0, 0x406FE00000000000
+  %qe0_ac1 = select i1 %qe0_age, float 0x406FE00000000000, float %qe0_ac0
+  %qe0_au = fptoui float %qe0_ac1 to i32
+
+  %qe0_ab = trunc i32 %qe0_au to i8
+  %qe0_ai8 = add i32 %x4_a0, %ex0
+  %qe0_az8 = zext i32 %qe0_ai8 to i64
+  %qe0_ap8 = getelementptr inbounds i8, ptr addrspace(1) %alpha, i64 %qe0_az8
+  store i8 %qe0_ab, ptr addrspace(1) %qe0_ap8, align 1
+  br label %e0n
+
+e0n:
+  %ex1 = add i32 %x0, 1
+  %ev1 = icmp ult i32 %ex1, %w
+  br i1 %ev1, label %e1, label %e1n
+
+e1:
+
+  %qe1_sx = shl i32 %ex1, 1
+  %qe1_si = add i32 %x4_srow, %qe1_sx
+  %qe1_sz = zext i32 %qe1_si to i64
+  %qe1_sp0 = getelementptr inbounds i32, ptr addrspace(1) %src, i64 %qe1_sz
+  %qe1_lo = load i32, ptr addrspace(1) %qe1_sp0, align 4
+  %qe1_sp1 = getelementptr inbounds i32, ptr addrspace(1) %qe1_sp0, i64 1
+  %qe1_hi = load i32, ptr addrspace(1) %qe1_sp1, align 4
+  %qe1_hr = and i32 %qe1_lo, 65535
+  %qe1_hg = lshr i32 %qe1_lo, 16
+  %qe1_hb = and i32 %qe1_hi, 65535
+  %qe1_r_t16 = trunc i32 %qe1_hr to i16
+  %qe1_r_hf = bitcast i16 %qe1_r_t16 to half
+  %qe1_r_v0 = fpext half %qe1_r_hf to float
+  %qe1_r_neg = fcmp olt float %qe1_r_v0, 0.0
+  %qe1_r_nv = fneg float %qe1_r_v0
+  %qe1_r_a = select i1 %qe1_r_neg, float %qe1_r_nv, float %qe1_r_v0
+  %qe1_r_small = fcmp ole float %qe1_r_a, 0x3F69A5C380000000
+  %qe1_r_lin = fmul float %qe1_r_a, 0x4029D70A40000000
+  %qe1_r_safe = select i1 %qe1_r_small, float 1.0, float %qe1_r_a
+  %qe1_r_lg = call float @air.fast_log2.f32(float %qe1_r_safe)
+  %qe1_r_lgp = fmul float %qe1_r_lg, 0x3FDAAAAAA0000000
+  %qe1_r_pw = call float @air.fast_exp2.f32(float %qe1_r_lgp)
+  %qe1_r_sc = fmul float %qe1_r_pw, 0x3FF0E147A0000000
+  %qe1_r_hi = fsub float %qe1_r_sc, 0x3FAC28F5C0000000
+  %qe1_r_e = select i1 %qe1_r_small, float %qe1_r_lin, float %qe1_r_hi
+  %qe1_r_ne = fneg float %qe1_r_e
+  %qe1_r_vs = select i1 %qe1_r_neg, float %qe1_r_ne, float %qe1_r_e
+  %qe1_r_v = select i1 %x4_srgb, float %qe1_r_vs, float %qe1_r_v0
+  %qe1_r_sc0 = fmul float %qe1_r_v, 0x407FE00000000000
+  %qe1_r_sc1 = fadd float %qe1_r_sc0, 0x4078080000000000
+  %qe1_r_le0 = fcmp ole float %qe1_r_sc1, 0.0
+  %qe1_r_c0 = select i1 %qe1_r_le0, float 0.0, float %qe1_r_sc1
+  %qe1_r_ge = fcmp oge float %qe1_r_c0, 0x408FF80000000000
+  %qe1_r_c1 = select i1 %qe1_r_ge, float 0x408FF80000000000, float %qe1_r_c0
+  %qe1_r = fptoui float %qe1_r_c1 to i32
+  %qe1_g_t16 = trunc i32 %qe1_hg to i16
+  %qe1_g_hf = bitcast i16 %qe1_g_t16 to half
+  %qe1_g_v0 = fpext half %qe1_g_hf to float
+  %qe1_g_neg = fcmp olt float %qe1_g_v0, 0.0
+  %qe1_g_nv = fneg float %qe1_g_v0
+  %qe1_g_a = select i1 %qe1_g_neg, float %qe1_g_nv, float %qe1_g_v0
+  %qe1_g_small = fcmp ole float %qe1_g_a, 0x3F69A5C380000000
+  %qe1_g_lin = fmul float %qe1_g_a, 0x4029D70A40000000
+  %qe1_g_safe = select i1 %qe1_g_small, float 1.0, float %qe1_g_a
+  %qe1_g_lg = call float @air.fast_log2.f32(float %qe1_g_safe)
+  %qe1_g_lgp = fmul float %qe1_g_lg, 0x3FDAAAAAA0000000
+  %qe1_g_pw = call float @air.fast_exp2.f32(float %qe1_g_lgp)
+  %qe1_g_sc = fmul float %qe1_g_pw, 0x3FF0E147A0000000
+  %qe1_g_hi = fsub float %qe1_g_sc, 0x3FAC28F5C0000000
+  %qe1_g_e = select i1 %qe1_g_small, float %qe1_g_lin, float %qe1_g_hi
+  %qe1_g_ne = fneg float %qe1_g_e
+  %qe1_g_vs = select i1 %qe1_g_neg, float %qe1_g_ne, float %qe1_g_e
+  %qe1_g_v = select i1 %x4_srgb, float %qe1_g_vs, float %qe1_g_v0
+  %qe1_g_sc0 = fmul float %qe1_g_v, 0x407FE00000000000
+  %qe1_g_sc1 = fadd float %qe1_g_sc0, 0x4078080000000000
+  %qe1_g_le0 = fcmp ole float %qe1_g_sc1, 0.0
+  %qe1_g_c0 = select i1 %qe1_g_le0, float 0.0, float %qe1_g_sc1
+  %qe1_g_ge = fcmp oge float %qe1_g_c0, 0x408FF80000000000
+  %qe1_g_c1 = select i1 %qe1_g_ge, float 0x408FF80000000000, float %qe1_g_c0
+  %qe1_g = fptoui float %qe1_g_c1 to i32
+  %qe1_b_t16 = trunc i32 %qe1_hb to i16
+  %qe1_b_hf = bitcast i16 %qe1_b_t16 to half
+  %qe1_b_v0 = fpext half %qe1_b_hf to float
+  %qe1_b_neg = fcmp olt float %qe1_b_v0, 0.0
+  %qe1_b_nv = fneg float %qe1_b_v0
+  %qe1_b_a = select i1 %qe1_b_neg, float %qe1_b_nv, float %qe1_b_v0
+  %qe1_b_small = fcmp ole float %qe1_b_a, 0x3F69A5C380000000
+  %qe1_b_lin = fmul float %qe1_b_a, 0x4029D70A40000000
+  %qe1_b_safe = select i1 %qe1_b_small, float 1.0, float %qe1_b_a
+  %qe1_b_lg = call float @air.fast_log2.f32(float %qe1_b_safe)
+  %qe1_b_lgp = fmul float %qe1_b_lg, 0x3FDAAAAAA0000000
+  %qe1_b_pw = call float @air.fast_exp2.f32(float %qe1_b_lgp)
+  %qe1_b_sc = fmul float %qe1_b_pw, 0x3FF0E147A0000000
+  %qe1_b_hi = fsub float %qe1_b_sc, 0x3FAC28F5C0000000
+  %qe1_b_e = select i1 %qe1_b_small, float %qe1_b_lin, float %qe1_b_hi
+  %qe1_b_ne = fneg float %qe1_b_e
+  %qe1_b_vs = select i1 %qe1_b_neg, float %qe1_b_ne, float %qe1_b_e
+  %qe1_b_v = select i1 %x4_srgb, float %qe1_b_vs, float %qe1_b_v0
+  %qe1_b_sc0 = fmul float %qe1_b_v, 0x407FE00000000000
+  %qe1_b_sc1 = fadd float %qe1_b_sc0, 0x4078080000000000
+  %qe1_b_le0 = fcmp ole float %qe1_b_sc1, 0.0
+  %qe1_b_c0 = select i1 %qe1_b_le0, float 0.0, float %qe1_b_sc1
+  %qe1_b_ge = fcmp oge float %qe1_b_c0, 0x408FF80000000000
+  %qe1_b_c1 = select i1 %qe1_b_ge, float 0x408FF80000000000, float %qe1_b_c0
+  %qe1_b = fptoui float %qe1_b_c1 to i32
+  %qe1_gs = shl i32 %qe1_g, 10
+  %qe1_rs = shl i32 %qe1_r, 20
+  %qe1_bg = or i32 %qe1_b, %qe1_gs
+  %qe1_bgr = or i32 %qe1_bg, %qe1_rs
+  %qe1_di = add i32 %x4_drow, %ex1
+  %qe1_dz = zext i32 %qe1_di to i64
+  %qe1_dp = getelementptr inbounds i32, ptr addrspace(1) %dst, i64 %qe1_dz
+  store i32 %qe1_bgr, ptr addrspace(1) %qe1_dp, align 4
+  %qe1_ha = lshr i32 %qe1_hi, 16
+  %qe1_at16 = trunc i32 %qe1_ha to i16
+  %qe1_ahf = bitcast i16 %qe1_at16 to half
+  %qe1_af = fpext half %qe1_ahf to float
+  %qe1_am = fmul float %qe1_af, 0x406FE00000000000
+  %qe1_ac = fadd float %qe1_am, 0x3FE0000000000000
+  %qe1_ale0 = fcmp ole float %qe1_ac, 0.0
+  %qe1_ac0 = select i1 %qe1_ale0, float 0.0, float %qe1_ac
+  %qe1_age = fcmp oge float %qe1_ac0, 0x406FE00000000000
+  %qe1_ac1 = select i1 %qe1_age, float 0x406FE00000000000, float %qe1_ac0
+  %qe1_au = fptoui float %qe1_ac1 to i32
+
+  %qe1_ab = trunc i32 %qe1_au to i8
+  %qe1_ai8 = add i32 %x4_a0, %ex1
+  %qe1_az8 = zext i32 %qe1_ai8 to i64
+  %qe1_ap8 = getelementptr inbounds i8, ptr addrspace(1) %alpha, i64 %qe1_az8
+  store i8 %qe1_ab, ptr addrspace(1) %qe1_ap8, align 1
+  br label %e1n
+
+e1n:
+  %ex2 = add i32 %x0, 2
+  %ev2 = icmp ult i32 %ex2, %w
+  br i1 %ev2, label %e2, label %e2n
+
+e2:
+
+  %qe2_sx = shl i32 %ex2, 1
+  %qe2_si = add i32 %x4_srow, %qe2_sx
+  %qe2_sz = zext i32 %qe2_si to i64
+  %qe2_sp0 = getelementptr inbounds i32, ptr addrspace(1) %src, i64 %qe2_sz
+  %qe2_lo = load i32, ptr addrspace(1) %qe2_sp0, align 4
+  %qe2_sp1 = getelementptr inbounds i32, ptr addrspace(1) %qe2_sp0, i64 1
+  %qe2_hi = load i32, ptr addrspace(1) %qe2_sp1, align 4
+  %qe2_hr = and i32 %qe2_lo, 65535
+  %qe2_hg = lshr i32 %qe2_lo, 16
+  %qe2_hb = and i32 %qe2_hi, 65535
+  %qe2_r_t16 = trunc i32 %qe2_hr to i16
+  %qe2_r_hf = bitcast i16 %qe2_r_t16 to half
+  %qe2_r_v0 = fpext half %qe2_r_hf to float
+  %qe2_r_neg = fcmp olt float %qe2_r_v0, 0.0
+  %qe2_r_nv = fneg float %qe2_r_v0
+  %qe2_r_a = select i1 %qe2_r_neg, float %qe2_r_nv, float %qe2_r_v0
+  %qe2_r_small = fcmp ole float %qe2_r_a, 0x3F69A5C380000000
+  %qe2_r_lin = fmul float %qe2_r_a, 0x4029D70A40000000
+  %qe2_r_safe = select i1 %qe2_r_small, float 1.0, float %qe2_r_a
+  %qe2_r_lg = call float @air.fast_log2.f32(float %qe2_r_safe)
+  %qe2_r_lgp = fmul float %qe2_r_lg, 0x3FDAAAAAA0000000
+  %qe2_r_pw = call float @air.fast_exp2.f32(float %qe2_r_lgp)
+  %qe2_r_sc = fmul float %qe2_r_pw, 0x3FF0E147A0000000
+  %qe2_r_hi = fsub float %qe2_r_sc, 0x3FAC28F5C0000000
+  %qe2_r_e = select i1 %qe2_r_small, float %qe2_r_lin, float %qe2_r_hi
+  %qe2_r_ne = fneg float %qe2_r_e
+  %qe2_r_vs = select i1 %qe2_r_neg, float %qe2_r_ne, float %qe2_r_e
+  %qe2_r_v = select i1 %x4_srgb, float %qe2_r_vs, float %qe2_r_v0
+  %qe2_r_sc0 = fmul float %qe2_r_v, 0x407FE00000000000
+  %qe2_r_sc1 = fadd float %qe2_r_sc0, 0x4078080000000000
+  %qe2_r_le0 = fcmp ole float %qe2_r_sc1, 0.0
+  %qe2_r_c0 = select i1 %qe2_r_le0, float 0.0, float %qe2_r_sc1
+  %qe2_r_ge = fcmp oge float %qe2_r_c0, 0x408FF80000000000
+  %qe2_r_c1 = select i1 %qe2_r_ge, float 0x408FF80000000000, float %qe2_r_c0
+  %qe2_r = fptoui float %qe2_r_c1 to i32
+  %qe2_g_t16 = trunc i32 %qe2_hg to i16
+  %qe2_g_hf = bitcast i16 %qe2_g_t16 to half
+  %qe2_g_v0 = fpext half %qe2_g_hf to float
+  %qe2_g_neg = fcmp olt float %qe2_g_v0, 0.0
+  %qe2_g_nv = fneg float %qe2_g_v0
+  %qe2_g_a = select i1 %qe2_g_neg, float %qe2_g_nv, float %qe2_g_v0
+  %qe2_g_small = fcmp ole float %qe2_g_a, 0x3F69A5C380000000
+  %qe2_g_lin = fmul float %qe2_g_a, 0x4029D70A40000000
+  %qe2_g_safe = select i1 %qe2_g_small, float 1.0, float %qe2_g_a
+  %qe2_g_lg = call float @air.fast_log2.f32(float %qe2_g_safe)
+  %qe2_g_lgp = fmul float %qe2_g_lg, 0x3FDAAAAAA0000000
+  %qe2_g_pw = call float @air.fast_exp2.f32(float %qe2_g_lgp)
+  %qe2_g_sc = fmul float %qe2_g_pw, 0x3FF0E147A0000000
+  %qe2_g_hi = fsub float %qe2_g_sc, 0x3FAC28F5C0000000
+  %qe2_g_e = select i1 %qe2_g_small, float %qe2_g_lin, float %qe2_g_hi
+  %qe2_g_ne = fneg float %qe2_g_e
+  %qe2_g_vs = select i1 %qe2_g_neg, float %qe2_g_ne, float %qe2_g_e
+  %qe2_g_v = select i1 %x4_srgb, float %qe2_g_vs, float %qe2_g_v0
+  %qe2_g_sc0 = fmul float %qe2_g_v, 0x407FE00000000000
+  %qe2_g_sc1 = fadd float %qe2_g_sc0, 0x4078080000000000
+  %qe2_g_le0 = fcmp ole float %qe2_g_sc1, 0.0
+  %qe2_g_c0 = select i1 %qe2_g_le0, float 0.0, float %qe2_g_sc1
+  %qe2_g_ge = fcmp oge float %qe2_g_c0, 0x408FF80000000000
+  %qe2_g_c1 = select i1 %qe2_g_ge, float 0x408FF80000000000, float %qe2_g_c0
+  %qe2_g = fptoui float %qe2_g_c1 to i32
+  %qe2_b_t16 = trunc i32 %qe2_hb to i16
+  %qe2_b_hf = bitcast i16 %qe2_b_t16 to half
+  %qe2_b_v0 = fpext half %qe2_b_hf to float
+  %qe2_b_neg = fcmp olt float %qe2_b_v0, 0.0
+  %qe2_b_nv = fneg float %qe2_b_v0
+  %qe2_b_a = select i1 %qe2_b_neg, float %qe2_b_nv, float %qe2_b_v0
+  %qe2_b_small = fcmp ole float %qe2_b_a, 0x3F69A5C380000000
+  %qe2_b_lin = fmul float %qe2_b_a, 0x4029D70A40000000
+  %qe2_b_safe = select i1 %qe2_b_small, float 1.0, float %qe2_b_a
+  %qe2_b_lg = call float @air.fast_log2.f32(float %qe2_b_safe)
+  %qe2_b_lgp = fmul float %qe2_b_lg, 0x3FDAAAAAA0000000
+  %qe2_b_pw = call float @air.fast_exp2.f32(float %qe2_b_lgp)
+  %qe2_b_sc = fmul float %qe2_b_pw, 0x3FF0E147A0000000
+  %qe2_b_hi = fsub float %qe2_b_sc, 0x3FAC28F5C0000000
+  %qe2_b_e = select i1 %qe2_b_small, float %qe2_b_lin, float %qe2_b_hi
+  %qe2_b_ne = fneg float %qe2_b_e
+  %qe2_b_vs = select i1 %qe2_b_neg, float %qe2_b_ne, float %qe2_b_e
+  %qe2_b_v = select i1 %x4_srgb, float %qe2_b_vs, float %qe2_b_v0
+  %qe2_b_sc0 = fmul float %qe2_b_v, 0x407FE00000000000
+  %qe2_b_sc1 = fadd float %qe2_b_sc0, 0x4078080000000000
+  %qe2_b_le0 = fcmp ole float %qe2_b_sc1, 0.0
+  %qe2_b_c0 = select i1 %qe2_b_le0, float 0.0, float %qe2_b_sc1
+  %qe2_b_ge = fcmp oge float %qe2_b_c0, 0x408FF80000000000
+  %qe2_b_c1 = select i1 %qe2_b_ge, float 0x408FF80000000000, float %qe2_b_c0
+  %qe2_b = fptoui float %qe2_b_c1 to i32
+  %qe2_gs = shl i32 %qe2_g, 10
+  %qe2_rs = shl i32 %qe2_r, 20
+  %qe2_bg = or i32 %qe2_b, %qe2_gs
+  %qe2_bgr = or i32 %qe2_bg, %qe2_rs
+  %qe2_di = add i32 %x4_drow, %ex2
+  %qe2_dz = zext i32 %qe2_di to i64
+  %qe2_dp = getelementptr inbounds i32, ptr addrspace(1) %dst, i64 %qe2_dz
+  store i32 %qe2_bgr, ptr addrspace(1) %qe2_dp, align 4
+  %qe2_ha = lshr i32 %qe2_hi, 16
+  %qe2_at16 = trunc i32 %qe2_ha to i16
+  %qe2_ahf = bitcast i16 %qe2_at16 to half
+  %qe2_af = fpext half %qe2_ahf to float
+  %qe2_am = fmul float %qe2_af, 0x406FE00000000000
+  %qe2_ac = fadd float %qe2_am, 0x3FE0000000000000
+  %qe2_ale0 = fcmp ole float %qe2_ac, 0.0
+  %qe2_ac0 = select i1 %qe2_ale0, float 0.0, float %qe2_ac
+  %qe2_age = fcmp oge float %qe2_ac0, 0x406FE00000000000
+  %qe2_ac1 = select i1 %qe2_age, float 0x406FE00000000000, float %qe2_ac0
+  %qe2_au = fptoui float %qe2_ac1 to i32
+
+  %qe2_ab = trunc i32 %qe2_au to i8
+  %qe2_ai8 = add i32 %x4_a0, %ex2
+  %qe2_az8 = zext i32 %qe2_ai8 to i64
+  %qe2_ap8 = getelementptr inbounds i8, ptr addrspace(1) %alpha, i64 %qe2_az8
+  store i8 %qe2_ab, ptr addrspace(1) %qe2_ap8, align 1
+  br label %e2n
+
+e2n:
+  %ex3 = add i32 %x0, 3
+  %ev3 = icmp ult i32 %ex3, %w
+  br i1 %ev3, label %e3, label %e3n
+
+e3:
+
+  %qe3_sx = shl i32 %ex3, 1
+  %qe3_si = add i32 %x4_srow, %qe3_sx
+  %qe3_sz = zext i32 %qe3_si to i64
+  %qe3_sp0 = getelementptr inbounds i32, ptr addrspace(1) %src, i64 %qe3_sz
+  %qe3_lo = load i32, ptr addrspace(1) %qe3_sp0, align 4
+  %qe3_sp1 = getelementptr inbounds i32, ptr addrspace(1) %qe3_sp0, i64 1
+  %qe3_hi = load i32, ptr addrspace(1) %qe3_sp1, align 4
+  %qe3_hr = and i32 %qe3_lo, 65535
+  %qe3_hg = lshr i32 %qe3_lo, 16
+  %qe3_hb = and i32 %qe3_hi, 65535
+  %qe3_r_t16 = trunc i32 %qe3_hr to i16
+  %qe3_r_hf = bitcast i16 %qe3_r_t16 to half
+  %qe3_r_v0 = fpext half %qe3_r_hf to float
+  %qe3_r_neg = fcmp olt float %qe3_r_v0, 0.0
+  %qe3_r_nv = fneg float %qe3_r_v0
+  %qe3_r_a = select i1 %qe3_r_neg, float %qe3_r_nv, float %qe3_r_v0
+  %qe3_r_small = fcmp ole float %qe3_r_a, 0x3F69A5C380000000
+  %qe3_r_lin = fmul float %qe3_r_a, 0x4029D70A40000000
+  %qe3_r_safe = select i1 %qe3_r_small, float 1.0, float %qe3_r_a
+  %qe3_r_lg = call float @air.fast_log2.f32(float %qe3_r_safe)
+  %qe3_r_lgp = fmul float %qe3_r_lg, 0x3FDAAAAAA0000000
+  %qe3_r_pw = call float @air.fast_exp2.f32(float %qe3_r_lgp)
+  %qe3_r_sc = fmul float %qe3_r_pw, 0x3FF0E147A0000000
+  %qe3_r_hi = fsub float %qe3_r_sc, 0x3FAC28F5C0000000
+  %qe3_r_e = select i1 %qe3_r_small, float %qe3_r_lin, float %qe3_r_hi
+  %qe3_r_ne = fneg float %qe3_r_e
+  %qe3_r_vs = select i1 %qe3_r_neg, float %qe3_r_ne, float %qe3_r_e
+  %qe3_r_v = select i1 %x4_srgb, float %qe3_r_vs, float %qe3_r_v0
+  %qe3_r_sc0 = fmul float %qe3_r_v, 0x407FE00000000000
+  %qe3_r_sc1 = fadd float %qe3_r_sc0, 0x4078080000000000
+  %qe3_r_le0 = fcmp ole float %qe3_r_sc1, 0.0
+  %qe3_r_c0 = select i1 %qe3_r_le0, float 0.0, float %qe3_r_sc1
+  %qe3_r_ge = fcmp oge float %qe3_r_c0, 0x408FF80000000000
+  %qe3_r_c1 = select i1 %qe3_r_ge, float 0x408FF80000000000, float %qe3_r_c0
+  %qe3_r = fptoui float %qe3_r_c1 to i32
+  %qe3_g_t16 = trunc i32 %qe3_hg to i16
+  %qe3_g_hf = bitcast i16 %qe3_g_t16 to half
+  %qe3_g_v0 = fpext half %qe3_g_hf to float
+  %qe3_g_neg = fcmp olt float %qe3_g_v0, 0.0
+  %qe3_g_nv = fneg float %qe3_g_v0
+  %qe3_g_a = select i1 %qe3_g_neg, float %qe3_g_nv, float %qe3_g_v0
+  %qe3_g_small = fcmp ole float %qe3_g_a, 0x3F69A5C380000000
+  %qe3_g_lin = fmul float %qe3_g_a, 0x4029D70A40000000
+  %qe3_g_safe = select i1 %qe3_g_small, float 1.0, float %qe3_g_a
+  %qe3_g_lg = call float @air.fast_log2.f32(float %qe3_g_safe)
+  %qe3_g_lgp = fmul float %qe3_g_lg, 0x3FDAAAAAA0000000
+  %qe3_g_pw = call float @air.fast_exp2.f32(float %qe3_g_lgp)
+  %qe3_g_sc = fmul float %qe3_g_pw, 0x3FF0E147A0000000
+  %qe3_g_hi = fsub float %qe3_g_sc, 0x3FAC28F5C0000000
+  %qe3_g_e = select i1 %qe3_g_small, float %qe3_g_lin, float %qe3_g_hi
+  %qe3_g_ne = fneg float %qe3_g_e
+  %qe3_g_vs = select i1 %qe3_g_neg, float %qe3_g_ne, float %qe3_g_e
+  %qe3_g_v = select i1 %x4_srgb, float %qe3_g_vs, float %qe3_g_v0
+  %qe3_g_sc0 = fmul float %qe3_g_v, 0x407FE00000000000
+  %qe3_g_sc1 = fadd float %qe3_g_sc0, 0x4078080000000000
+  %qe3_g_le0 = fcmp ole float %qe3_g_sc1, 0.0
+  %qe3_g_c0 = select i1 %qe3_g_le0, float 0.0, float %qe3_g_sc1
+  %qe3_g_ge = fcmp oge float %qe3_g_c0, 0x408FF80000000000
+  %qe3_g_c1 = select i1 %qe3_g_ge, float 0x408FF80000000000, float %qe3_g_c0
+  %qe3_g = fptoui float %qe3_g_c1 to i32
+  %qe3_b_t16 = trunc i32 %qe3_hb to i16
+  %qe3_b_hf = bitcast i16 %qe3_b_t16 to half
+  %qe3_b_v0 = fpext half %qe3_b_hf to float
+  %qe3_b_neg = fcmp olt float %qe3_b_v0, 0.0
+  %qe3_b_nv = fneg float %qe3_b_v0
+  %qe3_b_a = select i1 %qe3_b_neg, float %qe3_b_nv, float %qe3_b_v0
+  %qe3_b_small = fcmp ole float %qe3_b_a, 0x3F69A5C380000000
+  %qe3_b_lin = fmul float %qe3_b_a, 0x4029D70A40000000
+  %qe3_b_safe = select i1 %qe3_b_small, float 1.0, float %qe3_b_a
+  %qe3_b_lg = call float @air.fast_log2.f32(float %qe3_b_safe)
+  %qe3_b_lgp = fmul float %qe3_b_lg, 0x3FDAAAAAA0000000
+  %qe3_b_pw = call float @air.fast_exp2.f32(float %qe3_b_lgp)
+  %qe3_b_sc = fmul float %qe3_b_pw, 0x3FF0E147A0000000
+  %qe3_b_hi = fsub float %qe3_b_sc, 0x3FAC28F5C0000000
+  %qe3_b_e = select i1 %qe3_b_small, float %qe3_b_lin, float %qe3_b_hi
+  %qe3_b_ne = fneg float %qe3_b_e
+  %qe3_b_vs = select i1 %qe3_b_neg, float %qe3_b_ne, float %qe3_b_e
+  %qe3_b_v = select i1 %x4_srgb, float %qe3_b_vs, float %qe3_b_v0
+  %qe3_b_sc0 = fmul float %qe3_b_v, 0x407FE00000000000
+  %qe3_b_sc1 = fadd float %qe3_b_sc0, 0x4078080000000000
+  %qe3_b_le0 = fcmp ole float %qe3_b_sc1, 0.0
+  %qe3_b_c0 = select i1 %qe3_b_le0, float 0.0, float %qe3_b_sc1
+  %qe3_b_ge = fcmp oge float %qe3_b_c0, 0x408FF80000000000
+  %qe3_b_c1 = select i1 %qe3_b_ge, float 0x408FF80000000000, float %qe3_b_c0
+  %qe3_b = fptoui float %qe3_b_c1 to i32
+  %qe3_gs = shl i32 %qe3_g, 10
+  %qe3_rs = shl i32 %qe3_r, 20
+  %qe3_bg = or i32 %qe3_b, %qe3_gs
+  %qe3_bgr = or i32 %qe3_bg, %qe3_rs
+  %qe3_di = add i32 %x4_drow, %ex3
+  %qe3_dz = zext i32 %qe3_di to i64
+  %qe3_dp = getelementptr inbounds i32, ptr addrspace(1) %dst, i64 %qe3_dz
+  store i32 %qe3_bgr, ptr addrspace(1) %qe3_dp, align 4
+  %qe3_ha = lshr i32 %qe3_hi, 16
+  %qe3_at16 = trunc i32 %qe3_ha to i16
+  %qe3_ahf = bitcast i16 %qe3_at16 to half
+  %qe3_af = fpext half %qe3_ahf to float
+  %qe3_am = fmul float %qe3_af, 0x406FE00000000000
+  %qe3_ac = fadd float %qe3_am, 0x3FE0000000000000
+  %qe3_ale0 = fcmp ole float %qe3_ac, 0.0
+  %qe3_ac0 = select i1 %qe3_ale0, float 0.0, float %qe3_ac
+  %qe3_age = fcmp oge float %qe3_ac0, 0x406FE00000000000
+  %qe3_ac1 = select i1 %qe3_age, float 0x406FE00000000000, float %qe3_ac0
+  %qe3_au = fptoui float %qe3_ac1 to i32
+
+  %qe3_ab = trunc i32 %qe3_au to i8
+  %qe3_ai8 = add i32 %x4_a0, %ex3
+  %qe3_az8 = zext i32 %qe3_ai8 to i64
+  %qe3_ap8 = getelementptr inbounds i8, ptr addrspace(1) %alpha, i64 %qe3_az8
+  store i8 %qe3_ab, ptr addrspace(1) %qe3_ap8, align 1
+  br label %e3n
+
+e3n:
+  br label %done
+
+scalar_chk:
+  %ix = icmp ult i32 %gx, %w
+  br i1 %ix, label %body, label %done
 
 body:
-  %srow = mul i32 %gy, %sp
+  %ps = getelementptr inbounds i32, ptr addrspace(2) %p, i64 2
+  %sstride = load i32, ptr addrspace(2) %ps, align 4
+  %pd = getelementptr inbounds i32, ptr addrspace(2) %p, i64 3
+  %dstride = load i32, ptr addrspace(2) %pd, align 4
+  %po = getelementptr inbounds i32, ptr addrspace(2) %p, i64 5
+  %soff = load i32, ptr addrspace(2) %po, align 4
+  %srgb = icmp ne i32 %soff, 0
+  %srow = mul i32 %gy, %sstride
   %sx = shl i32 %gx, 1
   %si = add i32 %srow, %sx
   %sz = zext i32 %si to i64
-  %spp = getelementptr inbounds i32, ptr addrspace(1) %src, i64 %sz
-  %lo = load i32, ptr addrspace(1) %spp, align 4
-  %spp1 = getelementptr inbounds i32, ptr addrspace(1) %spp, i64 1
-  %hi = load i32, ptr addrspace(1) %spp1, align 4
+  %sp0 = getelementptr inbounds i32, ptr addrspace(1) %src, i64 %sz
+  %lo = load i32, ptr addrspace(1) %sp0, align 4
+  %sp1 = getelementptr inbounds i32, ptr addrspace(1) %sp0, i64 1
+  %hi = load i32, ptr addrspace(1) %sp1, align 4
   %hr = and i32 %lo, 65535
   %hg = lshr i32 %lo, 16
   %hb = and i32 %hi, 65535
-  %ri = add i32 %lut, %hr
-  %gi = add i32 %lut, %hg
-  %bi = add i32 %lut, %hb
-  %rz = zext i32 %ri to i64
-  %gz = zext i32 %gi to i64
-  %bz = zext i32 %bi to i64
-  %rp = getelementptr inbounds i32, ptr addrspace(1) %tab, i64 %rz
-  %gp = getelementptr inbounds i32, ptr addrspace(1) %tab, i64 %gz
-  %bp = getelementptr inbounds i32, ptr addrspace(1) %tab, i64 %bz
-  %r = load i32, ptr addrspace(1) %rp, align 4
-  %g = load i32, ptr addrspace(1) %gp, align 4
-  %b = load i32, ptr addrspace(1) %bp, align 4
-  %drow = mul i32 %gy, %dp
-  %is_wide = icmp eq i32 %wide, 1
-  br i1 %is_wide, label %wd, label %n
+  %r_t16 = trunc i32 %hr to i16
+  %r_hf = bitcast i16 %r_t16 to half
+  %r_v0 = fpext half %r_hf to float
+  %r_neg = fcmp olt float %r_v0, 0.0
+  %r_nv = fneg float %r_v0
+  %r_a = select i1 %r_neg, float %r_nv, float %r_v0
+  %r_small = fcmp ole float %r_a, 0x3F69A5C380000000
+  %r_lin = fmul float %r_a, 0x4029D70A40000000
+  %r_safe = select i1 %r_small, float 1.0, float %r_a
+  %r_lg = call float @air.fast_log2.f32(float %r_safe)
+  %r_lgp = fmul float %r_lg, 0x3FDAAAAAA0000000
+  %r_pw = call float @air.fast_exp2.f32(float %r_lgp)
+  %r_sc = fmul float %r_pw, 0x3FF0E147A0000000
+  %r_hi = fsub float %r_sc, 0x3FAC28F5C0000000
+  %r_e = select i1 %r_small, float %r_lin, float %r_hi
+  %r_ne = fneg float %r_e
+  %r_vs = select i1 %r_neg, float %r_ne, float %r_e
+  %r_v = select i1 %srgb, float %r_vs, float %r_v0
+  %r_sc0 = fmul float %r_v, 0x407FE00000000000
+  %r_sc1 = fadd float %r_sc0, 0x4078080000000000
+  %r_le0 = fcmp ole float %r_sc1, 0.0
+  %r_c0 = select i1 %r_le0, float 0.0, float %r_sc1
+  %r_ge = fcmp oge float %r_c0, 0x408FF80000000000
+  %r_c1 = select i1 %r_ge, float 0x408FF80000000000, float %r_c0
+  %r = fptoui float %r_c1 to i32
+  %g_t16 = trunc i32 %hg to i16
+  %g_hf = bitcast i16 %g_t16 to half
+  %g_v0 = fpext half %g_hf to float
+  %g_neg = fcmp olt float %g_v0, 0.0
+  %g_nv = fneg float %g_v0
+  %g_a = select i1 %g_neg, float %g_nv, float %g_v0
+  %g_small = fcmp ole float %g_a, 0x3F69A5C380000000
+  %g_lin = fmul float %g_a, 0x4029D70A40000000
+  %g_safe = select i1 %g_small, float 1.0, float %g_a
+  %g_lg = call float @air.fast_log2.f32(float %g_safe)
+  %g_lgp = fmul float %g_lg, 0x3FDAAAAAA0000000
+  %g_pw = call float @air.fast_exp2.f32(float %g_lgp)
+  %g_sc = fmul float %g_pw, 0x3FF0E147A0000000
+  %g_hi = fsub float %g_sc, 0x3FAC28F5C0000000
+  %g_e = select i1 %g_small, float %g_lin, float %g_hi
+  %g_ne = fneg float %g_e
+  %g_vs = select i1 %g_neg, float %g_ne, float %g_e
+  %g_v = select i1 %srgb, float %g_vs, float %g_v0
+  %g_sc0 = fmul float %g_v, 0x407FE00000000000
+  %g_sc1 = fadd float %g_sc0, 0x4078080000000000
+  %g_le0 = fcmp ole float %g_sc1, 0.0
+  %g_c0 = select i1 %g_le0, float 0.0, float %g_sc1
+  %g_ge = fcmp oge float %g_c0, 0x408FF80000000000
+  %g_c1 = select i1 %g_ge, float 0x408FF80000000000, float %g_c0
+  %g = fptoui float %g_c1 to i32
+  %b_t16 = trunc i32 %hb to i16
+  %b_hf = bitcast i16 %b_t16 to half
+  %b_v0 = fpext half %b_hf to float
+  %b_neg = fcmp olt float %b_v0, 0.0
+  %b_nv = fneg float %b_v0
+  %b_a = select i1 %b_neg, float %b_nv, float %b_v0
+  %b_small = fcmp ole float %b_a, 0x3F69A5C380000000
+  %b_lin = fmul float %b_a, 0x4029D70A40000000
+  %b_safe = select i1 %b_small, float 1.0, float %b_a
+  %b_lg = call float @air.fast_log2.f32(float %b_safe)
+  %b_lgp = fmul float %b_lg, 0x3FDAAAAAA0000000
+  %b_pw = call float @air.fast_exp2.f32(float %b_lgp)
+  %b_sc = fmul float %b_pw, 0x3FF0E147A0000000
+  %b_hi = fsub float %b_sc, 0x3FAC28F5C0000000
+  %b_e = select i1 %b_small, float %b_lin, float %b_hi
+  %b_ne = fneg float %b_e
+  %b_vs = select i1 %b_neg, float %b_ne, float %b_e
+  %b_v = select i1 %srgb, float %b_vs, float %b_v0
+  %b_sc0 = fmul float %b_v, 0x407FE00000000000
+  %b_sc1 = fadd float %b_sc0, 0x4078080000000000
+  %b_le0 = fcmp ole float %b_sc1, 0.0
+  %b_c0 = select i1 %b_le0, float 0.0, float %b_sc1
+  %b_ge = fcmp oge float %b_c0, 0x408FF80000000000
+  %b_c1 = select i1 %b_ge, float 0x408FF80000000000, float %b_c0
+  %b = fptoui float %b_c1 to i32
+  %drow = mul i32 %gy, %dstride
+  %wide = icmp eq i32 %mode, 1
+  br i1 %wide, label %wd, label %nar
 
-n:
-  %g10 = shl i32 %g, 10
-  %r20 = shl i32 %r, 20
-  %bg = or i32 %b, %g10
-  %v = or i32 %bg, %r20
-  %ni = add i32 %drow, %gx
-  %nz = zext i32 %ni to i64
-  %np = getelementptr inbounds i32, ptr addrspace(1) %dst, i64 %nz
-  store i32 %v, ptr addrspace(1) %np, align 4
-  %is_two = icmp eq i32 %wide, 2
-  br i1 %is_two, label %n2, label %done
+nar:
+  %gs = shl i32 %g, 10
+  %rs = shl i32 %r, 20
+  %bg = or i32 %b, %gs
+  %bgr = or i32 %bg, %rs
+  %di4 = add i32 %drow, %gx
+  %dz4 = zext i32 %di4 to i64
+  %dp4 = getelementptr inbounds i32, ptr addrspace(1) %dst, i64 %dz4
+  store i32 %bgr, ptr addrspace(1) %dp4, align 4
+  %two = icmp eq i32 %mode, 2
+  br i1 %two, label %alp, label %done
 
-n2:
-  %ha2 = lshr i32 %hi, 16
-  %ai2 = add i32 %ha2, 131072
-  %az2 = zext i32 %ai2 to i64
-  %ap2 = getelementptr inbounds i32, ptr addrspace(1) %tab, i64 %az2
-  %av = load i32, ptr addrspace(1) %ap2, align 4
-  %ab = trunc i32 %av to i8
+alp:
+  %haa = lshr i32 %hi, 16
+  %at16 = trunc i32 %haa to i16
+  %ahf = bitcast i16 %at16 to half
+  %af = fpext half %ahf to float
+  %am = fmul float %af, 0x406FE00000000000
+  %ac = fadd float %am, 0x3FE0000000000000
+  %ale0 = fcmp ole float %ac, 0.0
+  %ac0 = select i1 %ale0, float 0.0, float %ac
+  %age255 = fcmp oge float %ac0, 0x406FE00000000000
+  %ac1 = select i1 %age255, float 0x406FE00000000000, float %ac0
+  %au = fptoui float %ac1 to i32
+  %ab = trunc i32 %au to i8
   %pao = getelementptr inbounds i32, ptr addrspace(2) %p, i64 6
   %aoff = load i32, ptr addrspace(2) %pao, align 4
   %pap = getelementptr inbounds i32, ptr addrspace(2) %p, i64 7
@@ -110,9 +1107,17 @@ n2:
 
 wd:
   %ha = lshr i32 %hi, 16
-  %az = zext i32 %ha to i64
-  %ap = getelementptr inbounds i32, ptr addrspace(1) %tab, i64 %az
-  %a = load i32, ptr addrspace(1) %ap, align 4
+  %a_t16 = trunc i32 %ha to i16
+  %a_hf = bitcast i16 %a_t16 to half
+  %a_v0 = fpext half %a_hf to float
+  %a_v = fadd float %a_v0, 0.0
+  %a_sc0 = fmul float %a_v, 0x407FE00000000000
+  %a_sc1 = fadd float %a_sc0, 0x4078080000000000
+  %a_le0 = fcmp ole float %a_sc1, 0.0
+  %a_c0 = select i1 %a_le0, float 0.0, float %a_sc1
+  %a_ge = fcmp oge float %a_c0, 0x408FF80000000000
+  %a_c1 = select i1 %a_ge, float 0x408FF80000000000, float %a_c0
+  %a = fptoui float %a_c1 to i32
   %b6 = shl i32 %b, 6
   %g22 = shl i32 %g, 22
   %w0 = or i32 %b6, %g22
@@ -142,8 +1147,8 @@ done:
 !3 = !{}
 !4 = !{!5, !6, !7, !8, !9, !10}
 !5 = !{i32 0, !"air.buffer", !"air.buffer_size", i32 32, !"air.location_index", i32 0, i32 1, !"air.read", !"air.address_space", i32 2, !"air.arg_type_size", i32 32, !"air.arg_type_align_size", i32 4, !"air.arg_type_name", !"P", !"air.arg_name", !"p"}
-!6 = !{i32 1, !"air.buffer", !"air.location_index", i32 1, i32 1, !"air.read", !"air.address_space", i32 1, !"air.arg_type_size", i32 4, !"air.arg_type_align_size", i32 4, !"air.arg_type_name", !"uint", !"air.arg_name", !"src"}
-!7 = !{i32 2, !"air.buffer", !"air.location_index", i32 2, i32 1, !"air.read_write", !"air.address_space", i32 1, !"air.arg_type_size", i32 4, !"air.arg_type_align_size", i32 4, !"air.arg_type_name", !"uint", !"air.arg_name", !"dst"}
-!8 = !{i32 3, !"air.buffer", !"air.location_index", i32 3, i32 1, !"air.read", !"air.address_space", i32 1, !"air.arg_type_size", i32 4, !"air.arg_type_align_size", i32 4, !"air.arg_type_name", !"uint", !"air.arg_name", !"tab"}
-!9 = !{i32 4, !"air.buffer", !"air.location_index", i32 4, i32 1, !"air.read_write", !"air.address_space", i32 1, !"air.arg_type_size", i32 1, !"air.arg_type_align_size", i32 1, !"air.arg_type_name", !"uchar", !"air.arg_name", !"alpha"}
+!6 = !{i32 1, !"air.buffer", !"air.buffer_size", i32 4, !"air.location_index", i32 1, i32 1, !"air.read", !"air.address_space", i32 1, !"air.arg_type_size", i32 4, !"air.arg_type_align_size", i32 4, !"air.arg_type_name", !"uint", !"air.arg_name", !"src"}
+!7 = !{i32 2, !"air.buffer", !"air.buffer_size", i32 4, !"air.location_index", i32 2, i32 1, !"air.read_write", !"air.address_space", i32 1, !"air.arg_type_size", i32 4, !"air.arg_type_align_size", i32 4, !"air.arg_type_name", !"uint", !"air.arg_name", !"dst"}
+!8 = !{i32 3, !"air.buffer", !"air.buffer_size", i32 4, !"air.location_index", i32 3, i32 1, !"air.read", !"air.address_space", i32 1, !"air.arg_type_size", i32 4, !"air.arg_type_align_size", i32 4, !"air.arg_type_name", !"uint", !"air.arg_name", !"tab"}
+!9 = !{i32 4, !"air.buffer", !"air.buffer_size", i32 1, !"air.location_index", i32 4, i32 1, !"air.read_write", !"air.address_space", i32 1, !"air.arg_type_size", i32 1, !"air.arg_type_align_size", i32 1, !"air.arg_type_name", !"uchar", !"air.arg_name", !"alpha"}
 !10 = !{i32 5, !"air.thread_position_in_grid", !"air.arg_type_name", !"uint2", !"air.arg_name", !"gid"}

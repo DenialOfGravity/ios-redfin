@@ -114,6 +114,11 @@ void Buffer::setShadow(const void* bytes, uint64_t n) {   // (ws-hm-int12) HM_NO
     if (bytes == nullptr || n == 0 || n > length_) return;
     shadow_.assign(static_cast<const uint8_t*>(bytes), static_cast<const uint8_t*>(bytes) + n);
 }
+void Buffer::setShadowAt(uint64_t offset, const void* bytes, uint64_t n) {
+    if (bytes == nullptr || n == 0 || offset > length_ || n > length_ - offset) return;
+    if (shadow_.size() < length_) shadow_.resize(length_, 0);
+    std::memcpy(shadow_.data() + offset, bytes, size_t(n));
+}
 void Buffer::countAs(PoolKind kind) {
     if (counted_ != 0) gPoolBytes[kind_] -= counted_;
     kind_ = kind;
@@ -189,7 +194,11 @@ std::shared_ptr<Buffer> newBuffer(Gpu& gpu, uint64_t length, std::string* why, P
         // (ws-hm-pool) HM_RT_CACHE: a released render target's memory, when the cache holds one of the size
         if (std::unique_ptr<Bo> bo = gpu.cacheTake(length); bo != nullptr) {
             const uint64_t zero = gpu.boCache().zeroBytes;
-            if (zero != 0 && bo->size() <= zero && bo->cpu() != nullptr) std::memset(bo->cpu(), 0, bo->size());
+            if (kind == kPoolApp && bo->cpu() != nullptr) {
+                std::memset(bo->cpu(), 0, length);
+            } else if (zero != 0 && bo->size() <= zero && bo->cpu() != nullptr) {
+                std::memset(bo->cpu(), 0, bo->size());
+            }
             std::shared_ptr<Buffer> b = addressed(new Buffer(std::move(bo), length));
             b->recyclable_ = true;
             b->reused_ = true;
@@ -304,7 +313,7 @@ uint64_t sizeClass(uint64_t bytes) {
 }
 }  // namespace
 
-CommandQueue::CommandQueue(Gpu& gpu, uint32_t id) : gpu_(gpu), id_(id) {
+CommandQueue::CommandQueue(Gpu& gpu, uint32_t id) : hold_(gpu), gpu_(gpu), id_(id) {
     gPoolGpu.store(&gpu);
     std::lock_guard<std::mutex> g(gQueuesLock);
     gQueues.push_back(this);
@@ -433,6 +442,11 @@ void CommandQueue::giveBuffer(std::shared_ptr<Buffer> b) {
 
 std::shared_ptr<Buffer> CommandQueue::takeSlab(uint64_t bytes, std::string* why) { return takeBuffer(bytes, why); }
 
+size_t CommandQueue::quarantinedCount() {
+    std::lock_guard<std::mutex> g(lock_);
+    return quarantined_.size();
+}
+
 void CommandQueue::giveSlabs(std::vector<std::shared_ptr<Buffer>>* slabs) {
     for (auto& b : *slabs) giveBuffer(std::move(b));
     slabs->clear();
@@ -466,14 +480,81 @@ namespace {
 // cannot be met by a Buffer still being destroyed.
 std::mutex gSurfaceLock;
 std::map<std::pair<const Gpu*, uint32_t>, std::weak_ptr<Buffer>> gSurfaceBuffers;
+// (upstream 3eafdc21d) ... and by (GPU, surface ID), with what the kernel said of the surface: a surface wrapped again
+// while its buffer lives is answered from here, no call to the kernel. The last kRecentSurfaces wrapped are kept past
+// their last user (a kept buffer holds its surface in the kernel, so its ID is not reused meanwhile).
+struct SurfaceEntry {
+    std::weak_ptr<Buffer> buffer;
+    SurfaceInfo info;
+};
+std::map<std::pair<const Gpu*, uint32_t>, SurfaceEntry> gSurfaceIds;
+std::vector<std::pair<const Gpu*, std::shared_ptr<Buffer>>> gRecentSurfaces;
+constexpr size_t kRecentSurfaces = 4;
 std::atomic<uint64_t> gSurfaceHandovers{0};
+
+void keepRecent(const Gpu* gpu, const std::shared_ptr<Buffer>& b, std::vector<std::shared_ptr<Buffer>>* dropped) {
+    for (auto it = gRecentSurfaces.begin(); it != gRecentSurfaces.end(); ++it) {
+        if (it->first == gpu && it->second == b) {
+            gRecentSurfaces.erase(it);
+            break;
+        }
+    }
+    gRecentSurfaces.emplace_back(gpu, b);
+    while (gRecentSurfaces.size() > kRecentSurfaces) {
+        dropped->push_back(std::move(gRecentSurfaces.front().second));
+        gRecentSurfaces.erase(gRecentSurfaces.begin());
+    }
+}
 }  // namespace
 
 void (*gSurfaceDeleterHook)() = nullptr;
 uint64_t surfaceHandovers() { return gSurfaceHandovers.load(); }
 
-std::shared_ptr<Buffer> surfaceBuffer(Gpu& gpu, uint32_t surfaceId, SurfaceInfo* info, std::string* why) {
+void forgetSurfaceBuffers(const Gpu* gpu) {
+    std::vector<std::shared_ptr<Buffer>> dropped;
+    {
+        std::lock_guard<std::mutex> g(gSurfaceLock);
+        for (auto it = gRecentSurfaces.begin(); it != gRecentSurfaces.end();) {
+            if (it->first == gpu) {
+                dropped.push_back(std::move(it->second));
+                it = gRecentSurfaces.erase(it);
+            } else {
+                ++it;
+            }
+        }
+    }
+    dropped.clear();   // (the deleters, each under the lock, after it)
     std::lock_guard<std::mutex> g(gSurfaceLock);
+    for (auto it = gSurfaceIds.begin(); it != gSurfaceIds.end();) {
+        it = it->first.first == gpu ? gSurfaceIds.erase(it) : std::next(it);
+    }
+}
+
+void forgetSurfaceBuffer(const Gpu* gpu, const std::shared_ptr<Buffer>& b) {
+    std::shared_ptr<Buffer> dropped;   // (let go after the lock)
+    std::lock_guard<std::mutex> g(gSurfaceLock);
+    for (auto it = gRecentSurfaces.begin(); it != gRecentSurfaces.end(); ++it) {
+        if (it->first == gpu && it->second == b) {
+            dropped = std::move(it->second);
+            gRecentSurfaces.erase(it);
+            break;
+        }
+    }
+}
+
+std::shared_ptr<Buffer> surfaceBuffer(Gpu& gpu, uint32_t surfaceId, SurfaceInfo* info, std::string* why) {
+    std::vector<std::shared_ptr<Buffer>> dropped;   // (let go after the lock: declared before it)
+    std::lock_guard<std::mutex> g(gSurfaceLock);
+    const auto id = std::make_pair(static_cast<const Gpu*>(&gpu), surfaceId);
+    auto known = gSurfaceIds.find(id);
+    if (known != gSurfaceIds.end()) {
+        if (std::shared_ptr<Buffer> b = known->second.buffer.lock()) {
+            *info = known->second.info;
+            keepRecent(&gpu, b, &dropped);
+            return b;
+        }
+        gSurfaceIds.erase(known);
+    }
     int error = 0;
     std::unique_ptr<Bo> bo = gpu.surfaceBo(surfaceId, info, &error);
     if (bo == nullptr) {
@@ -486,12 +567,14 @@ std::shared_ptr<Buffer> surfaceBuffer(Gpu& gpu, uint32_t surfaceId, SurfaceInfo*
     if (live != gSurfaceBuffers.end()) {
         if (std::shared_ptr<Buffer> b = live->second.lock()) {
             gpu.disown(std::move(bo));   // the same handle as the live Buffer's Bo: closed once, by that Bo
+            gSurfaceIds[id] = SurfaceEntry{b, *info};
+            keepRecent(&gpu, b, &dropped);
             return b;
         }
     }
     const uint64_t length = bo->size();
     Gpu* owner = &gpu;
-    std::shared_ptr<Buffer> b(new Buffer(std::move(bo), length), [key, owner](Buffer* x) {
+    std::shared_ptr<Buffer> b(new Buffer(std::move(bo), length), [key, id, owner](Buffer* x) {
         if (gSurfaceDeleterHook != nullptr) gSurfaceDeleterHook();
         std::lock_guard<std::mutex> g(gSurfaceLock);
         auto it = gSurfaceBuffers.find(key);
@@ -507,9 +590,13 @@ std::shared_ptr<Buffer> surfaceBuffer(Gpu& gpu, uint32_t surfaceId, SurfaceInfo*
             gSurfaceHandovers.fetch_add(1);
             owner->disown(x->takeBo());
         }
+        auto known = gSurfaceIds.find(id);
+        if (known != gSurfaceIds.end() && known->second.buffer.expired()) gSurfaceIds.erase(known);
         delete x;
     });
     gSurfaceBuffers[key] = b;
+    gSurfaceIds[id] = SurfaceEntry{b, *info};
+    keepRecent(&gpu, b, &dropped);
     return b;
 }
 
@@ -601,6 +688,26 @@ uint32_t CommandQueue::peakDraws(uint64_t kind, uint32_t ordinal) {
     std::lock_guard<std::mutex> g(lock_);
     auto it = peakDraws_.find(kindKey(kind, ordinal));
     return it == peakDraws_.end() ? 0 : it->second.draws;
+}
+
+uint32_t CommandQueue::likelyTouched(uint64_t kind, uint32_t ordinal) {
+    std::lock_guard<std::mutex> g(lock_);
+    auto it = touched_.find(kindKey(kind, ordinal));
+    if (it == touched_.end() || it->second.times == 0) return ~0u;
+    uint32_t mask = 0;
+    for (uint32_t i = 0; i < kMaxColorOutputs; i++) {
+        if (it->second.at[i] != 0 && it->second.times - it->second.at[i] < kLikelyTimes) mask |= 1u << i;
+    }
+    return mask;
+}
+
+void CommandQueue::noteTouched(uint64_t kind, uint32_t ordinal, uint32_t touched) {
+    std::lock_guard<std::mutex> g(lock_);
+    Touched& t = touched_[kindKey(kind, ordinal)];
+    t.times++;
+    for (uint32_t i = 0; i < kMaxColorOutputs; i++) {
+        if ((touched >> i) & 1) t.at[i] = t.times;
+    }
 }
 
 void CommandQueue::tuned(uint64_t key, bool gmem, double us) {
@@ -739,8 +846,8 @@ void CommandBuffer::waitUntilCompleted() {
 
 CommandBuffer::~CommandBuffer() {
     // (a buffer never completed may be destroyed with the GPU still on it -- an error -- and its stamps are then not
-    // given back; one that completed has had its readers)
-    if (finished_) {
+    // given back; one that completed has had its readers; nor a quarantined one whose queue ref was dropped)
+    if (finished_ && owner_ != nullptr) {
         queue_.giveBuffer(std::move(profileStamps_));
         queue_.giveBuffer(std::move(drawStamps_));
         queue_.giveBuffer(std::move(traceStamps_));   // (redfin hm-trace)
@@ -749,7 +856,8 @@ CommandBuffer::~CommandBuffer() {
     pm4::Stream::recycle(std::move(stream_));   // (ws-hm-int13) its storage for a later buffer's stream
 }
 
-void CommandBuffer::finish(Status s) {
+void CommandBuffer::finish(Status s, bool recycle) {
+    const std::shared_ptr<CommandQueue> queue = owner_;
     // (redfin) the counter stamps read now, and the piece let go: a slab held past finish is not given back to the
     // queue's pool, and the next buffer then makes a new one (4 kernel calls)
     if (gpuStamps_.buffer != nullptr) {
@@ -772,18 +880,18 @@ void CommandBuffer::finish(Status s) {
             if (t.tuneKey != 0) queue_.tuned(t.tuneKey, t.tiles != 0, t.us);
         }
     }
+    if (recycle) {
+        kept_.clear();
+        forgetKeeps();   // (ws-hm-plugcpu)
+        slab_.reset();
+        queue_.giveSlabs(&slabs_);   // (done with: the GPU has finished with this buffer, or never had it)
+        keptAny_.clear();
+        if ((Texture::ycbcrSync() & 1) != 0) ycDecoded_.clear();
+    }
     for (auto& h : handlers_) {
         h(*this);
     }
     handlers_.clear();
-    kept_.clear();
-    forgetKeeps();   // (ws-hm-plugcpu)
-    slab_.reset();
-    queue_.giveSlabs(&slabs_);   // (done with: the GPU has finished with this buffer, or never had it)
-    keptAny_.clear();
-    // (redfin hm-ycsync) HM_YCBCR_SYNC bit 1: the YCbCr copies its draws took let go too (encoding's table, read no more):
-    // a finished buffer the app still holds would keep a copy looking in flight, and the next decode would get a new one
-    if ((Texture::ycbcrSync() & 1) != 0) ycDecoded_.clear();
     {
         std::lock_guard<std::mutex> g(lock_);
         finished_ = true;
@@ -876,15 +984,15 @@ bool CommandBuffer::fill(const Buffer& b, uint64_t offset, uint64_t length, uint
 
 // --- CommandQueue -----------------------------------------------------------------------------------------------
 
-std::unique_ptr<CommandQueue> CommandQueue::make(Gpu& gpu, std::string* why) {
+std::shared_ptr<CommandQueue> CommandQueue::make(Gpu& gpu, std::string* why) {
     uint32_t id = 0;
     int e = gpu.newQueue(0, &id);
     if (e != 0) {
         *why = std::string("the driver gave no submission queue: ") + strerror(e);
         return nullptr;
     }
-    std::unique_ptr<CommandQueue> q(new CommandQueue(gpu, id));
-    q->thread_ = std::thread([p = q.get()] { p->waiter(); });
+    std::shared_ptr<CommandQueue> q(new CommandQueue(gpu, id));
+    q->thread_ = std::thread([p = q.get(), orphaned = q->orphaned_] { p->waiter(orphaned); });
     return q;
 }
 
@@ -898,7 +1006,10 @@ CommandQueue::~CommandQueue() {
         quit_ = true;
     }
     changed_.notify_all();
-    if (thread_.joinable()) {
+    if (thread_.get_id() == std::this_thread::get_id()) {
+        *orphaned_ = true;
+        thread_.detach();
+    } else if (thread_.joinable()) {
         thread_.join();
     }
     idle_.clear();
@@ -906,7 +1017,7 @@ CommandQueue::~CommandQueue() {
 }
 
 std::shared_ptr<CommandBuffer> CommandQueue::commandBuffer() {
-    return std::shared_ptr<CommandBuffer>(new CommandBuffer(*this));
+    return std::shared_ptr<CommandBuffer>(new CommandBuffer(shared_from_this()));
 }
 
 std::shared_ptr<Texture> CommandQueue::nullTexture(std::string* why) {
@@ -1146,6 +1257,32 @@ void CommandQueue::submit(std::shared_ptr<CommandBuffer> cb) {
     }
     const bool stamped = cb->gpuStamps_.buffer != nullptr;
     const std::vector<uint32_t>& w = cb->stream_.words();
+    std::vector<std::pair<uint32_t, uint32_t>> runs = pm4::ibRuns(w);
+    if (stamped) {
+        for (auto& r : runs) r.first += 4;
+        if (runs.empty()) {
+            runs.emplace_back(0u, 8u);
+        } else {
+            if (runs[0].second + 4 <= pm4::kMaxIbWords) {
+                runs[0].first = 0;
+                runs[0].second += 4;
+            } else {
+                runs.insert(runs.begin(), {0u, 4u});
+            }
+            if (runs.back().second + 4 <= pm4::kMaxIbWords) {
+                runs.back().second += 4;
+            } else {
+                runs.emplace_back(uint32_t(4 + w.size()), 4u);
+            }
+        }
+    }
+    if (runs.size() > Gpu::kMaxSubmitCmds) {
+        cb->error_ = "a command stream of " + std::to_string(w.size()) + " words: more than the " + std::to_string(Gpu::kMaxSubmitCmds) +
+                     " indirect buffers of " + std::to_string(pm4::kMaxIbWords) + " words one submission takes";
+        cb->finish(CommandBuffer::kError);
+        return;
+    }
+    for (auto& r : runs) r.first *= 4;
     const size_t total = w.size() + (stamped ? 8 : 0);
     int error = 0;
     {
@@ -1183,7 +1320,7 @@ void CommandQueue::submit(std::shared_ptr<CommandBuffer> cb) {
     {
         prof::Scope t(prof::kGpuSubmit);
         cb->kernelInAt_ = gpu_.transport().nowNs();   // (redfin hm-int8) HM_PROF=2 pace line
-        e = gpu_.submit(id_, *cb->commands_, 0, uint32_t(total), cb->uses_, &cb->fence_);
+        e = gpu_.submit(id_, *cb->commands_, runs, cb->uses_, &cb->fence_);
         cb->kernelOutAt_ = gpu_.transport().nowNs();
     }
     if (e != 0) {
@@ -1196,6 +1333,7 @@ void CommandQueue::submit(std::shared_ptr<CommandBuffer> cb) {
     cb->status_ = CommandBuffer::kScheduled;
     cb->submittedWords_ = uint32_t(w.size());   // (redfin hmv6) for the hang report and a send again after a reset
     cb->submittedIova_ = cb->commands_->gpuAddress();
+    cb->submittedRuns_ = std::move(runs);
     inFlight_.push_back(std::move(cb));
     changed_.notify_all();
 }
@@ -1241,7 +1379,9 @@ void CommandQueue::recoverAfterReset(CommandBuffer& hung, uint64_t faults) {
         }
         const uint32_t old = cb.fence_;
         uint32_t fence = 0;
-        const int e = gpu_.submit(id_, *cb.commands_, 0, cb.submittedWords_, cb.uses_, &fence);
+        const int e = cb.submittedRuns_.empty()
+                          ? gpu_.submit(id_, *cb.commands_, 0, cb.submittedWords_, cb.uses_, &fence)
+                          : gpu_.submit(id_, *cb.commands_, cb.submittedRuns_, cb.uses_, &fence);
         if (e != 0) {
             render::notify("reset recovery: 2/3 buffer on fence " + std::to_string(old) + " not sent again: " + strerror(e));
             refused++;
@@ -1392,7 +1532,7 @@ std::string CommandBuffer::hangReport() const {
     return o.str();
 }
 
-void CommandQueue::waiter() {
+void CommandQueue::waiter(const std::shared_ptr<bool>& orphaned) {
     std::unique_lock<std::mutex> g(lock_);
     for (;;) {
         changed_.wait(g, [this] { return quit_ || !inFlight_.empty(); });
@@ -1410,7 +1550,13 @@ void CommandQueue::waiter() {
             }
             prof::buffer();
             g.lock();
+            auto doneCb = std::move(inFlight_.front());
             inFlight_.pop_front();
+            g.unlock();
+            doneCb.reset();
+            cb.reset();
+            if (*orphaned) return;
+            g.lock();
             continue;
         }
         int e = gpu_.wait(id_, cb->fence_, kPatienceNs);
@@ -1459,16 +1605,31 @@ void CommandQueue::waiter() {
                 g.unlock();
             }
         }
+        // (upstream ea329fcbd + d7170b7fa) a timeout with no reset means the GPU may still be reading this submission:
+        // quarantine before completion handlers run so its command BO, slabs and stamps are never pooled or freed under it
+        const bool poisoned = (e == ETIMEDOUT && !givenUp);
+        if (poisoned) {
+            g.lock();
+            quarantined_.push_back(cb);
+            g.unlock();
+        }
         {
             prof::Scope t(prof::kFinish);   // (ws-hm-perf)
-            cb->finish(e == 0 ? CommandBuffer::kCompleted : CommandBuffer::kError);
+            cb->finish(e == 0 ? CommandBuffer::kCompleted : CommandBuffer::kError, !poisoned);
         }
+        if (poisoned) cb->owner_.reset();
         prof::buffer();
         g.lock();
+        auto doneCb = std::move(inFlight_.front());
         inFlight_.pop_front();
-        if (cb->commands_ != nullptr) {
+        if (!poisoned && cb->commands_ != nullptr) {
             idle_.push_back(std::move(cb->commands_));
         }
+        g.unlock();
+        doneCb.reset();
+        cb.reset();
+        if (*orphaned) return;
+        g.lock();
     }
 }
 

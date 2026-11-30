@@ -28,7 +28,7 @@ namespace kernels = hakios::metal::kernels;
 namespace {
 struct NuRig {
     std::unique_ptr<Gpu> gpu;
-    std::unique_ptr<CommandQueue> queue;
+    std::shared_ptr<CommandQueue> queue;
     FakeGpu* fake = nullptr;
     NuRig() {
         auto f = std::make_unique<FakeGpu>();
@@ -254,6 +254,13 @@ TEST(nouc_c_api_shadow_and_read) {
         const uint8_t* s = static_cast<const uint8_t*>(hakios_metal_buffer_read(b, 8, 16, scratch));
         CHECK(s != nullptr && s != scratch && s != static_cast<uint8_t*>(hakios_metal_buffer_contents(b)) + 8);
         CHECK(s != nullptr && memcmp(s, bytes + 8, 16) == 0);
+        hakios_metal_buffer* arena = hakios_metal_buffer_new(dev, 512);
+        CHECK(arena != nullptr);
+        CHECK_EQ(hakios_metal_buffer_set_shadow_at(arena, 500, bytes, 32), -1);
+        CHECK_EQ(hakios_metal_buffer_set_shadow_at(arena, 256, bytes, 64), 0);
+        const uint8_t* a = static_cast<const uint8_t*>(hakios_metal_buffer_read(arena, 264, 16, scratch));
+        CHECK(a != nullptr && a != scratch && memcmp(a, bytes + 8, 16) == 0);
+        hakios_metal_buffer_free(arena);
     }
     hakios_metal_buffer_free(b);
     hakios_metal_close(dev);

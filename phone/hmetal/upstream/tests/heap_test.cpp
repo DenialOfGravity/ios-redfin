@@ -103,7 +103,7 @@ TEST(heap_never_hands_out_a_block_in_flight) {
     Gpu gpu(std::make_unique<FakeGpu>());
     gpu.setHeap(Gpu::HeapConfig{});   // (on, whatever HM_HEAP says)
     std::string why;
-    std::unique_ptr<CommandQueue> q = CommandQueue::make(gpu, &why);
+    std::shared_ptr<CommandQueue> q = CommandQueue::make(gpu, &why);
     CHECK(q != nullptr);
     std::shared_ptr<Texture> t = rt(gpu, 64, 64);
     CHECK(t != nullptr && t->buffer()->heaped());

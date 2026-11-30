@@ -9,6 +9,7 @@
 #include <unistd.h>
 #include <algorithm>
 #include <cstdio>
+#include <cstddef>
 #include <cstring>
 #include <vector>
 
@@ -1716,4 +1717,74 @@ TEST(a_read_mask_is_filed_and_read_back_from_the_cache) {
     unsetenv("HM_SPEC_MASK_DISK");
     unsetenv("HAKIOS_METAL_CACHE");
     unsetenv("HAKIOS_METAL_CACHE_SEED");
+}
+
+
+TEST(a_cached_stage_that_does_not_hold_together_is_compiled_again) {
+    if (!hasCompiler()) {
+        std::printf("       (no compiler in this build: the cache did not run)\n");
+        return;
+    }
+    std::vector<uint8_t> bc = bitcodeOf("tri_flat_vs");
+    CHECK(!bc.empty());
+    if (bc.empty()) return;
+    char base[] = "/tmp/hakios-metal-cache-test-XXXXXX";
+    CHECK(mkdtemp(base) != nullptr);
+    setenv("HAKIOS_METAL_CACHE", base, 1);
+    unsetenv("HAKIOS_METAL_CACHE_SEED");
+    setenv("HM_STAGE_MEMO", "0", 1);
+    std::string why;
+    auto first = compileStage(bc.data(), bc.size(), &why);
+    CHECK(first != nullptr);
+    std::string file;
+    if (DIR* dir = opendir(base)) {
+        while (dirent* e = readdir(dir)) {
+            if (e->d_name[0] != '.') file = std::string(base) + "/" + e->d_name;
+        }
+        closedir(dir);
+    }
+    CHECK(!file.empty());
+    auto patched = [&](long at, const void* bytes, size_t n) {
+        FILE* f = fopen(file.c_str(), "r+b");
+        CHECK(f != nullptr);
+        if (f == nullptr) return;
+        CHECK(fseek(f, at, SEEK_SET) == 0);
+        CHECK_EQ(fwrite(bytes, 1, n, f), n);
+        fclose(f);
+    };
+    const long words = long(4 + sizeof(Stage));
+    const long inputs = long(4 + offsetof(Stage, numInputs));
+    if (first != nullptr && !file.empty()) {
+        const uint32_t huge = 0xfffffff0u, many = 1000;
+        patched(words, &huge, 4);
+        auto a = compileStage(bc.data(), bc.size(), &why);
+        CHECK(a != nullptr && a->words == first->words);
+        patched(inputs, &many, 4);
+        auto b = compileStage(bc.data(), bc.size(), &why);
+        CHECK(b != nullptr && b->stage.numInputs == first->stage.numInputs && b->words == first->words);
+        auto c = compileStage(bc.data(), bc.size(), &why);
+        CHECK(c != nullptr && c->name == first->name);
+        struct stat st;
+        CHECK(stat(file.c_str(), &st) == 0);
+        const long at = long(st.st_size) - long(first->listing.size()) - 4 - long(first->name.size());
+        CHECK(!first->name.empty());
+        if (!first->name.empty()) {
+            const char other = first->name[0] == 'x' ? 'y' : 'x';
+            patched(at, &other, 1);
+            auto mine = compileStage(bc.data(), bc.size(), &why);
+            CHECK(mine != nullptr && mine->name != first->name);
+            CHECK(chmod(file.c_str(), 0666) == 0);
+            auto open = compileStage(bc.data(), bc.size(), &why);
+            CHECK(open != nullptr && open->name == first->name);
+        }
+    }
+    unsetenv("HM_STAGE_MEMO");
+    unsetenv("HAKIOS_METAL_CACHE");
+    if (DIR* dir = opendir(base)) {
+        while (dirent* e = readdir(dir)) {
+            if (e->d_name[0] != '.') remove((std::string(base) + "/" + e->d_name).c_str());
+        }
+        closedir(dir);
+    }
+    rmdir(base);
 }

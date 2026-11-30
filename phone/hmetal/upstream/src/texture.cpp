@@ -1268,7 +1268,8 @@ std::shared_ptr<Texture> Texture::make(Gpu& gpu, const TextureDesc& desc, std::s
 #endif
     }
     // (ws-hm-pool) HM_RT_CACHE: a render target's memory may be a released one's (its contents undefined, as Metal's are)
-    std::shared_ptr<Buffer> buffer = newBuffer(gpu, bytes, why, kPoolTexture, (desc.usage & kTextureUsageRenderTarget) != 0);
+    static const bool allTex = [] { const char* e = getenv("HM_TEX_CACHE_ALL"); return e != nullptr && atoi(e) != 0; }();
+    std::shared_ptr<Buffer> buffer = newBuffer(gpu, bytes, why, kPoolTexture, allTex || (desc.usage & kTextureUsageRenderTarget) != 0);
     if (buffer == nullptr) {
         return nullptr;
     }
@@ -1307,6 +1308,8 @@ uint64_t Texture::stencilPlaneBytes() const { return info_->stencil ? s8Bytes(de
 
 TextureLevel Texture::level(uint32_t l) const {
     if (surface_ != 0 || desc_.mipLevels <= 1) return TextureLevel{0, pitch_, desc_.width, desc_.height};
+    // (upstream 984e334ee) clamp past-the-end levels so callers asking before refusing never spin on 0xffffffff
+    l = std::min(l, desc_.mipLevels - 1);
     if (info_->depth) return depthLevel(*info_, desc_.width, desc_.height, l);
     return textureLevel(*info_, desc_.width, desc_.height, desc_.mipLevels, l);
 }
@@ -1736,6 +1739,15 @@ std::shared_ptr<Texture> Texture::wrapSurface(Gpu& gpu, uint32_t surfaceId, cons
     if (buffer == nullptr) {
         return nullptr;
     }
+    // (upstream 3eafdc21d) surfaceBuffer keeps the last buffers wrapped for the next wrap: one whose texture is refused here is not kept
+    struct KeptIfWrapped {
+        Gpu& gpu;
+        std::shared_ptr<Buffer> buffer;
+        bool wrapped = false;
+        ~KeptIfWrapped() {
+            if (!wrapped) forgetSurfaceBuffer(&gpu, buffer);
+        }
+    } kept{gpu, buffer};
     const std::string name = "IOSurface " + n(surfaceId);
     // (redfin ws-hm-ubwc) a surface the kernel made compressed (a UBWC scanout surface: kHakiosSurfaceUbwc answers its
     // layout) is drawn into and sampled as a compressed render target over the surface's own memory, under
@@ -1747,12 +1759,15 @@ std::shared_ptr<Texture> Texture::wrapSurface(Gpu& gpu, uint32_t surfaceId, cons
         // surface compressed for the display engine when its metadata is asked, so a client that would refuse it must
         // not ask (it then stays a linear surface, scanned out linear)
         if (!info->twoPlane && ubwcDisplayOn() && gpu.surfaceUbwc(surfaceId, &u) == 0) {
-            return wrapUbwcSurface(gpu, std::move(buffer), s, u, name, desc, info, surfaceId, why);
+            std::shared_ptr<Texture> t = wrapUbwcSurface(gpu, std::move(buffer), s, u, name, desc, info, surfaceId, why);
+            kept.wrapped = t != nullptr;
+            return t;
         }
     }
     if (info->twoPlane) {
         std::shared_ptr<Texture> t = wrapTwoPlanes(std::move(buffer), s, name, desc, info, chroma, why);
         if (t != nullptr) t->surface_ = surfaceId;
+        kept.wrapped = t != nullptr;
         return t;
     }
     // (redfin hmv4) a 'b3a8' surface (CoreAnimation's deep layer: BGRA plane + A8 plane, Metal's RGB10A8_2P_XR10 550) read
@@ -1827,6 +1842,7 @@ std::shared_ptr<Texture> Texture::wrapSurface(Gpu& gpu, uint32_t surfaceId, cons
         t->surfaceW_ = s.width;
         t->surfaceH_ = s.height;
         if (info->xr >= 5 && chroma != nullptr) t->chroma_ = *chroma;
+        kept.wrapped = true;
     }
     return t;
 }
@@ -1850,6 +1866,12 @@ std::shared_ptr<Texture> Texture::wrapSurfacePlane(Gpu& gpu, uint32_t surfaceId,
     if (buffer == nullptr) {
         return nullptr;
     }
+    struct KeptIfWrapped {
+        Gpu& gpu;
+        std::shared_ptr<Buffer> buffer;
+        bool wrapped = false;
+        ~KeptIfWrapped() { if (!wrapped) forgetSurfaceBuffer(&gpu, buffer); }
+    } kept{gpu, buffer};
     if (s.planes < 2 || plane >= s.planes) {
         refuse(why, asked + " of " + n(s.planes) + " plane(s): a plane of a multi-plane surface is what this takes");
         return nullptr;
@@ -1871,6 +1893,7 @@ std::shared_ptr<Texture> Texture::wrapSurfacePlane(Gpu& gpu, uint32_t surfaceId,
     // TEX_CONST_2.PITCHALIGN: the largest k up to log2(cpp) with the pitch a multiple of 64 << k (as wrapSurface)
     uint32_t pitchAlign = 0;
     while (pitchAlign < log2u(info->bytesPerPixel) && p.rowBytes % (64u << (pitchAlign + 1)) == 0) pitchAlign++;
+    kept.wrapped = true;
     return adopt(new Texture(std::move(buffer), desc, info, p.rowBytes, p.offset, pitchAlign, surfaceId));
 }
 
@@ -1965,8 +1988,10 @@ std::shared_ptr<Texture> Texture::wrapTwoPlanes(std::shared_ptr<Buffer> buffer, 
         return nullptr;
     }
     const uint64_t cw = (uint64_t(desc.width) + 1) / 2, ch = (uint64_t(desc.height) + 1) / 2;
+    uint64_t chromaEnd = 0;
+    const bool chromaWraps = __builtin_add_overflow(chroma->offset, uint64_t(chroma->rowBytes) * ch, &chromaEnd);
     if (s.rowBytes % 64 != 0 || s.offset % 64 != 0 || s.rowBytes < desc.width || uint64_t(s.offset) + uint64_t(s.rowBytes) * desc.height > s.size ||
-        chroma->rowBytes % 64 != 0 || chroma->offset % 64 != 0 || chroma->rowBytes < 2 * cw || chroma->offset + uint64_t(chroma->rowBytes) * ch > s.size) {
+        chroma->rowBytes % 64 != 0 || chroma->offset % 64 != 0 || chroma->rowBytes < 2 * cw || chromaWraps || chromaEnd > s.size) {
         refuse(why, name + "'s planes, luma rows of " + n(s.rowBytes) + " bytes from " + n(s.offset) + ", chroma rows of " + n(chroma->rowBytes) + " from " +
                         n(chroma->offset) + ", in its " + n(s.size) + " bytes: each plane wants a pitch and a start that are multiples of 64 bytes, rows that "
                         "hold its width, and its rows inside the surface");
@@ -1983,6 +2008,12 @@ std::shared_ptr<Texture> Texture::wrapSurfaceYcbcr(Gpu& gpu, uint32_t surfaceId,
     SurfaceInfo s;
     std::shared_ptr<Buffer> buffer = surfaceBuffer(gpu, surfaceId, &s, why);
     if (buffer == nullptr) return nullptr;
+    struct KeptIfWrapped {
+        Gpu& gpu;
+        std::shared_ptr<Buffer> buffer;
+        bool wrapped = false;
+        ~KeptIfWrapped() { if (!wrapped) forgetSurfaceBuffer(&gpu, buffer); }
+    } kept{gpu, buffer};
     const std::string name = "IOSurface " + n(surfaceId);
     const uint32_t f420 = 0x34323066u, v420 = 0x34323076u;   // '420f', '420v'
     if (s.planes != 2 || (s.pixelFormat != f420 && s.pixelFormat != v420) || (yc.matrix != 1 && yc.matrix != 2)) {
@@ -2011,6 +2042,7 @@ std::shared_ptr<Texture> Texture::wrapSurfaceYcbcr(Gpu& gpu, uint32_t surfaceId,
     t->chroma_ = SurfacePlane{yc.chromaOffset, yc.chromaRow};
     t->yc_ = yc;
     t->surface_ = surfaceId;
+    kept.wrapped = true;
     return t;
 }
 
@@ -2186,11 +2218,15 @@ std::shared_ptr<Texture> Texture::overBuffer(std::shared_ptr<Buffer> buffer, uin
         refuse(why, "a " + n(desc.width) + " x " + n(desc.height) + " texture of usage " + n(desc.usage) + " over a buffer: each side 1 to 32767, usage read, write and render target");
         return nullptr;
     }
-    if (bytesPerRow % 64 != 0 || offset % 64 != 0 || bytesPerRow < uint64_t(desc.width) * info->bytesPerPixel ||
-        offset + bytesPerRow * (desc.height - 1) + uint64_t(desc.width) * info->bytesPerPixel > buffer->length()) {
+    constexpr uint64_t kPitchMax = a6xx::A6XX_TEX_CONST_2_PITCH__MASK >> a6xx::A6XX_TEX_CONST_2_PITCH__SHIFT;
+    uint64_t end = 0;
+    const bool wraps = __builtin_mul_overflow(bytesPerRow, uint64_t(desc.height - 1), &end) || __builtin_add_overflow(end, offset, &end) ||
+                       __builtin_add_overflow(end, uint64_t(desc.width) * info->bytesPerPixel, &end);
+    if (bytesPerRow % 64 != 0 || offset % 64 != 0 || bytesPerRow < uint64_t(desc.width) * info->bytesPerPixel || bytesPerRow > kPitchMax || wraps ||
+        end > buffer->length()) {
         refuse(why, "rows of " + n(bytesPerRow) + " bytes from offset " + n(offset) + " of a " + n(buffer->length()) + "-byte buffer for a " + n(desc.width) + " x " +
                         n(desc.height) + " " + info->name + " texture: the GPU wants a pitch and a start that are multiples of 64 bytes, rows that hold the width, "
-                        "and the rows inside the buffer");
+                        "a pitch of " + n(kPitchMax) + " bytes at most, and the rows inside the buffer");
         return nullptr;
     }
     uint32_t pitchAlign = 0;

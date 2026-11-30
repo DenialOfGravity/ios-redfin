@@ -10,6 +10,7 @@
 #include <atomic>
 #include <deque>
 #include <map>
+#include <set>
 #include <memory>
 #include <functional>
 #include <thread>
@@ -65,6 +66,12 @@ int knownReadMask(const void*, size_t, const FunctionConstants&, uint32_t, size_
     return -1;
 }
 int knownReadMaskCached(const void*, size_t, const FunctionConstants&, uint32_t, size_t, std::vector<uint8_t>*) { return -2; }
+bool specCtrlOnly() { return false; }
+int knownControlMaskCached(const void*, size_t, const FunctionConstants&, uint32_t, size_t, std::vector<uint8_t>*) { return -2; }
+int knownControlMask(const void*, size_t, const FunctionConstants&, uint32_t, size_t, std::vector<uint8_t>*, std::string* why) {
+    *why = "no compiler in this build";
+    return -1;
+}
 void cacheTotals(uint64_t out[12]) {
     for (int i = 0; i < 12; i++) out[i] = 0;
 }
@@ -108,7 +115,8 @@ ir3_compiler* makeCompiler() {
     options.bindless_fb_read_descriptor = -1;
     // the GLSL type cache, which ir3 uses for the driver UBOs' types (get_driver_ubo_type: a module's constant table
     // is read through one); held for the life of the process, as the compiler is
-    glsl_type_singleton_init_or_ref();
+    static const bool glslInit = [] { glsl_type_singleton_init_or_ref(); return true; }();
+    (void)glslInit;
     return ir3_compiler_create(nullptr, &id, fd_dev_info_raw(&id), &options);
 }
 // (redfin hm-cache) HM_COMPILE_SPLIT=1 (default): a thread marked background (the pre-warm, the specialiser's queue,
@@ -116,12 +124,57 @@ ir3_compiler* makeCompiler() {
 // thread never waits behind a background compile that runs at background priority on a little core -- the wait that
 // made AdrenoMetal's window server spend 755 ms of wall time on 88 ms of compiling (UniXNU/AdrenoMetal c135133).
 // One compilation at a time per compiler still: compileStage flips has_preamble on the compiler it holds.
-thread_local int tCompilerSlot = 0;   // 1 inside a background CompileTurn with the split on
+bool tlsCompilerOn() {
+    static const bool on = [] { const char* e = getenv("HM_COMPILE_TLS"); return e == nullptr || e[0] == 0 || atoi(e) != 0; }();
+    return on;
+}
+// (upstream 29e1664fb, redfin A620/A635-aware) one ir3_compiler per compiling thread: zero lock contention between
+// the render thread and background/parallel specialization threads; destroyed cleanly when the thread exits
+struct ThreadCompiler {
+    ir3_compiler* compiler = nullptr;
+    uint32_t chipId = 0;
+    ir3_compiler* get() {
+        const uint32_t want = a6xx::chip().chipId;
+        if (compiler != nullptr && chipId == want) return compiler;
+        if (compiler != nullptr) {
+            ir3_compiler_destroy(compiler);
+            compiler = nullptr;
+        }
+        compiler = makeCompiler();
+        chipId = want;
+        return compiler;
+    }
+    ~ThreadCompiler() {
+        if (compiler != nullptr) {
+            ir3_compiler_destroy(compiler);
+        }
+    }
+};
+thread_local int tCompilerSlot = 0;   // 1 inside a background CompileTurn with HM_COMPILE_TLS=0 + HM_COMPILE_SPLIT=1
 ir3_compiler* theCompiler() {
+    if (tlsCompilerOn()) {
+        thread_local ThreadCompiler mine;
+        return mine.get();
+    }
     static ir3_compiler* compiler = makeCompiler();
     if (tCompilerSlot == 0) return compiler;
     static ir3_compiler* background = makeCompiler();
     return background;
+}
+// (redfin fix) nir_shader::options points at the compiler options used to build/clone a NIR shader. Because
+// FrontEndMemo caches m->nir across threads while ThreadCompiler frees per-thread ir3_compiler* on thread exit,
+// keeping a process-lifetime copy prevents dangling nir->options pointers across threads.
+const nir_shader_compiler_options* compilerOptions() {
+    static std::mutex lock;
+    static uint32_t cachedChip = 0;
+    static nir_shader_compiler_options cached{};
+    const uint32_t want = a6xx::chip().chipId;
+    std::lock_guard<std::mutex> g(lock);
+    if (cachedChip != want) {
+        cached = *ir3_get_compiler_options(theCompiler());
+        cachedChip = want;
+    }
+    return &cached;
 }
 
 bool refuse(std::string* why, const std::string& text) {
@@ -306,7 +359,14 @@ bool foldKnownLoad(nir_builder* b, nir_intrinsic_instr* intr, void* data) {
     if (nir_src_as_uint(intr->src[0]) != known->binding) return false;
     const unsigned bits = intr->def.bit_size, comps = intr->def.num_components;
     const uint64_t at = nir_src_as_uint(intr->src[1]);
-    if (bits % 8 != 0 || at + uint64_t(comps) * (bits / 8) > known->bytes.size()) return false;
+    const uint64_t bytes = uint64_t(comps) * (bits / 8);
+    if (bits % 8 != 0 || at > known->bytes.size() || bytes > known->bytes.size() - at) return false;
+    if (!known->fold.empty()) {
+        if (at > known->fold.size() || bytes > known->fold.size() - at) return false;
+        for (uint64_t i = 0; i < bytes; i++) {
+            if (known->fold[at + i] == 0) return false;
+        }
+    }
     nir_const_value values[NIR_MAX_VEC_COMPONENTS];
     for (unsigned c = 0; c < comps; c++) {
         uint64_t v = 0;
@@ -426,6 +486,33 @@ bool forwardConstantScratch(nir_shader* nir) {
     return progress;
 }
 
+// (upstream 5a6f79175) store_scratch with no load_scratch anywhere: written and never read, removed with scratch_size
+bool dropUnreadScratch(nir_shader* nir) {
+    bool reads = false;
+    nir_foreach_function_impl(impl, nir) {
+        nir_foreach_block(block, impl) {
+            nir_foreach_instr(instr, block) {
+                if (instr->type == nir_instr_type_intrinsic && nir_instr_as_intrinsic(instr)->intrinsic == nir_intrinsic_load_scratch) {
+                    reads = true;
+                }
+            }
+        }
+    }
+    if (reads || nir->scratch_size == 0) return false;
+    nir_foreach_function_impl(impl, nir) {
+        nir_foreach_block(block, impl) {
+            nir_foreach_instr_safe(instr, block) {
+                if (instr->type == nir_instr_type_intrinsic && nir_instr_as_intrinsic(instr)->intrinsic == nir_intrinsic_store_scratch) {
+                    nir_instr_remove(instr);
+                }
+            }
+        }
+        nir_metadata_preserve(impl, nir_metadata_control_flow);
+    }
+    nir->scratch_size = 0;
+    return true;
+}
+
 bool scratchFoldOn() { return envOn("HM_SCRATCH_FOLD", false); }
 // (redfin hm-int4) HM_FC_OUTPUT_FOLD=1 (default): the front end leaves out a colour output whose air.function_constant
 // predicate the pipeline's constants make false, and llvm.used lists no longer keep the implicit predicates from folding
@@ -447,11 +534,23 @@ struct FrontEndMemo {
     void* mem = nullptr;
     nir_shader* nir = nullptr;
     air_shader_info info{};
-    std::vector<std::pair<uint32_t, std::vector<uint8_t>>> readMasks;   // binding -> its bytes read (1) or not (0)
+    std::vector<std::pair<uint32_t, std::vector<uint8_t>>> readMasks;      // binding -> its bytes read (1) or not (0)
+    std::vector<std::pair<uint32_t, std::vector<uint8_t>>> controlMasks;   // binding -> its control-flow bytes (1) or not (0)
 };
 constexpr size_t kFeMemoMax = 8;
+struct FeInFlight {
+    uint64_t hash = 0;
+    size_t size = 0;
+    uint32_t flags = 0;
+    std::vector<std::pair<uint32_t, uint64_t>> constants;
+    bool operator==(const FeInFlight& o) const {
+        return hash == o.hash && size == o.size && flags == o.flags && constants == o.constants;
+    }
+};
 std::mutex gFeMemoLock;
+std::condition_variable gFeMemoChanged;
 std::vector<FrontEndMemo*> gFeMemo;
+std::vector<FeInFlight> gFeTranslating;
 bool feMemoOn() { return envOn("HM_FE_MEMO", true); }
 // (redfin hm-int5) HM_FE_PRE=1 (default): the kept front-end NIR (HM_FE_MEMO) is first put through the passes every
 // specialisation of it runs before the known buffer can fold anything -- the variables' copies split and lowered, the
@@ -523,34 +622,55 @@ bool translate(const void* bitcode, size_t size, Translation& t, std::string* wh
     if (memo) {
         const uint64_t hash = feHash(bitcode, size);
         const auto key = feConstants(supplied);
-        std::lock_guard<std::mutex> g(gFeMemoLock);
+        const uint32_t flags = codegenFlags() | (fePreOn() ? 4u : 0u);
+        const FeInFlight flight{hash, size, flags, key};
+        std::unique_lock<std::mutex> g(gFeMemoLock);
+        gFeMemoChanged.wait(g, [&] {
+            return feMemoFind(hash, size, key) != nullptr ||
+                   std::find(gFeTranslating.begin(), gFeTranslating.end(), flight) == gFeTranslating.end();
+        });
         FrontEndMemo* m = feMemoFind(hash, size, key);
         if (m == nullptr && gFeMemo.size() < kFeMemoMax) {
-            m = new FrontEndMemo;
-            m->hash = hash;
-            m->size = size;
-            m->flags = codegenFlags() | (fePreOn() ? 4u : 0u);
-            m->constants = key;
-            m->mem = ralloc_context(nullptr);
-            m->nir = air_to_nir(m->mem, bitcode, size, nullptr, &options, ir3_get_compiler_options(theCompiler()), &m->info, &error);
-            if (m->nir == nullptr) {
-                ralloc_free(m->mem);
-                delete m;
-                m = nullptr;
+            gFeTranslating.push_back(flight);
+            g.unlock();
+            auto* built = new FrontEndMemo;
+            built->hash = hash;
+            built->size = size;
+            built->flags = flags;
+            built->constants = key;
+            built->mem = ralloc_context(nullptr);
+            built->nir = air_to_nir(built->mem, bitcode, size, nullptr, &options, compilerOptions(), &built->info, &error);
+            if (built->nir != nullptr && fePreOn()) fePreShrink(built->nir);   // (redfin hm-int5) HM_FE_PRE
+            g.lock();
+            auto it = std::find(gFeTranslating.begin(), gFeTranslating.end(), flight);
+            if (it != gFeTranslating.end()) gFeTranslating.erase(it);
+            if (built->nir == nullptr) {
+                gFeMemoChanged.notify_all();
+                g.unlock();
+                ralloc_free(built->mem);
+                delete built;
                 tTranslateNs += monoNs() - t0;
                 return refuse(why, std::string("the front end refused it: ") + (error ? error : "no reason given"));
             }
-            if (fePreOn()) fePreShrink(m->nir);   // (redfin hm-int5) HM_FE_PRE
-            gFeMemo.push_back(m);
+            if (FrontEndMemo* raced = feMemoFind(hash, size, key)) {
+                ralloc_free(built->mem);
+                delete built;
+                m = raced;
+            } else {
+                gFeMemo.push_back(built);
+                m = built;
+            }
+            gFeMemoChanged.notify_all();
         }
         if (m != nullptr) {
             t.nir = nir_shader_clone(t.mem, m->nir);
+            t.nir->options = compilerOptions();
             t.info = m->info;   // (its arrays live in the memo's context, which is never freed)
             if (memoOut != nullptr) *memoOut = m;
             fromMemo = true;
         }
     }
-    if (!fromMemo) t.nir = air_to_nir(t.mem, bitcode, size, nullptr, &options, ir3_get_compiler_options(theCompiler()), &t.info, &error);
+    if (!fromMemo) t.nir = air_to_nir(t.mem, bitcode, size, nullptr, &options, compilerOptions(), &t.info, &error);
     const uint64_t t1 = monoNs();
     tTranslateNs += t1 - t0;
     if (t.nir == nullptr) return refuse(why, std::string("the front end refused it: ") + (error ? error : "no reason given"));
@@ -598,6 +718,7 @@ bool translate(const void* bitcode, size_t size, Translation& t, std::string* wh
             progress = nir_opt_dce(t.nir) || progress;
             if (!progress) break;
         }
+        dropUnreadScratch(t.nir);
     }
     tFoldNs += monoNs() - t1;
     return true;
@@ -1514,6 +1635,15 @@ struct CacheReader {
         return true;
     }
     uint32_t u32() { uint32_t v = 0; raw(&v, 4); return v; }
+    // (upstream d7170b7fa) a count bounded by the bytes left in the file, so a corrupt cache never OOMs
+    uint32_t count(size_t each) {
+        const uint32_t n = u32();
+        if (!ok || each == 0 || size_t(end - p) / each < n) {
+            ok = false;
+            return 0;
+        }
+        return n;
+    }
     std::string str() {
         uint32_t n = u32();
         if (!ok || size_t(end - p) < n) { ok = false; return {}; }
@@ -1589,7 +1719,17 @@ std::string stageCacheName(const void* bitcode, size_t size, const FunctionConst
     }
     if (known != nullptr) {
         h.mix(&known->binding, sizeof(known->binding));
-        h.mix(known->bytes.data(), known->bytes.size());
+        if (known->fold.empty()) {
+            h.mix(known->bytes.data(), known->bytes.size());
+        } else {
+            static const char kFoldTag[] = "fold";
+            h.mix(kFoldTag, sizeof(kFoldTag));
+            h.mix(known->fold.data(), known->fold.size());
+            for (size_t i = 0; i < known->bytes.size(); i++) {
+                const uint8_t b = i < known->fold.size() && known->fold[i] != 0 ? known->bytes[i] : 0;
+                h.mix(&b, 1);
+            }
+        }
     }
     return "/" + h.hex() + ".stage";
 }
@@ -1656,7 +1796,8 @@ void cacheWritesDrain() {
 }
 
 bool writeFileAtomically(const std::string& path, const std::string& data) {
-    const std::string tmp = path + ".tmp";
+    static std::atomic<uint64_t> seq{0};
+    const std::string tmp = path + ".tmp." + std::to_string(getpid()) + "." + std::to_string(seq.fetch_add(1, std::memory_order_relaxed));
     FILE* f = fopen(tmp.c_str(), "wb");
     if (f == nullptr) return false;
     const bool written = fwrite(data.data(), 1, data.size(), f) == data.size();
@@ -1733,15 +1874,26 @@ std::string stageCacheDigest(const CompiledStage& s) {
     return w.out;
 }
 
+// (upstream d7170b7fa) validate a cached stage against the compiler's own limits before trusting its table counts
+bool stageWithinLimits(const CompiledStage& c) {
+    const Stage& s = c.stage;
+    const Kernel& k = s.k;
+    const uint64_t bytes = 4ull * c.words.size();
+    return s.kind <= kStageFragment && s.numInputs <= kMaxStageInputs && s.numOutputs <= kMaxStageOutputs &&
+           s.numColorOutputs <= kMaxColorOutputs && s.numSamplerPrefetch <= kMaxSamplerPrefetch && k.numUboRanges <= kMaxUboRanges &&
+           k.numTextureSlots <= kMaxTextureSlots && k.numBufs <= kMaxBufs && 128ull * k.instrlen <= bytes &&
+           k.constantDataOffset % 4 == 0 && uint64_t(k.constantDataOffset) + k.constantDataSize <= bytes;
+}
+
 std::unique_ptr<CompiledStage> stageCacheParse(const std::string& data) {
     CacheReader r{reinterpret_cast<const uint8_t*>(data.data()), reinterpret_cast<const uint8_t*>(data.data()) + data.size()};
     auto s = std::make_unique<CompiledStage>();
     if (r.u32() != kCacheMagic || !r.raw(&s->stage, sizeof(s->stage))) return nullptr;
-    s->words.resize(r.u32());
+    s->words.resize(r.count(4));
     r.raw(s->words.data(), s->words.size() * 4);
-    s->immediates.resize(r.u32());
+    s->immediates.resize(r.count(4));
     r.raw(s->immediates.data(), s->immediates.size() * 4);
-    s->resources.resize(r.u32());
+    s->resources.resize(r.count(4 * 3 + 8 + 4 + 4 * 3));
     for (Resource& res : s->resources) {
         res.kind = Resource::Kind(r.u32());
         res.index = r.u32();
@@ -1755,9 +1907,9 @@ std::unique_ptr<CompiledStage> stageCacheParse(const std::string& data) {
         res.argbufOffset = r.u32();
         res.readEnd = r.u32();
     }
-    s->varyingNames.resize(r.u32());
+    s->varyingNames.resize(r.count(4));
     for (std::string& v : s->varyingNames) v = r.str();
-    s->inlineSamplers.resize(r.u32());
+    s->inlineSamplers.resize(r.count(4 + sizeof(Sampler)));
     for (auto& is : s->inlineSamplers) {
         is.first = r.u32();
         r.raw(&is.second, sizeof(is.second));
@@ -1773,13 +1925,24 @@ std::unique_ptr<CompiledStage> stageCacheParse(const std::string& data) {
     s->stage.k.numImmediates = uint32_t(s->immediates.size());
     s->stage.k.name = s->name.c_str();
     s->stage.k.source = "";
+    if (!stageWithinLimits(*s)) return nullptr;
     return s;
 }
 
-std::unique_ptr<CompiledStage> stageCacheLoad(const std::string& path, std::string* blob = nullptr) {
+std::unique_ptr<CompiledStage> stageCacheLoad(const std::string& path, std::string* blob = nullptr, bool trusted = false) {
     cacheWritesDrain();   // (redfin hm-int5) HM_CACHE_WRITE_ASYNC: this process's own writes first
+    FILE* f = fopen(path.c_str(), "rb");
+    if (f == nullptr) return nullptr;
+    struct stat st;
+    if (!trusted && (fstat(fileno(f), &st) != 0 || !S_ISREG(st.st_mode) || (st.st_uid != geteuid() && st.st_uid != 0) ||
+                     (st.st_mode & (S_IWGRP | S_IWOTH)) != 0)) {
+        fclose(f);
+        return nullptr;
+    }
     std::string data;
-    if (!readFile(path, &data)) return nullptr;
+    char chunk[65536];
+    for (size_t n; (n = fread(chunk, 1, sizeof(chunk), f)) > 0;) data.append(chunk, n);
+    fclose(f);
     std::unique_ptr<CompiledStage> s = stageCacheParse(data);
     if (s != nullptr && blob != nullptr) *blob = std::move(data);
     return s;
@@ -1909,6 +2072,7 @@ uint64_t threadCpuNs() {
 class CompileTurn {
 public:
     CompileTurn() {
+        if (tlsCompilerOn()) return;   // (upstream 29e1664fb) each thread owns its own ir3_compiler
         const uint64_t t0 = nowNs();
         if (tBackground && splitOn()) {
             lock_ = std::unique_lock<std::mutex>(gBackgroundCompilerLock);
@@ -2024,11 +2188,12 @@ CompileStats compileStats() {
 namespace {
 constexpr uint32_t kMaskMagic = 0x4b4d4d48;   // "HMMK"
 bool maskDiskOn() { return envOn("HM_SPEC_MASK_DISK", true); }
-std::string maskFileName(const void* bitcode, size_t size, const FunctionConstants& constants, uint32_t binding, size_t length) {
+std::string maskFileName(const void* bitcode, size_t size, const FunctionConstants& constants, uint32_t binding, size_t length,
+                         const char* kind = "read-mask") {
     Hash128 h;
     const char* key = cacheKeyText();
     h.mix(key, strlen(key));
-    h.mix("read-mask", 9);
+    h.mix(kind, strlen(kind));
     const uint64_t shape[3] = {uint64_t(binding), uint64_t(length), uint64_t(size)};
     h.mix(shape, sizeof(shape));
     h.mix(bitcode, size);
@@ -2144,6 +2309,129 @@ int knownReadMask(const void* bitcode, size_t size, const FunctionConstants& con
     return count;
 }
 
+bool specCtrlOnly() {
+    static const bool on = envOn("HM_SPEC_CTRL_ONLY", true);
+    return on;
+}
+
+int knownControlMaskCached(const void* bitcode, size_t size, const FunctionConstants& constants, uint32_t binding, size_t length,
+                           std::vector<uint8_t>* mask) {
+    if (!specCtrlOnly()) return knownReadMaskCached(bitcode, size, constants, binding, length, mask);
+    if (!maskDiskOn()) return -2;
+    const int64_t t0 = hakios::trace::nowNs();
+    const std::string file = maskFileName(bitcode, size, constants, binding, length, "ctrl-mask");
+    std::vector<std::string> dirs;
+    if (const char* d = getenv("HAKIOS_METAL_CACHE"); d != nullptr && d[0] != 0) dirs.push_back(d);
+    const char* seed = getenv("HAKIOS_METAL_CACHE_SEED");
+    for (const char* p = seed; p != nullptr && *p != 0;) {
+        const char* colon = strchr(p, ':');
+        dirs.emplace_back(p, colon != nullptr ? size_t(colon - p) : strlen(p));
+        p = colon != nullptr ? colon + 1 : nullptr;
+    }
+    for (const std::string& d : dirs) {
+        std::string data;
+        if (d.empty() || !readFile(d + file, &data)) continue;
+        const int n = maskParse(data, length, mask);
+        if (n < 0) continue;
+        totalsAdd(9, 1);
+        if (hakios::trace::on()) hakios::trace::event("ctrl-mask-disk", file.substr(6, 12), t0, hakios::trace::nowNs() - t0, length);
+        return n;
+    }
+    return -2;
+}
+
+int knownControlMask(const void* bitcode, size_t size, const FunctionConstants& constants, uint32_t binding, size_t length,
+                     std::vector<uint8_t>* mask, std::string* why) {
+    if (!specCtrlOnly()) return knownReadMask(bitcode, size, constants, binding, length, mask, why);
+    const int64_t trT0 = hakios::trace::nowNs();
+    CompileTurn turn;
+    Translation t;
+    FrontEndMemo* m = nullptr;
+    if (!translate(bitcode, size, t, why, constants, nullptr, true, &m)) return -1;
+    if (m != nullptr) {
+        std::lock_guard<std::mutex> g(gFeMemoLock);
+        for (const auto& r : m->controlMasks) {
+            if (r.first == binding && r.second.size() == length) {
+                *mask = r.second;
+                const int count = int(std::count(mask->begin(), mask->end(), uint8_t(1)));
+                if (maskDiskOn()) maskSave(maskFileName(bitcode, size, constants, binding, length, "ctrl-mask"), length, r.second, count);
+                return count;
+            }
+        }
+    }
+    for (bool progress = true; progress;) {
+        nir_copy_prop(t.nir);
+        progress = nir_opt_constant_folding(t.nir);
+    }
+    // (upstream 1ed4bc4c0) trace backward from if/loop conditions and memory access addresses through ALU/phis to UBO reads
+    std::vector<uint8_t> r(length, 0);
+    std::vector<nir_def*> work;
+    std::set<nir_def*> seen;
+    auto want = [&](nir_src& src) {
+        if (seen.insert(src.ssa).second) work.push_back(src.ssa);
+    };
+    nir_foreach_function_impl(impl, t.nir) {
+        nir_foreach_block(block, impl) {
+            if (nir_if* branch = nir_block_get_following_if(block)) want(branch->condition);
+            nir_foreach_instr(instr, block) {
+                if (instr->type != nir_instr_type_intrinsic) continue;
+                nir_intrinsic_instr* in = nir_instr_as_intrinsic(instr);
+                switch (in->intrinsic) {
+                case nir_intrinsic_load_ubo:
+                case nir_intrinsic_load_ssbo:
+                    want(in->src[0]);
+                    want(in->src[1]);
+                    break;
+                case nir_intrinsic_store_ssbo:
+                    want(in->src[1]);
+                    want(in->src[2]);
+                    break;
+                case nir_intrinsic_load_global:
+                case nir_intrinsic_load_scratch:
+                    want(in->src[0]);
+                    break;
+                case nir_intrinsic_store_global:
+                case nir_intrinsic_store_scratch:
+                    want(in->src[1]);
+                    break;
+                default:
+                    break;
+                }
+            }
+        }
+    }
+    while (!work.empty()) {
+        nir_def* def = work.back();
+        work.pop_back();
+        nir_instr* parent = def->parent_instr;
+        if (parent->type == nir_instr_type_alu) {
+            nir_alu_instr* alu = nir_instr_as_alu(parent);
+            for (unsigned i = 0; i < nir_op_infos[alu->op].num_inputs; i++) want(alu->src[i].src);
+        } else if (parent->type == nir_instr_type_phi) {
+            nir_foreach_phi_src(ps, nir_instr_as_phi(parent)) want(ps->src);
+        } else if (parent->type == nir_instr_type_intrinsic) {
+            nir_intrinsic_instr* in = nir_instr_as_intrinsic(parent);
+            if (in->intrinsic != nir_intrinsic_load_ubo || !nir_src_is_const(in->src[0]) || nir_src_as_uint(in->src[0]) != binding) continue;
+            if (!nir_src_is_const(in->src[1]) || in->def.bit_size % 8 != 0) continue;
+            const uint64_t at = nir_src_as_uint(in->src[1]), n = uint64_t(in->def.num_components) * (in->def.bit_size / 8);
+            for (uint64_t i = at; i < at + n && i < length; i++) r[i] = 1;
+        }
+    }
+    if (m != nullptr) {
+        std::lock_guard<std::mutex> g(gFeMemoLock);
+        m->controlMasks.emplace_back(binding, r);
+    }
+    *mask = r;
+    const int count = int(std::count(r.begin(), r.end(), uint8_t(1)));
+    {
+        const int64_t d = hakios::trace::nowNs() - trT0;
+        totalsAdd(7, 1), totalsAdd(8, uint64_t(d));
+        if (hakios::trace::on()) hakios::trace::event("ctrl-mask-translate", "", trT0, d, length);
+        if (maskDiskOn()) maskSave(maskFileName(bitcode, size, constants, binding, length, "ctrl-mask"), length, r, count);
+    }
+    return count;
+}
+
 std::unique_ptr<CompiledStage> compileStageImpl(const void* bitcode, size_t size, std::string* why, const FunctionConstants& constants, uint32_t iboBase,
                                                const KnownBuffer* known) {   // (ws-hm-perf: compileStage below)
     const std::string name = stageCacheName(bitcode, size, constants, iboBase, known);
@@ -2161,7 +2449,17 @@ std::unique_ptr<CompiledStage> compileStageImpl(const void* bitcode, size_t size
         h.mix(&iboBase, sizeof(iboBase));
         if (known != nullptr) {
             h.mix(&known->binding, sizeof(known->binding));
-            h.mix(known->bytes.data(), known->bytes.size());
+            if (known->fold.empty()) {
+                h.mix(known->bytes.data(), known->bytes.size());
+            } else {
+                static const char kFoldTag[] = "fold";
+                h.mix(kFoldTag, sizeof(kFoldTag));
+                h.mix(known->fold.data(), known->fold.size());
+                for (size_t i = 0; i < known->bytes.size(); i++) {
+                    const uint8_t b = i < known->fold.size() && known->fold[i] != 0 ? known->bytes[i] : 0;
+                    h.mix(&b, 1);
+                }
+            }
         }
         memoKey = "/" + h.hex();
     }
@@ -2194,7 +2492,7 @@ std::unique_ptr<CompiledStage> compileStageImpl(const void* bitcode, size_t size
             p = colon != nullptr ? colon + 1 : nullptr;
             if (dir.empty()) continue;
             std::string blob;
-            if (std::unique_ptr<CompiledStage> s = stageCacheLoad(dir + name, &blob)) {
+            if (std::unique_ptr<CompiledStage> s = stageCacheLoad(dir + name, &blob, true)) {
                 tStats.hits++;
                 tStats.seedHits++;
                 const int64_t d = hakios::trace::nowNs() - trT0;   // (redfin hm-trace)
@@ -2833,7 +3131,7 @@ bool argumentBufferLayout(const void* bitcode, size_t size, uint32_t set, std::v
     air_to_nir_options options{};
     options.interface_only = true;
     const char* error = nullptr;
-    t.nir = air_to_nir(t.mem, bitcode, size, nullptr, &options, ir3_get_compiler_options(theCompiler()), &t.info, &error);
+    t.nir = air_to_nir(t.mem, bitcode, size, nullptr, &options, compilerOptions(), &t.info, &error);
     if (t.nir == nullptr) return refuse(why, std::string("the front end refused its interface: ") + (error ? error : "no reason given"));
     members->clear();
     for (unsigned i = 0; i < t.info.num_resources; i++) {
@@ -2919,9 +3217,11 @@ bool bindArgumentBuffers(const std::vector<Resource>& resources, Bindings* b, st
             return false;
         }
         const Binding& set = sets[r.argbufSet];
-        if (set.offset + r.argbufOffset + 8 > set.buffer->length() || set.buffer->contents() == nullptr) {
+        // (upstream 5d912e882) subtract form so set.offset + argbufOffset + 8 cannot wrap past buffer->length()
+        const uint64_t bound = set.offset <= set.buffer->length() ? set.buffer->length() - set.offset : 0;
+        if (set.buffer->contents() == nullptr || set.offset > set.buffer->length() || r.argbufOffset > bound || 8 > bound - r.argbufOffset) {
             *why = "argument buffer " + std::to_string(r.argbufSet) + ": its member at byte " + std::to_string(r.argbufOffset) + " lies past the " +
-                   std::to_string(set.buffer->length() - set.offset) + " bytes bound";
+                   std::to_string(bound) + " bytes bound";
             return false;
         }
         uint64_t word = 0;

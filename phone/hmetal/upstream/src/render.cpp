@@ -1094,11 +1094,11 @@ void stencilClearStream(pm4::Stream& stream, const Texture& t, uint32_t value, u
 }
 
 // the depth attachment's Clear and the stencil attachment's, each when asked for (tu_clear_sysmem_attachment, each aspect in turn)
-void zsClears(pm4::Stream& stream, const RenderPass& pass, uint64_t table) {
-    if (pass.depth != nullptr && pass.depthLoad == LoadAction::kClear) {
+void zsClears(pm4::Stream& stream, const RenderPass& pass, uint64_t table, uint32_t skip = 0) {
+    if (pass.depth != nullptr && pass.depthLoad == LoadAction::kClear && !((skip >> 8) & 1)) {
         depthClearStream(stream, *pass.depth, pass.clearDepth, table, pass.depthLevel, pass.depthSlice);
     }
-    if (pass.stencil != nullptr && pass.stencilLoad == LoadAction::kClear) {
+    if (pass.stencil != nullptr && pass.stencilLoad == LoadAction::kClear && !((skip >> 9) & 1)) {
         stencilClearStream(stream, *pass.stencil, pass.clearStencil, table);
     }
 }
@@ -1388,11 +1388,11 @@ bool sysmemFetchFlush(bool sysmemFetch, const RenderPass& pass) {
 }
 
 // (redfin ui90) HM_STATE_BLOCK (default 1; 0: rebuild VPC/FS state per draw)
-// (redfin ui90) HM_TEX_CACHE (default 1; 0: rebuild FS texture descriptors per draw)
+// (redfin ui90) HM_TEX_CACHE (default 0; 1: cache FS texture descriptors across draws)
 bool texCacheOn() {
     static const int v = [] {
         const char* e = getenv("HM_TEX_CACHE");
-        return e == nullptr || e[0] == 0 ? 1 : (atoi(e) != 0 ? 1 : 0);
+        return e == nullptr || e[0] == 0 ? 0 : (atoi(e) != 0 ? 1 : 0);
     }();
     return v != 0;
 }
@@ -1629,6 +1629,10 @@ bool encodeDraw(pm4::Stream& stream, const Program& program, const RenderPass& p
                 mix(0x100000000ull | kt.fbTarget);
                 mix(a.texture->gpuAddress());
                 mix(a.level);
+                mix((uint64_t(a.texture->width()) << 32) | (uint64_t(a.texture->height()) << 16) |
+                    (uint64_t(a.texture->info().fmt6) << 2) | (a.texture->compressed() ? 2ull : 0ull));
+                mix(a.texture->bytesPerRow());
+                mix(a.texture->levels());
             } else {
                 if (t >= fsBindings.textures.size() || fsBindings.textures[t] == nullptr) { ok = false; break; }
                 const Texture* tex = fsBindings.textures[t];
@@ -1636,6 +1640,8 @@ bool encodeDraw(pm4::Stream& stream, const Program& program, const RenderPass& p
                 mix(tex->gpuAddress());
                 mix((uint64_t(tex->width()) << 32) | (uint64_t(tex->height()) << 16) | (uint64_t(tex->info().fmt6) << 2) |
                     (tex->compressed() ? 2ull : 0ull) | (isNull ? 1ull : 0ull));
+                mix(tex->bytesPerRow());
+                mix(tex->levels());
                 if (!tex->isShaped(kt) || kt.element != tex->info().element || (tex->usage() & kTextureUsageRead) == 0) { ok = false; break; }
             }
         }
@@ -1745,7 +1751,8 @@ bool encodeDraw(pm4::Stream& stream, const Program& program, const RenderPass& p
     const bool indirect = draw.indirect != nullptr;
     if (indirect) {
         const uint64_t words = draw.indexBuffer != nullptr ? 5 : 4;
-        if (draw.indirectOffset % 4 != 0 || draw.indirectOffset + 4 * words > draw.indirect->length()) {
+        if (draw.indirectOffset % 4 != 0 || draw.indirectOffset > draw.indirect->length() ||
+            4 * words > draw.indirect->length() - draw.indirectOffset) {
             return refuse(why, "an indirect draw's arguments at " + n(draw.indirectOffset) + " of a " + n(draw.indirect->length()) + "-byte buffer: " + n(words) +
                                    " words inside it, at a multiple of 4");
         }
@@ -1766,7 +1773,8 @@ bool encodeDraw(pm4::Stream& stream, const Program& program, const RenderPass& p
         if (draw.visibility == nullptr) {
             return refuse(why, "a visibility result mode and no visibility result buffer in the pass");
         }
-        if (draw.visibilityOffset % 8 != 0 || draw.visibilityOffset + 8 > draw.visibility->length()) {
+        if (draw.visibilityOffset % 8 != 0 || draw.visibilityOffset > draw.visibility->length() ||
+            8 > draw.visibility->length() - draw.visibilityOffset) {
             return refuse(why, "a visibility result at offset " + n(draw.visibilityOffset) + ": a multiple of 8 with its 8 bytes inside the " +
                                    n(draw.visibility->length()) + "-byte buffer");
         }
@@ -1947,7 +1955,7 @@ bool encodeDraw(pm4::Stream& stream, const Program& program, const RenderPass& p
     const bool barrier = fs.fbRead && o.fbReadBarrier && (!ordered || !afterFetch);
     if (fs.fbRead && gmem == nullptr) (barrier ? gFetchBarriers : gFetchOrdered).fetch_add(1, std::memory_order_relaxed);
     if (barrier && gmem != nullptr) {
-        stream.waitForIdle();
+        // (upstream 974c82ec1) CACHE_INVALIDATE pipelines behind prior draws (tu6_emit_flushes): no leading WFI needed
         event(stream, CACHE_INVALIDATE);
         stream.waitForIdle();
     }
@@ -1977,15 +1985,16 @@ bool encodeDraw(pm4::Stream& stream, const Program& program, const RenderPass& p
         const a6xx_depth_format depthFmt = d.format() == PixelFormat::kDepth16Unorm ? DEPTH6_16 : DEPTH6_32;
         regs(stream, REG_A6XX_RB_DEPTH_BUFFER_INFO,
              {A6XX_RB_DEPTH_BUFFER_INFO_DEPTH_FORMAT(depthFmt), A6XX_RB_DEPTH_BUFFER_PITCH(uint32_t(d.level(pass.depthLevel).pitch)),
-              A6XX_RB_DEPTH_BUFFER_ARRAY_PITCH(uint32_t(d.depthPlaneBytes())), uint32_t(depthAt), uint32_t(depthAt >> 32), 0});
+              A6XX_RB_DEPTH_BUFFER_ARRAY_PITCH(uint32_t(d.depthPlaneBytes())), uint32_t(depthAt), uint32_t(depthAt >> 32),
+              gmem != nullptr ? gmem->depthBase : 0u});
         reg(stream, REG_A6XX_GRAS_SU_DEPTH_BUFFER_INFO, A6XX_GRAS_SU_DEPTH_BUFFER_INFO_DEPTH_FORMAT(depthFmt));
         regs(stream, REG_A6XX_RB_DEPTH_FLAG_BUFFER_BASE, {0, 0, 0});
         if (pass.stencil != nullptr) {
             // the S8 plane as a separate stencil buffer (tu6_emit_zs's D32_SFLOAT_S8_UINT branch): SEPARATE_STENCIL, its
-            // pitch and layer, its base, BASE_GMEM 0; A6XX's RB_STENCIL_INFO has no tile field -- stencil is TILE6_3, as laid out
+            // pitch and layer, its base, BASE_GMEM; A6XX's RB_STENCIL_INFO has no tile field -- stencil is TILE6_3, as laid out
             const uint64_t sb = d.gpuAddress() + d.stencilOffset();
             regs(stream, REG_A6XX_RB_STENCIL_INFO, {A6XX_RB_STENCIL_INFO_SEPARATE_STENCIL, uint32_t(d.stencilPitch() >> 6), uint32_t(d.stencilPlaneBytes() >> 6),
-                                                    uint32_t(sb), uint32_t(sb >> 32), 0});
+                                                    uint32_t(sb), uint32_t(sb >> 32), gmem != nullptr ? gmem->stencilBase : 0u});
         } else {
             reg(stream, REG_A6XX_RB_STENCIL_INFO, 0);
         }
@@ -2748,7 +2757,7 @@ bool encodeBegin(pm4::Stream& stream, const RenderPass& pass, uint64_t table, ui
     tableStart(tableCpu);
     passStart(stream, windowOf(pass).first, windowOf(pass).second, table, o);
     clearAll(stream, pass, clears, table, skipClears);
-    zsClears(stream, pass, table);
+    zsClears(stream, pass, table, skipClears);
     return true;
 }
 
@@ -2809,9 +2818,18 @@ uint32_t alignUp(uint32_t v, uint32_t a) { return (v + a - 1) / a * a; }
 uint32_t divUp(uint32_t v, uint32_t d) { return (v + d - 1) / d; }
 }  // namespace
 
-bool gmemPlan(const RenderPass& pass, GmemPlan* plan, std::string* why) {
-    if (pass.color0 == nullptr || pass.depth != nullptr || pass.stencil != nullptr) {
+static bool gmemDepthOn() {
+    static const bool on = [] { const char* e = getenv("HM_GMEM_DEPTH"); return e != nullptr && atoi(e) != 0; }();
+    return on;
+}
+
+bool gmemPlan(const RenderPass& pass, GmemPlan* plan, std::string* why, uint32_t likely) {
+    const bool hasZs = pass.depth != nullptr || pass.stencil != nullptr;
+    if (pass.color0 == nullptr || (hasZs && !gmemDepthOn())) {
         return refuse(why, "a pass without colour attachment 0, or with depth or stencil: sysmem");
+    }
+    if (pass.stencil != nullptr && (pass.depth == nullptr || pass.stencil != pass.depth || !pass.depth->info().stencil)) {
+        return refuse(why, "stencil without paired Depth32Float_Stencil8 depth attachment: sysmem");
     }
     const auto [W, H] = windowOf(pass);
     if (W == 0 || H == 0 || W > 0x3fff || H > 0x3fff) return refuse(why, "an empty or oversized window");
@@ -2841,8 +2859,24 @@ bool gmemPlan(const RenderPass& pass, GmemPlan* plan, std::string* why) {
             start + uint64_t(alignUp(H, chip().gmemAlignH)) * L.pitch > t.buffer()->length()) {
             return refuse(why, which + ": rows without room for the event blit's granules past the edge");
         }
+        if (((likely >> i) & 1) == 0) continue;
         bytes += f.bytesPerPixel;
     }
+    uint32_t depthBpp = 0, stencilBpp = 0;
+    if (pass.depth != nullptr) {
+        const Texture& d = *pass.depth;
+        if (d.samples() != 1 || pass.depthLevel != 0 || pass.depthSlice != 0 || d.width() != W || d.height() != H ||
+            (d.format() != PixelFormat::kDepth32Float && d.format() != PixelFormat::kDepth32FloatStencil8 && d.format() != PixelFormat::kDepth16Unorm)) {
+            return refuse(why, "depth attachment shape/format unsupported in GMEM");
+        }
+        depthBpp = d.format() == PixelFormat::kDepth16Unorm ? 2u : 4u;
+        bytes += depthBpp;
+        if (pass.stencil != nullptr) {
+            stencilBpp = 1u;
+            bytes += stencilBpp;
+        }
+    }
+    if (bytes == 0) return refuse(why, "no planned GMEM attachments");
     // GMEM below the colour cache in shares by bytes a pixel, each 16 KiB aligned (bins of whole 32 x 16 granules fit
     // their share whatever the bins' shape)
     GmemPlan p;
@@ -2850,10 +2884,26 @@ bool gmemPlan(const RenderPass& pass, GmemPlan* plan, std::string* why) {
     for (uint32_t i = 0; i < kMaxColorOutputs; i++) {
         const Attachment a = attachmentOf(pass, i);
         if (a.texture == nullptr) continue;
+        if (((likely >> i) & 1) == 0) {
+            p.unplanned |= 1u << i;
+            continue;
+        }
         p.bpp[i] = a.texture->info().bytesPerPixel;
         p.base[i] = uint32_t(uint64_t(gmemCcuColorOffset(chip())) * before / bytes) & ~0x3fffu;
         before += p.bpp[i];
         p.room[i] = (uint32_t(uint64_t(gmemCcuColorOffset(chip())) * before / bytes) & ~0x3fffu) - p.base[i];
+    }
+    if (depthBpp != 0) {
+        p.depthBpp = depthBpp;
+        p.depthBase = uint32_t(uint64_t(gmemCcuColorOffset(chip())) * before / bytes) & ~0x3fffu;
+        before += depthBpp;
+        p.depthRoom = (uint32_t(uint64_t(gmemCcuColorOffset(chip())) * before / bytes) & ~0x3fffu) - p.depthBase;
+    }
+    if (stencilBpp != 0) {
+        p.stencilBpp = stencilBpp;
+        p.stencilBase = uint32_t(uint64_t(gmemCcuColorOffset(chip())) * before / bytes) & ~0x3fffu;
+        before += stencilBpp;
+        p.stencilRoom = (uint32_t(uint64_t(gmemCcuColorOffset(chip())) * before / bytes) & ~0x3fffu) - p.stencilBase;
     }
     const uint32_t whole[4] = {0, 0, W - 1, H - 1};
     if (!gmemTiles(&p, whole)) return refuse(why, "a bin too wide for GMEM");
@@ -2879,12 +2929,38 @@ bool gmemTiles(GmemPlan* plan, const uint32_t area[4]) {
     for (uint32_t i = 0; i < kMaxColorOutputs; i++) {
         if (p.bpp[i] != 0) fit = std::min(fit, p.room[i] / (p.binW * p.bpp[i]) / chip().tileAlignH * chip().tileAlignH);
     }
+    if (p.depthBpp != 0) fit = std::min(fit, p.depthRoom / (p.binW * p.depthBpp) / chip().tileAlignH * chip().tileAlignH);
+    if (p.stencilBpp != 0) fit = std::min(fit, p.stencilRoom / (p.binW * p.stencilBpp) / chip().tileAlignH * chip().tileAlignH);
     if (fit < chip().tileAlignH) return false;
     p.rows = divUp(h, fit);
     p.binH = alignUp(divUp(h, p.rows), chip().tileAlignH);
     for (uint32_t k = 0; k < 4; k++) p.area[k] = area[k];
     *plan = p;
     return true;
+}
+
+bool gmemShare(GmemPlan* plan, uint32_t touched) {
+    const uint32_t top = (plan->depthBpp != 0 ? plan->depthBase : plan->stencilBpp != 0 ? plan->stencilBase : gmemCcuColorOffset(chip())) & ~0x3fffu;
+    bool changed = false;
+    for (uint32_t i = 0; i < kMaxColorOutputs; i++) {
+        if (plan->bpp[i] == 0) continue;
+        if (((touched >> i) & 1) == 0 || ((plan->unplanned >> i) & 1) != 0) {
+            plan->bpp[i] = 0;
+            plan->room[i] = 0;
+            changed = true;
+            continue;
+        }
+        uint32_t end = top;
+        for (uint32_t j = i + 1; j < kMaxColorOutputs; j++) {
+            if (plan->bpp[j] != 0 && ((touched >> j) & 1) != 0 && ((plan->unplanned >> j) & 1) == 0) {
+                end = plan->base[j];
+                break;
+            }
+        }
+        if (end - plan->base[i] != plan->room[i]) changed = true;
+        plan->room[i] = end - plan->base[i];
+    }
+    return changed;
 }
 
 uint64_t tuneKeyOf(const RenderPass& pass) {
@@ -2898,6 +2974,8 @@ uint64_t tuneKeyOf(const RenderPass& pass) {
         const Attachment a = attachmentOf(pass, i);
         mix(a.texture != nullptr ? uint64_t(a.texture->format()) + 1 : 0);
     }
+    mix(pass.depth != nullptr ? uint64_t(pass.depth->format()) + 1 : 0);
+    mix(pass.stencil != nullptr ? 1 : 0);
     return k | 1;   // (never 0, which says "not tuned")
 }
 
@@ -2943,6 +3021,14 @@ bool drawArea(const RenderPass& pass, const Draw& draw, uint32_t area[4]) {
     return true;
 }
 
+uint32_t gmemNeeds(const Program& program, const RenderPass& pass) {
+    uint32_t mask = drawnAttachments(program, pass);
+    for (uint32_t i = 0; i < kMaxTextureSlots && i < program.fs.k.numTextureSlots; i++) {
+        if (program.fs.k.textures[i].fbTarget != 0) mask |= 1u << (program.fs.k.textures[i].fbTarget - 1u);
+    }
+    return mask;
+}
+
 uint32_t drawnAttachments(const Program& program, const RenderPass& pass) {
     uint32_t mask = 0;
     for (uint32_t i = 0; i < kMaxColorOutputs && i < program.fs.numColorOutputs; i++) {
@@ -2971,13 +3057,17 @@ bool gmemDrawOk(const Program& program, const RenderPass& pass, const Draw& draw
                     return refuse(why, "a texture over colour attachment " + n(i) + "'s memory");
                 }
             }
+            if (t != nullptr && pass.depth != nullptr && t->buffer() == pass.depth->buffer()) {
+                return refuse(why, "a texture over depth attachment's memory");
+            }
         }
     }
     return true;
 }
 
-void encodeGmem(pm4::Stream& stream, const RenderPass& pass, const GmemPlan& plan, uint64_t bodies, uint32_t bodyWords, uint64_t table, const Options& o,
-                uint32_t load, uint32_t store, bool fetch, uint32_t clear, const uint32_t (*clearWords)[4], uint64_t vsc) {
+void encodeGmem(pm4::Stream& stream, const RenderPass& pass, const GmemPlan& plan, const std::vector<std::pair<uint64_t, uint32_t>>& bodies,
+                uint64_t table, const Options& o, uint32_t load, uint32_t store, bool fetch, uint32_t clear,
+                const uint32_t (*clearWords)[4], uint64_t vsc) {
     const auto [W, H] = windowOf(pass);
     // the colour cache out of the tiles' way (it is not pipelined: after a WFI, as the sysmem value is written)
     stream.waitForIdle();
@@ -3001,6 +3091,27 @@ void encodeGmem(pm4::Stream& stream, const RenderPass& pass, const GmemPlan& pla
         regs(stream, REG_A6XX_RB_BLIT_FLAG_DST, {0, 0, 0});
         reg(stream, REG_A6XX_RB_BLIT_BASE_GMEM, plan.base[i]);
         reg(stream, REG_A6XX_RB_BLIT_INFO, rbBlitInfo(type, false));
+        event(stream, BLIT);
+    };
+    auto blitDepth = [&](a6xx_blit_event_type type) {
+        const Texture& d = *pass.depth;
+        const a6xx_format dfmt = d.format() == PixelFormat::kDepth16Unorm ? FMT6_16_UNORM : FMT6_32_FLOAT;
+        const uint64_t base = d.levelAddress(pass.depthLevel) + uint64_t(pass.depthSlice) * d.sliceBytes();
+        regs(stream, REG_A6XX_RB_BLIT_DST_INFO,
+             {rbBlitDstInfo(dfmt, TILE6_3, WZYX), uint32_t(base), uint32_t(base >> 32), uint32_t(d.level(pass.depthLevel).pitch) >> 6});
+        regs(stream, REG_A6XX_RB_BLIT_FLAG_DST, {0, 0, 0});
+        reg(stream, REG_A6XX_RB_BLIT_BASE_GMEM, plan.depthBase);
+        reg(stream, REG_A6XX_RB_BLIT_INFO, rbBlitInfo(type, true, 0, true));
+        event(stream, BLIT);
+    };
+    auto blitStencil = [&](a6xx_blit_event_type type) {
+        const Texture& d = *pass.depth;
+        const uint64_t base = d.gpuAddress() + d.stencilOffset();
+        regs(stream, REG_A6XX_RB_BLIT_DST_INFO,
+             {rbBlitDstInfo(FMT6_8_UINT, TILE6_3, WZYX), uint32_t(base), uint32_t(base >> 32), uint32_t(d.stencilPitch()) >> 6});
+        regs(stream, REG_A6XX_RB_BLIT_FLAG_DST, {0, 0, 0});
+        reg(stream, REG_A6XX_RB_BLIT_BASE_GMEM, plan.stencilBase);
+        reg(stream, REG_A6XX_RB_BLIT_INFO, rbBlitInfo(type, true, 0, true));
         event(stream, BLIT);
     };
     const bool lrzFeedback = o.binControlLrzFeedback && chip().hasLrzFeedback;   // (redfin) NONE without lrz feedback
@@ -3049,7 +3160,9 @@ void encodeGmem(pm4::Stream& stream, const RenderPass& pass, const GmemPlan& pla
         event(stream, UNK_2C);
         reg(stream, REG_A6XX_RB_WINDOW_OFFSET, regXY(0, 0));
         reg(stream, REG_A6XX_SP_TP_WINDOW_OFFSET, regXY(0, 0));
-        if (o.gmemBinningStage != 1) stream.indirect(bodies, bodyWords);
+        if (o.gmemBinningStage != 1) {
+            for (const auto& [at, words] : bodies) stream.indirect(at, words);
+        }
         event(stream, UNK_2D);
         // the VSC wrote through the UCHE and the command processor reads the streams uncached: flushed and waited for
         stream.waitForIdle();
@@ -3141,6 +3254,32 @@ void encodeGmem(pm4::Stream& stream, const RenderPass& pass, const GmemPlan& pla
                 regs(stream, REG_A6XX_RB_BLIT_CLEAR_COLOR_DW0, {clearWords[i][0], clearWords[i][1], clearWords[i][2], clearWords[i][3]});
                 event(stream, BLIT);
             }
+            if (pass.depth != nullptr) {
+                if (o.gmemLoad && !((clear >> 8) & 1) && pass.depthLoad == LoadAction::kLoad) blitDepth(BLIT_EVENT_LOAD);
+                if ((clear >> 8) & 1) {
+                    const a6xx_format dfmt = pass.depth->format() == PixelFormat::kDepth16Unorm ? FMT6_16_UNORM : FMT6_32_FLOAT;
+                    const uint32_t dw = pass.depth->format() == PixelFormat::kDepth16Unorm
+                                            ? uint32_t(std::lround(std::clamp(pass.clearDepth, 0.0, 1.0) * 65535.0))
+                                            : fui(float(pass.clearDepth));
+                    reg(stream, REG_A6XX_RB_BLIT_DST_INFO, rbBlitDstInfo(dfmt, TILE6_3, WZYX));
+                    reg(stream, REG_A6XX_RB_BLIT_INFO, rbBlitInfo(BLIT_EVENT_CLEAR, true, 0xf, true));
+                    reg(stream, REG_A6XX_RB_BLIT_BASE_GMEM, plan.depthBase);
+                    reg(stream, REG_A6XX_RB_UNKNOWN_88D0, 0);
+                    regs(stream, REG_A6XX_RB_BLIT_CLEAR_COLOR_DW0, {dw, 0, 0, 0});
+                    event(stream, BLIT);
+                }
+            }
+            if (pass.stencil != nullptr) {
+                if (o.gmemLoad && !((clear >> 9) & 1) && pass.stencilLoad == LoadAction::kLoad) blitStencil(BLIT_EVENT_LOAD);
+                if ((clear >> 9) & 1) {
+                    reg(stream, REG_A6XX_RB_BLIT_DST_INFO, rbBlitDstInfo(FMT6_8_UINT, TILE6_3, WZYX));
+                    reg(stream, REG_A6XX_RB_BLIT_INFO, rbBlitInfo(BLIT_EVENT_CLEAR, true, 0xf, true));
+                    reg(stream, REG_A6XX_RB_BLIT_BASE_GMEM, plan.stencilBase);
+                    reg(stream, REG_A6XX_RB_UNKNOWN_88D0, 0);
+                    regs(stream, REG_A6XX_RB_BLIT_CLEAR_COLOR_DW0, {pass.clearStencil & 0xffu, 0, 0, 0});
+                    event(stream, BLIT);
+                }
+            }
             // A framebuffer fetch reads GMEM through the texture caches, which still hold what the last tile's fetches
             // read at the same GMEM addresses (probe "GMEM: framebuffer fetch": 9221 pixels of 24 tiles from the tile
             // before): dropped once a tile, the loads waited for first
@@ -3148,7 +3287,7 @@ void encodeGmem(pm4::Stream& stream, const RenderPass& pass, const GmemPlan& pla
                 stream.waitForIdle();
                 event(stream, CACHE_INVALIDATE);
             }
-            stream.indirect(bodies, bodyWords);   // (an IB2: the draws' words once in memory, not once a tile in the stream)
+            for (const auto& [at, words] : bodies) stream.indirect(at, words);   // (an IB2: the draws' words once in memory, not once a tile in the stream)
             crumb(0x300 + ty * plan.cols + tx);
             // The command processor queues each tile's streams and lets one go only at this marker (tu6_render_tile's,
             // under hw binning): without it the third tile's CP_SET_BIN_DATA5 found the queue full and its draws hung
@@ -3159,6 +3298,8 @@ void encodeGmem(pm4::Stream& stream, const RenderPass& pass, const GmemPlan& pla
             for (uint32_t i = 0; i < kMaxColorOutputs; i++) {
                 if ((store >> i) & 1) blit(i, BLIT_EVENT_STORE);
             }
+            if (pass.depth != nullptr && pass.depthStore == StoreAction::kStore) blitDepth(BLIT_EVENT_STORE);
+            if (pass.stencil != nullptr && pass.stencilStore == StoreAction::kStore) blitStencil(BLIT_EVENT_STORE);
             if (o.gmemTileWfi) stream.waitForIdle();
             command1(stream, CP_SET_MARKER, setMarker0(RM6_BIN_RENDER_END));
             crumb(0x400 + ty * plan.cols + tx);
@@ -3762,6 +3903,7 @@ private:
     std::deque<XrDrawn> q_;
     std::thread thread_;
 };
+bool xrGpuOn();
 }  // namespace
 
 bool CommandBuffer::xrRedirect(const RenderPass& given, RenderPass* out, const RenderPass** use, std::string* why) {
@@ -3774,8 +3916,31 @@ bool CommandBuffer::xrRedirect(const RenderPass& given, RenderPass* out, const R
     auto redirect = [&](const Texture*& t, uint32_t level, LoadAction load) -> bool {
         if (!xrOf(t)) return true;
         if (level != 0) return render::refuse(why, std::string("a ") + t->info().name + " colour attachment at level " + render::n(level) + ": its companion has one level");
-        std::shared_ptr<Texture::XrTarget> x = t->xrTarget(queue_.gpu(), load == LoadAction::kLoad, why);
+        // (redfin ui90-xrenc) GPU xr_decode for XR render target LoadAction::kLoad:
+        // Avoid synchronous 9-12 ms CPU xrDecodeRect() into write-combined memory inside CommandBuffer::draw()
+        // for 1125x1536 Safari off-screen tiles. Queue into xrLate_ so xrDecodeDeferred() runs xr_decode on the GPU
+        // before this buffer's first draw (and falls back to CPU if there is no compiler).
+        std::shared_ptr<const Texture> srcRef;
+        bool gpuLoad = false;
+        if (load == LoadAction::kLoad && xrGpuOn() && hasCompiler() &&
+            t->bytesPerRow() % 4 == 0 && t->buffer() != nullptr && !t->compressed()) {
+            srcRef = Texture::byResourceId(t->resourceId());
+            gpuLoad = srcRef != nullptr;
+        }
+        std::shared_ptr<Texture::XrTarget> x = t->xrTarget(queue_.gpu(), load == LoadAction::kLoad && !gpuLoad, why);
         if (x == nullptr) return false;
+        if (gpuLoad && !x->live()) {
+            if (x->tex->width() == t->width() && x->tex->height() == t->height() && x->tex->bytesPerRow() % 8 == 0) {
+                XrLate l;
+                l.source = std::move(srcRef);
+                l.copy = x->tex;
+                l.isTarget = true;
+                xrLate_.push_back(std::move(l));
+            } else {
+                x = t->xrTarget(queue_.gpu(), true, why);
+                if (x == nullptr) return false;
+            }
+        }
         const uint64_t at = x->drew();
         keepAlive(x);
         bool found = false;
@@ -4565,17 +4730,17 @@ bool CommandBuffer::draw(const Program& program, const RenderPass& passGiven, co
     // whatever they are, and only a GMEM pass stores -- so a pass that differs from the open one by them alone joins it
     // (Store kept where either asks for it); and the slices are compared, which a pass into another layer differs by
     const bool merge = passMerge() && open_ != nullptr && !open_->gmem && !open_->dual;
-    bool joins = open_ != nullptr && open_->pass.color0 == pass.color0 && open_->pass.level == pass.level && open_->pass.depth == pass.depth &&
+    bool joins = open_ != nullptr && open_->pass.color0 == pass.color0 && open_->pass.level == pass.level && open_->pass.slice == pass.slice &&
+                 open_->pass.depth == pass.depth && open_->pass.depthLevel == pass.depthLevel && open_->pass.depthSlice == pass.depthSlice &&
                  open_->pass.stencil == pass.stencil && !(pass.stencil != nullptr && pass.stencilLoad == LoadAction::kClear) &&
                  pass.load != LoadAction::kClear &&
                  !(pass.depth != nullptr && pass.depthLoad == LoadAction::kClear) && (merge || pass.store == open_->pass.store) &&
-                 (merge || pass.depthStore == open_->pass.depthStore) && std::memcmp(&open_->options, &options, sizeof options) == 0 &&
-                 (!merge || (open_->pass.slice == pass.slice && open_->pass.depthSlice == pass.depthSlice));
+                 (merge || pass.depthStore == open_->pass.depthStore) && std::memcmp(&open_->options, &options, sizeof options) == 0;
     for (uint32_t i = 0; joins && i < kMaxColorOutputs - 1; i++) {
         // (the attachments past 0 the same textures and stores, none asking for a Clear: the same pass)
         const ColorAttachment &a = pass.more[i], &b = open_->pass.more[i];
-        joins = a.texture == b.texture && a.level == b.level && (merge || a.store == b.store) && (a.texture == nullptr || a.load != LoadAction::kClear) &&
-                (!merge || a.slice == b.slice);
+        joins = a.texture == b.texture && a.level == b.level && a.slice == b.slice && (merge || a.store == b.store) &&
+                (a.texture == nullptr || a.load != LoadAction::kClear);
     }
     if (joins && merge) {
         bool differed = false;
@@ -4594,6 +4759,12 @@ bool CommandBuffer::draw(const Program& program, const RenderPass& passGiven, co
     // encodeInPass). A draw a tile cannot replay ends a GMEM pass and opens a sysmem one of its own.
     std::string gmemWhy;
     const bool tileable = options.gmem && gmem_ && render::gmemDrawOk(program, pass, d, *vsb, *fsb, &gmemWhy);
+    const uint32_t needs = render::gmemNeeds(program, pass);
+    const bool missed = tileable && joins && open_->gmem && (needs & open_->plan.unplanned) != 0;
+    if (missed) {
+        open_->missed |= needs & open_->plan.unplanned;
+        gmemWhy = "a draw into attachments " + std::to_string(needs & open_->plan.unplanned) + ", which the pass's like had not touched: no bin";
+    }
     if (joins && open_->dual && !tileable) {
         // (recorded both ways: the pass goes on in sysmem, what it has so far onto the stream)
         gmemWhy_ = gmemWhy;
@@ -4602,15 +4773,16 @@ bool CommandBuffer::draw(const Program& program, const RenderPass& passGiven, co
         open_->bodies.clear();
         open_->dual = open_->gmem = false;
     }
-    if (joins && open_->gmem && !tileable) {
+    if (joins && open_->gmem && (!tileable || missed)) {
         gmemWhy_ = gmemWhy;
         joins = false;
+        open_->goesOn = true;
     }
     if (!joins) {
         // (redfin hmv4) why a pass on the same target as the last did not go on (CommandBuffer::passSplits)
         const Texture* before = open_ != nullptr ? open_->pass.color0 : lastClosed_;
         if (pass.color0 != nullptr && before == pass.color0) {
-            const int why = open_ == nullptr ? 3 : pass.load == LoadAction::kClear ? 0 : (open_->gmem && !tileable) ? 2 : 1;
+            const int why = open_ == nullptr ? 3 : pass.load == LoadAction::kClear ? 0 : (open_->gmem && (!tileable || missed)) ? 2 : 1;
             gPassSplits[why].fetch_add(1, std::memory_order_relaxed);
         }
         closePass(true);   // (ws-hm-perf2) another draw pass follows: HM_PASS_FLUSH=lazy may leave the tail out
@@ -4626,48 +4798,51 @@ bool CommandBuffer::draw(const Program& program, const RenderPass& passGiven, co
     } else if (options.gmem && gmem_) {
         gmem = render::gmemPlan(pass, &plan, &gmemWhy_) && tileable;
         if (!tileable) gmemWhy_ = gmemWhy;
+        // (upstream c9fee7b0e) narrow GMEM to likely-touched attachments before checking gmemMaxTiles_
+        if (gmem && !(gmemOff_ & (kGmemEveryAttachment | kGmemNoLikely))) {
+            const uint64_t peekKind = render::tuneKeyOf(pass);
+            const uint32_t peekOrd = ordinals_[peekKind];
+            uint32_t likely = queue_.likelyTouched(peekKind, peekOrd), attached = 0;
+            for (uint32_t i = 0; i < kMaxColorOutputs; i++) {
+                const Texture* t = i == 0 ? pass.color0 : pass.more[i - 1].texture;
+                if (t == nullptr) continue;
+                attached |= 1u << i;
+                if ((i == 0 ? pass.load : pass.more[i - 1].load) == LoadAction::kClear) likely |= 1u << i;
+            }
+            likely |= needs;
+            render::GmemPlan narrow;
+            std::string unused;
+            if ((attached & ~likely) != 0 && render::gmemPlan(pass, &narrow, &unused, likely)) plan = narrow;
+        }
         if (gmem && gmemMaxTiles_ != 0 && plan.tiles() > gmemMaxTiles_) {
             // (redfin hmv3, HM_GMEM=N,T) too many bins: each loads and stores its share and replays the draws
             gmem = false;
             gmemWhy_ = std::to_string(plan.tiles()) + " tiles, more than HM_GMEM's limit of " + std::to_string(gmemMaxTiles_);
         }
-        if (gmem && gmemMinDraws_ != 0) {
-            // Both ways, unless this pass's like has had few draws for a while: then it is sysmem and recorded only so
-            // (a light pass is most of CoreAnimation's, and recording each of its draws twice was 7.5 us a draw on the
-            // phone). By the peak of its recent times, not the last: an animation's heavy passes come between light
-            // ones of the same place, and judged by the last time, passes of 80 to 92 draws went to sysmem (the tour's
-            // GPU time 2.98 s to 4.42). One that grows past the bar after all stays in sysmem this once.
+        if (gmem && (gmemMinDraws_ != 0 || tuning_)) {
             kind = render::tuneKeyOf(pass);
             ordinal = ordinals_[kind]++;
-            const uint32_t peak = queue_.peakDraws(kind, ordinal);
+        }
+        if (gmem && gmemMinDraws_ != 0) {
+            const uint32_t peak = queue_.peakDraws(kind, ordinal), last = queue_.lastDraws(kind, ordinal);
             uint32_t steady = 0;
             if (peak != 0 && peak < gmemMinDraws_ / 2) {
                 gmem = false;
-                gmemWhy_ = "its like had " + std::to_string(peak) + " draws at most lately";
+                gmemWhy_ = "its like weighed " + std::to_string(peak) + " at most lately (draws, fetching ones weighted)";
             } else if (!dualUpstream() && queue_.stableDraws(kind, ordinal, &steady)) {
-                // (redfin ws-hm-perf) its like had the same draws the last 4 times: decided now by that, and recorded
-                // one way only (both ways was each draw encoded twice: some 40% of a draw's CPU on the phone). One that
-                // changes after all is decided as it ends next time. HM_DUAL=upstream: both ways until the end.
                 if (steady < gmemMinDraws_) {
                     gmem = false;
                     gmemWhy_ = "its like had " + std::to_string(steady) + " draws the last 4 times";
                 }
+            } else if (last >= gmemMinDraws_ && !(gmemOff_ & kGmemAlwaysDual)) {
+                // (upstream 2c451a20a) last pass cleared bar: record for tiles alone
             } else {
                 dual = true;
             }
         } else if (gmem && tuning_) {
-            // (by what the pass draws into, not where: the plug-in draws into a fresh copy of a surface each frame; and by
-            // its place in the buffer and how many draws it had last time, as a class of 1, 2-15, 16-63, 64-127, more:
-            // SpringBoard's passes of 80 draws took 13.8 to 16 ms in GMEM against 18.6 to 30.7 in sysmem, its passes of
-            // 46 draws 8 to 10 against 7.7 to 8, its light passes 5 against 0.13)
-            kind = render::tuneKeyOf(pass);
-            ordinal = ordinals_[kind]++;
             const uint32_t last = queue_.lastDraws(kind, ordinal);
             const uint32_t cls = last <= 1 ? 0 : last < 16 ? 1 : last < 64 ? 2 : last < 128 ? 3 : 4;
             if (gmemAuto_ && last <= 5) {
-                // (redfin ws-hm-ubwc, HM_GMEM=auto) turnip's fallback_use_bypass: 5 draws or fewer (its like's last time, 0
-                // for one never seen) is sysmem, and never measured in GMEM -- a light full-screen pass in tiles still
-                // loads (unless Clear/DontCare) and stores the whole target, 2.5-5 ms against well under 1 in sysmem
                 gmem = false;
                 gmemWhy_ = "auto: its like had " + std::to_string(last) + " draws last time (5 or fewer: sysmem)";
             } else {
@@ -4734,6 +4909,8 @@ bool CommandBuffer::draw(const Program& program, const RenderPass& passGiven, co
                 const double* cc = i == 0 ? pass.clearColor : pass.more[i - 1].clearColor;
                 if (t != nullptr && la == LoadAction::kClear && render::gmemClearWords(t->info(), cc, gmemClearWords_[i])) gmemClears_ |= 1u << i;
             }
+            if (pass.depth != nullptr && pass.depthLoad == LoadAction::kClear) gmemClears_ |= 1u << 8;
+            if (pass.stencil != nullptr && pass.stencilLoad == LoadAction::kClear) gmemClears_ |= 1u << 9;
         }
         // (ws-hm-perf2) HM_PASS_STATIC: going on from the sysmem pass just closed, the batch start (the invalidates, the
         // static tables, the draw-state reset, the VFD sizes, the border colour bases) and the CCU's sysmem set-up with
@@ -4939,7 +5116,7 @@ bool CommandBuffer::draw(const Program& program, const RenderPass& passGiven, co
                 }
             }
         }
-        open_ = std::make_unique<OpenPass>();
+        open_ = takePass();
         open_->perfEnc = perfCur_;   // (ws-hm-perf)
         open_->pass = pass;
         open_->options = options;
@@ -4992,6 +5169,7 @@ bool CommandBuffer::draw(const Program& program, const RenderPass& passGiven, co
         }
     }
     open_->lastFetched = program.fs.fbRead != 0;
+    if (program.fs.fbRead != 0) open_->fetches++;
     open_->draws++;
     pm4::Stream& into = open_->gmem ? open_->bodies : stream_;
     const bool timed = profileDraws_ && !open_->gmem && drawsProfiled_.size() < kMaxProfiledDraws;
@@ -5319,6 +5497,18 @@ uint32_t xrGpuVerifyCount() {
     return n;
 }
 std::atomic<uint64_t> gXrGpu[6];
+// (ui90 xr-row) HM_XR_ROW (default 1): xr_decode/xr_encode dispatched in 64 x 1 groups, a wave reading one contiguous run
+// of a row (8 x 8 groups: 8 pixels -- 64 bytes of the companion -- from each of 8 rows); 0: the 8 x 8 groups as before
+bool xrRowGroups() {
+    static const bool on = [] { const char* e = getenv("HM_XR_ROW"); return e == nullptr || strcmp(e, "0") != 0; }();
+    return on;
+}
+// (redfin) a kernel's table made on a Gpu that has since gone (the host tests' rigs, one after another): never released,
+// as its Gpu (and whatever now sits at its address) must not be told of it; a phone process has one Gpu, so never here
+void parkStaleTable(std::shared_ptr<Buffer> t) {
+    static auto* parked = new std::vector<std::shared_ptr<Buffer>>();
+    if (t != nullptr) parked->push_back(std::move(t));
+}
 // xr_decode compiled once a process (nullptr: no compiler, or it refused -- said once) and its tables in a buffer
 struct XrKernel {
     std::unique_ptr<CompiledKernel> k;
@@ -5327,9 +5517,21 @@ struct XrKernel {
 const XrKernel* xrKernel(Gpu& gpu) {
     static std::mutex m;
     static XrKernel* made = nullptr;
+    static uint64_t madeGpuId = 0;
     static bool tried = false;
     std::lock_guard<std::mutex> g(m);
-    if (tried) return made;
+    if (tried && (made == nullptr || madeGpuId == gpu.id())) return made;
+    if (made != nullptr && madeGpuId != gpu.id()) {
+        std::string why;
+        const std::vector<uint32_t>& t = Texture::xrGpuTable();
+        std::shared_ptr<Buffer> tb = newBuffer(gpu, 4 * t.size(), &why, kPoolTable);
+        if (tb == nullptr || tb->contents() == nullptr) return nullptr;
+        memcpy(tb->contents(), t.data(), 4 * t.size());
+        parkStaleTable(std::move(made->table));
+        made->table = std::move(tb);
+        madeGpuId = gpu.id();
+        return made;
+    }
     tried = true;
     std::string why;
     if (!hasCompiler()) {
@@ -5352,6 +5554,7 @@ const XrKernel* xrKernel(Gpu& gpu) {
     render::notify("HM_XR_GPU: xr_decode compiled (" + std::to_string(x->k->kernel.numWords) + " words, " + std::to_string(x->k->resources.size()) +
                    " resources); extended-range surfaces decoded on the GPU, ordered on the ring (no barrier wait)");
     made = x.release();
+    madeGpuId = gpu.id();
     return made;
 }
 }  // namespace
@@ -5372,10 +5575,25 @@ struct XrEncKernel {
 const XrEncKernel* xrEncodeKernel(Gpu& gpu) {
     static std::mutex m;
     static XrEncKernel* made = nullptr;
+    static uint64_t madeGpuId = 0;
     static bool tried = false;
     std::lock_guard<std::mutex> g(m);
-    if (tried) return made;
+    if (tried) {
+        if (made != nullptr && madeGpuId != gpu.id()) {
+            // (a new Gpu, e.g. the host tests' next rig: the table rebuilt whole on it; it is read up to 512 KB)
+            std::string why;
+            const std::vector<uint32_t>& t = Texture::xrEncodeTable();
+            std::shared_ptr<Buffer> tb = newBuffer(gpu, 4 * t.size(), &why, kPoolTable);
+            if (tb == nullptr || tb->contents() == nullptr) return nullptr;
+            memcpy(tb->contents(), t.data(), 4 * t.size());
+            parkStaleTable(std::move(made->table));
+            made->table = std::move(tb);
+            madeGpuId = gpu.id();
+        }
+        return made;
+    }
     tried = true;
+    madeGpuId = gpu.id();
     std::string why;
     if (!hasCompiler()) {
         render::notify("HM_XR_WB=gpu: no shader compiler in this build; extended-range targets written back on the processor");
@@ -5431,7 +5649,11 @@ void CommandBuffer::xrEncodeAppend() {
             gXrEnc[2]++;
             continue;
         }
-        const uint32_t wide = two ? 2u : (bpp == 8 ? 1u : 0u);
+        // (ui90 xrenc v3) b3a8: 4 pixels a thread, the alpha in one aligned 4-byte store; each row's groups shifted by its
+        // alpha phase in the kernel, so any pitch (WebKit's 1125-wide tiles) takes it; HM_XR_ENC_X4=0: one pixel a thread
+        static const bool x4On = [] { const char* e = getenv("HM_XR_ENC_X4"); return e == nullptr || strcmp(e, "0") != 0; }();
+        const bool twoX4 = two && x4On;
+        const uint32_t wide = twoX4 ? 3u : (two ? 2u : (bpp == 8 ? 1u : 0u));
         const uint32_t p[8] = {d->w,
                                d->h,
                                uint32_t(comp.bytesPerRow() / 4),
@@ -5447,8 +5669,10 @@ void CommandBuffer::xrEncodeAppend() {
         b[2] = Binding{dst.buffer().get(), dst.gpuAddress() - dst.buffer()->gpuAddress()};
         b[3] = Binding{xk->table.get(), 0};
         b[4] = two ? Binding{dst.buffer().get(), ap.offset & ~3ull} : Binding{xk->table.get(), 0};
-        const uint32_t local[3] = {8, 8, 1};
-        const uint32_t groups[3] = {(d->w + 7) / 8, (d->h + 7) / 8, 1};
+        const bool rows = xrRowGroups();
+        const uint32_t local[3] = {rows ? 64u : 8u, rows ? 1u : 8u, 1};
+        const uint32_t gxTotal = twoX4 ? (d->w + 3 + 3) / 4 : d->w;   // (+3: a row shifted by up to 3 by its phase)
+        const uint32_t groups[3] = {(gxTotal + local[0] - 1) / local[0], (d->h + local[1] - 1) / local[1], 1};
         if (!dispatch(xk->k->kernel, groups, local, b)) {
             // (a refused dispatch leaves this buffer in error: what it drew is lost either way; said)
             static std::atomic<uint32_t> said{0};
@@ -5529,8 +5753,9 @@ std::shared_ptr<CommandBuffer> CommandBuffer::xrDecodeDeferred() {
             b[2] = Binding{dst.buffer().get(), dstOff};
             b[3] = Binding{xk->table.get(), 0};
             b[4] = two ? Binding{src.buffer().get(), ap.offset & ~3ull} : Binding{xk->table.get(), 0};
-            const uint32_t local[3] = {8, 8, 1};
-            const uint32_t groups[3] = {(src.width() + 7) / 8, (src.height() + 7) / 8, 1};
+            const bool rows = xrRowGroups();
+            const uint32_t local[3] = {rows ? 64u : 8u, rows ? 1u : 8u, 1};
+            const uint32_t groups[3] = {(src.width() + local[0] - 1) / local[0], (src.height() + local[1] - 1) / local[1], 1};
             if (!pre->dispatch(xk->k->kernel, groups, local, b)) {
                 static std::atomic<uint32_t> said{0};
                 if (said.fetch_add(1) < 8) render::notify("HM_XR_GPU: xr_decode dispatch refused (" + pre->error() + "); that surface decoded on the processor");
@@ -5569,7 +5794,7 @@ std::shared_ptr<CommandBuffer> CommandBuffer::xrDecodeDeferred() {
             // (the parameters' page back to the pool once the GPU is done; the verify on the first few)
             std::vector<std::pair<std::shared_ptr<const Texture>, std::shared_ptr<Texture>>> verify;
             for (XrLate& l : xrLate_) {
-                if (!l.gpu) continue;
+                if (!l.gpu || l.isTarget) continue;
                 static std::atomic<uint32_t> verified{0};
                 if (verified.load() < xrGpuVerifyCount() && verified.fetch_add(1) < xrGpuVerifyCount()) verify.emplace_back(l.source, l.copy);
             }
@@ -5981,16 +6206,20 @@ void CommandBuffer::closePass(bool lazy) {
     }
     cullResolve();   // (ws-hm-cull) HM_CULL
     lastClosed_ = open_->pass.color0;
-    if (open_->kind != 0) queue_.noteDraws(open_->kind, open_->ordinal, open_->draws);
+    const uint32_t weight = gmemWeight(open_->draws, open_->fetches);
+    if (open_->kind != 0) queue_.noteDraws(open_->kind, open_->ordinal, weight);
+    if (open_->kind != 0 && open_->gmem) queue_.noteTouched(open_->kind, open_->ordinal, open_->written | open_->read | open_->clears | open_->missed);
     if (open_->dual) {
-        // recorded both ways: tiles for a pass of enough draws, else the sysmem words, head and all
-        if (open_->draws >= gmemMinDraws_) {
+        // recorded both ways: tiles for a pass of enough draws (gmemWeight), else the sysmem words, head and all
+        if (weight >= gmemMinDraws_) {
             appendStream(stream_, open_->headGmem);
         } else {
             appendStream(stream_, open_->sysStream);
             open_->gmem = false;
             if ((profile_ || tuning_) && !profiled_.empty()) {
-                profiled_.back().sysmemWhy = std::to_string(open_->draws) + " draws, fewer than metal_gmem_draws=" + std::to_string(gmemMinDraws_);
+                profiled_.back().sysmemWhy = std::to_string(open_->draws) + " draws" +
+                                             (open_->fetches ? " (" + std::to_string(open_->fetches) + " fetching, weighing " + std::to_string(weight) + ")" : "") +
+                                             ", fewer than metal_gmem_draws=" + std::to_string(gmemMinDraws_);
             }
         }
         open_->dual = false;
@@ -6015,8 +6244,13 @@ void CommandBuffer::closePass(bool lazy) {
         // (a Clear in the tiles clears what they cover: a pass that clears so is tiled over the whole window, as the
         // fill it stands in for covers it -- over the draws' area alone the rest kept its old pixels, probe "a Clear in
         // the tiles": 1224468 of them)
+        const uint32_t touched = (gmemOff_ & kGmemEveryAttachment) ? ~0u : (open_->written | open_->read | open_->clears);
+        const bool shared = !(gmemOff_ & kGmemNoShare) && render::gmemShare(&plan, touched);
         if (open_->area[0] <= open_->area[2] && open_->area[1] <= open_->area[3] && !(gmemOff_ & kGmemWholeArea) && open_->clears == 0) {
             render::gmemTiles(&plan, open_->area);
+        } else if (shared) {
+            const uint32_t whole[4] = {0, 0, W - 1, H - 1};
+            render::gmemTiles(&plan, whole);
         }
         // (past the right edge the granules land in the row's own padding, which gmemPlan saw the pitch hold; only the
         // rows past the bottom may be another layer's or level's)
@@ -6031,10 +6265,11 @@ void CommandBuffer::closePass(bool lazy) {
             const LoadAction la = i == 0 ? open_->pass.load : open_->pass.more[i - 1].load;
             const StoreAction sa = i == 0 ? open_->pass.store : open_->pass.more[i - 1].store;
             if (!cleared && (every || !(la == LoadAction::kDontCare && inside))) load |= 1u << i;
-            if ((every || cleared || ((open_->written >> i) & 1)) && sa != StoreAction::kDontCare) store |= 1u << i;
+            if ((every || cleared || ((open_->written >> i) & 1)) && (sa != StoreAction::kDontCare || open_->goesOn)) store |= 1u << i;
         }
+        // (upstream 6d7ddb062) hardware binning grid starts at (0,0); partial-screen tiled passes must not use visibility streams
         uint64_t vsc = 0;
-        if ((open_->options.gmemBinning || gmemBinning_) && queue_.binningOk()) {
+        if ((open_->options.gmemBinning || gmemBinning_) && queue_.binningOk() && plan.x0 == 0 && plan.y0 == 0) {
             std::shared_ptr<Buffer> v = queue_.vscBuffer(&why);
             if (v == nullptr) {
                 open_.reset();
@@ -6045,8 +6280,10 @@ void CommandBuffer::closePass(bool lazy) {
             keep(v);
             vsc = v->gpuAddress();
         }
+        std::vector<std::pair<uint64_t, uint32_t>> bodies;
+        for (const auto& [first, words] : pm4::ibRuns(w)) bodies.emplace_back(ib.gpuAddress() + 4ull * first, words);
         pm4::Stream tiles;
-        render::encodeGmem(tiles, open_->pass, plan, ib.gpuAddress(), uint32_t(w.size()), open_->table, open_->options, load, store, open_->read != 0,
+        render::encodeGmem(tiles, open_->pass, plan, bodies, open_->table, open_->options, load, store, open_->read != 0,
                            open_->clears, open_->clearWords, vsc);
         appendStream(stream_, tiles);
         counts_.gmemPasses++;
@@ -6117,7 +6354,61 @@ void CommandBuffer::closePass(bool lazy) {
                   t != nullptr ? t->height() : 0, t != nullptr ? uint32_t(t->format()) : 0, open_->draws, 0, 0, t, nullptr});
     }
     perfClose();   // (ws-hm-perf) HM_PERF: the pass's HM_PASS, and the stamps that waited for its tiles
-    open_.reset();
+    retirePass();
+}
+
+std::unique_ptr<CommandBuffer::OpenPass> CommandBuffer::takePass() {
+    if (sparePass_ != nullptr) return std::move(sparePass_);
+    return std::make_unique<OpenPass>();
+}
+
+void CommandBuffer::retirePass() {
+    if (open_ == nullptr) return;
+    if (sparePass_ == nullptr) {
+        std::unique_ptr<OpenPass> p = std::move(open_);
+        p->pass = RenderPass{};
+        p->options = render::Options{};
+        p->table = 0;
+        p->regs.unmark();
+        p->regs.clear();
+        p->staticKey.clear();
+        p->gmem = false;
+        p->plan = render::GmemPlan{};
+        p->bodies.clear();
+        p->bodyRegs.unmark();
+        p->bodyRegs.clear();
+        p->area[0] = p->area[1] = ~0u;
+        p->area[2] = p->area[3] = 0;
+        p->written = p->read = 0;
+        p->goesOn = false;
+        p->dual = false;
+        p->sysStream.clear();
+        p->headGmem.clear();
+        p->clears = 0;
+        memset(p->clearWords, 0, sizeof p->clearWords);
+        p->perfEnc = 0xffff;
+        p->kind = 0;
+        p->ordinal = p->draws = p->fetches = p->missed = 0;
+        p->df.armed = false;
+        p->df.start = p->df.end = 0;
+        p->df.staticKey.clear();
+        p->df.cache = render::DrawCache{};
+        p->df.groups = render::GroupKeys{};
+        p->df.lastFetched = false;
+        p->df.key.clear();
+        p->groups = render::GroupKeys{};
+        p->cache = render::DrawCache{};
+        p->lastFetched = false;
+        p->dfWrites = 0;
+        p->dfVictim = false;
+        p->dfPx = 0;
+        p->cullLevel = 0;
+        p->cullOk = false;
+        p->cull.clear();
+        sparePass_ = std::move(p);
+    } else {
+        open_.reset();
+    }
 }
 
 bool CommandBuffer::clear(const RenderPass& passGiven, const render::Options& options) {

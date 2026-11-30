@@ -100,6 +100,7 @@ public:
     // the same N bytes into contents(). The core's CPU reads of the buffer (render::cpuRead) take them from here instead
     // of the write-combined (on the phone: non-cacheable) mapping. Set once, before the buffer is bound; never changed.
     void setShadow(const void* bytes, uint64_t n);
+    void setShadowAt(uint64_t offset, const void* bytes, uint64_t n);
     const uint8_t* shadow() const { return shadow_.empty() ? nullptr : shadow_.data(); }
     uint64_t shadowLength() const { return shadow_.size(); }
 
@@ -132,8 +133,11 @@ void clearPoolGpu(const Gpu* g);
 std::shared_ptr<Buffer> bufferAt(uint64_t address, uint64_t* offset);
 // IOSurface SURFACE_ID's memory as a Buffer, *INFO what the kernel says of the surface. One Buffer per surface while it
 // lives: a second ask for the same surface gets the same Buffer (the kernel's handle for it is one), so that the
-// handle is closed once, by the last owner. nullptr with *why.
+// handle is closed once, by the last owner. The last four wrapped are kept past their last user, a surface wrapped
+// again then answered without the kernel (the window server wraps its display's page anew every frame). nullptr with *why.
 std::shared_ptr<Buffer> surfaceBuffer(Gpu& gpu, uint32_t surfaceId, SurfaceInfo* info, std::string* why);
+// B, which surfaceBuffer gave for a texture that was then refused, not kept for the next wrap
+void forgetSurfaceBuffer(const Gpu* gpu, const std::shared_ptr<Buffer>& b);
 // (redfin hmv6) test hook: run by a surface Buffer's deleter before it takes the surface lock (the window another thread
 // can make a new Buffer over the same handle in); and how many dying Buffers handed their handle over so far
 extern void (*gSurfaceDeleterHook)();
@@ -312,8 +316,11 @@ public:
     // render::Options::gmem for this buffer's draws besides each draw's own (both must allow it): the C API's switch
     void setGmem(bool on) { gmem_ = on; }
     // GMEM's refinements off, for a bisect on the phone: kGmemWholeArea tiles the whole window whatever the draws touch,
-    // kGmemEveryAttachment loads and stores every attachment, kGmemFetchBarrier orders a fetch by the barrier
-    enum : uint32_t { kGmemWholeArea = 1, kGmemEveryAttachment = 2, kGmemFetchBarrier = 4 };
+    // kGmemEveryAttachment loads and stores every attachment, kGmemFetchBarrier orders a fetch by the barrier,
+    // kGmemFetchWeight counts fetches as plain draws, kGmemNoShare keeps full static shares, kGmemAlwaysDual records
+    // both paths even when last time cleared the bar, kGmemNoLikely shares among all attachments
+    enum : uint32_t { kGmemWholeArea = 1, kGmemEveryAttachment = 2, kGmemFetchBarrier = 4, kGmemFetchWeight = 512,
+                      kGmemNoShare = 8192, kGmemAlwaysDual = 32768, kGmemNoLikely = 65536 };
     void setGmemOff(uint32_t bits) { gmemOff_ = bits; }
     // GMEM or sysmem for each pass by CommandQueue::preferGmem (each pass stamped for it) rather than GMEM whenever a
     // pass can have it: what the plug-in asks; off by default, so that a test gets the mode it asks for
@@ -323,6 +330,11 @@ public:
     // 22 ms in GMEM against 17 to 31 in sysmem, its passes of 45 to 49 draws 8 to 10 against 6 to 8, its light ones 5
     // against 0.13.
     void setGmemMinDraws(uint32_t draws) { gmemMinDraws_ = draws; }
+    static constexpr uint32_t kFetchWeight = 8;
+    uint32_t gmemWeight(uint32_t draws, uint32_t fetches) const {
+        if ((gmemOff_ & kGmemFetchWeight) || fetches == 0) return draws;
+        return std::max(draws + kFetchWeight * fetches, gmemMinDraws_);
+    }
     // (redfin hmv3, HM_GMEM=N,T) GMEM only for a pass whose whole-window plan (as it opens) has at most TILES tiles (bins); 0: no limit. A620's
     // 512 KiB GMEM holds a full 1125x2436 BGRA8 screen in 52 tiles, each a load and a store of its bin and every draw
     // replayed: a pass of many tiles loses to drawing it straight into memory
@@ -364,11 +376,12 @@ public:
 
 private:
     friend class CommandQueue;
-    explicit CommandBuffer(CommandQueue& queue) : queue_(queue) { stream_.adoptRecycled(); }   // (ws-hm-int13)
+    explicit CommandBuffer(std::shared_ptr<CommandQueue> queue) : owner_(std::move(queue)), queue_(*owner_) { stream_.adoptRecycled(); }
     std::vector<Mark> marks_;
     uint32_t marksLost_ = 0;
     uint32_t submittedWords_ = 0;   // (redfin hmv6) the command IB as submitted: its size and GPU address
     uint64_t submittedIova_ = 0;
+    std::vector<std::pair<uint32_t, uint32_t>> submittedRuns_;
     uint32_t resubmits_ = 0;        // (redfin hmv6) times sent again after a reset gave it up (HM_RESET_RECOVER)
 public:
     ~CommandBuffer();   // (its stamp buffers back to the queue: read until the last reader lets go, which is now)
@@ -424,7 +437,7 @@ private:
     bool dispatchAny(const Kernel& kernel, const uint32_t* groups, const Buffer* args, uint64_t offset, const uint32_t* local, const Bindings& bindings,
                      const uint32_t* immediates, const compute::Options& options);
     // the end of it, however it ends: the status, the handlers (which see that status), and only then the waiters
-    void finish(Status s);
+    void finish(Status s, bool recycle = true);
     void use(const Buffer& b, bool write) { uses_.push_back(BoUse{&b.bo(), write}); }
 public:
     // What each register written in a pass holds, for appendDeduped: a draw writes some 500 of them and almost all
@@ -559,6 +572,7 @@ public:
             return *this;
         }
         bool empty() const { return n == 0; }
+        void clear() { n = 0; }
         void add(const void* p, size_t k) {
             memcpy(bytes + n, p, k);
             n += k;
@@ -585,6 +599,8 @@ private:
         // write and read (a framebuffer fetch), as masks -- what closePass tiles, loads and stores
         uint32_t area[4] = {~0u, ~0u, 0, 0};
         uint32_t written = 0, read = 0;
+        // (upstream b42a20267) closed for a draw tiles cannot replay and continuing in sysmem: store what tiles wrote even if DontCare
+        bool goesOn = false;
         // Both ways at once (setGmemMinDraws): the draws gathered for tiles in BODIES and, beside them, as a sysmem pass in
         // SYS_STREAM (its head included, deduplicated through REGS), the GMEM head held in HEAD_GMEM; closePass takes the
         // one the pass's draws call for, now that they are known
@@ -595,6 +611,7 @@ private:
         uint32_t perfEnc = 0xffff;  // (ws-hm-perf) the encoder that opened it (HM_PASS)
         uint64_t kind = 0;          // render::tuneKeyOf the pass and its ordinal in the buffer among passes of that kind
         uint32_t ordinal = 0, draws = 0;
+        uint32_t fetches = 0, missed = 0;
         // (redfin hm-int4) HM_DEADFILL: the pass's last draw, when a later draw of the same geometry may take it back
         // (render.cpp deadFillKey): where its words are in the stream and the dedup state from before them
         struct DeadFill {
@@ -625,6 +642,10 @@ private:
     // attachments noted as left in the CCU (dirty_); otherwise the tail, and what earlier lazily ended passes left
     // flushed with it (or alone, with no pass open)
     void closePass(bool lazy = false);
+    // (upstream 6f5c7f7a3) pass record recycling: keep streams, register shadows, and state allocations across passes
+    std::unique_ptr<OpenPass> takePass();
+    void retirePass();
+    std::unique_ptr<OpenPass> sparePass_;
     void useAttachments(const RenderPass& pass);
     // (ws-hm-perf2) memory a lazily ended pass drew into and left in the CCU (dirty_: colour or depth), and memory a tail
     // flushed whose texture caches were not dropped since (flushed_): GPU address ranges, so that two textures over
@@ -734,6 +755,7 @@ private:
     uint64_t programAddress(const Kernel& k, std::string* why);
     std::unordered_multimap<const uint32_t*, Uploaded> uploaded_;
 
+    std::shared_ptr<CommandQueue> owner_;
     CommandQueue& queue_;
     std::atomic<Status> status_{kNotEnqueued};
     std::string error_;
@@ -767,6 +789,7 @@ private:
         bool decoded = false;
         bool gpu = false;   // (redfin hmv11) decoded by xr_decode on the GPU (HM_XR_GPU): no processor sum to check
         XrReuseKey key;   // (redfin xrreuse) HM_XR_REUSE: what the copy holds once decoded
+        bool isTarget = false;   // (redfin ui90-xrenc) XR render target LoadAction::kLoad decoded on GPU
     };
     std::vector<XrLate> xrLate_;
     // (redfin hmyc) this buffer's two-plane YCbCr copies (render.cpp), and those to decode at commit
@@ -812,13 +835,15 @@ private:
     std::vector<uint8_t> dfKeyScratch_;                 // (ws-hm-int13) draw()'s deadFillKey, reused (swapped with df.key)
 };
 
-class CommandQueue {
+class CommandQueue : public std::enable_shared_from_this<CommandQueue> {
 public:
     // a queue of its own with the driver; nullptr with *why when the driver has none to give
-    static std::unique_ptr<CommandQueue> make(Gpu& gpu, std::string* why);
+    static std::shared_ptr<CommandQueue> make(Gpu& gpu, std::string* why);
     ~CommandQueue();
 
     std::shared_ptr<CommandBuffer> commandBuffer();
+    // (upstream ea329fcbd) command buffers quarantined after a hang timeout with no reset
+    size_t quarantinedCount();
     Gpu& gpu() { return gpu_; }
     // the buffers kept for command streams, idle (to see that they are given back and used again)
     size_t idleCommandBuffers();
@@ -880,6 +905,10 @@ public:
     // only now and then (CoreAnimation's: light frames between the heavy ones of an animation) counts as heavy
     uint32_t peakDraws(uint64_t kind, uint32_t ordinal);
     void noteDraws(uint64_t kind, uint32_t ordinal, uint32_t draws);
+    // (upstream c9fee7b0e) attachments touched (mask) in any of last kLikelyTimes GMEM passes for this pass kind/ordinal
+    static constexpr uint32_t kLikelyTimes = 16;
+    uint32_t likelyTouched(uint64_t kind, uint32_t ordinal);
+    void noteTouched(uint64_t kind, uint32_t ordinal, uint32_t touched);
     // (redfin hmv8) until the GPU has run everything any client put on the ring before now (one ring, in order: an
     // empty submission's fence covers it), or TIMEOUT_NS: 0, ETIMEDOUT or an errno. HM_XR_SYNC's barrier.
     int ringBarrier(int64_t timeoutNs);
@@ -893,7 +922,7 @@ private:
     void maybeTrim();   // (redfin hm-int4) trim(false) at most once a second
     std::atomic<int64_t> lastTrimNs_{0}, lastPoolUseNs_{0}, lastPrivateUseNs_{0};
     void submit(std::shared_ptr<CommandBuffer> cb);
-    void waiter();
+    void waiter(const std::shared_ptr<bool>& orphaned);
     // (redfin) the always-on counter (19.2 MHz ticks) against nowNs: a pair read together, again at most every 0.5 s
     void calibrate();
     bool ticksToNs(uint64_t ticks, int64_t* ns);
@@ -908,6 +937,7 @@ private:
     int64_t lastCompletedAt_ = 0;   // (redfin hm-cache) the waiter's last completion (CommandBuffer::startedAt_)
     uint64_t hangsReported_ = 0;                                       // (redfin hmv6) the reset count the waiter last acted on
 
+    Gpu::QueueHold hold_;
     Gpu& gpu_;
     std::shared_ptr<Texture> null_;   // (under lock_) nullTexture's
     std::shared_ptr<Buffer> vsc_;     // (under lock_) vscBuffer's
@@ -930,11 +960,16 @@ private:
     std::unordered_map<uint64_t, uint32_t> lastDraws_;   // (under lock_) noteDraws', by kind and ordinal
     struct Peak { uint32_t draws = 0, below = 0, last = ~0u, same = 0; };   // (redfin: last, same -- stableDraws')
     std::unordered_map<uint64_t, Peak> peakDraws_;        // (under lock_) noteDraws' too: peakDraws'
+    struct Touched { uint32_t times = 0; uint32_t at[kMaxColorOutputs] = {}; };
+    std::unordered_map<uint64_t, Touched> touched_;
     std::condition_variable changed_;
     std::deque<std::shared_ptr<CommandBuffer>> inFlight_;
+    // (upstream ea329fcbd) hung command buffers whose GPU may still be reading their memory: never freed or pooled
+    std::vector<std::shared_ptr<CommandBuffer>> quarantined_;
     std::vector<std::unique_ptr<Bo>> idle_;
     std::vector<std::unique_ptr<Bo>> barrierLate_;   // (redfin hmv8) a barrier's IB the GPU had not passed in time: never reused
     bool quit_ = false;
+    std::shared_ptr<bool> orphaned_ = std::make_shared<bool>(false);
     std::thread thread_;
 };
 

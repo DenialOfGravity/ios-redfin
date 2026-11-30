@@ -4455,8 +4455,11 @@ HMD_EDITS = [
     ('\t@synchronized (self) {\n\t\tif (_error == nil && hakios_metal_cb_status(_cb) == HAKIOS_METAL_ERROR) {\n',
      '\t/* (ws-hm-defer) the status before the lock: a deferred buffer\'s waits for its thread, where a refused commit completes\n'
      '\t * the buffer under this same lock */\n'
-     '\tconst int hmdStatus = _error != nil || (_hmDeferred && !_committed) ? 0 : (int)hakios_metal_cb_status(_cb);\n\n'
-     '\t@synchronized (self) {\n\t\tif (_error == nil && hmdStatus == HAKIOS_METAL_ERROR) {\n'),
+     '\tconst int hmdStatus = _error != nil || (_hmDeferred && !_committed) ? 0 : (int)hakios_metal_cb_status(_cb);\n'
+     '\tconst char *hmdErr = hmdStatus == HAKIOS_METAL_ERROR ? hakios_metal_cb_error(_cb) : NULL;\n\n'
+     '\t@synchronized (self) {\n\t\tif (_error == nil && hmdErr != NULL) {\n'),
+    ('\t\t\tNSString *why = [NSString stringWithUTF8String:hakios_metal_cb_error(_cb)];\n',
+     '\t\t\tNSString *why = [NSString stringWithUTF8String:hmdErr];\n'),
     # the SHADOW copies' users
     ('(![[u objectAtIndex:1] boolValue] && hakios_metal_cb_status([b hakiosCommandBuffer]) >= HAKIOS_METAL_COMPLETED)) {',
      '(![[u objectAtIndex:1] boolValue] && [b hmdCompleted])) {   /* (ws-hm-defer) */'),
@@ -5463,6 +5466,214 @@ HM_PLANES_SWZ_EDITS = [
 ]
 
 
+# Phase 2 upstream Metal improvements (5c7defe71, 4e7237211, de30abf66, 4de967cd, 4d86b443c)
+PHASE2_ARENA_HELPERS = r'''/* (upstream 5c7defe71) Small constant payloads (-setVertexBytes:/-setFragmentBytes:/-setBytes:) in pooled 64 KB
+ * command-buffer arenas instead of one kernel buffer per call (HM_BYTES_ARENA=0 disables). */
+#define HM_ARENA_BYTES (64 * 1024)
+#define HM_ARENA_ALIGN 256
+#define HM_ARENA_POOL 32
+static pthread_mutex_t hm_arena_lock = PTHREAD_MUTEX_INITIALIZER;
+static NSMutableArray *hm_arena_pool;
+
+static int
+hm_arena_on(void)
+{
+	static int on = -1;
+
+	if (on < 0) {
+		const char *e = getenv("HM_BYTES_ARENA");
+		on = e == NULL || e[0] == 0 || atoi(e) != 0;
+	}
+	return on;
+}
+
+static HakiosMetalBuffer *
+hm_arena_take(id<MTLDevice> device)
+{
+	HakiosMetalBuffer *arena = nil;
+
+	pthread_mutex_lock(&hm_arena_lock);
+	if ([hm_arena_pool count] != 0) {
+		arena = [[hm_arena_pool lastObject] retain];
+		[hm_arena_pool removeLastObject];
+	}
+	pthread_mutex_unlock(&hm_arena_lock);
+	return arena != nil ? arena : [device newBufferWithLength:HM_ARENA_BYTES options:0];
+}
+
+static void
+hm_arenas_give(NSArray *arenas)
+{
+	if ([arenas count] == 0) return;
+	pthread_mutex_lock(&hm_arena_lock);
+	if (hm_arena_pool == nil) hm_arena_pool = [[NSMutableArray alloc] init];
+	for (HakiosMetalBuffer *arena in arenas) {
+		if ([hm_arena_pool count] < HM_ARENA_POOL) [hm_arena_pool addObject:arena];
+	}
+	pthread_mutex_unlock(&hm_arena_lock);
+}
+
+'''
+
+PHASE2_EDITS = [
+    # 1. Placement heaps (upstream 4d86b443c)
+    ('\treturn [self hakiosCounted:[_device newTextureWithDescriptor:descriptor]];\n}\n'
+     '- (id)newBufferWithLength:(NSUInteger)length options:(MTLResourceOptions)options offset:(NSUInteger)offset\n{\n'
+     '\t(void)length; (void)options; (void)offset;\n'
+     '\thm_print("refused: a buffer at an offset of a heap: placement is not served (every resource is its own allocation); it returns nil\\n");\n'
+     '\treturn nil;\n}\n'
+     '- (id)newTextureWithDescriptor:(MTLTextureDescriptor *)descriptor offset:(NSUInteger)offset\n{\n'
+     '\t(void)descriptor; (void)offset;\n'
+     '\thm_print("refused: a texture at an offset of a heap: placement is not served (every resource is its own allocation); it returns nil\\n");\n'
+     '\treturn nil;\n}',
+     '\treturn [self hakiosCounted:[_device newTextureWithDescriptor:descriptor]];\n}\n'
+     '/* (upstream 4d86b443c) placement heap resource: its own allocation checked to fit at offset */\n'
+     '- (id)hakiosPlaced:(id)resource offset:(NSUInteger)offset\n{\n'
+     '\tNSUInteger size = resource != nil ? [(id<MTLResource>)resource allocatedSize] : 0;\n\n'
+     '\tif (resource == nil) return nil;\n'
+     '\tif ([_descriptor type] != MTLHeapTypePlacement || offset > [_descriptor size] || size > [_descriptor size] - offset) {\n'
+     '\t\thm_print("refused: a resource of %lu bytes at offset %lu of a %s heap of %lu bytes; it returns nil\\n", (unsigned long)size,\n'
+     '\t\t\t (unsigned long)offset, [_descriptor type] == MTLHeapTypePlacement ? "placement" : "non-placement",\n'
+     '\t\t\t (unsigned long)[_descriptor size]);\n'
+     '\t\t[resource release];\n'
+     '\t\treturn nil;\n'
+     '\t}\n'
+     '\tHM_ONCE("a placement heap\'s resource: an allocation of its own, at no offset of a shared one (nothing aliases)\\n");\n'
+     '\treturn resource;\n}\n'
+     '- (id)newBufferWithLength:(NSUInteger)length options:(MTLResourceOptions)options offset:(NSUInteger)offset\n{\n'
+     '\treturn [self hakiosPlaced:[_device newBufferWithLength:length options:options] offset:offset];\n}\n'
+     '- (id)newTextureWithDescriptor:(MTLTextureDescriptor *)descriptor offset:(NSUInteger)offset\n{\n'
+     '\treturn [self hakiosPlaced:[_device newTextureWithDescriptor:descriptor] offset:offset];\n}'),
+    ('- (id)newHeapWithDescriptor:(MTLHeapDescriptor *)descriptor\n{\n'
+     '\tif (descriptor == nil || [descriptor type] == MTLHeapTypePlacement) {\n'
+     '\t\thm_print("refused: a heap of type %ld: a placement heap puts resources at offsets of one allocation, and every resource "\n'
+     '\t\t\t "here is an allocation of its own; it returns nil\\n", descriptor != nil ? (long)[descriptor type] : -1L);\n'
+     '\t\treturn nil;\n\t}\n'
+     '\treturn [[HakiosMetalHeap alloc] initWithDevice:self descriptor:descriptor];\n}',
+     '- (id)newHeapWithDescriptor:(MTLHeapDescriptor *)descriptor\n{\n'
+     '\tif (descriptor == nil) {\n'
+     '\t\thm_print("refused: a heap without a descriptor; it returns nil\\n");\n'
+     '\t\treturn nil;\n\t}\n'
+     '\treturn [[HakiosMetalHeap alloc] initWithDevice:self descriptor:descriptor];\n}'),
+    ('- (BOOL)isAliasable                         { return NO; }\n\n'
+     '/* the kernel holds the pages from allocation to release',
+     '- (BOOL)isAliasable                         { return NO; }\n'
+     '- (void)makeAliasable\n{\n'
+     '\tHM_ONCE("a buffer was asked to become aliasable; every buffer here is its own allocation and none aliases another\\n");\n}\n\n'
+     '/* the kernel holds the pages from allocation to release'),
+    # 2. Device shared/dedicated memory size + 64B linear texture/buffer alignments (upstream de30abf66, 4de967cd)
+    ('- (BOOL)hasUnifiedMemory { return YES; }',
+     '- (BOOL)hasUnifiedMemory { return YES; }\n\n'
+     '/* (upstream de30abf66) all system memory is shared with the GPU, none dedicated (CoreImage cache sizing) */\n'
+     '- (NSUInteger)dedicatedMemorySize { return 0; }\n'
+     '- (NSUInteger)sharedMemorySize\n{\n'
+     '\tuint64_t bytes = 0;\n'
+     '\tsize_t size = sizeof(bytes);\n\n'
+     '\treturn sysctlbyname("hw.memsize", &bytes, &size, NULL, 0) == 0 ? (NSUInteger)bytes : 0;\n}\n\n'
+     '/* (upstream 4de967cd) linear texture over buffer alignment (64 bytes, Texture::overBuffer) */\n'
+     '- (NSUInteger)minimumLinearTextureAlignmentForPixelFormat:(MTLPixelFormat)format { (void)format; return 64; }\n'
+     '- (NSUInteger)minimumTextureBufferAlignmentForPixelFormat:(MTLPixelFormat)format { (void)format; return 64; }'),
+    # 3. 64 KB per-CB arena for setBytes / setVertexBytes / setFragmentBytes (upstream 5c7defe71)
+    ('\tNSMutableArray *_turned;                 /* HakiosMetalTexture: turned framebuffers drawn here, copied into their surfaces at commit */\n',
+     '\tNSMutableArray *_turned;                 /* HakiosMetalTexture: turned framebuffers drawn here, copied into their surfaces at commit */\n'
+     '\tNSMutableArray *_arenas;                 /* (upstream 5c7defe71) 64 KB arenas for small constant payloads */\n'
+     '\tNSUInteger _arenaUsed;\n'),
+    ('- (void)hakiosTurnAtCommit:(id)texture;\n',
+     '- (HakiosMetalBuffer *)hakiosArenaBytes:(const void *)bytes length:(NSUInteger)length offset:(NSUInteger *)offset;\n'
+     '- (void)hakiosTurnAtCommit:(id)texture;\n'),
+    ('@implementation HakiosMetalCommandBuffer\n',
+     PHASE2_ARENA_HELPERS + '@implementation HakiosMetalCommandBuffer\n\n'
+     '- (HakiosMetalBuffer *)hakiosArenaBytes:(const void *)bytes length:(NSUInteger)length offset:(NSUInteger *)offset\n{\n'
+     '\tconst NSUInteger room = (length + HM_ARENA_ALIGN - 1) & ~(NSUInteger)(HM_ARENA_ALIGN - 1);\n'
+     '\tHakiosMetalBuffer *arena;\n\n'
+     '\tif (!hm_arena_on() || bytes == NULL || length == 0 || room > HM_ARENA_BYTES) return nil;\n'
+     '\t@synchronized (self) {\n'
+     '\t\tarena = [_arenas lastObject];\n'
+     '\t\tif (arena == nil || _arenaUsed + room > HM_ARENA_BYTES) {\n'
+     '\t\t\tarena = hm_arena_take([self device]);\n'
+     '\t\t\tif (arena == nil) return nil;\n'
+     '\t\t\tif (_arenas == nil) _arenas = [[NSMutableArray alloc] init];\n'
+     '\t\t\t[_arenas addObject:arena];\n'
+     '\t\t\t[arena release];\n'
+     '\t\t\t_arenaUsed = 0;\n'
+     '\t\t}\n'
+     '\t\t*offset = _arenaUsed;\n'
+     '\t\t_arenaUsed += room;\n'
+     '\t}\n'
+     '\tmemcpy((uint8_t *)[arena contents] + *offset, bytes, length);\n'
+     '\tif (hakios_metal_nouc() && [arena hakiosBuffer] != NULL) {\n'
+     '\t\t(void)hakios_metal_buffer_set_shadow_at([arena hakiosBuffer], (uint64_t)*offset, bytes, (uint64_t)length);\n'
+     '\t}\n'
+     '\treturn arena;\n}\n'),
+    ('\tif (_cb != NULL) {\n\t\thakios_metal_cb_free(_cb);   /* one in flight is waited for inside; one completed is not */\n\t}\n',
+     '\tif (_cb != NULL) {\n'
+     '\t\tBOOL recyc = hakios_metal_cb_status(_cb) != HAKIOS_METAL_ERROR;\n'
+     '\t\thakios_metal_cb_free(_cb);   /* one in flight is waited for inside; one completed is not */\n'
+     '\t\tif (recyc) hm_arenas_give(_arenas);   /* never recycle arenas of a hung/quarantined CB */\n'
+     '\t}\n'
+     '\t[_arenas release];\n'),
+    ('- (void)setBytes:(const void *)bytes length:(NSUInteger)length atIndex:(NSUInteger)index\n{\n'
+     '\tHMT(HMT_BIND, _commandBuffer);   /* (redfin hm-trace) */\n'
+     '\tHakiosMetalBuffer *buffer = [[self device] newBufferWithBytes:bytes length:length options:0];',
+     '- (void)setBytes:(const void *)bytes length:(NSUInteger)length atIndex:(NSUInteger)index\n{\n'
+     '\tHMT(HMT_BIND, _commandBuffer);   /* (redfin hm-trace) */\n'
+     '\tNSUInteger arenaOff = 0;\n'
+     '\tHakiosMetalBuffer *arena = [_commandBuffer hakiosArenaBytes:bytes length:length offset:&arenaOff];\n'
+     '\tif (arena != nil) {\n'
+     '\t\t[self setBuffer:arena offset:arenaOff atIndex:index];\n'
+     '\t\treturn;\n'
+     '\t}\n'
+     '\tHakiosMetalBuffer *buffer = [[self device] newBufferWithBytes:bytes length:length options:0];'),
+    ('- (void)setVertexBytes:(const void *)bytes length:(NSUInteger)length atIndex:(NSUInteger)index\n{\n'
+     '\tHMT(HMT_BIND, _commandBuffer);   /* (redfin hm-trace) */\n'
+     '\tHakiosMetalBuffer *buffer = [self hakiosScratch:bytes length:length stage:"vertex" index:index];\n\n'
+     '\tif (buffer != nil) {\n\t\t[self setVertexBuffer:buffer offset:0 atIndex:index];\n\t}\n}\n\n'
+     '- (void)setFragmentBytes:(const void *)bytes length:(NSUInteger)length atIndex:(NSUInteger)index\n{\n'
+     '\tHMT(HMT_BIND, _commandBuffer);   /* (redfin hm-trace) */\n'
+     '\tHakiosMetalBuffer *buffer = [self hakiosScratch:bytes length:length stage:"fragment" index:index];\n\n'
+     '\tif (buffer != nil) {\n\t\t[self setFragmentBuffer:buffer offset:0 atIndex:index];\n\t}\n}',
+     '- (void)setVertexBytes:(const void *)bytes length:(NSUInteger)length atIndex:(NSUInteger)index\n{\n'
+     '\tHMT(HMT_BIND, _commandBuffer);   /* (redfin hm-trace) */\n'
+     '\tNSUInteger arenaOff = 0;\n'
+     '\tHakiosMetalBuffer *arena = !hakios_metal_nouc() ? [_commandBuffer hakiosArenaBytes:bytes length:length offset:&arenaOff] : nil;\n'
+     '\tif (arena != nil) {\n\t\t[self setVertexBuffer:arena offset:arenaOff atIndex:index];\n\t\treturn;\n\t}\n'
+     '\tHakiosMetalBuffer *buffer = [self hakiosScratch:bytes length:length stage:"vertex" index:index];\n\n'
+     '\tif (buffer != nil) {\n\t\t[self setVertexBuffer:buffer offset:0 atIndex:index];\n\t}\n}\n\n'
+     '- (void)setFragmentBytes:(const void *)bytes length:(NSUInteger)length atIndex:(NSUInteger)index\n{\n'
+     '\tHMT(HMT_BIND, _commandBuffer);   /* (redfin hm-trace) */\n'
+     '\tNSUInteger arenaOff = 0;\n'
+     '\tHakiosMetalBuffer *arena = !hakios_metal_nouc() ? [_commandBuffer hakiosArenaBytes:bytes length:length offset:&arenaOff] : nil;\n'
+     '\tif (arena != nil) {\n\t\t[self setFragmentBuffer:arena offset:arenaOff atIndex:index];\n\t\treturn;\n\t}\n'
+     '\tHakiosMetalBuffer *buffer = [self hakiosScratch:bytes length:length stage:"fragment" index:index];\n\n'
+     '\tif (buffer != nil) {\n\t\t[self setFragmentBuffer:buffer offset:0 atIndex:index];\n\t}\n}'),
+    # 4. Control-flow-only uber specialization mask (upstream 1ed4bc4c0)
+    ('hakios_metal_known_read_mask([_fsAir bytes]', 'hakios_metal_known_control_mask([_fsAir bytes]'),
+    ('hakios_metal_known_read_mask_cached([_fsAir bytes]', 'hakios_metal_known_control_mask_cached([_fsAir bytes]'),
+    # 4. 3 parallel uber-shader specialization queues (upstream 4e7237211 + HM_COMPILE_TLS)
+    ('- (hakios_metal_program *)hakiosProgramFor:(hakios_metal_buffer *const *)buffers offsets:(const uint64_t *)offsets count:(unsigned)count\n{\n'
+     '\tstatic dispatch_queue_t compiling;\n'
+     '\tstatic dispatch_once_t once;',
+     '#define HM_SPEC_QUEUES 3\n'
+     '- (hakios_metal_program *)hakiosProgramFor:(hakios_metal_buffer *const *)buffers offsets:(const uint64_t *)offsets count:(unsigned)count\n{\n'
+     '\tstatic dispatch_queue_t compiling[HM_SPEC_QUEUES];\n'
+     '\tstatic unsigned turn;\n'
+     '\tstatic dispatch_once_t once;'),
+    ('\t\tdispatch_once(&once, ^{\n'
+     '\t\t\tcompiling = dispatch_queue_create("hakios.metal.specialise", hm_spec_qos_on() ?   /* (redfin hm-cache) HM_SPEC_QOS */\n'
+     '\t\t\t\tdispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INITIATED, 0) : DISPATCH_QUEUE_SERIAL);\n'
+     '\t\t});\n'
+     '\t\t[self retain];\n'
+     '\t\tdispatch_async(compiling, ^{',
+     '\t\tdispatch_once(&once, ^{\n'
+     '\t\t\tdispatch_queue_attr_t attr = hm_spec_qos_on() ?   /* (redfin hm-cache) HM_SPEC_QOS */\n'
+     '\t\t\t\tdispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INITIATED, 0) : DISPATCH_QUEUE_SERIAL;\n'
+     '\t\t\tfor (unsigned qi = 0; qi < HM_SPEC_QUEUES; qi++) compiling[qi] = dispatch_queue_create("hakios.metal.specialise", attr);\n'
+     '\t\t});\n'
+     '\t\t[self retain];\n'
+     '\t\tdispatch_async(compiling[__atomic_fetch_add(&turn, 1, __ATOMIC_RELAXED) % HM_SPEC_QUEUES], ^{'),
+]
+
+
 def main():
     src = apply(open(sys.argv[1]).read())
     src, scopes = hmt_scopes(src)   # (redfin hm-trace)
@@ -5475,9 +5686,10 @@ def main():
     src = apply(src, HM_PLANES_EDITS)   # (ws-hm-planes) HM_PLANE_NATIVE, HM_PLANE_SEED
     src = apply(src, HM_PLANES_DUMP_EDITS)   # (ws-hm-planes) HM_PLANE_DUMP, HM_540_FRESH (test switches)
     src = apply(src, HM_PLANES_SWZ_EDITS)   # (ws-hm-planes) HM_540_SWIZZLE
+    src = apply(src, PHASE2_EDITS)   # (upstream 5c7defe71, 4e7237211, de30abf66, 4de967cd, 4d86b443c)
     open(sys.argv[2], 'w').write(src)
-    print('plugin.py: %d edits, %d hm-trace scopes, %d plug-fast edits, %d nouc edits' % (len(EDITS), sum(scopes.values()), len(HM_PLUGCPU_EDITS),
-                                                                                      len(HM_NOUC_EDITS)))
+    print('plugin.py: %d edits, %d hm-trace scopes, %d plug-fast edits, %d nouc edits, %d phase2 edits' % (
+        len(EDITS), sum(scopes.values()), len(HM_PLUGCPU_EDITS), len(HM_NOUC_EDITS), len(PHASE2_EDITS)))
 
 
 if __name__ == '__main__':

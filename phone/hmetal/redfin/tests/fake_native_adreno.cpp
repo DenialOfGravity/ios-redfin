@@ -262,26 +262,31 @@ IOReturn method(Service& s, uint32_t m, const void* in, size_t inSize, void* out
             (rq->reserved & 0xfeu & ~lflags)) return kIOReturnBadArgument;
         if (rq->reserved & 1u) s.counts.flaggedSubmits++;
         s.counts.lastSubmitFlags = rq->reserved;
-        if (rq->buffer_count != 1) return kIOReturnUnsupported;   // (this fake: one IB, as the transport sends)
-        const NativeAdrenoAbiSubmitBuffer& ib = rq->buffers[0];
-        if ((ib.bytes & 3) || ib.bytes == 0 || ib.iova < kWinBase || ib.iova + ib.bytes > kWinBase + kWinSize) return kIOReturnBadArgument;
-        // the kernel runs the IB at its address; the fake runs a buffer at an offset: find the buffer holding it
-        const Bo* holder = nullptr;
-        for (const auto& [h, b] : s.bos) {
-            if (b.iova != 0 && ib.iova >= b.iova && ib.iova + ib.bytes <= b.iova + b.bytes) holder = &b;
+        std::vector<MsmSubmitBo> bos;
+        std::vector<MsmSubmitCmd> cmds(rq->buffer_count);
+        for (uint32_t i = 0; i < rq->buffer_count; i++) {
+            const NativeAdrenoAbiSubmitBuffer& ib = rq->buffers[i];
+            if ((ib.bytes & 3) || ib.bytes == 0 || ib.iova < kWinBase || ib.iova + ib.bytes > kWinBase + kWinSize) return kIOReturnBadArgument;
+            const Bo* holder = nullptr;
+            for (const auto& [h, b] : s.bos) {
+                if (b.iova != 0 && ib.iova >= b.iova && ib.iova + ib.bytes <= b.iova + b.bytes) holder = &b;
+            }
+            if (holder == nullptr) return kIOReturnBadArgument;
+            uint32_t idx = 0;
+            for (; idx < bos.size(); idx++) if (bos[idx].handle == holder->fakeHandle) break;
+            if (idx == bos.size()) bos.push_back(MsmSubmitBo{kSubmitBoRead, holder->fakeHandle, holder->iova});
+            cmds[i].type = kSubmitCmdBuf;
+            cmds[i].submit_idx = idx;
+            cmds[i].submit_offset = uint32_t(ib.iova - holder->iova);
+            cmds[i].size = uint32_t(ib.bytes);
         }
-        if (holder == nullptr) return kIOReturnBadArgument;
-        MsmSubmitBo bo{kSubmitBoRead, holder->fakeHandle, holder->iova};
-        MsmSubmitCmd cmd{};
-        cmd.type = kSubmitCmdBuf;
-        cmd.submit_offset = uint32_t(ib.iova - holder->iova);
-        cmd.size = uint32_t(ib.bytes);
+        const NativeAdrenoAbiSubmitBuffer& ib = rq->buffers[0];
         MsmGemSubmit sub{};
         sub.flags = kPipe3D;
-        sub.nr_bos = 1;
-        sub.nr_cmds = 1;
-        sub.bos = uint64_t(uintptr_t(&bo));
-        sub.cmds = uint64_t(uintptr_t(&cmd));
+        sub.nr_bos = uint32_t(bos.size());
+        sub.nr_cmds = rq->buffer_count;
+        sub.bos = uint64_t(uintptr_t(bos.data()));
+        sub.cmds = uint64_t(uintptr_t(cmds.data()));
         sub.fence_fd = -1;
         if (int e = gpu.call(kGemSubmit, &sub, sizeof(sub))) return kr(e);
         s.counts.submits++;
