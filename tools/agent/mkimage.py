@@ -31,7 +31,7 @@ import sys
 import tempfile
 import time
 
-P = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+P = os.environ.get('P') or '/mnt/d/ClaudeProjects/iOS_Pixel5'  # the workspace (the tools live in the repo since 2026-11-30)
 TOOLS_HOME = os.path.expanduser('~/redfin-build/tools')
 CLONES = {'mkbootimg': 'https://github.com/LineageOS/android_system_tools_mkbootimg',
           'avb': 'https://github.com/LineageOS/android_external_avb'}
