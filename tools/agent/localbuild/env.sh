@@ -7,7 +7,8 @@ CLT=$TC/CommandLineTools/usr
 XCT=$TC/XcodeDefault.xctoolchain/usr
 LBIN=$TC/lb-bin                       # our wrappers (xcrun, codesign, plutil, nm, strip, ios-cc, ...), from localbuild/bin
 JOBS=${JOBS:-$(nproc)}
-REPO_URL=https://github.com/DenialOfGravity/ios-flame-redfin.git
+# Builds fetch REF from the local repo, so any local branch builds without a push or a bundle (2026-11-30, INT-01).
+REPO_URL=${REPO_URL:-$HOME/ios-redfin}
 UNIXNU_URL=https://github.com/UniXNU/UniXNU.git
 UNIXNU_COMMIT=ae687009348296e97e49ce6e925795044f363ce6   # scripts/linux (BSD-2-Clause-Patent), 2026-10-26
 # Apple SDKs from xtool (Xcode .xip extracted by `xtool setup`)
