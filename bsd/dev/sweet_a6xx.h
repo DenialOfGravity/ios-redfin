@@ -79,7 +79,7 @@
 
 struct a6_gpu {
 	uint64_t pool_pa;
-	int32_t gmu_smr, gmu_cb, gpu_smr, gpu_cb;
+	int32_t gmu_smr, gmu_cb, gmu_smr4, gpu_smr, gpu_cb;
 	uint32_t wptr;			/* ring write pointer, dwords */
 	uint32_t fence;			/* last fence value submitted */
 	uint32_t hfi_seq;
@@ -104,7 +104,9 @@ static inline uint64_t a6_pool_pa(const struct a6_gpu *g, uint64_t off) { return
 static inline uint64_t a6_pool_va(uint64_t off) { return A6_GVA_POOL + off; }
 
 void a6_init_state(struct a6_gpu *g, uint64_t pool_pa);
-int a6_power_up(struct a6_gpu *g);	/* everything up to a working CP with the zap shader; 0 = ok */
+int a6_power_up(struct a6_gpu *g);
+int a6_slumber(struct a6_gpu *g);
+int a6_wake(struct a6_gpu *g);	/* everything up to a working CP with the zap shader; 0 = ok */
 int a6_recover(struct a6_gpu *g);	/* after a hang/fault: soft reset, CP re-init (mappings kept); 0 = ok */
 bool a6_cx_up(void);
 bool a6_gx_up(void);

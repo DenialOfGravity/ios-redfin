@@ -220,7 +220,7 @@ void a6_init_state(struct a6_gpu *g, uint64_t pool_pa)
 {
 	memset(g, 0, sizeof(*g));
 	g->pool_pa = pool_pa;
-	g->gmu_smr = g->gmu_cb = g->gpu_smr = g->gpu_cb = -1;
+	g->gmu_smr = g->gmu_cb = g->gmu_smr4 = g->gpu_smr = g->gpu_cb = -1;
 }
 
 /* ---- stage 1: clocks and CX power ---- */
@@ -234,11 +234,11 @@ static void branch_on(const char *name, uint64_t reg)
 
 static int power_cx(void)
 {
+	branch_on("gcc gpu_cfg_ahb", GCC + 0x71004);
 	a6_log("before: cx_gdsc %x gx_gdsc %x gmu_rcg %x/%x ahb %x cxo %x cx_gmu %x\n",
 	       rd32(GPUCC + GPUCC_CX_GDSCR), rd32(GPUCC + GPUCC_GX_GDSCR), rd32(GPUCC + GPUCC_GMU_RCG),
 	       rd32(GPUCC + GPUCC_GMU_RCG + 4), rd32(GPUCC + GPUCC_AHB), rd32(GPUCC + GPUCC_CXO),
 	       rd32(GPUCC + GPUCC_CX_GMU));
-	branch_on("gcc gpu_cfg_ahb", GCC + 0x71004);
 #if A6_GPU_ID == 618
 	branch_on("gcc ddrss_gpu_axi", GCC + 0x4452c);	/* gcc-sdmmagpie (sm8150: 0x71154) */
 #else
@@ -358,6 +358,8 @@ static int smmu_pick(int32_t *smr_out, int32_t *cb_out, int cb_min)
 
 void a6_tlb_flush(const struct a6_gpu *g)
 {
+	if (!a6_cx_up() || g->gpu_cb < 0)
+		return;
 	uint64_t c = SMMU_CB(g->gpu_cb);
 	wr32(c + CB_TLBIALL, 0);
 	wr32(c + CB_TLBSYNC, 0);
@@ -478,6 +480,7 @@ static int gmu_smmu(struct a6_gpu *g)
 	/* 0142: the A618 GMU also has SID 4 (DT gmu_user cb); route it to the same bank (redfin's DT has it too) */
 	int32_t smr4, cb_unused;
 	if (!smmu_pick(&smr4, &cb_unused, g->gmu_cb + 1)) {
+		g->gmu_smr4 = smr4;
 		wr32(S2CR(smr4), (uint32_t)g->gmu_cb);
 		wr32(SMR(smr4), (1u << 31) | 4);
 		a6_log("smmu: smr%d %x (gmu sid 4) -> cb%d\n", smr4, rd32(SMR(smr4)), g->gmu_cb);
@@ -652,10 +655,8 @@ static int fw_load(struct a6_gpu *g)
 	return n;
 }
 
-static int gmu_boot(struct a6_gpu *g)
+static int gmu_boot_core(struct a6_gpu *g)
 {
-	if (gmu_smmu(g))
-		return -1;
 	rpmh_init();
 	hfi_table(g);
 
@@ -711,6 +712,13 @@ static int gmu_boot(struct a6_gpu *g)
 	}
 	a6_log("gmu: init result %x %s, hfi_ctrl %x\n", r, ok ? "BOOTED" : "timeout", rd32(GMU_REG(GMU_HFI_CTRL)));
 	return ok ? 0 : -1;
+}
+
+static int gmu_boot(struct a6_gpu *g)
+{
+	if (gmu_smmu(g))
+		return -1;
+	return gmu_boot_core(g);
 }
 
 /* ---- stage 3: HFI, GX power ---- */
@@ -1833,6 +1841,78 @@ int a6_power_up(struct a6_gpu *g)
 	if (power_cx() || gmu_boot(g) || gmu_hfi(g) || gpu_cp(g))
 		return -1;
 	return 0;
+}
+
+static void branch_off(const char *name, uint64_t reg)
+{
+	wr32(reg, rd32(reg) & ~1u);
+	int rc = wait_bit(reg, 1u << 31, 1, 10);
+	if (rc)
+		a6_log("%s off = %x (still on)\n", name, rd32(reg));
+}
+
+/* 1623 (PWR-02): Adreno 620 GMU slumber + GX/CX GDSC collapse (under sweet_gpu_lock). */
+int a6_slumber(struct a6_gpu *g)
+{
+#if A6_GPU_ID != 620
+	(void)g;
+	return -1;
+#else
+	if (!a6_cx_up())
+		return 0;
+	if (!a6_fence_done(g, g->fence))
+		return -1;
+	if (a6_gx_up() && wait_bit(GREG(RBBM_STATUS), 0xfffffffeu, 0, 100))
+		return -1;
+	a6_irq_enable(0);
+	(void)a6_irq_ack();
+	/* Clear OOB_GPU_SET (A650/A620 bit 31) and ask GMU to prepare slumber (HFI msg 33). */
+	wr32(GMU_REG(GMU_H2G_SET), 1u << 31);
+	uint32_t msg[4] = { 0, 0, 0, 0 };
+	int hrc = hfi_send(g, 33, msg, 3);
+	(void)wait_bit(GPUCC + GPUCC_GX_GDSCR, 1u << 31, 0, 200);
+	(void)wait_bit(RSCC_REG(0x0101), 0xffffffffu, 0, 50);
+	wr32(GMU_REG(GMU_SYSRESET), 1);
+	branch_off("gpucc cx_gmu", GPUCC + GPUCC_CX_GMU);
+	branch_off("gpucc cxo", GPUCC + GPUCC_CXO);
+	branch_off("gpucc ahb", GPUCC + GPUCC_AHB);
+	uint64_t gdsc = GPUCC + GPUCC_CX_GDSCR;
+	wr32(gdsc, rd32(gdsc) | 1u);
+	(void)wait_bit(gdsc, 1u << 31, 0, 100);
+	uint32_t gx = rd32(GPUCC + GPUCC_GX_GDSCR);
+	uint32_t cx = rd32(gdsc);
+	branch_off("gpucc hlos1_vote_gpu_smmu", GPUCC + 0x5000);
+	branch_off("gcc gpu_snoc_dvm_gfx", GCC + 0x71018);
+	branch_off("gcc gpu_memnoc_gfx", GCC + 0x7100c);
+	branch_off("gcc ddrss_gpu_axi", GCC + 0x71154);
+	a6_log("slumber: hfi %d, gx_gdsc %x cx_gdsc %x\n", hrc, gx, cx);
+	return 0;
+#endif
+}
+
+/* 1623 (PWR-02): Wake Adreno 620 from GMU slumber (keeps g->pool_pa page tables & fence monotonic). */
+int a6_wake(struct a6_gpu *g)
+{
+#if A6_GPU_ID != 620
+	(void)g;
+	return -1;
+#else
+	a6_log("wake: power_cx\n");
+	if (power_cx())
+		return -1;
+	smmu_bank(g->gmu_smr, g->gmu_cb, GMEM_L1(g), GMU_SID, GMU_SID_MASK);
+	if (g->gmu_smr4 >= 0) {
+		wr32(S2CR(g->gmu_smr4), (uint32_t)g->gmu_cb);
+		wr32(SMR(g->gmu_smr4), (1u << 31) | 4);
+	}
+	smmu_bank(g->gpu_smr, g->gpu_cb, a6_pool_pa(g, A6_OFF_GT_L1), GPU_SID, GPU_SID_MASK);
+	zero_pa(GMEM_HFI(g), 0x1000);
+	g->hfi_seq = 0;
+	if (gmu_boot_core(g) || gmu_hfi(g) || gpu_cp_init(g, true))
+		return -1;
+	a6_tlb_flush(g);
+	return 0;
+#endif
 }
 
 /* ---- 2D blit (turnip's r2d path for vkCmdBlitImage, captured on the A640) ---- */

@@ -76,6 +76,13 @@ static vm_offset_t pool_kva;
 static vm_offset_t pt_kva;
 static uint64_t pt_pa;
 static volatile bool gpu_ready;
+static volatile bool gpu_slumbering;
+static int gpu_slumber_cfg;
+static uint32_t gpu_slumber_cnt, gpu_wake_cnt, gpu_slumber_err, gpu_last_wake_ms;
+static int dcvs_chan;
+static uint32_t back_fence;
+static int tlbva_cpre;
+static void gpu_ensure_awake_locked(void);
 static int gpu_irq_chan;                /* 0999: fence waiters asleep until the GPU interrupt */
 static LCK_GRP_DECLARE(sweet_gpu_grp, "sweet_gpu");
 static LCK_MTX_DECLARE(sweet_gpu_lock, &sweet_gpu_grp);
@@ -328,6 +335,9 @@ sweet_gpu_bus_pm_tick(void)
 		} else if (!want_low && __atomic_exchange_n(&gpu_bus_sleep_voted, 0, __ATOMIC_ACQ_REL)) {
 			gpu_bus_vote_level(false);
 		}
+		if (!sweet_display_off && gpu_slumbering) {
+			thread_wakeup((event_t)&dcvs_chan);
+		}
 	}
 	sweet_rpmh_sw_tick();
 }
@@ -561,7 +571,7 @@ sweet_gpu_level_cap(unsigned max_lvl)
 		/* 1036: the governor keeps the cap as its ceiling; above it now: down at once */
 		if (max_lvl && gpu.perf_level > max_lvl) {
 			gpu.perf_level = max_lvl;
-			rc = gpu_ready ? a6_perf_vote(&gpu, max_lvl) : 0;
+			rc = (gpu_ready && !gpu_slumbering) ? a6_perf_vote(&gpu, max_lvl) : 0;
 		}
 		lck_mtx_unlock(&sweet_gpu_lock);
 		return rc;
@@ -569,7 +579,7 @@ sweet_gpu_level_cap(unsigned max_lvl)
 	uint32_t lvl = (max_lvl && max_lvl < gpu_boot_lvl) ? max_lvl : gpu_boot_lvl;
 	if (lvl != gpu.perf_level) {
 		gpu.perf_level = lvl;   /* also what a reset/recovery brings the GPU up at */
-		rc = gpu_ready ? a6_perf_vote(&gpu, lvl) : 0;
+		rc = (gpu_ready && !gpu_slumbering) ? a6_perf_vote(&gpu, lvl) : 0;
 	}
 	lck_mtx_unlock(&sweet_gpu_lock);
 	return rc;
@@ -606,7 +616,7 @@ dcvs_fixed_locked(void)
 	uint32_t lvl = (gpu_tcap && gpu_tcap < gpu_boot_lvl) ? gpu_tcap : gpu_boot_lvl;
 	if (lvl != gpu.perf_level) {
 		gpu.perf_level = lvl;
-		if (gpu_ready) {
+		if (gpu_ready && !gpu_slumbering) {
 			(void)a6_perf_vote(&gpu, lvl);
 		}
 	}
@@ -657,6 +667,25 @@ dcvs_thread(void *arg __unused, wait_result_t wr __unused)
 		}
 		sweet_stall_beat(SWEET_STALL_GPU, "dcvs:lock");  /* 1311 */
 		lck_mtx_lock(&sweet_gpu_lock);
+		if (gpu_slumbering) {
+			if (!sweet_display_off || !gpu_slumber_cfg) {
+				gpu_ensure_awake_locked();
+				counter_on = false;
+				last_abs = 0;
+				idle_ms = 0;
+			}
+			asleep_idle = gpu_slumbering;
+			lck_mtx_unlock(&sweet_gpu_lock);
+			if (asleep_idle) {
+				sweet_stall_idle(SWEET_STALL_GPU, "dcvs:slumber");
+				uint64_t dl;
+				clock_interval_to_deadline(500u, NSEC_PER_MSEC, &dl);
+				(void)assert_wait_deadline(&dcvs_chan, THREAD_UNINT, dl);
+				thread_block(THREAD_CONTINUE_NULL);
+				continue;
+			}
+			goto sleep;
+		}
 		if (!counter_on) {
 			SWEET_WHERE(SWEET_STALL_GPU, "dcvs:counter_enable");
 			a6_busy_counter_enable();
@@ -752,6 +781,23 @@ dcvs_thread(void *arg __unused, wait_result_t wr __unused)
 		asleep_idle = ((sweet_display_off && (sweet_pm_idle_flags & 1u)) || (sweet_wake_opt & 8u)) && !boost &&
 		    lvl == floor && idle_ms >= 160;
 		gpu_mhz_now = (int)(a6_level_khz(gpu.perf_level) / 1000);
+		if (gpu_slumber_cfg && sweet_display_off && asleep_idle && idle_ms >= 1000 &&
+		    !back_fence && a6_fence_done(&gpu, gpu.fence)) {
+			if (gpu_irq_attached && gpu_irq_on) {
+				sweet_spi_mask(gpu_irq_intid, true);
+			}
+			if (a6_slumber(&gpu) == 0) {
+				gpu_slumbering = true;
+				gpu_slumber_cnt++;
+				counter_on = false;
+				last_abs = 0;
+			} else {
+				gpu_slumber_err++;
+				if (gpu_irq_attached && gpu_irq_on) {
+					sweet_spi_mask(gpu_irq_intid, false);
+				}
+			}
+		}
 		lck_mtx_unlock(&sweet_gpu_lock);
 		SWEET_WHERE(SWEET_STALL_GPU, "dcvs:log");        /* 1311 */
 		if (log_abs == 0) {
@@ -1005,8 +1051,36 @@ sweet_gpu_stats_flush(void)
 }
 
 static void
+gpu_ensure_awake_locked(void)
+{
+	if (!gpu_slumbering) {
+		return;
+	}
+	uint64_t t0 = mach_absolute_time(), ns = 0;
+	int rc = a6_wake(&gpu);
+	absolutetime_to_nanoseconds(mach_absolute_time() - t0, &ns);
+	gpu_last_wake_ms = (uint32_t)(ns / NSEC_PER_MSEC);
+	if (rc == 0) {
+		gpu_slumbering = false;
+		gpu_wake_cnt++;
+		tlbva_cpre = -1;
+		gpuperf_program_locked("wake");
+		sweet_llcc_gpu_program(A6_SMMU_CB(gpu.gpu_cb));
+		a6_tlb_flush(&gpu);
+		if (gpu_irq_attached && gpu_irq_on) {
+			sweet_spi_mask(gpu_irq_intid, false);
+		}
+		a6_log("wake: done in %u ms (slumbers %u wakes %u)\n", gpu_last_wake_ms, gpu_slumber_cnt, gpu_wake_cnt);
+	} else {
+		gpu_slumber_err++;
+		a6_log("wake: FAILED in %u ms\n", gpu_last_wake_ms);
+	}
+}
+
+static void
 gpu_note_submit_locked(void)
 {
+	gpu_ensure_awake_locked();
 	uint32_t done = a6_fence_read(&gpu);
 	if (done == gpu.fence) {
 		progress_fence = done;
@@ -1095,6 +1169,7 @@ static uint32_t tlb_full, tlb_va, tlb_unmaps, tlb_skip;
 static void
 tlb_after_map_locked(int rc)
 {
+	if (gpu_slumbering) { return; }
 	if (rc == 0 && (tlb_mode == 1 || tlb_mode == 3) && !a6_map_replaced) {
 		tlb_skip++;
 		return;
@@ -1106,6 +1181,7 @@ tlb_after_map_locked(int rc)
 static void
 tlb_after_unmap_locked(uint64_t iova, uint64_t size)
 {
+	if (gpu_slumbering) { return; }
 	uint64_t n = (size + 0xfff) >> 12;
 	if ((tlb_mode == 1 || tlb_mode == 2) && n != 0 && n <= 512) {
 		uint64_t cb = A6_SMMU_CB(gpu.gpu_cb);
@@ -3148,6 +3224,7 @@ static uint64_t tlbva_skip, tlbva_mapinv, tlbva_unmapinv, tlbva_ops, tlbva_full;
 static void
 tlbva_cpre_locked(void)
 {
+	if (gpu_slumbering) { return; }
 	uint64_t cb = A6_SMMU_CB(gpu.gpu_cb);
 	uint32_t a = a6_rd(cb + 0x4);
 	if (tlbva_cpre < 0) {
@@ -3190,6 +3267,7 @@ tlbva_sync_locked(void)
 static void
 tlbva_after_map_locked(int rc, uint64_t iova, uint64_t n4k)
 {
+	if (gpu_slumbering) { return; }
 	if (rc == 0 && !a6_map_replaced) {
 		tlbva_skip++;
 		return;
@@ -3208,6 +3286,7 @@ tlbva_after_map_locked(int rc, uint64_t iova, uint64_t n4k)
 static void
 tlbva_after_unmap_locked(uint64_t iova, uint64_t size)
 {
+	if (gpu_slumbering) { return; }
 	uint64_t end = iova + ((size + 0xfff) & ~0xfffULL), ops = 0;
 	bool full = tlbva_cpre != 1 || a6_unmap_nblocks > A6_UNMAP_BLOCKS_MAX;
 	for (uint64_t va = iova & ~0xfffULL; va < end && !full;) {
@@ -3304,7 +3383,7 @@ sysctl_sweet_gpu_tlbva SYSCTL_HANDLER_ARGS
 	}
 	lck_mtx_lock(&sweet_gpu_lock);
 	*var = value;
-	if (gpu_ready && var == &tlbva_mode) {
+	if (gpu_ready && !gpu_slumbering && var == &tlbva_mode) {
 		if (!value && tlbva_cpre >= 0 && (tlbva_actlr0 & 2)) {
 			a6_wr(A6_SMMU_CB(gpu.gpu_cb) + 0x4, tlbva_actlr0);      /* the prefetcher as it was */
 			tlbva_cpre = -1;
@@ -3347,7 +3426,7 @@ sysctl_sweet_gpu_llcc SYSCTL_HANDLER_ARGS
 	}
 	lck_mtx_lock(&sweet_gpu_lock);
 	sweet_gpu_llcc = value;
-	if (gpu_ready) {
+	if (gpu_ready && !gpu_slumbering) {
 		sweet_llcc_gpu_program(A6_SMMU_CB(gpu.gpu_cb));
 		a6_tlb_flush(&gpu);
 	}
@@ -3373,6 +3452,40 @@ sysctl_sweet_gpu_llcc_info SYSCTL_HANDLER_ARGS
 }
 SYSCTL_PROC(_kern, OID_AUTO, sweet_gpu_llcc_info, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, 0, 0,
     sysctl_sweet_gpu_llcc_info, "A", "SWEET GPU: 1317 LLCC state");
+
+static int
+sysctl_sweet_gpu_slumber SYSCTL_HANDLER_ARGS
+{
+#pragma unused(oidp, arg1, arg2)
+	int value = 0, changed = 0;
+	int error = sysctl_io_number(req, gpu_slumber_cfg, sizeof(value), &value, &changed);
+	if (error || !changed) {
+		return error;
+	}
+	if (value != 0 && value != 1) {
+		return EINVAL;
+	}
+	gpu_slumber_cfg = value;
+	thread_wakeup((event_t)&dcvs_chan);
+	a6_log("slumber: cfg=%d\n", value);
+	return 0;
+}
+SYSCTL_PROC(_kern, OID_AUTO, sweet_gpu_slumber, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, 0, 0,
+    sysctl_sweet_gpu_slumber, "I", "SWEET GPU: 1623 Adreno 620 GMU slumber + GX/CX collapse on screen-off (0=off, 1=on)");
+
+static int
+sysctl_sweet_gpu_slumber_stats SYSCTL_HANDLER_ARGS
+{
+#pragma unused(oidp, arg1, arg2)
+	char buf[160];
+	snprintf(buf, sizeof(buf), "cfg=%d state=%s slumbers=%u wakes=%u errs=%u last_wake_ms=%u cx=%d gx=%d",
+	    gpu_slumber_cfg, gpu_slumbering ? "slumber" : "awake",
+	    gpu_slumber_cnt, gpu_wake_cnt, gpu_slumber_err, gpu_last_wake_ms,
+	    gpu_slumbering ? 0 : (a6_cx_up() ? 1 : 0), gpu_slumbering ? 0 : (a6_gx_up() ? 1 : 0));
+	return SYSCTL_OUT(req, buf, strlen(buf) + 1);
+}
+SYSCTL_PROC(_kern, OID_AUTO, sweet_gpu_slumber_stats, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, 0, 0,
+    sysctl_sweet_gpu_slumber_stats, "A", "SWEET GPU: 1623 GMU slumber telemetry");
 
 SYSCTL_PROC(_kern, OID_AUTO, sweet_gpu_tlbva_stats, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, 0, 0,
     sysctl_sweet_gpu_tlbva_stats, "A", "SWEET GPU: 1316 mapping / TLB counters");
@@ -3909,7 +4022,7 @@ sweet_gpu_recoveries(void)
 uint64_t
 sweet_gpu_timestamp(void)
 {
-	return gpu_ready ? a6_timestamp(&gpu) : 0;
+	return (gpu_ready && !gpu_slumbering) ? a6_timestamp(&gpu) : 0;
 }
 
 /*
