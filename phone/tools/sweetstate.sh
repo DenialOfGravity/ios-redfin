@@ -112,6 +112,7 @@ MG=/private/var/containers/Shared/SystemGroup/systemgroup.com.apple.mobilegestal
 ROOTS="/private/var/local=/var/local
 /System/Library/Extensions/SweetMetal2.bundle=/System/Library/Extensions/SweetMetal2.bundle
 /System/Library/Audio/Plug-Ins/HAL/RedwoodAudio.driver=/System/Library/Audio/Plug-Ins/HAL/RedwoodAudio.driver
+/System/Library/VideoDecoders/ExampleIPB.videodecoder=/System/Library/VideoDecoders/ExampleIPB.videodecoder
 /System/Library/xpc=/System/Library/xpc
 /Applications/SweetControl.app=/Applications/SweetControl.app
 $MG=$MG
