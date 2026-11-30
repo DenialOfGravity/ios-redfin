@@ -25,8 +25,10 @@ diff --git a/bsd/dev/sweet_voice.c b/bsd/dev/sweet_voice.c
  static uint16_t mvm_handle, cvs_handle, cvp_handle;
  static int cvd_major = -1, cvd_minor;
  static bool mic_held, port_held, dual_done, attached, started;
-@@ -172,7 +172,7 @@
+@@ -171,15 +171,18 @@
+ static uint32_t cvs_vsid;                       /* 1066: the VSID the kept CVS was named after */
  static bool listening, dtmf_on;
++static int mute_applied;                        /* 1450 (TEL-04): last TX mute state sent to CVS */
  static int voice_route;                         /* 1086: kern.sweet_voice_route: 0 unset, 1 earpiece, 2 speaker */
  static uint64_t route_ios_at;                   /* 1086: when iOS (the ioctl) set it last, mach_absolute_time(); 0 = by hand */
 -static int gain_rx_db, gain_tx_db;              /* 1086 */
@@ -34,7 +36,24 @@ diff --git a/bsd/dev/sweet_voice.c b/bsd/dev/sweet_voice.c
  #define ROUTE_IOS_FRESH_MS      15000
  static volatile uint32_t ev_all, ev_ready, ev_not_ready, ev_activity, ev_dtmf, ev_other;
  
-@@ -583,6 +583,7 @@
+ /* 1090: the voice proxy (bsd/dev/sweet_vproxy.c) */
+ extern bool sweet_vproxy_prepare(int mode, uint32_t opts);
+ extern bool sweet_vproxy_run(void);
+ extern void sweet_vproxy_stop(const char *why);
+ extern void sweet_vproxy_dtmf(uint32_t low, uint32_t high);
+ extern uint32_t sweet_vproxy_rate(void);
++extern int sweet_vproxy_muted(void);            /* 1450 (TEL-04) */
++void sweet_voice_wake(void);                    /* 1450 (TEL-04) */
+ extern void sweet_qmux_vocoder_note(uint32_t rate_hz, int up);  /* 1093: sweet_qmux.c (acts only with kern.sweet_qmi_vocoder 1) */
+@@ -562,6 +565,7 @@
+ 		SAY("mic path let go\n");
+ 	}
+ 	voice_state = 0;
++	mute_applied = 0;
+ 	sweet_qmux_vocoder_note(0, 0);  /* 1093 */
+ 	SAY("OFF\n");
+ }
+@@ -583,6 +587,7 @@
  	/* 1 the microphones */
  	step = "mic path";
  	mic_held = true;
@@ -42,6 +61,51 @@ diff --git a/bsd/dev/sweet_voice.c b/bsd/dev/sweet_voice.c
  	if (!redwood_mic_voice_hold(true, 3000)) {
  		SAY("mic path (PRI_TDM_TX_0 0x9001) NOT UP: the other side will not hear us (going on)\n");
  	} else {
+@@ -736,9 +741,12 @@
+ 	}
+ 	attached = true;
+ 	{
+-		uint16_t mute[3] = { 0, 0, 0 };         /* TX, unmuted, no ramp (q6voice's stream_tx default) */
++		int m = sweet_vproxy_muted();
++		uint16_t mute[3] = { 0, (uint16_t)(m ? 1 : 0), 0 }; /* TX, mute state, no ramp */
+ 
+-		(void)vcmd("CVS: TX unmuted", APR_SVC_CVS, cvs_handle, VSS_IVOLUME_CMD_MUTE_V2, mute, sizeof(mute), 0, NULL);
++		(void)vcmd(m ? "CVS: TX muted" : "CVS: TX unmuted", APR_SVC_CVS, cvs_handle, VSS_IVOLUME_CMD_MUTE_V2, mute, sizeof(mute), 0,
++		    NULL);
++		mute_applied = m;
+ 	}
+ 	if (voice_opts & OPT_TTY) {
+ 		uint32_t mode = 0;
+@@ -847,6 +855,16 @@
+ 				(void)redwood_sound_voice(amps_for(voice_state), below_applied);
+ 				SAY("amplifier level now %u/8 dB under Android's\n", below_applied);
+ 			}
++			if (voice_state != 0 && cvs_handle != 0) {
++				int m = sweet_vproxy_muted();
++				if (m != mute_applied) {
++					uint16_t mute[3] = { 0, (uint16_t)(m ? 1 : 0), 0 };
++
++					(void)vcmd(m ? "CVS: TX muted" : "CVS: TX unmuted", APR_SVC_CVS, cvs_handle,
++					    VSS_IVOLUME_CMD_MUTE_V2, mute, sizeof(mute), 0, NULL);
++					mute_applied = m;
++				}
++			}
+ 			assert_wait_timeout((event_t)&voice_wake, THREAD_UNINT, 500, NSEC_PER_MSEC);
+ 			thread_block(THREAD_CONTINUE_NULL);
+ 			continue;
+@@ -867,6 +885,12 @@
+ 	}
+ }
+ 
++void
++sweet_voice_wake(void)
++{
++	thread_wakeup(&voice_wake);
++}
++
+ static int
+ sysctl_voice(__unused struct sysctl_oid *oidp, __unused void *arg1, __unused int arg2, struct sysctl_req *req)
+ {
 diff --git a/bsd/dev/sweet_qmux.c b/bsd/dev/sweet_qmux.c
 --- a/bsd/dev/sweet_qmux.c
 +++ b/bsd/dev/sweet_qmux.c
@@ -95,15 +159,17 @@ diff --git a/bsd/dev/sweet_qmux.c b/bsd/dev/sweet_qmux.c
 diff --git a/bsd/dev/sweet_vproxy.c b/bsd/dev/sweet_vproxy.c
 --- a/bsd/dev/sweet_vproxy.c
 +++ b/bsd/dev/sweet_vproxy.c
-@@ -75,6 +75,7 @@
+@@ -75,6 +75,9 @@
  bool sweet_vproxy_run(void);
  void sweet_vproxy_stop(const char *why);
  void sweet_vproxy_dtmf(uint32_t low, uint32_t high);
 +void sweet_vproxy_ul_dtmf(uint32_t msg, const char *digits, uint32_t ndigits);
++int sweet_vproxy_muted(void);
++extern void sweet_voice_wake(void);
  uint32_t sweet_vproxy_rate(void);
  /* 1091: mode 2, the call's PCM to/from userland (bsd/dev/sweet_voicedev.c, /dev/redwood-voice) */
  extern void sweet_voicedev_call(bool up, uint32_t rate, int mode);
-@@ -140,6 +141,15 @@
+@@ -140,6 +143,15 @@
  /* 1095 */
  static int vp_pace = 1;                         /* kern.sweet_voice_proxy_pace: 1 paced (default), 0 1090's path */
  static int vp_gain_db[2];                       /* kern.sweet_voice_proxy_gain_dl / _ul, dB, -24..+24 */
@@ -351,12 +417,18 @@ diff --git a/bsd/dev/sweet_vproxy.c b/bsd/dev/sweet_vproxy.c
  	paced = vp_pace != 0;           /* 1095: kern.sweet_voice_proxy_pace, read once per call */
  	dl_last_ok = false;
  	call_began_us = now_us();
-@@ -1289,4 +1466,26 @@
+@@ -1289,4 +1466,35 @@
      "redfin 1095: downlink gain in dB on the proxy path (-24..+24, default 0)");
  SYSCTL_PROC(_kern, OID_AUTO, sweet_voice_proxy_gain_ul, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, (void *)1, 0, sysctl_gain, "I",
      "redfin 1095: uplink gain in dB on the proxy path (-24..+24, default 0)");
 +
 +/* 1450 (TEL-04) */
++int
++sweet_vproxy_muted(void)
++{
++	return vp_mute;
++}
++
 +static int
 +sysctl_vp_flag SYSCTL_HANDLER_ARGS
 +{
@@ -371,10 +443,13 @@ diff --git a/bsd/dev/sweet_vproxy.c b/bsd/dev/sweet_vproxy.c
 +	}
 +	*p = v;
 +	SAY("kern.%s = %d (live)\n", oidp->oid_name, v);
++	if (p == &vp_mute) {
++		sweet_voice_wake();
++	}
 +	return 0;
 +}
 +SYSCTL_PROC(_kern, OID_AUTO, sweet_voice_mute, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_ANYBODY | CTLFLAG_LOCKED, &vp_mute, 0,
-+    sysctl_vp_flag, "I", "redfin 1450 (TEL-04): mute uplink PCM on the proxy path (0 unmuted default, 1 muted)");
++    sysctl_vp_flag, "I", "redfin 1450 (TEL-04): mute uplink (0 unmuted default, 1 muted on both CVS direct and proxy paths)");
 +SYSCTL_PROC(_kern, OID_AUTO, sweet_voice_proxy_dtmf, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, &vp_ul_dtmf, 0,
 +    sysctl_vp_flag, "I", "redfin 1450 (TEL-04): synthesize Q.23 in-band DTMF tones onto uplink PCM (1 default, 0 off)");
  #endif /* ARM64_BOARD_CONFIG_SWEET */
