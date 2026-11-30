@@ -24,6 +24,9 @@
 #   install-audio NAME         tools/redfin-install-audio.sh NAME
 #   fpsbench [LABEL [PA]]     touch-driven UI benchmark (tools/agent/redfin-fpsbench.sh v3) -> one row, logs/fpsbench2.tsv; ≤560 s (TEMP gate)
 #   klog [PA]                  the kernel log ring -> logs/klog.txt (tools/agent/klog.py)
+#   flash-boot NAME            flash NAME to the current boot slot (the fallback a power press boots and the base new
+#                              images build on), then reboot into it and verify. Needs the owner's approval first:
+#                              the owner types  pa approve flash-boot NAME  in a terminal (once, 30 min)
 #   twrp-pull                  TWRP: /vendor mounted read-only, ADSP + amplifier firmware and the audio
 #                              configuration copied to ios-redfin-tree/ios-redfin/recon/fw-adsp
 #   twrp-pull-sensors          TWRP: /vendor/etc/sensors, /vendor/dsp, /vendor/etc/acdbdata and /sys/devices/soc0 (read
@@ -425,7 +428,7 @@ cycle_job() {	# NAME SRC BASE CLFILE SETTLE CHECK   (runs in a background subshe
 
 # Phone lock (shared by this agent and tools/agent/pa): actions that drive the screen or the boot state take
 # /tmp/pa-phone.lock so that two of them never overlap; everything else runs at once. PA_LOCK_WAIT s (default 900).
-PHONE_LOCKED_ACTIONS=" boot boot-twrp to-fastboot adb-to-fastboot fb-reboot-bootloader fpsbench poke install-audio "
+PHONE_LOCKED_ACTIONS=" boot flash-boot boot-twrp to-fastboot adb-to-fastboot fb-reboot-bootloader fpsbench poke install-audio "
 run() {	# one request line, under the phone lock when it needs one
 	local a s; read -r a s _ <<<"$1"
 	# state changes on the phone (apply/set/revert/put) take their own lock: one writer at a time
@@ -449,7 +452,7 @@ run() {	# one request line, under the phone lock when it needs one
 }
 run_action() {	# one request line
 	read -r act rest <<<"$1"
-	case $act in boot|boot-twrp|to-fastboot|adb-to-fastboot|fb-reboot-bootloader)
+	case $act in boot|flash-boot|boot-twrp|to-fastboot|adb-to-fastboot|fb-reboot-bootloader)
 		[ -z "${IN_CYCLE:-}" ] && cycle_running && { echo "a cycle is using the phone (cycle-status / cycle-stop)"; return 1; };;
 	esac
 	case $act in
@@ -483,6 +486,31 @@ run_action() {	# one request line
 		[ -n "${IN_CYCLE:-}" ] || { P="$P" setsid nohup python3 -I "$T/phonelog.py" observe --wait 300 --source "boot $rest" --quiet \
 			>>"$P/logs/phonelog-observe.log" 2>&1 </dev/null & }
 		echo "fastboot boot of $rest sent; its kernel is verified when iOS answers (pa snap, pa log)";;
+	flash-boot)	# NAME: owner-approved flash of the boot slot, then a reboot into it, verified
+		ok_name "$rest" || { echo "bad name"; return 1; }
+		local fimg=$P/$rest/redfin-$rest.img fslot frc i
+		[ -f "$fimg" ] || { echo "no $fimg"; return 1; }
+		(cd "$P/$rest" && sha256sum -c "redfin-$rest.sha256" 2>&1 | grep "redfin-$rest.img") || { echo "checksum failed"; return 1; }
+		P="$P" python3 -I "$T/phonelog.py" use-approval flash-boot "$rest" || return 1
+		if ! fb_here; then
+			phone_up || { echo "the phone neither answers nor is in fastboot"; return 1; }
+			date +%s > /tmp/pa-intentional-fb
+			(cd "$REPO" && timeout 20 python3 -I tools/flame-cmd.py --wait 2 reboot) 2>&1 | tail -2
+			for i in $(seq 30); do fb_here && break; sleep 2; done
+			fb_here || { echo "not in fastboot 60 s after to-fastboot: the owner holds Power + Vol-"; return 1; }
+		fi
+		fslot=$(timeout 10 "$FB" getvar current-slot 2>&1 | sed -n 's/^current-slot: *\([ab]\).*/\1/p'); fslot=${fslot:-a}
+		timeout 180 "$FB" flash "boot_$fslot" "$(winpath "$FB" "$fimg")"; frc=$?
+		P="$P" python3 -I "$T/phonelog.py" add flash-boot --args "boot_$fslot $rest" --rc $frc --detail "owner-approved; image sha256 $(cut -c1-16 "$P/$rest/redfin-$rest.sha256")"
+		[ $frc = 0 ] || { echo "flash FAILED (rc $frc): boot_$fslot may hold a partial image; RAM boots work as before (pa boot NAME)"; return $frc; }
+		P="$P" python3 -I "$T/phonelog.py" flashed "$rest"
+		FB="$FB" P="$P" python3 -I "$T/phonelog.py" slot-check --when "after flash-boot $rest" --verbose
+		P="$P" python3 -I "$T/phonelog.py" boot-request "$rest" --rc 0 --via "reboot into the flashed boot_$fslot"
+		date +%s > /tmp/pa-intentional-fb
+		timeout 30 "$FB" reboot 2>&1 | tail -1
+		P="$P" setsid nohup python3 -I "$T/phonelog.py" observe --wait 300 --source "flash-boot $rest" --quiet \
+			>>"$P/logs/phonelog-observe.log" 2>&1 </dev/null &
+		echo "boot_$fslot now holds $rest; rebooting into it, verified when iOS answers (pa snap, pa log)";;
 	boot-twrp) timeout 120 "$FB" boot "$(winpath "$FB" "$P/twrp-3.7.0_11-0-redfin.img")";;
 	to-fastboot) date +%s > /tmp/pa-intentional-fb; (cd "$REPO" && timeout 20 python3 -I tools/flame-cmd.py --wait 2 reboot);;
 	adb-to-fastboot) timeout 20 "$ADB" -d reboot bootloader;;
@@ -646,6 +674,7 @@ run_action() {	# one request line
 		[[ ${pos[1]} =~ ^(tree:)?[A-Za-z0-9._/-]+$ && ${pos[1]} != *..* ]] || { echo "bad SRC"; return 1; }
 		if [ -d "$P/${pos[1]}" ] && [[ ${pos[1]} != builds/xnu/* && ${pos[1]} != builds/xnu-tree/* ]]; then echo "SRC folder: builds/xnu/... or builds/xnu-tree/..."; return 1; fi
 		local base=${pos[2]:-} cl=${pos[3]:-}
+		[ -z "$base" ] && base=$(P="$P" python3 -I "$T/phonelog.py" flashed --name 2>/dev/null)	# the flashed baseline (pa flashed)
 		[ -z "$base" ] && [ -f "$P/agent/cycle-base.txt" ] && base=$(head -1 "$P/agent/cycle-base.txt" | tr -d '\r ')
 		[ "$cl" = - ] && cl=""
 		rm -f $CYCSTOP

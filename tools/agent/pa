@@ -19,7 +19,10 @@
 #   pa end                    release the phone        pa holder   who holds it (old name: pa lock)
 #   pa log [N] [--task T]     the journal: every action that changed the phone, every boot seen, notes
 #   pa note TEXT              journal something done by hand ("pressed power", "cellular data off")
-#   pa flashed [NAME]         the image flashed to the boot slot (what a power press boots); record it once
+#   pa flashed [NAME]         the image flashed to the boot slot (what a power press boots; new images build on it)
+#   pa approve flash-boot NAME   the OWNER, typing in a terminal: allow one pa flash-boot NAME within 30 min
+#                             The holder's lease ends after 45 min without its pa calls (PA_ACTOR=TASK/agent renews it):
+#                             then anyone may pa start; pa log + pa snap show what the dead session left.
 #                             Boots are checked: pa boot / cycle compare the phone's kern.uuid with the image's kernel,
 #                             the agent re-checks whenever iOS reappears, and pa snap's first line says verified,
 #                             MISMATCH or UNEXPECTED. Before each boot and after a failed one, slot-unbootable is
@@ -103,6 +106,7 @@ set -uo pipefail
 P=/mnt/d/ClaudeProjects/iOS_Pixel5
 T=${T:-$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)}	# tools/agent in the checkout
 PA_LIB=1 source "$T/phone-agent.sh" || { echo "pa: cannot load phone-agent.sh"; exit 2; }
+[ -n "${PA_ACTOR:-}" ] && P="$P" python3 -I "$T/phonelog.py" touch 2>/dev/null	# the holder's lease: renewed by its own pa calls
 set +e
 FORWARD=" cycle exp mon-start mon-stop netlog-start netlog-stop reload attach net net-use build-apt "
 PT=/var/local/bin/toybox PTF=/var/local/bin/toybox-full
@@ -764,12 +768,12 @@ pa_journal() {	# RC ARGS: journal the actions that change the phone (pa put and 
 	crashdump|crash) [[ ${1:-} =~ ^(list|show)$ ]] && return 0;;
 	*) [[ $JOURNALED == *" $act "* ]] || return 0;;
 	esac
-	P="$P" python3 -I "$T/phonelog.py" add "$act" --args "$*" --rc "$rc" >/dev/null 2>&1
+	P="$P" python3 -I "$T/phonelog.py" add "$act" --args "$*" --rc "$rc" >/dev/null	# stderr: a note when you are not the holder
 }
 pa_dispatch() {
 case $act in
 	help|-h|--help) pa_help "${1:-}";;
-	start|end|note|log|holder|flashed) P="$P" python3 -I "$T/phonelog.py" "$act" "$@";;
+	start|end|note|log|holder|flashed|approve) P="$P" python3 -I "$T/phonelog.py" "$act" "$@";;
 	q) queue "$@";;
 	sh) [ $# -gt 0 ] || { echo "pa sh CMD"; exit 2; }; ssh_to "$(pick_host)" "$*";;
 	put) pa_put "$@";;

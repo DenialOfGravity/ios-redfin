@@ -2,7 +2,7 @@
 """ctx: read the ios-redfin code in small, exact pieces (the code-side twin of `pa digest`).
 
 Works on git refs of ~/ios-redfin (no checkout needed), so it always reads the code that was really built:
-  run   the commit of the kernel in the default boot image (agent/cycle-base.txt -> its README -> builds/xnu/REF-sha10):
+  run   the commit of the kernel running on the phone (state/booted.json -> its README -> builds/xnu/REF-sha10):
         the whole repo at the running build (userland, tools, xnu/patches up to the newest patch)
   hm    the commit of the HakiosMetal bundle in the phone-state manifest (state/manifest-ref.txt): phone/hmetal as installed
   xnu   origin/xnu-main: Apple's xnu tree with patches applied as commits (lags: newer patches only in xnu/patches)
@@ -56,6 +56,19 @@ class Out:
         print('\n'.join(L[-10:]))
 
 
+
+def booted_image():
+    """The image really running (state/booted.json via phonelog.py); the retired cycle-base.txt as a fallback."""
+    sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+    import phonelog
+    img = phonelog.running_image()
+    if not img:
+        try:
+            img = open(f'{PF}/agent/cycle-base.txt').read().strip()
+        except OSError:
+            img = ''
+    return img
+
 def git(*a, check=False):
     r = subprocess.run(['git', '-C', REPO, *a], capture_output=True, text=True, errors='replace')
     if check and r.returncode not in (0, 1):
@@ -65,7 +78,7 @@ def git(*a, check=False):
 
 def run_ref():
     try:
-        img = open(f'{PF}/agent/cycle-base.txt').read().strip()
+        img = booted_image()
         m = re.search(r'builds/xnu(?:-tree)?/[^\s/]*-([0-9a-f]{10})/', open(f'{PF}/{img}/README.txt').read())
         if m and git('rev-parse', '--verify', '-q', m.group(1) + '^{commit}').strip():
             return m.group(1)
@@ -547,7 +560,7 @@ def cmd_running(pos, opts, o):
         key = (m.group(1), m.group(2) or '', m.group(3)) if m else ('other', '', '')
         by.setdefault(key, []).append(dst.split('/')[-1] or dst)
     k = run_ref()
-    o.p(f'kernel: {k} (image {open(PF + "/agent/cycle-base.txt").read().strip()})   manifest: {spec}')
+    o.p(f'kernel: {k} (image {booted_image()}, the one running: pa snap)   manifest: {spec}')
     rx = re.compile(pos[0], re.I) if pos else None
     for (tgt, name, sha), dsts in sorted(by.items(), key=lambda x: (x[0][0], -len(x[1]))):
         if tgt == 'other': continue

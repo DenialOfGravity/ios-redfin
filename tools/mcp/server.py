@@ -577,8 +577,7 @@ def redfin_guide() -> str:
     lines = ["Roots:"]
     for name, path in config.ROOTS.items():
         lines.append(f"  {name}: {path}")
-    if wt_count:
-        lines.append(f"  + {wt_count} git worktrees available by dirname (e.g. root='wt-loc02')")
+    lines.append("  + each git worktree, by its directory name (e.g. root='TEL-11'); fs_list('repo', '.') to look")
     lines.extend(
         [
             f"Docs: {', '.join(config.DOCS_MAP)} (via redfin_doc or redfin://docs/{{doc}})",
@@ -593,7 +592,7 @@ def redfin_guide() -> str:
             "Safety:",
             "  Before phone work: pa_run(['start','TASK','--agent','gemini']) and pa_run(['snap','--short']); after: pa_run(['end']). pa_run(['log']) shows what happened before you.",
             "  Never flash ABL/XBL/TZ/modem/firmware, never relock bootloader, never push privr-*/stall-det/wake-combo to origin.",
-            "  Read redfin_doc('common') for ownership boundaries before editing kernel/GPU files.",
+            "  Flash only via pa_run(['flash-boot',NAME]) after the owner ran `pa approve flash-boot NAME`; never fastboot flash.",
         ]
     )
     return "\n".join(lines)

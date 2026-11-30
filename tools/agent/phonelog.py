@@ -11,9 +11,14 @@ Every agent, session and the owner share three files in the workspace (PF):
 
   phonelog.py add ACTION [--args S] [--rc N] [--detail S]   journal one action
   phonelog.py log [N] [--task T] [--json]                   the newest N entries (default 20)
-  phonelog.py start TASK [--agent NAME] [--force] | end | holder
+  phonelog.py start TASK [--agent NAME] [--force] | end | holder | touch
+                                                            the holder's lease ends after PA_HOLD_LEASE_MIN (45) min
+                                                            without pa activity: then anyone may pa start (journaled)
+  phonelog.py approve ACTION NAME                           the owner, in a terminal: allow ACTION (flash-boot) for NAME
+                                                            once, within 30 min. use-approval ACTION NAME consumes it
   phonelog.py note TEXT...                                  a manual action (by the owner when typed in a terminal)
-  phonelog.py flashed [NAME]                                show / set the image flashed to the boot slot
+  phonelog.py flashed [NAME] [--name]                      show / set the image flashed to the boot slot (the baseline
+                                                            new images build on); --name: just the name
   phonelog.py boot-request IMAGE --rc N                     pa boot: what was asked and fastboot's exit code
   phonelog.py observe [--wait S] [--source S] [--uuid U --boottime HEX]
                                                             settle booted.json from the phone's kern.uuid + boottime
@@ -35,7 +40,9 @@ HOLDER = os.path.join(PF, 'state', 'phone-holder.json')
 FLASHED = os.path.join(PF, 'state', 'flashed-boot.json')
 UUIDS = os.path.join(PF, 'state', 'kernel-uuids.json')
 LAST_BOOT = os.path.join(PF, 'agent', 'last-boot.txt')    # read once to seed booted.json; no longer written
-STALE_HOLD_S = 4 * 3600
+LEASE_S = int(os.environ.get('PA_HOLD_LEASE_MIN') or 45) * 60
+APPROVALS = os.path.join(PF, 'state', 'approvals')
+APPROVAL_S = 1800
 
 
 # ------------------------------------------------------------------------------------------------ small helpers
@@ -225,6 +232,7 @@ def fb_var(fb, var):
 
 # ------------------------------------------------------------------------------------------- commands
 def cmd_add(a):
+    warn_not_holder()
     journal(a.action, args=a.args, rc=a.rc, detail=a.detail)
     touch_holder()
 
@@ -244,17 +252,29 @@ def cmd_log(a):
         print(fmt(e))
 
 
+def idle_s(h):
+    return now() - h.get('touched', h.get('since', 0))
+
+
 def cmd_start(a):
     h = load(HOLDER)
-    if h.get('task') and not a.force and holder_str(h) != f'{a.task}/{a.agent}':
-        idle = now() - h.get('touched', h.get('since', 0))
-        print(f"phone held by {holder_str(h)} since {hm(h.get('since'))} (last activity {ago(h.get('touched', h.get('since', 0)))} ago)."
-              f"{' It looks stale.' if idle > STALE_HOLD_S else ''} Take it over with --force (journaled), or ask.")
-        sys.exit(1)
-    prev = holder_str(h)
-    save(HOLDER, {'task': a.task, 'agent': a.agent, 'since': now(), 'touched': now()})
-    journal('start', by=f'{a.task}/{a.agent}', detail=f'took over from {prev}' if prev and prev != f'{a.task}/{a.agent}' else None)
-    print(f'phone held by {a.task}/{a.agent}. End with: pa end')
+    me = f'{a.task}/{a.agent}'
+    prev, detail = holder_str(h), None
+    if h.get('task') and prev != me:
+        if idle_s(h) > LEASE_S:
+            detail = f'lease of {prev} had expired (no pa activity for {ago(h.get("touched", h.get("since", 0)))}): taken over'
+        elif a.force:
+            detail = f'FORCED takeover from {prev} (active {ago(h.get("touched", h.get("since", 0)))} ago)'
+        else:
+            print(f"phone held by {prev} since {hm(h.get('since'))}, last pa activity {ago(h.get('touched', h.get('since', 0)))} ago; "
+                  f"its lease ends in {int((LEASE_S - idle_s(h)) // 60) + 1} min. Do desk work, or ask the owner; --force only "
+                  f"with the owner's OK (journaled).")
+            sys.exit(1)
+    save(HOLDER, {'task': a.task, 'agent': a.agent, 'since': h.get('since') if prev == me else now(), 'touched': now()})
+    journal('start', by=me, detail=detail)
+    print(f'phone held by {me} (lease {LEASE_S // 60} min, renewed by every pa call with PA_ACTOR={me}). End with: pa end')
+    if detail:
+        print(detail + '. Check pa log and pa snap: the previous session may have left temp overrides or a different boot.')
 
 
 def cmd_end(a):
@@ -267,11 +287,21 @@ def cmd_end(a):
     print(f'released ({holder_str(h)})')
 
 
-def touch_holder():
+def touch_holder(only_if_actor=False):
     h = load(HOLDER)
-    if h.get('task'):
+    if h.get('task') and (not only_if_actor or os.environ.get('PA_ACTOR') == holder_str(h)):
         h['touched'] = now()
         save(HOLDER, h)
+
+
+def cmd_touch(a):
+    touch_holder(only_if_actor=True)
+
+
+def warn_not_holder():
+    h, me = load(HOLDER), os.environ.get('PA_ACTOR')
+    if h.get('task') and me and me != holder_str(h) and idle_s(h) <= LEASE_S:
+        print(f'phonelog: note: the phone is held by {holder_str(h)}, you are {me}', file=sys.stderr)
 
 
 def cmd_holder(a):
@@ -279,9 +309,9 @@ def cmd_holder(a):
     if not h.get('task'):
         print('phone: nobody holds it (pa start TASK --agent NAME)')
     else:
-        idle = now() - h.get('touched', h.get('since', 0))
-        print(f"phone held by {holder_str(h)} since {hm(h.get('since'))}, last activity {ago(h.get('touched', h['since']))} ago"
-              f"{' (stale?)' if idle > STALE_HOLD_S else ''}")
+        left = LEASE_S - idle_s(h)
+        print(f"phone held by {holder_str(h)} since {hm(h.get('since'))}, last pa activity {ago(h.get('touched', h['since']))} ago; "
+              + (f'lease ends in {int(left // 60) + 1} min' if left > 0 else 'lease EXPIRED: anyone may pa start'))
 
 
 def cmd_note(a):
@@ -291,6 +321,9 @@ def cmd_note(a):
 
 
 def cmd_flashed(a):
+    if a.just_name:
+        print(load(FLASHED).get('image') or '')
+        return
     if not a.name:
         f = load(FLASHED)
         print(f"boot slot fallback: {f.get('image') or 'not recorded'}"
@@ -324,7 +357,7 @@ def cmd_boot_request(a):
               'expected_uuid': image_uuid(a.image), 'state': 'requested' if a.rc == 0 else 'fastboot-failed'})
     save(BOOTED, b)
     journal('boot', args=a.image, rc=a.rc,
-            detail='fastboot boot sent; verifying' if a.rc == 0 else 'fastboot boot FAILED: phone still in fastboot '
+            detail=f'{a.via} sent; verifying' if a.rc == 0 else 'fastboot boot FAILED: phone still in fastboot '
             '(a power press now boots the flashed fallback, not this image)')
     touch_holder()
 
@@ -412,6 +445,29 @@ def cmd_slot_check(a):
         save(BOOTED, b)
 
 
+def cmd_approve(a):
+    if not sys.stdin.isatty():
+        sys.exit('pa approve: only the owner, typing in a terminal, can approve (no terminal here)')
+    ans = input(f'Allow {a.action} {a.name} once within the next {APPROVAL_S // 60} min? Type the name to confirm: ').strip()
+    if ans != a.name:
+        sys.exit('not approved')
+    save(os.path.join(APPROVALS, f'{a.action}-{a.name}.json'), {'action': a.action, 'name': a.name, 'at': now()})
+    journal('approve', by='owner', args=f'{a.action} {a.name}', detail=f'valid {APPROVAL_S // 60} min, once')
+    print(f'approved: {a.action} {a.name} (once, {APPROVAL_S // 60} min)')
+
+
+def cmd_use_approval(a):
+    f = os.path.join(APPROVALS, f'{a.action}-{a.name}.json')
+    ap_ = load(f)
+    if not ap_ or ap_.get('used') or now() - ap_.get('at', 0) > APPROVAL_S:
+        print(f'{a.action} {a.name} needs the owner\'s approval: the owner runs  pa approve {a.action} {a.name}  in a terminal '
+              f'(valid {APPROVAL_S // 60} min, once). Ask them; never work around it.')
+        sys.exit(1)
+    ap_['used'] = now()
+    ap_['used_by'] = actor()
+    save(f, ap_)
+
+
 def running_image():
     b = seed()
     if b.get('state') in ('verified', 'verified-rebooted', 'mismatch', 'unexpected'):
@@ -443,7 +499,8 @@ def status_line(b=None, live_uuid=None):
     else:
         boot = 'booted: unknown (no boot recorded)'
     h = load(HOLDER)
-    hold = f"holder {holder_str(h)} ({ago(h.get('touched', h.get('since', now())))} idle)" if h.get('task') else 'holder: none'
+    hold = ((f"holder {holder_str(h)} ({ago(h.get('touched', h.get('since', now())))} idle"
+             + (')' if idle_s(h) <= LEASE_S else ', lease EXPIRED)')) if h.get('task') else 'holder: none')
     return f'{boot} | {hold}'
 
 
@@ -466,9 +523,15 @@ def main():
     p.add_argument('--force', action='store_true'); p.set_defaults(f=cmd_start)
     p = sp.add_parser('end'); p.set_defaults(f=cmd_end)
     p = sp.add_parser('holder'); p.set_defaults(f=cmd_holder)
+    p = sp.add_parser('touch'); p.set_defaults(f=cmd_touch)
+    p = sp.add_parser('approve'); p.add_argument('action', choices=['flash-boot']); p.add_argument('name')
+    p.set_defaults(f=cmd_approve)
+    p = sp.add_parser('use-approval'); p.add_argument('action'); p.add_argument('name'); p.set_defaults(f=cmd_use_approval)
     p = sp.add_parser('note'); p.add_argument('text', nargs='+'); p.set_defaults(f=cmd_note)
-    p = sp.add_parser('flashed'); p.add_argument('name', nargs='?'); p.set_defaults(f=cmd_flashed)
+    p = sp.add_parser('flashed'); p.add_argument('name', nargs='?'); p.add_argument('--name', dest='just_name', action='store_true')
+    p.set_defaults(f=cmd_flashed)
     p = sp.add_parser('boot-request'); p.add_argument('image'); p.add_argument('--rc', type=int, required=True)
+    p.add_argument('--via', default='fastboot boot')
     p.set_defaults(f=cmd_boot_request)
     p = sp.add_parser('observe'); p.add_argument('--wait', type=int, default=0); p.add_argument('--source', default='check')
     p.add_argument('--uuid'); p.add_argument('--boottime'); p.add_argument('--quiet', action='store_true')

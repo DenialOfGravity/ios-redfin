@@ -32,7 +32,7 @@ resolve_kdir() {
 		return
 	fi
 	local lb
-	lb=$(cat "$PF/agent/last-boot.txt" 2>/dev/null || cat "$PF/agent/cycle-base.txt" 2>/dev/null || true)
+	lb=$(P="$PF" python3 -I "$(dirname "$(readlink -f "$0")")/phonelog.py" image 2>/dev/null || true)
 	if [ -n "$lb" ] && [ -f "$PF/$lb/README.txt" ]; then
 		local rel
 		rel=$(sed -n 's|^kernel[[:space:]]\+\(builds/xnu/[^/[:space:]]*\).*|\1|p' "$PF/$lb/README.txt" | head -1)
