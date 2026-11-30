@@ -32,19 +32,6 @@ index 9227825..8d218de 100644
  
  static bool
  aux_port(uint32_t port)
-diff --git a/bsd/dev/sweet_cam_ife.h b/bsd/dev/sweet_cam_ife.h
-index e73c00e..212746e 100644
---- a/bsd/dev/sweet_cam_ife.h
-+++ b/bsd/dev/sweet_cam_ife.h
-@@ -106,7 +106,7 @@ IFE_KNOBS(IFE_K_DECL)
- #define IFE_K_SYSCTL(n, d, s) SYSCTL_UINT(_kern, OID_AUTO, sweet_ife_##n, CTLFLAG_RW | CTLFLAG_LOCKED, &ife_k_##n, 0, "redfin 1257: " s);
- IFE_KNOBS(IFE_K_SYSCTL)
- 
--static uint32_t ife_level;      /* sweetife, kern.sweet_ife (below) */
-+static uint32_t ife_level = 1;  /* sweetife, kern.sweet_ife (1670: default 1) */
- /* up to 8 extra writes after the configuration, before the first reg_update: target << 62 | offset << 32 | value
-  * (target 1 IFE0, 2 CSID0, 3 camcc; offset within the mapping, 4-aligned) -- for the first phone tests */
- static uint64_t ife_xw[8];
 diff --git a/bsd/dev/sweet_charger.c b/bsd/dev/sweet_charger.c
 index 4bed168..4db2e1d 100644
 --- a/bsd/dev/sweet_charger.c
