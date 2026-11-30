@@ -160,7 +160,7 @@ extern void thread_deallocate(thread_t);
 
 static int voice_target;                        /* kern.sweet_voice: 0 off, 1 earpiece, 2 speaker */
 static int voice_state;                         /* what runs */
-static uint32_t voice_opts, voice_vsid = 0x11c05000u, below_ear = 240, below_speaker = 160, below_applied;
+static uint32_t voice_opts = 1920, voice_vsid = 0x11c05000u, below_ear = 240, below_speaker = 160, below_applied;
 static uint16_t mvm_handle, cvs_handle, cvp_handle;
 static int cvd_major = -1, cvd_minor;
 static bool mic_held, port_held, dual_done, attached, started;
@@ -170,9 +170,10 @@ static int voice_wake;
 static uint32_t starts, failures;
 static uint32_t cvs_vsid;                       /* 1066: the VSID the kept CVS was named after */
 static bool listening, dtmf_on;
+static int mute_applied;                        /* 1450 (TEL-04): last TX mute state sent to CVS */
 static int voice_route;                         /* 1086: kern.sweet_voice_route: 0 unset, 1 earpiece, 2 speaker */
 static uint64_t route_ios_at;                   /* 1086: when iOS (the ioctl) set it last, mach_absolute_time(); 0 = by hand */
-static int gain_rx_db, gain_tx_db;              /* 1086 */
+static int gain_rx_db = 6, gain_tx_db = 4;      /* 1086, 1450 (TEL-04) */
 #define ROUTE_IOS_FRESH_MS      15000
 static volatile uint32_t ev_all, ev_ready, ev_not_ready, ev_activity, ev_dtmf, ev_other;
 
@@ -182,6 +183,8 @@ extern bool sweet_vproxy_run(void);
 extern void sweet_vproxy_stop(const char *why);
 extern void sweet_vproxy_dtmf(uint32_t low, uint32_t high);
 extern uint32_t sweet_vproxy_rate(void);
+extern int sweet_vproxy_muted(void);            /* 1450 (TEL-04) */
+void sweet_voice_wake(void);                    /* 1450 (TEL-04) */
 extern void sweet_qmux_vocoder_note(uint32_t rate_hz, int up);  /* 1093: sweet_qmux.c (acts only with kern.sweet_qmi_vocoder 1) */
 #define PROXY_RX_PORT           0x2000          /* RT_PROXY_PORT_001_RX: the downlink, read by the AP */
 #define PROXY_TX_PORT           0x2001          /* RT_PROXY_PORT_001_TX: the uplink, written by the AP */
@@ -196,7 +199,7 @@ extern void sweet_qmux_vocoder_note(uint32_t rate_hz, int up);  /* 1093: sweet_q
 #define VSS_IVPCM_CMD_START_V2                          0x00011339u
 #define VSS_IVPCM_CMD_STOP                              0x0001100bu
 #define VSS_IVPCM_TAP_POINT_TX_DEFAULT                  0x00011289u
-static int voice_proxy;                         /* kern.sweet_voice_proxy */
+static int voice_proxy = 2;                     /* kern.sweet_voice_proxy (1450 TEL-04: default Stage-4 /dev/redwood-voice) */
 static uint32_t proxy_opts;                     /* kern.sweet_voice_proxy_opts */
 static bool proxy_up;                           /* this call runs on the proxy ports (the AFE side is up) */
 static bool proxy_refused;                      /* this start: the proxy failed once, the session is made again directly */
@@ -563,6 +566,7 @@ voice_down(const char *why)
 		SAY("mic path let go\n");
 	}
 	voice_state = 0;
+	mute_applied = 0;
 	sweet_qmux_vocoder_note(0, 0);  /* 1093 */
 	SAY("OFF\n");
 }
@@ -583,6 +587,7 @@ voice_up(int target)
 	/* 1 the microphones */
 	step = "mic path";
 	mic_held = true;
+	redwood_mic_voice_gain(gain_tx_db);
 	if (!redwood_mic_voice_hold(true, 3000)) {
 		SAY("mic path (PRI_TDM_TX_0 0x9001) NOT UP: the other side will not hear us (going on)\n");
 	} else {
@@ -737,9 +742,12 @@ voice_up(int target)
 	}
 	attached = true;
 	{
-		uint16_t mute[3] = { 0, 0, 0 };         /* TX, unmuted, no ramp (q6voice's stream_tx default) */
+		int m = sweet_vproxy_muted();
+		uint16_t mute[3] = { 0, (uint16_t)(m ? 1 : 0), 0 }; /* TX, mute state, no ramp */
 
-		(void)vcmd("CVS: TX unmuted", APR_SVC_CVS, cvs_handle, VSS_IVOLUME_CMD_MUTE_V2, mute, sizeof(mute), 0, NULL);
+		(void)vcmd(m ? "CVS: TX muted" : "CVS: TX unmuted", APR_SVC_CVS, cvs_handle, VSS_IVOLUME_CMD_MUTE_V2, mute, sizeof(mute), 0,
+		    NULL);
+		mute_applied = m;
 	}
 	if (voice_opts & OPT_TTY) {
 		uint32_t mode = 0;
@@ -848,6 +856,16 @@ voice_thread(__unused void *parameter, __unused wait_result_t result)
 				(void)redwood_sound_voice(amps_for(voice_state), below_applied);
 				SAY("amplifier level now %u/8 dB under Android's\n", below_applied);
 			}
+			if (voice_state != 0 && cvs_handle != 0) {
+				int m = sweet_vproxy_muted();
+				if (m != mute_applied) {
+					uint16_t mute[3] = { 0, (uint16_t)(m ? 1 : 0), 0 };
+
+					(void)vcmd(m ? "CVS: TX muted" : "CVS: TX unmuted", APR_SVC_CVS, cvs_handle,
+					    VSS_IVOLUME_CMD_MUTE_V2, mute, sizeof(mute), 0, NULL);
+					mute_applied = m;
+				}
+			}
 			assert_wait_timeout((event_t)&voice_wake, THREAD_UNINT, 500, NSEC_PER_MSEC);
 			thread_block(THREAD_CONTINUE_NULL);
 			continue;
@@ -865,6 +883,12 @@ voice_thread(__unused void *parameter, __unused wait_result_t result)
 			}
 		}
 	}
+}
+
+void
+sweet_voice_wake(void)
+{
+	thread_wakeup(&voice_wake);
 }
 
 static int

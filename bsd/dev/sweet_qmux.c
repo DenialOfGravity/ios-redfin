@@ -84,8 +84,9 @@ extern void SweetABPBasebandMessage(uint32_t code);
 extern int SweetABPPublish(bool on, const char *why);
 extern int sweet_voice_auto(int target, const char *why);      /* sweet_voice.c (1074) */
 extern uint32_t sweet_vproxy_rate(void);                        /* sweet_vproxy.c (1090): the proxy's rate, 0 = not running */
+extern void sweet_vproxy_ul_dtmf(uint32_t msg, const char *digits, uint32_t ndigits); /* 1450 (TEL-04) */
 void sweet_qmux_vocoder_note(uint32_t rate_hz, int up);         /* 1093: from sweet_voice.c at a call's start and end */
-static int qmi_vocoder = 0, qmi_voc_type = 0x10, qmi_codec_ind = 0, qmi_codec_tlv = 0x11;   /* 1093 (below) */
+static int qmi_vocoder = 1, qmi_voc_type = 0x10, qmi_codec_ind = 0, qmi_codec_tlv = 0x11;   /* 1093, 1450 (TEL-04) */
 static struct { int used; unsigned pipe, cid; uint32_t sess; } e1cl;
 static uint16_t voc_answer(uint8_t *b, size_t bn);
 
@@ -112,7 +113,7 @@ static int repub_wait_s = 45;                   /* 1084: kern.sweet_qmi_republis
 static int act_waiting;                         /* 1084: a BSP activation indication is being deferred */
 static volatile int repub_now;                  /* 1073: kern.sweet_qmi_republish=2 written (manual shot) */
 static int plmnblip = 0, plmnblip_ms = 1500;    /* 1085: kern.sweet_qmi_plmnblip, kern.sweet_qmi_plmnblip_ms */
-static int voice_auto = 0;                      /* 1074: kern.sweet_voice_auto: 0 off, 1 earpiece, 2 speaker on a call */
+static int voice_auto = 1;                      /* 1074, 1450 (TEL-04): kern.sweet_voice_auto: 0 off, 1 earpiece, 2 speaker on a call */
 /*
  * 1086: kern.sweet_voice_dtmflog (default 1; log lines only): every VOICE Burst/Start/Stop DTMF (0x0028/0x0029/0x002a)
  * request with its call id and digit(s) (DTMF digits only: no numbers are read), every answer with result and latency,
@@ -5127,7 +5128,25 @@ handle(unsigned pipe, uint32_t sess, unsigned type, const uint8_t *d, uint32_t n
 		LOG("DTMF CC-> VOICE 0x%04x %s txn %u cid %u: call id %d%s%s (%u TLV bytes) -> %s\n", msg, msg == 0x0028 ? "BURST" :
 		    msg == 0x0029 ? "START" : "STOP", (unsigned)(s[1] | (s[2] << 8)), cid, t && tl >= 1 ? t[0] : -1,
 		    msg == 0x0028 ? " digits " : "", dg, rl, an);
-	} else if (dtmflog && svc == 0xe1) {
+	}
+	if (svc == 0x09 && msg >= 0x0028 && msg <= 0x002a && a == ACT_FWD) { /* 1450 (TEL-04): uplink in-band DTMF */
+		uint32_t tl = 0;
+		const uint8_t *t = tlv_find(s + 7, rl, 0x01, &tl);
+
+		if (msg == 0x0029 && t && tl >= 2) {
+			char d = (char)t[1];
+			sweet_vproxy_ul_dtmf(msg, &d, 1);
+		} else if (msg == 0x002a) {
+			sweet_vproxy_ul_dtmf(msg, NULL, 0);
+		} else if (msg == 0x0028 && t && tl >= 2) {
+			uint32_t nd = t[1];
+			if (nd > tl - 2) {
+				nd = tl - 2;
+			}
+			sweet_vproxy_ul_dtmf(msg, (const char *)(t + 2), nd);
+		}
+	}
+	if (dtmflog && svc == 0xe1) {
 		char ids[64];
 		int io = 0;
 

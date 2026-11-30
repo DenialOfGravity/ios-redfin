@@ -75,6 +75,9 @@ bool sweet_vproxy_prepare(int mode, uint32_t opts);
 bool sweet_vproxy_run(void);
 void sweet_vproxy_stop(const char *why);
 void sweet_vproxy_dtmf(uint32_t low, uint32_t high);
+void sweet_vproxy_ul_dtmf(uint32_t msg, const char *digits, uint32_t ndigits);
+int sweet_vproxy_muted(void);
+extern void sweet_voice_wake(void);
 uint32_t sweet_vproxy_rate(void);
 /* 1091: mode 2, the call's PCM to/from userland (bsd/dev/sweet_voicedev.c, /dev/redwood-voice) */
 extern void sweet_voicedev_call(bool up, uint32_t rate, int mode);
@@ -140,6 +143,15 @@ static volatile uint32_t ev_start, ev_stop, ev_lwm, ev_hwm;
 /* 1095 */
 static int vp_pace = 1;                         /* kern.sweet_voice_proxy_pace: 1 paced (default), 0 1090's path */
 static int vp_gain_db[2];                       /* kern.sweet_voice_proxy_gain_dl / _ul, dB, -24..+24 */
+/* 1450 (TEL-04): live uplink mute and in-band Q.23 DTMF synthesis */
+static int vp_mute;                             /* kern.sweet_voice_mute: 0 unmuted (default), 1 uplink PCM zeroed */
+static int vp_ul_dtmf = 1;                      /* kern.sweet_voice_proxy_dtmf: 1 in-band uplink DTMF synthesis (default), 0 off */
+static LCK_MTX_DECLARE(ul_dtmf_lock, &vproxy_lock_group);
+static char ul_dtmf_q[32];
+static uint8_t ul_dtmf_head, ul_dtmf_tail;
+static bool ul_dtmf_cont;
+static int ul_dtmf_row = -1, ul_dtmf_col = -1;
+static uint32_t ul_dtmf_rem_ms, ul_dtmf_ph_lo, ul_dtmf_ph_hi;
 static bool paced;                              /* this call's data path (vp_pace at its start) */
 static volatile uint32_t ev_wm[2][2];           /* [0x2000, 0x2001][LOW_WM, HIGH_WM] */
 static int16_t dl_last[160];                    /* the previous downlink frame (duplicate check) */
@@ -715,6 +727,11 @@ dl_frame(unsigned slot)
 	cw.dl_peak = peak > cw.dl_peak ? peak : cw.dl_peak;
 	dtmf_frame(x, n, at);
 	if (px.mode == 2) {
+		if (g12 != 4096) {
+			for (uint32_t i = 0; i < n; i++) {
+				x[i] = gain_apply(x[i], g12);   /* 1450 (TEL-04): kern.sweet_voice_proxy_gain_dl */
+			}
+		}
 		sweet_voicedev_dl(x, n, at);    /* 1091: to /dev/redwood-voice, not played here */
 		return;
 	}
@@ -765,6 +782,146 @@ dl_frame(unsigned slot)
 	cw.dl_rings++;
 }
 
+/* 1450 (TEL-04): 256-entry Q15 sine table and ITU-T Q.23 dual-tone uplink synthesis */
+static const int16_t ul_sin_q15[256] = {
+	0, 804, 1608, 2410, 3212, 4011, 4808, 5602, 6393, 7179, 7962, 8739, 9512, 10278, 11039, 11793,
+	12539, 13279, 14010, 14732, 15446, 16151, 16846, 17530, 18204, 18868, 19519, 20159, 20787, 21403, 22005, 22594,
+	23170, 23731, 24279, 24811, 25329, 25832, 26319, 26790, 27245, 27683, 28105, 28510, 28898, 29268, 29621, 29956,
+	30273, 30571, 30852, 31113, 31356, 31580, 31785, 31971, 32137, 32285, 32412, 32521, 32609, 32678, 32728, 32757,
+	32767, 32757, 32728, 32678, 32609, 32521, 32412, 32285, 32137, 31971, 31785, 31580, 31356, 31113, 30852, 30571,
+	30273, 29956, 29621, 29268, 28898, 28510, 28105, 27683, 27245, 26790, 26319, 25832, 25329, 24811, 24279, 23731,
+	23170, 22594, 22005, 21403, 20787, 20159, 19519, 18868, 18204, 17530, 16846, 16151, 15446, 14732, 14010, 13279,
+	12539, 11793, 11039, 10278, 9512, 8739, 7962, 7179, 6393, 5602, 4808, 4011, 3212, 2410, 1608, 804,
+	0, -804, -1608, -2410, -3212, -4011, -4808, -5602, -6393, -7179, -7962, -8739, -9512, -10278, -11039, -11793,
+	-12539, -13279, -14010, -14732, -15446, -16151, -16846, -17530, -18204, -18868, -19519, -20159, -20787, -21403, -22005, -22594,
+	-23170, -23731, -24279, -24811, -25329, -25832, -26319, -26790, -27245, -27683, -28105, -28510, -28898, -29268, -29621, -29956,
+	-30273, -30571, -30852, -31113, -31356, -31580, -31785, -31971, -32137, -32285, -32412, -32521, -32609, -32678, -32728, -32757,
+	-32767, -32757, -32728, -32678, -32609, -32521, -32412, -32285, -32137, -31971, -31785, -31580, -31356, -31113, -30852, -30571,
+	-30273, -29956, -29621, -29268, -28898, -28510, -28105, -27683, -27245, -26790, -26319, -25832, -25329, -24811, -24279, -23731,
+	-23170, -22594, -22005, -21403, -20787, -20159, -19519, -18868, -18204, -17530, -16846, -16151, -15446, -14732, -14010, -13279,
+	-12539, -11793, -11039, -10278, -9512, -8739, -7962, -7179, -6393, -5602, -4808, -4011, -3212, -2410, -1608, -804,
+};
+
+static bool
+ul_dtmf_lookup(char ch, int *row, int *col)
+{
+	switch (ch) {
+	case '1': *row = 0; *col = 0; return true;
+	case '2': *row = 0; *col = 1; return true;
+	case '3': *row = 0; *col = 2; return true;
+	case 'A': case 'a': *row = 0; *col = 3; return true;
+	case '4': *row = 1; *col = 0; return true;
+	case '5': *row = 1; *col = 1; return true;
+	case '6': *row = 1; *col = 2; return true;
+	case 'B': case 'b': *row = 1; *col = 3; return true;
+	case '7': *row = 2; *col = 0; return true;
+	case '8': *row = 2; *col = 1; return true;
+	case '9': *row = 2; *col = 2; return true;
+	case 'C': case 'c': *row = 2; *col = 3; return true;
+	case '*': *row = 3; *col = 0; return true;
+	case '0': *row = 3; *col = 1; return true;
+	case '#': *row = 3; *col = 2; return true;
+	case 'D': case 'd': *row = 3; *col = 3; return true;
+	default: return false;
+	}
+}
+
+void
+sweet_vproxy_ul_dtmf(uint32_t msg, const char *digits, uint32_t ndigits)
+{
+	lck_mtx_lock(&ul_dtmf_lock);
+	if (msg == 0x0029 && digits && ndigits >= 1) {
+		int r, c;
+		if (ul_dtmf_lookup(digits[0], &r, &c)) {
+			ul_dtmf_head = ul_dtmf_tail = 0;
+			ul_dtmf_cont = true;
+			ul_dtmf_row = r;
+			ul_dtmf_col = c;
+			ul_dtmf_rem_ms = 0;
+			ul_dtmf_ph_lo = ul_dtmf_ph_hi = 0;
+		}
+	} else if (msg == 0x002a) {
+		ul_dtmf_cont = false;
+		ul_dtmf_row = ul_dtmf_col = -1;
+		ul_dtmf_rem_ms = 0;
+	} else if (msg == 0x0028 && digits) {
+		for (uint32_t i = 0; i < ndigits; i++) {
+			int r, c;
+			uint8_t next = (uint8_t)((ul_dtmf_tail + 1) % sizeof(ul_dtmf_q));
+			if (next == ul_dtmf_head) {
+				break;
+			}
+			if (ul_dtmf_lookup(digits[i], &r, &c)) {
+				ul_dtmf_q[ul_dtmf_tail] = digits[i];
+				ul_dtmf_tail = next;
+			}
+		}
+	}
+	lck_mtx_unlock(&ul_dtmf_lock);
+}
+
+static uint32_t
+ul_dtmf_mix(volatile int16_t *dst, uint32_t n, uint32_t rate, uint32_t peak)
+{
+	int row, col;
+	uint32_t ph_lo, ph_hi;
+
+	lck_mtx_lock(&ul_dtmf_lock);
+	if (!ul_dtmf_cont && ul_dtmf_rem_ms == 0 && ul_dtmf_head != ul_dtmf_tail) {
+		char ch = ul_dtmf_q[ul_dtmf_head];
+		ul_dtmf_head = (uint8_t)((ul_dtmf_head + 1) % sizeof(ul_dtmf_q));
+		if (ul_dtmf_lookup(ch, &ul_dtmf_row, &ul_dtmf_col)) {
+			ul_dtmf_rem_ms = 100;
+			ul_dtmf_ph_lo = ul_dtmf_ph_hi = 0;
+		}
+	}
+	row = ul_dtmf_row;
+	col = ul_dtmf_col;
+	ph_lo = ul_dtmf_ph_lo;
+	ph_hi = ul_dtmf_ph_hi;
+	if (row >= 0 && col >= 0 && rate > 0) {
+		uint32_t step_lo = ((uint32_t)dtmf_hz[row] << 16) / rate;
+		uint32_t step_hi = ((uint32_t)dtmf_hz[4 + col] << 16) / rate;
+
+		for (uint32_t i = 0; i < n; i++) {
+			int32_t s = dst[i];
+			int32_t t = ((int32_t)ul_sin_q15[(ph_lo >> 8) & 0xff] * 6500 +
+			    (int32_t)ul_sin_q15[(ph_hi >> 8) & 0xff] * 8200) >> 15;
+			uint32_t a;
+
+			s += t;
+			if (s > 32767) {
+				s = 32767;
+			} else if (s < -32768) {
+				s = -32768;
+			}
+			dst[i] = (int16_t)s;
+			a = (uint32_t)(s < 0 ? -s : s);
+			if (a > peak) {
+				peak = a;
+			}
+			ph_lo += step_lo;
+			ph_hi += step_hi;
+		}
+		ul_dtmf_ph_lo = ph_lo;
+		ul_dtmf_ph_hi = ph_hi;
+	}
+	if (!ul_dtmf_cont && ul_dtmf_rem_ms > 0) {
+		if (ul_dtmf_rem_ms <= 10) {
+			if (row >= 0) {
+				ul_dtmf_row = ul_dtmf_col = -1;
+				ul_dtmf_rem_ms = 50;
+			} else {
+				ul_dtmf_rem_ms = 0;
+			}
+		} else {
+			ul_dtmf_rem_ms -= 10;
+		}
+	}
+	lck_mtx_unlock(&ul_dtmf_lock);
+	return peak;
+}
+
 /* An uplink slot is free: the next 10 ms of the microphone, 48 kHz -> 16/8 kHz (the average of each 3/6 samples) */
 static void
 ul_frame(unsigned slot)
@@ -781,12 +938,19 @@ ul_frame(unsigned slot)
 		for (uint32_t i = 0; i < n; i++) {
 			int32_t a;
 
+			if (vp_mute) {
+				dst[i] = 0;
+				continue;
+			}
 			if (g12 != 4096) {
 				pcm[i] = gain_apply(pcm[i], g12);       /* 1095: kern.sweet_voice_proxy_gain_ul */
 			}
 			a = pcm[i] < 0 ? -(int32_t)pcm[i] : pcm[i];
 			dst[i] = pcm[i];
 			peak = (uint32_t)a > peak ? (uint32_t)a : peak;
+		}
+		if (vp_ul_dtmf) {
+			peak = ul_dtmf_mix(dst, n, px.rate, peak);
 		}
 		cw.ul_peak = peak > cw.ul_peak ? peak : cw.ul_peak;
 		__asm__ volatile ("dsb sy" ::: "memory");
@@ -825,18 +989,27 @@ ul_frame(unsigned slot)
 	}
 	ul_cursor += take;
 	cw.ul_slip += (int32_t)need - (int32_t)take;
-	for (uint32_t i = 0; i < n; i++) {
-		int32_t sum = 0;
+	if (vp_mute) {
+		for (uint32_t i = 0; i < n; i++) {
+			dst[i] = 0;
+		}
+	} else {
+		for (uint32_t i = 0; i < n; i++) {
+			int32_t sum = 0;
 
-		for (uint32_t k = 0; k < f; k++) {
-			sum += in[i * f + k];
+			for (uint32_t k = 0; k < f; k++) {
+				sum += in[i * f + k];
+			}
+			sum /= (int32_t)f;
+			if (g12 != 4096) {
+				sum = gain_apply(sum, g12);     /* 1095: kern.sweet_voice_proxy_gain_ul */
+			}
+			dst[i] = (int16_t)sum;
+			peak = (uint32_t)(sum < 0 ? -sum : sum) > peak ? (uint32_t)(sum < 0 ? -sum : sum) : peak;
 		}
-		sum /= (int32_t)f;
-		if (g12 != 4096) {
-			sum = gain_apply(sum, g12);     /* 1095: kern.sweet_voice_proxy_gain_ul */
-		}
-		dst[i] = (int16_t)sum;
-		peak = (uint32_t)(sum < 0 ? -sum : sum) > peak ? (uint32_t)(sum < 0 ? -sum : sum) : peak;
+	}
+	if (vp_ul_dtmf) {
+		peak = ul_dtmf_mix(dst, n, px.rate, peak);
 	}
 	cw.ul_peak = peak > cw.ul_peak ? peak : cw.ul_peak;
 	__asm__ volatile ("dsb sy" ::: "memory");
@@ -844,6 +1017,10 @@ ul_frame(unsigned slot)
 silence:
 	for (uint32_t i = 0; i < n; i++) {
 		dst[i] = 0;
+	}
+	if (vp_ul_dtmf) {
+		peak = ul_dtmf_mix(dst, n, px.rate, peak);
+		cw.ul_peak = peak > cw.ul_peak ? peak : cw.ul_peak;
 	}
 	__asm__ volatile ("dsb sy" ::: "memory");
 }
@@ -1161,6 +1338,13 @@ sweet_vproxy_run(void)
 	tone_on = false;
 	tone_onset_mach = 0;
 	dtmf_last_ms = 0x7fffffff;
+	lck_mtx_lock(&ul_dtmf_lock);
+	ul_dtmf_head = ul_dtmf_tail = 0;
+	ul_dtmf_cont = false;
+	ul_dtmf_row = ul_dtmf_col = -1;
+	ul_dtmf_rem_ms = 0;
+	ul_dtmf_ph_lo = ul_dtmf_ph_hi = 0;
+	lck_mtx_unlock(&ul_dtmf_lock);
 	paced = vp_pace != 0;           /* 1095: kern.sweet_voice_proxy_pace, read once per call */
 	dl_last_ok = false;
 	call_began_us = now_us();
@@ -1289,4 +1473,35 @@ SYSCTL_PROC(_kern, OID_AUTO, sweet_voice_proxy_gain_dl, CTLTYPE_INT | CTLFLAG_RW
     "redfin 1095: downlink gain in dB on the proxy path (-24..+24, default 0)");
 SYSCTL_PROC(_kern, OID_AUTO, sweet_voice_proxy_gain_ul, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, (void *)1, 0, sysctl_gain, "I",
     "redfin 1095: uplink gain in dB on the proxy path (-24..+24, default 0)");
+
+/* 1450 (TEL-04) */
+int
+sweet_vproxy_muted(void)
+{
+	return vp_mute;
+}
+
+static int
+sysctl_vp_flag SYSCTL_HANDLER_ARGS
+{
+#pragma unused(arg2)
+	int *p = (int *)arg1, v = *p, error = sysctl_handle_int(oidp, &v, 0, req);
+
+	if (error != 0 || req->newptr == USER_ADDR_NULL) {
+		return error;
+	}
+	if (v != 0 && v != 1) {
+		return EINVAL;
+	}
+	*p = v;
+	SAY("kern.%s = %d (live)\n", oidp->oid_name, v);
+	if (p == &vp_mute) {
+		sweet_voice_wake();
+	}
+	return 0;
+}
+SYSCTL_PROC(_kern, OID_AUTO, sweet_voice_mute, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_ANYBODY | CTLFLAG_LOCKED, &vp_mute, 0,
+    sysctl_vp_flag, "I", "redfin 1450 (TEL-04): mute uplink (0 unmuted default, 1 muted on both CVS direct and proxy paths)");
+SYSCTL_PROC(_kern, OID_AUTO, sweet_voice_proxy_dtmf, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, &vp_ul_dtmf, 0,
+    sysctl_vp_flag, "I", "redfin 1450 (TEL-04): synthesize Q.23 in-band DTMF tones onto uplink PCM (1 default, 0 off)");
 #endif /* ARM64_BOARD_CONFIG_SWEET */
