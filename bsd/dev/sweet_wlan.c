@@ -2339,6 +2339,8 @@ static uint64_t sw_last_act_ms;
  * other HTC endpoints / HTT messages, nor broadcast/multicast data rx'd while S_UP.
  */
 static int sw_hold_ms = 50, sw_busy_ms = 2, sw_up_ms = 15, sw_off_ms = 50, sw_act_mode = 1;
+static int sw_ps_cfg = 0, sw_ps_cur = 0;
+static uint32_t sw_ps_toggles = 0;
 enum { SW_BK_BUSY = 0, SW_BK_UP, SW_BK_OFF, SW_BK_SETUP, SW_BK_N };
 static uint32_t sw_last_bucket = SW_BK_SETUP;
 static uint64_t sw_wake_kick, sw_wake_tmo, sw_wake_bk[SW_BK_N];
@@ -2543,12 +2545,19 @@ w_peer_param(uint32_t param, uint32_t value)
 }
 
 static int
-w_ps_off(void)
+w_ps_set(bool on)
 {
 	uint8_t m[12], *p = put_tlv(m, TAG_STA_PS_MODE, 8);
 	p = put32(p, 0);
-	put32(p, 0);
+	put32(p, on ? 1U : 0U);
 	return wmi_send(CMD_STA_PS_MODE, m, sizeof(m));
+}
+
+static int
+w_ps_off(void)
+{
+	sw_ps_cur = 0;
+	return w_ps_set(false);
 }
 
 static int
@@ -2824,6 +2833,7 @@ w_teardown(void)
 	s_state = S_IDLE;
 	s_ptk_set = 0;
 	s_qos = 0;
+	sw_ps_cur = 0;
 }
 
 static void
@@ -3971,6 +3981,18 @@ sweet_wlan_thread(void *arg __unused, wait_result_t wr __unused)
 			}
 			SWEET_WHERE(SWEET_STALL_WLAN, "wlan:sta_poll");  /* 1311 */
 			sta_poll();
+			if (wmi_ready) {
+				bool want_ps = (s_state == S_UP) &&
+				    ((sw_ps_cfg == 2) || (sw_ps_cfg == 1 && sweet_display_off != 0));
+				if ((want_ps ? 1 : 0) != sw_ps_cur) {
+					if (w_ps_set(want_ps) == 0) {
+						sw_ps_cur = want_ps ? 1 : 0;
+						sw_ps_toggles++;
+						WLOG("ps: WMI STA_PS_MODE -> %d (cfg %d disp_off %d)",
+						    sw_ps_cur, sw_ps_cfg, sweet_display_off);
+					}
+				}
+			}
 		}
 		SWEET_WHERE(SWEET_STALL_WLAN, "wlan:reqs_timers");       /* 1311 */
 		sw_process_reqs_and_timers_locked(now);
@@ -4106,7 +4128,7 @@ sysctl_sweet_wlan_stats SYSCTL_HANDLER_ARGS
 	char buf[640];
 	int n = snprintf(buf, sizeof(buf),
 	    "on %d smmu %d rails %d crypto %d wlfw %d/%d ce %d htc %d/%d wmi %d htt %u hello %d | state %u ht %d qos %d bss %u scans %u | tx %u/%u fail %u rx %u msdus %u qdrop %u rxdrop %u | sleep %u ms wakes %llu"
-	    " | kick %llu tmo %llu | bk busy %llu up %llu off %llu setup %llu | rec %u wd %u/%u/%u",
+	    " | kick %llu tmo %llu | bk busy %llu up %llu off %llu setup %llu | ps %d/%d/%u | rec %u wd %u/%u/%u",
 	    sweet_wlan_on() ? 1 : 0, sw_smmu_ok ? 1 : 0, sw_rails_ok ? 1 : 0, sw_crypto_ok ? 1 : 0,
 	    wlfw_up ? 1 : 0, wlfw_done ? 1 : 0, ce_up ? 1 : 0, htc_ready, htc_setup, wmi_ready, htt_state,
 	    sw_hello_sent ? 1 : 0, (unsigned)s_state, s_ht, s_qos, nbss, scans, tx_sent, tx_done, tx_fail,
@@ -4114,6 +4136,7 @@ sysctl_sweet_wlan_stats SYSCTL_HANDLER_ARGS
 	    (unsigned long long)sw_wake_kick, (unsigned long long)sw_wake_tmo,
 	    (unsigned long long)sw_wake_bk[SW_BK_BUSY], (unsigned long long)sw_wake_bk[SW_BK_UP],
 	    (unsigned long long)sw_wake_bk[SW_BK_OFF], (unsigned long long)sw_wake_bk[SW_BK_SETUP],
+	    sw_ps_cur, sw_ps_cfg, sw_ps_toggles,
 	    sw_recover_cnt, sw_wd_scan_tmo, sw_wd_wmi_tmo, sw_wd_ce_tmo);
 	if (n < 0) {
 		return EINVAL;
@@ -4127,12 +4150,13 @@ SYSCTL_PROC(_kern, OID_AUTO, sweet_wlan_stats, CTLTYPE_STRING | CTLFLAG_RD | CTL
     NULL, 0, sysctl_sweet_wlan_stats, "A", "redfin 1308: kernel Wi-Fi driver status and counters");
 
 /* 1309: poll tuning knobs; arg2 = index into sw_tune_lim (min, max). Out-of-range writes are clamped. */
-static const int sw_tune_lim[5][2] = {
+static const int sw_tune_lim[6][2] = {
 	{ 0, 5000 },    /* hold_ms */
 	{ 1, 1000 },    /* busy_ms */
 	{ 1, 1000 },    /* up_ms */
 	{ 1, 1000 },    /* off_ms */
 	{ 0, 1 },       /* act_mode */
+	{ 0, 2 },       /* ps */
 };
 
 static int
@@ -4145,7 +4169,7 @@ sysctl_sweet_wlan_tune SYSCTL_HANDLER_ARGS
 	if (err || req->newptr == USER_ADDR_NULL) {
 		return err;
 	}
-	if (arg2 < 0 || arg2 >= 5) {
+	if (arg2 < 0 || arg2 >= 6) {
 		return EINVAL;
 	}
 	if (v < sw_tune_lim[arg2][0]) {
@@ -4168,6 +4192,8 @@ SYSCTL_PROC(_kern, OID_AUTO, sweet_wlan_off_ms, CTLTYPE_INT | CTLFLAG_RW | CTLFL
     &sw_off_ms, 3, sysctl_sweet_wlan_tune, "I", "redfin 1309: idle poll interval, associated, display off (1-1000, default 50)");
 SYSCTL_PROC(_kern, OID_AUTO, sweet_wlan_act_mode, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED,
     &sw_act_mode, 4, sysctl_sweet_wlan_tune, "I", "redfin 1309: 0 any CE rx is activity (1308), 1 data path only");
+SYSCTL_PROC(_kern, OID_AUTO, sweet_wlan_ps, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED,
+    &sw_ps_cfg, 5, sysctl_sweet_wlan_tune, "I", "redfin 1622: WMI STA_PS_MODE (0=off, 1=on when display off, 2=always on)");
 
 static int
 sysctl_sweet_wlan_recover SYSCTL_HANDLER_ARGS

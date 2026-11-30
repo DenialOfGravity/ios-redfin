@@ -1085,7 +1085,7 @@ ud_netlog_thread(void *arg __unused, wait_result_t wr __unused)
 	uint64_t total = sweet_log_position();
 	nl_pos = total > (256u << 10) ? total - (256u << 10) : 0;    /* the boot so far (at most 256 KB) */
 	for (;;) {
-		ud_sleep_ms(50);
+		ud_sleep_ms((sweet_netlog != 0 && nl_link_up()) ? 50 : 500);
 		int mode = sweet_netlog;
 		if (mode == 0) {
 			nl_pos = sweet_log_position();
@@ -1660,7 +1660,7 @@ ud_thread(void *arg __unused, wait_result_t wr __unused)
 		SWEET_WHERE(SWEET_STALL_USB, "usb:sleep");               /* 1311 */
 		if (irq_mode) {
 			uint32_t lnk = (dwc_rd(DSTS) >> 18) & 0xf;
-			unsigned wait_ms = ud.tx_busy ? 10 : ((!ud.configured || lnk >= 3 || sweet_display_off) ? 500 : 200);
+			unsigned wait_ms = (!ud.configured || lnk >= 3) ? 500 : (ud.tx_busy ? 10 : (sweet_display_off ? 500 : 200));
 			ud_sleep_irq_ms(wait_ms);
 		} else if (fastpoll) {
 			ud_sleep_us_crit(pus);
@@ -1863,7 +1863,7 @@ ud_log_thread(void *arg __unused, wait_result_t wr __unused)
 	to.sin_port = htons(5140);
 	to.sin_addr.s_addr = htonl(0xc0a80701);         /* 192.168.7.1 */
 	for (;;) {
-		ud_sleep_ms(100);
+		ud_sleep_ms(ud.configured ? 100 : 500);
 		if (!ud.configured) {
 			continue;
 		}
