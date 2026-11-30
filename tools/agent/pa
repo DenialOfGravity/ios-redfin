@@ -783,7 +783,7 @@ case $act in
 	start)	local resume= a2=()
 		for x in "$@"; do [ "$x" = --resume ] && resume=1 || a2+=("$x"); done
 		P="$P" python3 -I "$T/phonelog.py" start "${a2[@]}" || return
-		[ -n "$resume" ] && P="$P" python3 -I "$T/track.py" resume "${a2[0]}";;
+		if [ -n "$resume" ]; then P="$P" python3 -I "$T/track.py" resume "${a2[0]}"; fi;;
 	end|note|log|holder|flashed|approve) P="$P" python3 -I "$T/phonelog.py" "$act" "$@";;
 	tasks|checkpoint|learn|learnings) P="$P" python3 -I "$T/track.py" "$act" "$@";;
 	q) queue "$@";;

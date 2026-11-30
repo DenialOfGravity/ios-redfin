@@ -484,7 +484,7 @@ run_action() {	# one request line
 			return $brc
 		fi
 		[ -n "${IN_CYCLE:-}" ] || { P="$P" setsid nohup python3 -I "$T/phonelog.py" observe --wait 300 --source "boot $rest" --quiet \
-			>>"$P/logs/phonelog-observe.log" 2>&1 </dev/null & }
+			>>"$P/logs/phonelog-observe.log" 2>&1 </dev/null 8>&- 9>&- & }	# 8/9: the state/phone lock fds, not inherited
 		echo "fastboot boot of $rest sent; its kernel is verified when iOS answers (pa snap, pa log)";;
 	flash-boot)	# NAME: owner-approved flash of the boot slot, then a reboot into it, verified
 		ok_name "$rest" || { echo "bad name"; return 1; }
@@ -509,7 +509,7 @@ run_action() {	# one request line
 		date +%s > /tmp/pa-intentional-fb
 		timeout 30 "$FB" reboot 2>&1 | tail -1
 		P="$P" setsid nohup python3 -I "$T/phonelog.py" observe --wait 300 --source "flash-boot $rest" --quiet \
-			>>"$P/logs/phonelog-observe.log" 2>&1 </dev/null &
+			>>"$P/logs/phonelog-observe.log" 2>&1 </dev/null 8>&- 9>&- &
 		echo "boot_$fslot now holds $rest; rebooting into it, verified when iOS answers (pa snap, pa log)";;
 	boot-twrp) timeout 120 "$FB" boot "$(winpath "$FB" "$P/twrp-3.7.0_11-0-redfin.img")";;
 	to-fastboot) date +%s > /tmp/pa-intentional-fb; (cd "$REPO" && timeout 20 python3 -I tools/flame-cmd.py --wait 2 reboot);;
