@@ -72,3 +72,41 @@ Full docs: project doc claude/redfin-pa-2026-11-16.md.
   (between chunk files: no data) and idle gaps (render server + app idle, no app commits, big cores < 30 %, the app
   not blocked on another thread: nothing was animating). Gaps that end with a new touch > 100 ms into them are
   skipped (that touch's response is measured instead).
+
+## 2026-11-20: TWRP shell actions (venus agent)
+`pa twrp-sh CMD` (adb shell, timeout TWRP_SH_TIMEOUT s, default 120), `pa twrp-push LOCAL /tmp/...` (push only under
+/tmp/), `pa twrp-get REMOTE LOCAL` (exec-out cat). For read-only diagnostics in a RAM-booted TWRP: never mount
+userdata/metadata, never wipe/format/decrypt, never write a partition. Backups: phone-agent.sh.pre-twrpsh, pa.pre-twrpsh.
+
+
+## 2026-11-26: low-context output (backup: pa.pre-ctx)
+- **Output cap**: when pa's stdout goes straight back to the WSL bridge (Claude's wsl__run), output over
+  PA_MAX_LINES (40) is cut to head 20 + tail 20, lines to 300 chars, and saved in full to logs/pa-out/ACT-*.txt (path
+  printed). Pipes and redirects in scripts are never cut (the cap compares pa's stdout with the bridge shell's).
+  PA_FULL=1 turns it off. `help`, `session` are exempt. Implementation: tools-claude/pa-cap.py.
+- **pa digest klog|FILE [--last S] [--after RE] [--grep RE] [--lines N] [--max N]** (tools-claude/logdigest.py): any
+  log in ~30 lines: lines that differ only in numbers grouped with counts and time span, important ones first
+  (counter-style "failed 0" doesn't count), most repeated, newest one-offs, then the path. [ts] logs are time-sorted
+  (the klog ring is dumped wrapped), so "last N" really is the newest.
+- **pa klog** gained --last S, --after RE, --max N, --digest; its tail/grep output is now time-sorted.
+- **pa oslog PROC SECS [--grep RE] [--raw] [--debug]**: bounded (≤60 s) unified log -> logs/oslog/PROC-*.txt, digested.
+- **pa help --brief**: ~28 lines (one per pa command + agent action names). **pa snap --short**: ~8 lines.
+
+## 2026-11-26: fastboot crash dumps & managed NETLOG (`pa crashdump`)
+- **`pa crashdump [LABEL] [--twrp] [--stay-twrp]`** (alias `pa crash`): saves a timestamped bundle under
+  `logs/crashes/LABEL-YYYYMMDD-HHMMSS/` with `summary.txt`, `meta.json`, `fastboot-vars.txt` (when in fastboot),
+  flushed kernel `netlog.txt` + `netlog-stall.txt`, sweetmon `mon-klog.txt` / `mon-now.json` / `mon-metrics.jsonl`,
+  `live-tail.txt`, and `boot-readme.txt` / `boot.cmdline` / `temp-overrides.json`. Compares the newest kernel uptime
+  across all log sources and highlights panic/stall/WDT/watchdog lines.
+  - **`--twrp`**: when the phone is in fastboot, RAM-boots TWRP (`twrp-3.7.0_11-0-redfin.img`), pulls and decodes the
+    UFS persistent console log (`sweetlog`, last 1025 blocks of `userdata`) and any `/sys/fs/pstore` files **before**
+    booting iOS overwrites them, then returns to fastboot (unless `--stay-twrp`).
+  - **`pa crashdump list [N]`** and **`pa crashdump show [NAME|latest]`** browse saved dumps.
+- **Automatic capture on fastboot drop**: `phone-agent.sh` `auto_usb()` tracks when iOS is up and automatically saves a
+  crash dump (`auto-fastboot-*`) if the phone unexpectedly drops into fastboot (ignoring planned `to-fastboot` and
+  `cycle` reboots; set `PA_AUTO_CRASHDUMP_TWRP=1` to include automatic TWRP rescue). `cycle_job()` also saves a crash
+  dump if a kernel resets into fastboot during boot.
+- **Managed `netlog-rx.py` (`pa netlog-start|stop|status`)**: `phone-agent.sh` now starts and monitors
+  `tools-claude/netlog-rx.py` (UDP 6666, 50 ms kernel NETLOG + polled stall dumps) alongside `sweetmon` and `live`, and
+  `netlog-rx.py` now flushes buffered partial lines after 0.5 s of silence or on `SIGUSR1` so final crash lines are not
+  held in memory. Backups: `pa.pre-crashdump`, `phone-agent.sh.pre-crashdump`, `netlog-rx.py.pre-crashdump`.

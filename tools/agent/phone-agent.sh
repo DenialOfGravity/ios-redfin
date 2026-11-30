@@ -38,6 +38,10 @@
 #   twrp-pull-venus            TWRP: /vendor/firmware/venus.mdt + venus.b0* (read only) -> recon/fw/venus
 #   twrp-pull-ipa              TWRP: /vendor/firmware/ipa_fws.* (read only) -> recon/fw/ipa
 #   twrp-pull-log              TWRP: the last 8 MiB of userdata (holds the persistent kernel log; read only) -> logs/sweetlog-<time>.bin
+#   twrp-sh CMD                TWRP: adb shell CMD (timeout TWRP_SH_TIMEOUT s, default 120). Read-only use only: never mount
+#                              userdata/metadata, never wipe/format/write a partition; scratch in /tmp
+#   twrp-push LOCAL REMOTE     TWRP: adb push LOCAL to REMOTE under /tmp/ only
+#   twrp-get REMOTE LOCAL      TWRP: adb exec-out cat REMOTE > LOCAL (LOCAL relative = under the project folder)
 #   git-pull                   git pull in the repo
 #   reload                     start this script again (after Claude updated it)
 #   ssh-key                    make the key for the phone (~/.ssh/redfin-claude) and put its public half in agent/stage
@@ -87,6 +91,13 @@
 #                              | wait [SECS] | link usb|wifi|auto | speed [MB] | frames on|off | klog-pa PA | rate MS
 #   mon install                files put the newest builds/userland/*/sweetmon -> /var/local/bin/sweetmon 755, the key
 #                              agent/sweetmon.key -> /var/local/sweetmon.key (600, ssh), then start `sweetmon -D`
+#   netlog-start / netlog-stop / netlog-status   kernel NETLOG receiver (UDP 6666, tools-claude/netlog-rx.py,
+#                              50 ms cadence + polled stall/bark dumps -> logs/netlog-*.txt; auto-started by agent)
+#   crashdump [LABEL] [--twrp] [--stay-twrp] | list [N] | show [NAME|latest]
+#                              save a crash dump bundle -> logs/crashes/LABEL-YYYYMMDD-HHMMSS/ (fastboot getvar,
+#                              netlog, sweetmon klog/now/metrics, live tail, boot README, summary.txt; --twrp boots
+#                              TWRP from RAM to also rescue UFS sweetlog + pstore before returning to fastboot).
+#                              Also triggered automatically when auto_usb sees an unexpected drop into fastboot.
 #
 # Local builds (tools-claude/localbuild, in WSL as this user, never root; output and logs in builds/):
 #   build-env                  what the build host has (cores, memory, disk, toolchain, SDKs)
@@ -146,10 +157,31 @@ mon_start() {
 	echo "sweetmon collector pid $! (http://localhost:8765/, log logs/mon/collector.log)"
 }
 
+# kernel NETLOG receiver (UDP 6666, tools-claude/netlog-rx.py): lowest-latency kernel log capture (50 ms + polled)
+NETLOGPIDF=/tmp/phone-agent-netlog.pid NETLOG=$P/tools-claude/netlog-rx.py
+netlog_running() {
+	([ -f $NETLOGPIDF ] && kill -0 "$(cat $NETLOGPIDF)" 2>/dev/null) || pgrep -f '^python3.*tools-claude/netlog-rx\.py' >/dev/null 2>&1
+}
+netlog_start() {
+	netlog_running && return 0
+	[ -f "$NETLOG" ] || return 1
+	setsid nohup python3 -u "$NETLOG" --dir "$P/logs" </dev/null >>"$P/logs/netlog-rx.out" 2>&1 &
+	echo $! > $NETLOGPIDF
+	echo "netlog-rx pid $! (UDP 6666 -> logs/netlog-*.txt)"
+}
+
+intentional_fb_recent() {
+	[ -f /tmp/pa-intentional-fb ] || return 1
+	local t now; t=$(cat /tmp/pa-intentional-fb 2>/dev/null); now=$(date +%s)
+	[[ $t =~ ^[0-9]+$ ]] && [ $((now - t)) -lt 90 ]
+}
+
 # In the background, all the time: the iOS USB Ethernet attached to WSL whenever the phone shows it
 # (usbipd attach, as after "usbipd attach --wsl" in PowerShell), its address set, the live log running.
+# Also detects unexpected drops from iOS -> fastboot and saves a crash dump automatically.
 auto_usb() {
 	sudo modprobe vhci_hcd 2>/dev/null; sudo modprobe cdc_ether 2>/dev/null
+	local seen_ios=0
 	while true; do
 		if [ -n "$USBIPD" ]; then
 			"$USBIPD" list 2>/dev/null | tr -d '\r' | awk '/^[0-9]+-[0-9]+/ && /1209:0001/ && /Shared|Not attached/ && !/Attached/ {print $1}' | while read -r b; do
@@ -179,8 +211,17 @@ auto_usb() {
 				sudo -n ip addr flush dev "$ifc"; sudo -n ip addr add 192.168.7.1/24 dev "$ifc"; sudo -n ip link set "$ifc" up
 				echo "$(date +%T) auto: $ifc up (192.168.7.1)"
 			fi
+			seen_ios=1
 			live_start
+			netlog_start >/dev/null
 			mon_start >/dev/null
+		elif [ "$seen_ios" = 1 ] && fb_here; then
+			seen_ios=0
+			if ! cycle_running && ! intentional_fb_recent; then
+				echo "$(date +%T) auto: phone dropped to fastboot -> saving crash dump"
+				P="$P" python3 -I "$P/tools-claude/crashdump.py" save auto-fastboot --auto ${PA_AUTO_CRASHDUMP_TWRP:+--twrp} \
+					>>"$P/logs/crashdump-auto.log" 2>&1 &
+			fi
 		fi
 		sleep 3
 	done
@@ -188,8 +229,9 @@ auto_usb() {
 if [ -z "${PA_LIB:-}" ]; then
 auto_usb &
 AUTO=$!
+netlog_start
 mon_start
-trap 'kill $KEEP $AUTO 2>/dev/null; live_running && kill "$(cat $LIVEPIDF)"; mon_running && kill "$(cat $MONPIDF)"; echo "phone-agent: stopped"; exit 0' INT TERM
+trap 'kill $KEEP $AUTO 2>/dev/null; live_running && kill "$(cat $LIVEPIDF)" 2>/dev/null; [ -f $NETLOGPIDF ] && kill "$(cat $NETLOGPIDF)" 2>/dev/null; mon_running && kill "$(cat $MONPIDF)" 2>/dev/null; echo "phone-agent: stopped"; exit 0' INT TERM
 fi
 
 attach() {
@@ -215,6 +257,7 @@ net() {
 	echo "$ifc up"
 	ping -c 2 -W 2 192.168.7.2
 	live_start
+	netlog_start
 }
 
 # netifs: every interface with the phone's MAC (a usbipd re-attach can leave a stale one holding 192.168.7.1),
@@ -325,6 +368,7 @@ cycle_job() {	# NAME SRC BASE CLFILE SETTLE CHECK   (runs in a background subshe
 	cy_stage fastboot
 	if fb_here; then echo "already in fastboot"
 	elif phone_up; then
+		date +%s > /tmp/pa-intentional-fb
 		(cd "$REPO" && timeout 20 python3 -I tools/flame-cmd.py --wait 2 reboot) 2>&1 | tail -3
 		cy_wait 60 fb_here || cy_fail "not in fastboot 60 s after to-fastboot (kernel hung?): the user holds Power + Vol-"
 	else
@@ -342,6 +386,7 @@ cycle_job() {	# NAME SRC BASE CLFILE SETTLE CHECK   (runs in a background subshe
 		[ $(( $(date +%s) - t_b )) -ge 300 ] && cy_fail "no answer 300 s after boot"
 		n=$((n + 1))
 		if [ $((n % 6)) = 0 ] && [ $(( $(date +%s) - t_b )) -ge 30 ] && fb_here; then
+			P="$P" python3 -I "$P/tools-claude/crashdump.py" save "cycle-$name" --auto 2>&1 | tail -8
 			cy_fail "the kernel reset into fastboot"
 		fi
 		sleep 3
@@ -404,7 +449,8 @@ run_action() {	# one request line
 		[ -n "$ADB" ] && { echo "adb devices:"; timeout 10 "$ADB" devices; }
 		ip -br addr | grep -E '192\.168\.7\.' || echo "(no phone network)"
 		ping -c 1 -W 2 192.168.7.2 >/dev/null && echo "phone answers on 192.168.7.2" || echo "phone not reachable on 192.168.7.2"
-		live_running && echo "live log running" || echo "live log not running";;
+		live_running && echo "live log running" || echo "live log not running"
+		netlog_running && echo "netlog-rx running (UDP 6666)" || echo "netlog-rx not running";;
 	attach) attach;;
 	net) net;;
 	netifs) netifs;;
@@ -416,7 +462,7 @@ run_action() {	# one request line
 		(cd "$d" && sha256sum -c "redfin-$rest.sha256" 2>&1 | grep "redfin-$rest.img") || { echo "checksum failed"; return 1; }
 		timeout 120 "$FB" boot "$(winpath "$FB" "$img")" && echo "$rest" > "$P/agent/last-boot.txt";;
 	boot-twrp) timeout 120 "$FB" boot "$(winpath "$FB" "$P/twrp-3.7.0_11-0-redfin.img")";;
-	to-fastboot) (cd "$REPO" && timeout 20 python3 -I tools/flame-cmd.py --wait 2 reboot);;
+	to-fastboot) date +%s > /tmp/pa-intentional-fb; (cd "$REPO" && timeout 20 python3 -I tools/flame-cmd.py --wait 2 reboot);;
 	adb-to-fastboot) timeout 20 "$ADB" -d reboot bootloader;;
 	fb-info) for v in product current-slot is-userspace battery-voltage battery-soc-ok off-mode-charge unlocked; do timeout 10 "$FB" getvar $v 2>&1 | grep -v -E '^(Finished|Total time)'; done;;
 	fb-reboot-bootloader) timeout 30 "$FB" reboot bootloader;;
@@ -483,9 +529,32 @@ run_action() {	# one request line
 		timeout 30 "$ADB" -d shell 'mount | grep -q " /vendor " || mount -o ro /vendor'
 		timeout 120 "$ADB" -d exec-out 'cd /vendor/firmware && tar cf - ipa_fws.* 2>/dev/null' > "$dst/ipa.tar"
 		(cd "$dst" && tar xf ipa.tar && ls -la && sha256sum ipa_fws.* | cut -c1-16);;
+	twrp-sh)
+		# 2026-11-20 venus agent: generic TWRP shell (read-only use; see the help line)
+		[ -n "$rest" ] || { echo "usage: twrp-sh CMD"; return 1; }
+		timeout "${TWRP_SH_TIMEOUT:-120}" "$ADB" -d shell "$rest"; echo "== twrp-sh exit $?";;
+	twrp-push)
+		local l r; read -r l r <<<"$rest"
+		case $r in /tmp/*) ;; *) echo "twrp-push: REMOTE must be under /tmp/"; return 1;; esac
+		[ -f "$l" ] || { echo "twrp-push: no $l"; return 1; }
+		timeout 120 "$ADB" -d push "$(wslpath -w "$l" 2>/dev/null || echo "$l")" "$r";;
+	twrp-get)
+		local r l; read -r r l <<<"$rest"
+		[ -n "$l" ] || { echo "usage: twrp-get REMOTE LOCAL"; return 1; }
+		case $l in /*) ;; *) l=$P/$l;; esac
+		mkdir -p "$(dirname "$l")"
+		timeout 300 "$ADB" -d exec-out "cat '$r'" > "$l"; ls -la "$l";;
 	twrp-pull-log)
 		local f=$P/logs/sweetlog-$(date +%Y%m%d-%H%M%S).bin
-		timeout 120 "$ADB" -d exec-out 'b=$(readlink -f /dev/block/by-name/userdata); n=$(( $(blockdev --getsize64 $b) / 4096 )); dd if=$b bs=4096 skip=$((n - 2048)) count=2048 2>/dev/null' > "$f"
+		local dev bytes skip
+		dev=$("$ADB" -d shell readlink -f /dev/block/by-name/userdata | tr -d '\r')
+		bytes=$("$ADB" -d shell blockdev --getsize64 "$dev" | tr -d '\r')
+		if [ -z "$dev" ] || [ -z "$bytes" ]; then
+			echo "twrp-pull-log: failed to query userdata (dev='$dev' bytes='$bytes')" >&2
+			return 1
+		fi
+		skip=$(( bytes / 4096 - 2048 ))
+		timeout 120 "$ADB" -d exec-out dd "if=$dev" bs=4096 "skip=$skip" count=2048 2>/dev/null > "$f"
 		ls -la "$f"; head -c 8 "$f"; echo;;
 	git-pull) (cd "$REPO" && timeout 120 git pull --ff-only);;
 	reload) echo "reloading"; RELOAD=1;;
@@ -590,6 +659,45 @@ run_action() {	# one request line
 	mon-status)
 		mon_running && echo "collector running (pid $(cat $MONPIDF))" || echo "collector not running"
 		mon_running && timeout 20 python3 -I "$MON" ctl status; tail -n 5 "$P/logs/mon/collector.log" 2>/dev/null;;
+	netlog-start) netlog_start || echo "no $NETLOG";;
+	netlog-stop)
+		if [ -f $NETLOGPIDF ] && kill -0 "$(cat $NETLOGPIDF)" 2>/dev/null; then
+			kill "$(cat $NETLOGPIDF)" && rm -f $NETLOGPIDF && echo stopped
+		elif pkill -f '^python3.*tools-claude/netlog-rx\.py' 2>/dev/null; then
+			echo stopped
+		else echo "not running"; fi;;
+	netlog-status)
+		netlog_running && echo "netlog-rx running ($(pgrep -f '^python3.*tools-claude/netlog-rx\.py' | tr '\n' ' '))" || echo "netlog-rx not running"
+		[ -f "$P/logs/.netlog-state.json" ] && cat "$P/logs/.netlog-state.json" && echo
+		tail -n 5 "$P/logs/netlog-rx.out" 2>/dev/null;;
+	crashdump)
+		local sub=
+		read -r sub _ <<<"$rest"
+		case $sub in
+		list|show) P="$P" python3 -I "$P/tools-claude/crashdump.py" $rest;;
+		save)
+			if [[ " $rest " == *" --twrp "* ]]; then
+				[ -z "${IN_CYCLE:-}" ] && cycle_running && { echo "a cycle is using the phone (cycle-status / cycle-stop)"; return 1; }
+				(
+					flock -w "${PA_LOCK_WAIT:-900}" 9 || { echo "phone busy: $(cat /tmp/pa-phone.owner 2>/dev/null)"; exit 75; }
+					echo "pid $$/$BASHPID 'crashdump $rest' since $(date +%T)" > /tmp/pa-phone.owner
+					P="$P" python3 -I "$P/tools-claude/crashdump.py" $rest
+				) 9>>/tmp/pa-phone.lock
+			else
+				P="$P" python3 -I "$P/tools-claude/crashdump.py" $rest
+			fi;;
+		*)
+			if [[ " $rest " == *" --twrp "* ]]; then
+				[ -z "${IN_CYCLE:-}" ] && cycle_running && { echo "a cycle is using the phone (cycle-status / cycle-stop)"; return 1; }
+				(
+					flock -w "${PA_LOCK_WAIT:-900}" 9 || { echo "phone busy: $(cat /tmp/pa-phone.owner 2>/dev/null)"; exit 75; }
+					echo "pid $$/$BASHPID 'crashdump $rest' since $(date +%T)" > /tmp/pa-phone.owner
+					P="$P" python3 -I "$P/tools-claude/crashdump.py" save $rest
+				) 9>>/tmp/pa-phone.lock
+			else
+				P="$P" python3 -I "$P/tools-claude/crashdump.py" save $rest
+			fi;;
+		esac;;
 	mon)
 		read -r verb args <<<"$rest"
 		if [ "$verb" = install ]; then

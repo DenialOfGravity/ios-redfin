@@ -3,15 +3,24 @@
 # inbox/outbox queue: Claude (wsl__run), subagents and the user call `pa ACTION ARGS` and get the answer at once.
 # Docs: tools-claude/README-pa.md (project doc claude/redfin-pa-2026-11-16.md).
 #
-#   pa help [ACTION]          this text, or the agent's line(s) for ACTION
+#   pa help [ACTION|--brief]  this text, the agent's line(s) for ACTION, or one line per action (--brief)
+#   Output cap: when Claude calls pa through the WSL bridge, output over PA_MAX_LINES (40) is cut to head + tail
+#                             and saved in full to logs/pa-out/ (path printed). PA_FULL=1 turns it off. Pipes and
+#                             redirects inside scripts are never cut.
 #   pa ACTION ARGS            any phone-agent action (status, phone, pull, files, poke, klog, boot, cycle-status, mon,
 #                             fpsbench, build, mkimage, ...). Screen/boot actions take the shared phone lock
 #                             (/tmp/pa-phone.lock); the rest run in parallel with each other and with the agent.
 #   pa q ACTION ARGS          send ACTION through the running agent's queue instead (needs phone-agent.sh running).
 #                             Done automatically for actions that need its sudo or must outlive this command:
-#                             cycle exp mon-start mon-stop reload attach net net-use build-apt
+#                             cycle exp mon-start mon-stop netlog-start netlog-stop reload attach net net-use build-apt
 #
 # Combined commands (new):
+#   pa crashdump [LABEL] [--twrp] [--stay-twrp] | list [N] | show [NAME|latest]   (alias: pa crash)
+#                             save a crash dump bundle -> logs/crashes/LABEL-YYYYMMDD-HHMMSS/ (fastboot getvar, flushed
+#                             kernel NETLOG, sweetmon klog/now/metrics, live tail, boot README, summary.txt).
+#                             --twrp: when in fastboot, RAM-boot TWRP first to rescue the UFS persistent log (sweetlog)
+#                             and /sys/fs/pstore before iOS overwrites them, then reboot back to fastboot.
+#                             Also saved automatically by phone-agent.sh when the phone drops unexpectedly to fastboot.
 #   pa sh CMD                 run CMD on the phone over SSH: USB, or Wi-Fi when USB doesn't answer (PA_LINK=usb|wifi)
 #   pa put LOCAL REMOTE [MODE] [--kg NOTE]
 #                             test install = `state put ... --temp`: REMOTE.st-new, sha checked, mv (never over a live
@@ -22,16 +31,25 @@
 #   pa keep KEY --manifest F  promote a temp override into manifest file F (a worktree's state/redfin.toml; commit it)
 #                             Permanent changes: edit the manifest, then `pa state apply`. All of `state ...` works too.
 #   pa get REMOTE LOCAL [gunzip]   = agent `pull` (ssh cat, size check, file-server fallback)
-#   pa klog [PA] [--tail N] [--grep RE] [--count RE]
+#   pa klog [PA] [--tail N] [--grep RE] [--count RE] [--last S] [--after RE] [--digest]
 #                             kernel log ring -> logs/klog.txt; PA default: the last-booted image's KLOG_PA, else the
-#                             collector's. Prints panic/CRASH counts plus the tail (default 15 lines) or the matches.
-#   pa snap [--json] [--drift]
+#                             collector's. Prints panic/CRASH counts plus the newest lines (default 15, time-sorted)
+#                             or the matches. --last S / --after RE: only the last S s / after the last RE line.
+#                             --digest: repeated lines grouped with counts (= pa digest klog)
+#   pa digest klog|FILE [--last S] [--after RE] [--grep RE] [--lines N] [--max N]
+#                             any log in ~30 lines (tools-claude/logdigest.py): lines differing only in numbers grouped
+#                             with counts and time span, important ones (panic/fail/stall/fallback/...) first, newest
+#                             one-offs last, then the full path. klog: pulls the ring first. Read logs this way.
+#   pa oslog PROC SECS [--grep RE] [--raw] [--debug]
+#                             bounded unified log of PROC on the phone -> logs/oslog/PROC-*.txt, printed as a digest
+#   pa snap [--json] [--drift] [--short]
 #                             one-call phone snapshot: link, uptime, kern.uuid, temps, thermal, CPU, memory, top
 #                             processes, wakeups, crashes, the sysctls in tools-claude/pa-snap.sysctls, Metal env hash,
 #                             pinned boot values, disk, temp overrides, and the last `state diff` counts (its age and
 #                             whether the kernel changed since). --drift runs a fresh diff first (~45 s).
 #                             Also prints the Metal driver per process: one "FALLBACK: NAME -> SweetMetal2 ..." line
 #                             per process the hakios-metal dispatcher tripped (reason, age), or "metal: all on hm".
+#                             --short: ~10 lines (kernel, uptime, temp/thermal, link, crashes, metal, overrides, drift)
 #   pa fallback [clear PROC...|clear all|test PROC]
 #                             (ws-hm-fallback) the hakios-metal dispatcher's fallbacks to SweetMetal2: trip markers with
 #                             their reasons (.why), m2-fallback, m2-procs, hm-off, the hm build, fallback.log's tail.
@@ -50,6 +68,8 @@
 #   pa sleep                  iOS's own sleep (power key, only when it is awake), then p disp off
 #   pa shot [NAME]            screenshot -> logs/shots/NAME-MMDD-HHMMSS.png + .thumb.jpg (360 px, cheap to look at);
 #                             finds what the display engine scans (direct slot surface or the panel buffer) first
+#                             composed: every pipe CTL0/1 stages, src rect -> dst rect, mixer blend (mdp-layers.py);
+#                             prints one line per layer (+ NAME-*.layers.txt); PA_SHOT_V1=1: VIG0 only (old)
 #   pa tap X Y | pa swipe X1 Y1 X2 Y2 [MS] | pa key N [MS]
 #                             injected touch / buttons (panel pixels 1080x2340; key 0 power, 1 vol+, 2 vol-, 3 home)
 #   pa perf on|off [--restart] | status
@@ -72,10 +92,16 @@ P=/mnt/d/ClaudeProjects/iOS_Pixel5
 T=$P/tools-claude
 PA_LIB=1 source "$T/phone-agent.sh" || { echo "pa: cannot load phone-agent.sh"; exit 2; }
 set +e
-FORWARD=" cycle exp mon-start mon-stop reload attach net net-use build-apt "
+FORWARD=" cycle exp mon-start mon-stop netlog-start netlog-stop reload attach net net-use build-apt "
 PT=/var/local/bin/toybox PTF=/var/local/bin/toybox-full
 
 pa_help() {
+	if [ "${1:-}" = --brief ]; then
+		grep -E '^#   pa [a-z]' "$T/pa" | sed 's/^#   //; s/  \+/  /' | cut -c1-118
+		echo "agent actions (pa help ACTION for args):"
+		sed -n '/^#   status /,/^set -uo/p' "$T/phone-agent.sh" | grep -E '^#   [a-z]' | awk '{print $2}' | sort -u | tr '\n' ' ' | fold -s -w 118; echo
+		return
+	fi
 	if [ -n "${1:-}" ]; then
 		grep -E "^#   (pa )?$1( |\$|/)" "$T/pa" "$T/phone-agent.sh" | sed 's/^[^#]*#   /  /' || echo "no help for $1"
 		return
@@ -130,21 +156,44 @@ klog_pa() {	# the PA for the running kernel, best guess
 	echo "$pa"
 }
 pa_klog() {
-	local pa= tail=15 grep= count= f=$P/logs/klog.txt
-	while [ $# -gt 0 ]; do case $1 in --tail) tail=$2; shift 2;; --grep) grep=$2; shift 2;; --count) count=$2; shift 2;; 0x*) pa=$1; shift;; *) echo "pa klog [PA] [--tail N] [--grep RE] [--count RE]"; return 2;; esac; done
+	local pa= tail=15 grep= count= f=$P/logs/klog.txt dg= win=()
+	while [ $# -gt 0 ]; do case $1 in --tail) tail=$2; shift 2;; --grep) grep=$2; shift 2;; --count) count=$2; shift 2;;
+		--last|--after|--max) win+=("$1" "$2"); shift 2;; --digest) dg=1; shift;; 0x*) pa=$1; shift;;
+		*) echo "pa klog [PA] [--tail N] [--grep RE] [--count RE] [--last S] [--after RE] [--digest]"; return 2;; esac; done
 	[ -n "$pa" ] || pa=$(klog_pa)
 	[ -n "$pa" ] || { echo "no KLOG_PA known (last-boot.txt / collector): give it"; return 2; }
 	run "klog $pa" | tail -2
 	[ -s "$f" ] || return 1
 	echo "PA $pa: $(wc -l < "$f") lines, panic $(grep -c 'panic(' "$f"), CRASH $(grep -c CRASH "$f"), watchdog $(grep -ci watchdog "$f") -> logs/klog.txt"
-	if [ -n "$count" ]; then echo "count /$count/: $(grep -cE -- "$count" "$f")"
-	elif [ -n "$grep" ]; then grep -E -- "$grep" "$f" | tail -n "$tail" | cut -c1-240
-	else tail -n "$tail" "$f" | cut -c1-240; fi
+	if [ -n "$dg" ]; then python3 "$T/logdigest.py" "$f" --label logs/klog.txt "${win[@]}" ${grep:+--grep "$grep"}
+	elif [ -n "$count" ]; then echo "count /$count/: $(python3 "$T/logdigest.py" "$f" "${win[@]}" --grep "$count" --lines 1 | tail -1 | sed 's/^(\([0-9]*\) of.*/\1/')"
+	else python3 "$T/logdigest.py" "$f" --label logs/klog.txt "${win[@]}" ${grep:+--grep "$grep"} --lines "$tail"; fi
+}
+pa_digest() {	# klog|FILE [logdigest options]
+	local f=${1:-}; shift 2>/dev/null
+	case $f in
+		'') echo "pa digest klog|FILE [--last S] [--after RE] [--grep RE] [--lines N] [--max N]"; return 2;;
+		klog) pa_klog --digest "$@"; return;;
+	esac
+	[ -f "$f" ] || [ ! -f "$P/$f" ] || f=$P/$f
+	[ -f "$f" ] || { echo "digest: no file $f"; return 1; }
+	python3 "$T/logdigest.py" "$f" --label "${f#$P/}" "$@"
+}
+pa_oslog() {	# PROC SECS [--grep RE] [--raw]
+	local proc=${1:-} secs=${2:-} grep= raw= lv= f
+	[ -n "$proc" ] && [[ $secs =~ ^[0-9]+$ ]] || { echo "pa oslog PROC SECS [--grep RE] [--raw] [--debug]"; return 2; }
+	shift 2; while [ $# -gt 0 ]; do case $1 in --grep) grep=$2; shift 2;; --raw) raw=1; shift;; --debug) lv=-l; shift;; *) shift;; esac; done
+	[ "$secs" -le 60 ] || { echo "oslog: SECS max 60 (wsl__run drops replies after ~80 s)"; secs=60; }
+	mkdir -p "$P/logs/oslog"; f=$P/logs/oslog/$proc-$(date +%m%d-%H%M%S).txt
+	ssh_to "$(pick_host)" "/var/local/bin/oslog -t $secs $lv $proc" > "$f" 2>&1
+	[ -s "$f" ] || { echo "oslog: no $proc lines in $secs s${lv:+ (incl. info/debug)}${lv:- (errors/defaults only; --debug adds info/debug)}"; return 0; }
+	if [ -n "$raw" ]; then python3 "$T/logdigest.py" "$f" --label "${f#$P/}" ${grep:+--grep "$grep"} --lines 40
+	else python3 "$T/logdigest.py" "$f" --label "${f#$P/}" ${grep:+--grep "$grep"}; fi
 }
 
 pa_snap() {
-	local json= h names now ph a
-	for a in "$@"; do case $a in --json) json=1;; --drift) run "state diff" >/dev/null 2>&1;; esac; done
+	local json= short= h names now ph a
+	for a in "$@"; do case $a in --json) json=1;; --short) short=1;; --drift) run "state diff" >/dev/null 2>&1;; esac; done
 	h=$(pick_host)
 	names=$(grep -vE '^\s*(#|$)' "$T/pa-snap.sysctls" 2>/dev/null | tr '\n' ' ')
 	now=$(curl -s -m 3 localhost:8765/api/now 2>/dev/null)
@@ -156,7 +205,7 @@ for n in kern.uuid $names; do o=\$(/var/local/bin/sctl \$n 2>/dev/null) && echo 
 echo "disk: \$($PT df -h /private/var | $PT tail -1)"
 EOF
 )
-	FB="$fb" PH="$ph" NOW="$now" HOST="$h" JSON="$json" PF="$P" python3 - <<'EOF'
+	FB="$fb" PH="$ph" NOW="$now" HOST="$h" JSON="$json" SHORT="$short" PF="$P" python3 - <<'EOF'
 import json, os
 ph = os.environ['PH']; host = os.environ['HOST']
 try: now = json.loads(os.environ['NOW'] or '{}')
@@ -194,6 +243,16 @@ except Exception:
 out['state'] = st
 if os.environ['JSON']:
     print(json.dumps(out, separators=(',', ':')))
+elif os.environ.get('SHORT'):
+    m = out.get('monitor') or {}
+    print(f"phone via {host}; kern.uuid {kv.get('kern.uuid', '(no ssh answer)')[:36]}")
+    for l in out['metal']: print(l)
+    if m:
+        print(f"  uptime {m.get('uptime_s')} s, link {m.get('link')}, temp max {m.get('temp_max')}, thermal {m.get('thermal')}, cpu {m.get('cpu_avg')}")
+        print(f"  crashes: {m.get('crashes')}; hot: {m.get('hot')}")
+    else: print("  (sweetmon collector not answering: pa mon-start)")
+    for k, v in st.items(): print(f"  {k}: {v}")
+    print("  (full: pa snap)")
 else:
     print(f"phone via {host}")
     for l in out['metal']: print(l)
@@ -489,7 +548,79 @@ pa_sleep() {
 	echo "asleep (iOS display $(ios_state); pa disp: $(disp_state))"
 }
 
-pa_shot() {	# [NAME] -> logs/shots/NAME-HHMMSS.png + .thumb.jpg, prints both paths and the fb-shot CLASS
+pa_shot() {	# [NAME] -> logs/shots/NAME-MMDD-HHMMSS.png + .thumb.jpg + .layers.txt: the frame the MDP composes
+	# (ws-int-tools-shot) every pipe CTL0/1 stages (tools-claude/mdp-layers.py: CTL/SSPP/LM registers via `pmem r`,
+	# read-only, the blocks `p mdp dump` reads), each surface read raw (VIG0's through pmemsnap as before), cropped by
+	# its source rect, placed at its output rect, blended in stage order with its mixer blend op. UBWC/tiled layers
+	# are not readable raw: hatched in the PNG and named in the layer lines. PA_SHOT_V1=1: the old VIG0-only shot
+	# (also the fallback when the registers can't be read).
+	[ -n "${PA_SHOT_V1:-}" ] && { pa_shot_v1 "$@"; return; }
+	local name=${1:-shot} d=$P/logs/shots stamp; stamp=$(date +%m%d-%H%M%S)
+	mkdir -p "$d"
+	local base=$d/$name-$stamp tmp=$d/.layers-$stamp L=$T/mdp-layers.py host plan out geo cls snapinfo= flip=
+	host=$(pick_host)
+	mkdir -p "$tmp"
+	# the registers, then VIG0/VIG1's SRC0 and CTL0's FLUSH again. The SSPP registers read back what the kernel last
+	# wrote: while CTL0 FLUSH (+0x18) is pending, or between the kernel's VIG0 and VIG1 writes of a flip, they name a
+	# surface the panel does not show yet (one the GPU may still be drawing: half a frame, garbage below). So only a
+	# dump with FLUSH 0 before and after and the same SRC0s is taken (up to 12 tries, ~0.25 s each).
+	local rc i settled= src='/var/local/bin/pmem r 0x0ae05014 1; /var/local/bin/pmem r 0x0ae07014 1; /var/local/bin/pmem r 0x0ae02018 1'
+	rc="$(python3 "$L" regs-cmd); echo ===; $src"
+	for i in 1 2 3 4 5 6 7 8 9 10 11 12; do
+		PA_SSH_TIMEOUT=15 ssh_to "$host" "$rc" > "$tmp/regs2.txt" 2>/dev/null </dev/null || continue
+		sed '/^===/,$d' "$tmp/regs2.txt" > "$tmp/regs.txt"
+		if [ "$(sed '1,/^===/d' "$tmp/regs2.txt" | sort)" = "$(grep -E '^0ae0(5014|7014|2018):' "$tmp/regs.txt" | sort)" ] &&
+			grep -q '^0ae02018: 00000000' "$tmp/regs.txt"; then
+			settled=1; cp "$tmp/regs.txt" "$tmp/regs-ok.txt"
+			# one surface on both halves (the usual latched state): done; halves on two surfaces (a flip that
+			# latched one pipe first) is real but brief: try a few more times for a single-surface frame
+			[ "$(grep -E '^0ae0[57]014:' "$tmp/regs.txt" | awk '{print $2}' | sort -u | wc -l)" = 1 ] && break
+		fi
+		sleep 0.05
+	done
+	[ -f "$tmp/regs-ok.txt" ] && cp "$tmp/regs-ok.txt" "$tmp/regs.txt"
+	if ! grep -q '^0ae05014:' "$tmp/regs.txt" 2>/dev/null || ! plan=$(python3 "$L" plan "$tmp/regs.txt" 2>&1); then
+		rm -rf "$tmp"
+		echo "(shot: MDP layer registers not read: VIG0-only fallback)"
+		pa_shot_v1 "$@"; return
+	fi
+	local a n p st f s
+	while read -r _ a n p st <&3; do	# fd 3: ssh and the file server read stdin
+		[ -n "$a" ] || continue
+		f=$tmp/surf-$a.bin
+		if [ "$p" = vig0 ] && [ -z "${PA_SHOT_PLAIN:-}" ] && s=$(PA_SSH_TIMEOUT=30 ssh_to "$host" \
+			"[ -x /var/local/bin/pmemsnap ] && /var/local/bin/pmemsnap /var/tmp/pa-shot.raw /var/tmp/pa-shot.regs $((n / st)) $((st / 4))" 2>/dev/null) &&
+			[ "${s%% *}" = "$a" ] && [ "$(echo "$s" | cut -d' ' -f2)" = "$n" ] &&
+			run "pull /var/tmp/pa-shot.raw $f" >/dev/null 2>&1 && [ "$(stat -c %s "$f" 2>/dev/null)" = "$n" ]; then
+			snapinfo=" pmemsnap $(echo "$s" | cut -d' ' -f4-8)"
+		else
+			run "files read /dev/pmem $a $n $f" >/dev/null 2>&1 || { sleep 0.3; run "files read /dev/pmem $a $n $f" >/dev/null 2>&1; }
+		fi
+	done 3<<< "$(grep '^read ' <<< "$plan")" </dev/null
+	# a flip between the register read and the surface reads: the frame may mix two presents (say so)
+	local now; now=$(PA_SSH_TIMEOUT=10 ssh_to "$host" '/var/local/bin/pmem r 0x0ae05014 1; /var/local/bin/pmem r 0x0ae07014 1' 2>/dev/null)
+	for a in 0ae05014 0ae07014; do
+		[ -n "$now" ] && [ "$(grep "^$a:" <<< "$now")" != "$(grep "^$a:" "$tmp/regs.txt")" ] && flip=" FLIPPED during the read"
+	done
+	out=$(python3 "$L" compose "$tmp/regs.txt" "$tmp" "$tmp/frame.bgra" 2>&1) || { echo "shot: compose failed: $out"; rm -rf "$tmp"; return 1; }
+	geo=$(head -1 <<< "$out"); geo=${geo#frame }
+	cls=$(python3 "$T/fb-shot.py" "$tmp/frame.bgra" "$base.png" 2 "$geo")
+	rm -rf "$tmp"
+	python3 - "$base.png" "$base.thumb.jpg" <<'EOF' 2>/dev/null
+import sys
+from PIL import Image
+im = Image.open(sys.argv[1]).convert('RGB'); im.thumbnail((360, 780)); im.save(sys.argv[2], quality=70)
+EOF
+	local nl na; nl=$(grep -c '^layer ' <<< "$out"); na=$(grep '^layer ' <<< "$out" | awk '{print $6}' | sort -u | wc -l)
+	grep '^layer ' <<< "$out" > "$base.layers.txt"
+	local st; [ -n "$settled" ] && st="latched, $i reg reads" || st="NOT SETTLED: flush pending or pipes mid-flip in $i reads, may show a frame not yet on the panel"
+	echo "${base#$P/}.png (composed: $nl layers, $na surfaces$snapinfo$flip; $st; $geo) class $cls; thumbnail ${base#$P/}.thumb.jpg"
+	sed 's/^/  /' "$base.layers.txt"
+	grep -q 'NOT READ' "$base.layers.txt" && echo "  (hatched = a layer that could not be read raw, see NOT READ above)"
+	return 0
+}
+
+pa_shot_v1() {	# [NAME] (the pre-ws-int-tools-shot shot: VIG0's surface only) -> logs/shots/NAME-HHMMSS.png + .thumb.jpg, prints both paths and the fb-shot CLASS
 	local name=${1:-shot} d=$P/logs/shots stamp; stamp=$(date +%m%d-%H%M%S)
 	mkdir -p "$d"
 	local base=$d/$name-$stamp regs=$d/.vig0-$stamp.bin raw=$d/.raw-$stamp.bin snap=
@@ -575,6 +706,29 @@ pa_trace() {	# NAME SECS [--swipe pages|cc|none] [--procs LIST] [--app NAME]
 }
 
 act=${1:-help}; shift 2>/dev/null
+
+to_bridge() {	# 0 when stdout goes straight back to the WSL bridge (Claude's wsl__run): not into a pipe or a file
+	local me p=$$ pp
+	me=$(readlink /proc/$$/fd/1) || return 1
+	while [ "$p" -gt 1 ]; do
+		pp=$(sed 's/.*) [A-Za-z] \([0-9]*\).*/\1/' /proc/$p/stat 2>/dev/null) || return 1
+		[ -n "$pp" ] || return 1
+		if tr '\0' ' ' < /proc/$pp/cmdline 2>/dev/null | grep -q wsl_bridge.py; then
+			[ "$(readlink /proc/$p/fd/1)" = "$me" ]; return
+		fi
+		p=$pp
+	done
+	return 1
+}
+CAP_PID=
+case $act in session|session-stop|help|-h|--help) ;; *)
+	if [ "${PA_FULL:-0}" != 1 ] && to_bridge; then
+		exec 3>&1 > >(python3 "$T/pa-cap.py" "$P/logs/pa-out/$act-$(date +%m%d-%H%M%S)-$$.txt" "${PA_MAX_LINES:-40}" >&3) 2>&1
+		CAP_PID=$!
+	fi;;
+esac
+cap_done() { local rc=$?; [ -n "$CAP_PID" ] && { exec >&- 2>&-; wait "$CAP_PID" 2>/dev/null; }; exit $rc; }
+trap cap_done EXIT
 case $act in
 	help|-h|--help) pa_help "${1:-}";;
 	q) queue "$@";;
@@ -582,6 +736,9 @@ case $act in
 	put) pa_put "$@";;
 	get) run "pull $*";;
 	klog) pa_klog "$@";;
+	digest) pa_digest "$@";;
+	oslog) pa_oslog "$@";;
+	crashdump|crash) run "crashdump $*";;
 	snap) pa_snap "$@";;
 	fallback) pa_fallback "$@";;
 	revert) run "state revert $*";;

@@ -1,0 +1,1 @@
+LineageOS/android_external_avb cb5eae91a6b83e1394882decbf6de133239107e1 (avbtool.py: Apache-2.0 / MIT, see LICENSE)
