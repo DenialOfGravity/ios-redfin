@@ -3,7 +3,7 @@
 # hardware? Run in WSL against the iOS root image (read-only), optionally with the D22 DeviceTree and kernelcache.
 # Prints one compact report (also saved to bt-spike-report.txt) for docs/redfin/qol-plan.md WS-B stage 2.
 #
-#   tools-claude/bt-spike.sh ROOT [--adt DeviceTree.d22ap.im4p] [--kc kernelcache] [--out FILE] [--max N]
+#   tools/agent/bt-spike.sh ROOT [--adt DeviceTree.d22ap.im4p] [--kc kernelcache] [--out FILE] [--max N]
 #
 # ROOT = a mounted root (directory) or the root image file (mounted read-only at /mnt/bt-spike, needs sudo and
 # hfsplus). --adt: raw ADT or IM4P (tools/adt.py; lzfse needed if compressed). --kc: a decompressed kernelcache

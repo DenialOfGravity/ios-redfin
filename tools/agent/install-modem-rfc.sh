@@ -12,7 +12,7 @@
 # Source: Stock/extracted/redfin/modem_pr_so/ (from the factory radio image g7250-00264-230619-B. Its modem.mdt/.b22
 # match the phone's own (recon/fw), so it is the same build). Google/Qualcomm files: never into git.
 #
-# Usage (WSL, with tools-claude/phone-agent.sh running and the phone up in iOS):
+# Usage (WSL, with tools/agent/phone-agent.sh running and the phone up in iOS):
 #   install-modem-rfc.sh                 put all 59 modules (about 46 MB)
 #   install-modem-rfc.sh --only 549_38_0.mbn [NAME...]   put only these
 #   install-modem-rfc.sh --remove [MANIFEST]  rollback: remove exactly the files a manifest says this script added

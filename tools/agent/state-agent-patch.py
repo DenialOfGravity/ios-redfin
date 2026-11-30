@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """state-agent-patch.py: add the `state ...` action (tools/state.py) to the phone agent.
 
-  python3 tools-claude/state-agent-patch.py            write tools-claude/phone-agent.sh.state-new from the live
+  python3 tools/agent/state-agent-patch.py            write tools/agent/phone-agent.sh.state-new from the live
                                                        phone-agent.sh (the live file is not touched)
-  python3 tools-claude/state-agent-patch.py --install  the same, then phone-agent.sh -> phone-agent.sh.pre-state and
+  python3 tools/agent/state-agent-patch.py --install  the same, then phone-agent.sh -> phone-agent.sh.pre-state and
                                                        the new version in its place; then send the agent `reload`
                                                        (only when no other agent is mid-request: check agent/inbox)
 Idempotent: a phone-agent.sh that already has the action is left as it is.
@@ -14,7 +14,7 @@ D = os.path.dirname(os.path.abspath(__file__))
 LIVE, NEW = os.path.join(D, 'phone-agent.sh'), os.path.join(D, 'phone-agent.sh.state-new')
 DOC_ANCHOR = "#   cycle-stop                 stop at the next stage boundary (never inside fastboot boot); cycle-kill: at once\n"
 DOC = """#
-# Phone state (ws-tools-state: tools/state.py + state/redfin.toml in git; copy in tools-claude/state.py):
+# Phone state (ws-tools-state: tools/state.py + state/redfin.toml in git; copy in tools/agent/state.py):
 #   state diff [--json]        the phone vs the manifest: drift report (expected last line "state diff: no drift ...")
 #   state apply [--dry-run] [--retire]   install exactly the drifted files/flags, set sysctls, restart only the named
 #                              processes, re-dump and verify; never reboots or flashes (refused while a cycle runs)

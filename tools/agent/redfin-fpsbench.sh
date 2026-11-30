@@ -20,7 +20,7 @@
 #    start temp + wait go into new TSV columns.
 #  - Settings via `openapp com.apple.Preferences` over SSH (the home-page-2 tap only as fallback): column 'set via'.
 #  - deterministic home page 1 before the pages and cc phases: panel-buffer screenshot (/dev/pmem 0xa0000000) is
-#    classified against tools-claude/fbref/*.feat (page1/page2/ccopen/settings-*) by fb-shot.py, then fixed
+#    classified against tools/agent/fbref/*.feat (page1/page2/ccopen/settings-*) by fb-shot.py, then fixed
 #    (swipe right / home) and checked again; tries in 'pg1 tries *' columns.
 #  - a screenshot at the start of each measured phase -> logs/bench/RUN-PHASE.png, class in 'chk *' columns
 #    (settings: ps=ok|no + screenshot class).
@@ -29,6 +29,7 @@
 #    klog.py pull only when that file is not growing or lacks the end marker ('klog src' column: mon|pull).
 set -uo pipefail
 P=/mnt/d/ClaudeProjects/iOS_Pixel5
+T=${T:-$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)}	# tools/agent in the checkout
 REPO=${REPO:-$HOME/ios-redfin}
 LABEL=${1:-run}; PA=${2:-}
 # default klog PA: the one sweetmon found for the running kernel (now.json klog.pa), else the old constant
@@ -64,7 +65,7 @@ SSH=0; ph true && SSH=1
 # display state: on | off | unknown (an old kernel without p disp and no display line in the last 256 KiB)
 disp() {
 	c "p disp" >/dev/null; s 0.4
-	local l; l=$(timeout 60 python3 "$P/tools-claude/klog-tail.py" "$PA" 262144 2>/dev/null | tr -d '\0' | grep -a -o 'SWEET FB: display o[nf]*' | tail -1)
+	local l; l=$(timeout 60 python3 "$T/klog-tail.py" "$PA" 262144 2>/dev/null | tr -d '\0' | grep -a -o 'SWEET FB: display o[nf]*' | tail -1)
 	case $l in *on) echo on;; *off) echo off;; *) echo unknown;; esac
 }
 cpus() { ph "/var/local/bin/psx $1" | awk -v n="$1" '$5 == n { print $4; exit }'; }
@@ -81,15 +82,15 @@ shot() {
 	[ -n "${1:-}" ] && png=$P/logs/bench/$RUN-$1.png
 	rm -f "$RAW" "$rg"
 	(cd "$REPO" && timeout 20 python3 -I tools/flame-files.py read /dev/pmem 0x0ae05000 64 "$rg") >/dev/null 2>&1
-	w=$(python3 -I "$P/tools-claude/fb-shot.py" --where "$rg" "${KF:-}" 2>/dev/null)
+	w=$(python3 -I "$T/fb-shot.py" --where "$rg" "${KF:-}" 2>/dev/null)
 	[[ $w =~ ^ubwc\  ]] && { SHOTSRC=ubwc; rm -f "$rg"; echo ubwc; return; }	# xnu 1111: compressed scanout, no raw shot
 	[[ $w =~ ^(direct|blit)\ 0x[0-9a-f]+\ [0-9]+\  ]] && read -r kind pa len geo _ <<<"$w"
 	SHOTSRC=$kind
 	rm -f "$rg"
 	(cd "$REPO" && timeout 40 python3 -I tools/flame-files.py read /dev/pmem "$pa" "$len" "$RAW") >/dev/null 2>&1
 	[ -s "$RAW" ] || { echo noshot; return; }
-	if [ "$geo" = - ]; then python3 -I "$P/tools-claude/fb-shot.py" "$RAW" "$png" 3 2>/dev/null || echo noshot
-	else python3 -I "$P/tools-claude/fb-shot.py" "$RAW" "$png" 3 "$geo" 2>/dev/null || echo noshot; fi
+	if [ "$geo" = - ]; then python3 -I "$T/fb-shot.py" "$RAW" "$png" 3 2>/dev/null || echo noshot
+	else python3 -I "$T/fb-shot.py" "$RAW" "$png" 3 "$geo" 2>/dev/null || echo noshot; fi
 	rm -f "$RAW"
 }
 # page1 [NAME]: get to home page 1 and check it by screenshot; echoes "TRIES CLASS" (TRIES "fail" after 4 looks)
@@ -196,11 +197,11 @@ if [ -n "$KF" ] && [ "$(stat -c %s "$KF" 2>/dev/null || echo 0)" -gt "$KS0" ]; t
 		s 1
 	done
 fi
-[ $KSRC = pull ] && timeout 300 python3 "$P/tools-claude/klog.py" "$PA" >/dev/null
+[ $KSRC = pull ] && timeout 300 python3 "$T/klog.py" "$PA" >/dev/null
 echo "klog source: $KSRC"
 D1=$(tr -d '\0' < "$KLOG" | grep -a -o 'SWEET FB: display o[nf]*' | tail -1 | awk '{print $NF}')
 cpu() { [ -n "$1" ] && [ -n "$2" ] && awk -v a="$1" -v b="$2" -v t0="$T0" -v t1="$T1" 'BEGIN { printf "%.1f", 100 * (b - a) / (t1 - t0) }' || echo -; }
-python3 -I "$P/tools-claude/fps-parse.py" "$KLOG" "$RUN" "$P/logs/fpsbench2.tsv" \
+python3 -I "$T/fps-parse.py" "$KLOG" "$RUN" "$P/logs/fpsbench2.tsv" \
 	disp0="$D0" disp1="${D1:-unknown}" settings="$SET" bbd_cpu="$(cpu "$B0" "$B1")" sb_cpu="$(cpu "$S0" "$S1")" \
 	temp0="$TEMP0" twait="$TWAIT" setvia="$SETVIA" pg1_pages="${PG1P:--}" pg1_cc="${PG1C:--}" chk_pages="$CHKP" \
 	chk_settings="$CHKS" chk_cc="$CHKC" ksrc="$KSRC"

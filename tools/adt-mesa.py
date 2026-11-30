@@ -5,7 +5,7 @@
     adt-mesa.py IN OUT --remove take it out again
     adt-mesa.py IN --check      print whether IN has the node (exit 0 yes, 1 no)
 
-Used by tools-claude/mkimage.py when MKIMAGE_ADT_MESA=1 (the base image's ADT gets the node), so a test image
+Used by tools/agent/mkimage.py when MKIMAGE_ADT_MESA=1 (the base image's ADT gets the node), so a test image
 needs no new ADT build. Phandle = highest AAPL,phandle in the tree + 1. Nothing else in the tree changes.
 """
 import os

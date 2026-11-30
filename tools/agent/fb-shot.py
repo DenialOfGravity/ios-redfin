@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """fb-shot.py RAW PNG [STEP]: panel-buffer dump (/dev/pmem 0xa0000000, 1088x2340 BGRA, stride 4352; same layout as
 agent/tmp/fb2png.py) -> PNG (every STEP-th pixel, default 3), then print one word CLASS:DIST:LUM
-  CLASS = nearest reference in tools-claude/fbref/*.feat (mean abs luminance difference on a 25x35 grid of
+  CLASS = nearest reference in tools/agent/fbref/*.feat (mean abs luminance difference on a 25x35 grid of
           the area below the status bar) when DIST <= 15 (page1 vs page2 is ~33), else 'dark' (LUM < 25) or 'other'.
-fb-shot.py --mkref NAME RAW|PNG  store the grid as tools-claude/fbref/NAME.feat (PNG: one this script wrote, step 3)
+fb-shot.py --mkref NAME RAW|PNG  store the grid as tools/agent/fbref/NAME.feat (PNG: one this script wrote, step 3)
 fb-shot.py RAW PNG STEP WxH:STRIDE   RAW is a direct-scanout slot surface (e.g. 1125x2436:4608 BGRA, rkernel 0975+
           sweetscanout=2, `p scanout 1`): it is sampled nearest-neighbour into the panel's 1080x2340 geometry, so the
           PNG and the CLASS grid match the old panel-buffer shots and the fbref/*.feat references.

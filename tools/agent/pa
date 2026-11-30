@@ -1,7 +1,7 @@
 #!/bin/bash
 # pa: the phone agent as a direct command (WSL). Same actions, checks and logs as phone-agent.sh, without the
 # inbox/outbox queue: Claude (wsl__run), subagents and the user call `pa ACTION ARGS` and get the answer at once.
-# Docs: tools-claude/README-pa.md (project doc claude/redfin-pa-2026-11-16.md).
+# Docs: tools/agent/README-pa.md (project doc claude/redfin-pa-2026-11-16.md).
 #
 #   pa help [ACTION|--brief]  this text, the agent's line(s) for ACTION, or one line per action (--brief)
 #   Output cap: when Claude calls pa through the WSL bridge, output over PA_MAX_LINES (40) is cut to head + tail
@@ -37,14 +37,14 @@
 #                             or the matches. --last S / --after RE: only the last S s / after the last RE line.
 #                             --digest: repeated lines grouped with counts (= pa digest klog)
 #   pa digest klog|FILE [--last S] [--after RE] [--grep RE] [--lines N] [--max N]
-#                             any log in ~30 lines (tools-claude/logdigest.py): lines differing only in numbers grouped
+#                             any log in ~30 lines (tools/agent/logdigest.py): lines differing only in numbers grouped
 #                             with counts and time span, important ones (panic/fail/stall/fallback/...) first, newest
 #                             one-offs last, then the full path. klog: pulls the ring first. Read logs this way.
 #   pa oslog PROC SECS [--grep RE] [--raw] [--debug]
 #                             bounded unified log of PROC on the phone -> logs/oslog/PROC-*.txt, printed as a digest
 #   pa snap [--json] [--drift] [--short]
 #                             one-call phone snapshot: link, uptime, kern.uuid, temps, thermal, CPU, memory, top
-#                             processes, wakeups, crashes, the sysctls in tools-claude/pa-snap.sysctls, Metal env hash,
+#                             processes, wakeups, crashes, the sysctls in tools/agent/pa-snap.sysctls, Metal env hash,
 #                             pinned boot values, disk, temp overrides, and the last `state diff` counts (its age and
 #                             whether the kernel changed since). --drift runs a fresh diff first (~45 s).
 #                             Also prints the Metal driver per process: one "FALLBACK: NAME -> SweetMetal2 ..." line
@@ -79,17 +79,17 @@
 #                             wake the display, record sweettrace (+ Core Animation and hakios-metal events) while
 #                             swiping, pull, analyse -> logs/traces/NAME-*/ report.txt, summary.json, perfetto.json
 #   pa session NAME [SECS] [--chunk S] [--shots S] [--pull auto|live|end] [--no-analyse] [--no-lock] [--no-rotate]
-#                             free-form UI session recorder (tools-claude/pa-session.sh): you use the phone, it records
+#                             free-form UI session recorder (tools/agent/pa-session.sh): you use the phone, it records
 #                             sweettrace in back-to-back chunks, a screenshot every 3 s and the klog (default 180 s; no
 #                             input, no wake/sleep), then session-analyse.py -> logs/sessions/NAME-*/ report.txt/.html
 #   pa session-stop           stop a running session early
 #   pa tidy [AREA...] [--days N] [--apply]
-#                             tools-claude/pa-tidy.py: dry run (default) of what can be archived in images, builds,
+#                             tools/agent/pa-tidy.py: dry run (default) of what can be archived in images, builds,
 #                             logs, worktrees, scratch; --apply AREA moves (never deletes) to PF/attic/<date> or
-#                             ~/attic/<date> with INDEX.tsv. Report in logs/tidy/. Keep list: tools-claude/tidy-keep.txt
+#                             ~/attic/<date> with INDEX.tsv. Report in logs/tidy/. Keep list: tools/agent/tidy-keep.txt
 set -uo pipefail
 P=/mnt/d/ClaudeProjects/iOS_Pixel5
-T=$P/tools-claude
+T=${T:-$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)}	# tools/agent in the checkout
 PA_LIB=1 source "$T/phone-agent.sh" || { echo "pa: cannot load phone-agent.sh"; exit 2; }
 set +e
 FORWARD=" cycle exp mon-start mon-stop netlog-start netlog-stop reload attach net net-use build-apt "
@@ -111,7 +111,7 @@ pa_help() {
 }
 
 queue() {	# ACTION ARGS through the running agent
-	pgrep -f 'tools-claude/phone-agent.sh' >/dev/null || { echo "pa: the phone agent isn't running (needed for: $1). Start it in WSL."; return 69; }
+	pgrep -f '(tools-claude|tools/agent)/phone-agent.sh' >/dev/null || { echo "pa: the phone agent isn't running (needed for: $1). Start it in WSL."; return 69; }
 	local n="pa-$(date +%s%N)-$$" i
 	echo "$*" > "$IN/$n.req"
 	for i in $(seq "${PA_QUEUE_WAIT:-600}"); do [ -f "$OUT/$n.out" ] && break; sleep 1; done
@@ -549,7 +549,7 @@ pa_sleep() {
 }
 
 pa_shot() {	# [NAME] -> logs/shots/NAME-MMDD-HHMMSS.png + .thumb.jpg + .layers.txt: the frame the MDP composes
-	# (ws-int-tools-shot) every pipe CTL0/1 stages (tools-claude/mdp-layers.py: CTL/SSPP/LM registers via `pmem r`,
+	# (ws-int-tools-shot) every pipe CTL0/1 stages (tools/agent/mdp-layers.py: CTL/SSPP/LM registers via `pmem r`,
 	# read-only, the blocks `p mdp dump` reads), each surface read raw (VIG0's through pmemsnap as before), cropped by
 	# its source rect, placed at its output rect, blended in stage order with its mixer blend op. UBWC/tiled layers
 	# are not readable raw: hatched in the PNG and named in the layer lines. PA_SHOT_V1=1: the old VIG0-only shot

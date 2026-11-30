@@ -25,8 +25,9 @@ TEST_PORT = 18765
 BASE_URL = f"http://127.0.0.1:{TEST_PORT}"
 AUTH_SECRET = "test-passphrase-redfin-e2e"
 SERVER_SCRIPT = str(Path(__file__).resolve().parent / "server.py")
-SCRATCH_REL = "mcp-server/.test_scratch"
-SCRATCH_ABS = Path(__file__).resolve().parent / ".test_scratch"
+# scratch inside the pf root (the workspace), independent of where this checkout lives
+SCRATCH_REL = "scratch/mcp-e2e"
+SCRATCH_ABS = Path(os.environ.get("REDFIN_PF_ROOT", "/mnt/d/ClaudeProjects/iOS_Pixel5")) / SCRATCH_REL
 
 PNG_1X1_BYTES = base64.b64decode(
     "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="

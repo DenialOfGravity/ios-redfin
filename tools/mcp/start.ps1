@@ -108,7 +108,7 @@ try {
     )
     Add-WslEnvVars -Names $forwardVars
 
-    wsl bash /mnt/d/ClaudeProjects/iOS_Pixel5/mcp-server/start.sh
+    wsl --cd ~ bash ios-redfin/tools/mcp/start.sh
 }
 finally {
     if ($tunnelProc -and -not $tunnelProc.HasExited) {

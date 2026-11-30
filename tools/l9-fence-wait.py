@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """L9 fence-wait cost from a sweettrace (.swtr/.red): kernel GPU_WAIT calls per thread (count, timeouts, on-CPU inside,
 wakeups inside), GPU end stamp -> wait END and -> SCAN_FLIP latency, 0999 GPU_IRQ counts and GPU end -> IRQ.
-  l9-fence-wait.py TRACE [path/to/sweet-trace.py]   (default tools-claude/sweet-trace.py)"""
+  l9-fence-wait.py TRACE [path/to/sweet-trace.py]   (default tools/agent/sweet-trace.py)"""
 import sys, collections, bisect, importlib.util, statistics as stt
-spec = importlib.util.spec_from_file_location('st', sys.argv[2] if len(sys.argv) > 2 else 'tools-claude/sweet-trace.py')
+spec = importlib.util.spec_from_file_location('st', sys.argv[2] if len(sys.argv) > 2 else 'tools/agent/sweet-trace.py')
 st = importlib.util.module_from_spec(spec); spec.loader.exec_module(st)
 T = st.Trace(sys.argv[1])
 toms = lambda d: d * T.numer / T.denom / 1e6

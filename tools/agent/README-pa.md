@@ -1,4 +1,4 @@
-# pa (tools-claude/pa)
+# pa (tools/agent/pa)
 
 The phone agent as a direct command. `pa help` lists everything; `pa help ACTION` shows one action.
 Full docs: project doc claude/redfin-pa-2026-11-16.md.
@@ -34,12 +34,12 @@ Full docs: project doc claude/redfin-pa-2026-11-16.md.
 
     pa session NAME [SECS=180] [--chunk 15] [--shots 3] [--pull auto|live|end] [--no-analyse] [--no-lock] [--no-rotate]
     pa session-stop                                   (or Ctrl-C in the session's terminal)
-    python3 tools-claude/session-analyse.py DIR [--gap-ms 50] [--resp-ms 100] [--launch-ms 600] [--worst 15]
+    python3 tools/agent/session-analyse.py DIR [--gap-ms 50] [--resp-ms 100] [--launch-ms 600] [--worst 15]
 
 - Run it in a WSL terminal (it lasts SECS + pull + analysis; through wsl__run use start_job). Wake the phone yourself
   first: the session injects nothing, never wakes/sleeps the display, restarts nothing. It holds the phone lock and
   refuses while a cycle or another sweettrace runs. Use the phone between "RECORDING STARTED" and "STOPPED".
-- Trace (tools-claude/pa-session.sh writes a small dash script to /var/tmp/pa-sess-NAME/; session.log and
+- Trace (tools/agent/pa-session.sh writes a small dash script to /var/tmp/pa-sess-NAME/; session.log and
   manifest.json "trace_mode" say which mode ran):
   - rotate (the phone's sweettrace says "rotate" in `sweettrace -V`, sweettrace 2 from branch ws-tools-sweettrace-rotate):
     ONE `sweettrace -t SECS -s CHUNK` for the whole session: one kdebug session, a new file every CHUNK s, no gap at all
@@ -83,8 +83,8 @@ userdata/metadata, never wipe/format/decrypt, never write a partition. Backups: 
 - **Output cap**: when pa's stdout goes straight back to the WSL bridge (Claude's wsl__run), output over
   PA_MAX_LINES (40) is cut to head 20 + tail 20, lines to 300 chars, and saved in full to logs/pa-out/ACT-*.txt (path
   printed). Pipes and redirects in scripts are never cut (the cap compares pa's stdout with the bridge shell's).
-  PA_FULL=1 turns it off. `help`, `session` are exempt. Implementation: tools-claude/pa-cap.py.
-- **pa digest klog|FILE [--last S] [--after RE] [--grep RE] [--lines N] [--max N]** (tools-claude/logdigest.py): any
+  PA_FULL=1 turns it off. `help`, `session` are exempt. Implementation: tools/agent/pa-cap.py.
+- **pa digest klog|FILE [--last S] [--after RE] [--grep RE] [--lines N] [--max N]** (tools/agent/logdigest.py): any
   log in ~30 lines: lines that differ only in numbers grouped with counts and time span, important ones first
   (counter-style "failed 0" doesn't count), most repeated, newest one-offs, then the path. [ts] logs are time-sorted
   (the klog ring is dumped wrapped), so "last N" really is the newest.
@@ -107,6 +107,6 @@ userdata/metadata, never wipe/format/decrypt, never write a partition. Backups: 
   `cycle` reboots; set `PA_AUTO_CRASHDUMP_TWRP=1` to include automatic TWRP rescue). `cycle_job()` also saves a crash
   dump if a kernel resets into fastboot during boot.
 - **Managed `netlog-rx.py` (`pa netlog-start|stop|status`)**: `phone-agent.sh` now starts and monitors
-  `tools-claude/netlog-rx.py` (UDP 6666, 50 ms kernel NETLOG + polled stall dumps) alongside `sweetmon` and `live`, and
+  `tools/agent/netlog-rx.py` (UDP 6666, 50 ms kernel NETLOG + polled stall dumps) alongside `sweetmon` and `live`, and
   `netlog-rx.py` now flushes buffered partial lines after 0.5 s of silence or on `SIGUSR1` so final crash lines are not
   held in memory. Backups: `pa.pre-crashdump`, `phone-agent.sh.pre-crashdump`, `netlog-rx.py.pre-crashdump`.

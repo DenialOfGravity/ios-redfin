@@ -1,4 +1,4 @@
-# Desired state of the redfin phone. Edit in git, then `state apply` (tools/state.py, state/README.md).
+# Desired state of the redfin phone. Edit in git, then `state apply` (tools/agent/state.py, state/README.md).
 [meta]
 schema = 1
 device = "redfin"

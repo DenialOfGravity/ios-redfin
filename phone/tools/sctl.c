@@ -4,7 +4,7 @@
  *   walks the kernel's OID tree with {0,2} next + {0,1} name (ws-tools-state).
  *   read:  "NAME: VALUE"            (int/quad in decimal; strings as-is; opaque data as hex bytes)
  *   write: "NAME: OLD -> NEW"       (VALUE decimal or 0x hex, optional leading '-'; a string for string sysctls)
- * The output is parsed by tools-claude/sweetmon/collector.py ("NAME: INT") and agent scripts; keep its shape.
+ * The output is parsed by tools/agent/sweetmon/collector.py ("NAME: INT") and agent scripts; keep its shape.
  * Rewrite of the original int-only sctl (2026-10-29, source not in git): long string sysctls (kern.sweet_bb_stats,
  * kern.sweet_ssr_state, ...) were read into a 4-byte buffer and failed with ENOMEM; "0x10" was atoi()'d to 0 and
  * written silently. Now the buffer is sized by a first sysctlbyname(NULL) call and retried on ENOMEM, the type comes

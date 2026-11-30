@@ -35,7 +35,7 @@ Auto-Brightness, True Tone, and kernel-driven MPSS/IPA/QRTR modem bring-up are o
 | Camera | Back (IMX363 12 MP stills & 4K/1080p60 `4032x2268` video) and front (IMX355) via `RedwoodAudio.driver` |
 | Audio & Haptics | Speakers, microphones, haptics (`RedwoodAudio.driver` + ADSP FastRPC) |
 | Charging | USB charging while iOS runs: up to 900 mA on USB 3 ports (`kern.sweet_chg`) |
-| Controls & State | `SweetControl.app` (`sweetctl`) for switches/pinned boot settings; declarative phone manifest in `state/redfin.toml` (`tools/state.py`) |
+| Controls & State | `SweetControl.app` (`sweetctl`) for switches/pinned boot settings; declarative phone manifest in `state/redfin.toml` (`tools/agent/state.py`) |
 
 **Partial / in progress**
 

@@ -9,7 +9,7 @@ in PF/work/syms/), and kernel frames `__kernel__ + OFF` from the kernel Mach-O (
 the last-booted image's kernel). Images outside the cache (backboardd, app binaries) stay as they are.
 --top N adds a summary: for the focus process, the N heaviest leaf frames of threads that were not idle.
 
-  python3 tools-claude/spindump-sym.py logs/research/mtltrace/sd2.spindump.txt -o sd2.sym.txt --top 25
+  python3 tools/agent/spindump-sym.py logs/research/mtltrace/sd2.spindump.txt -o sd2.sym.txt --top 25
 """
 import argparse, bisect, gzip, os, re, subprocess, sys, collections
 

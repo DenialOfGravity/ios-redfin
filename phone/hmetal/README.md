@@ -45,7 +45,7 @@ Formerly not covered here: `MESA=1` (the in-process ir3 compiler; needs a Mesa h
 ## H2: first run on the phone (not done yet; steps only)
 
 1. Build in WSL: push the branch, then `build hmetal` is not a localbuild target yet. Either add a `build_hmetal()` to
-   tools-claude/localbuild/build.sh calling `ios_env; cd "$R"; sh phone/hmetal/build.sh; cp phone/hmetal/out/* "$OUT/"`,
+   tools/agent/localbuild/build.sh calling `ios_env; cd "$R"; sh phone/hmetal/build.sh; cp phone/hmetal/out/* "$OUT/"`,
    or run it by hand in WSL after `ios_env` (so that work/userland/bin/ios-cc exists): `sh phone/hmetal/build.sh`.
 2. Copy `out/hakios-metal-probe` to the phone with the agent's `files put` (e.g. /var/local/bin/hakios-metal-probe).
    No reboot and no new image: it is a userland program on the existing GPU service.

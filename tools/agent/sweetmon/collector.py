@@ -1592,7 +1592,7 @@ class Collector:
             os.unlink(part)
         tr.out_file = outname
         log.info('trace %s: %s %d bytes (%s, %.1f s)', tr.name, outname, n, how, tr.decomp['s'])
-        tools = os.path.join(self.root, 'tools-claude')
+        tools = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
         t1 = time.time()
         if tr.kind == 'kdebug':
             cmd = [sys.executable, '-I', os.path.join(tools, 'sweet-trace.py'), out, '--summary-json',

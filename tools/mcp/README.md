@@ -14,7 +14,7 @@ D:\ClaudeProjects\iOS_Pixel5\mcp-server\start.ps1
 ```
 Or inside WSL:
 ```bash
-/mnt/d/ClaudeProjects/iOS_Pixel5/mcp-server/start.sh
+~/ios-redfin/tools/mcp/start.sh
 ```
 Default MCP endpoint: `http://127.0.0.1:8787/mcp`
 
@@ -116,5 +116,5 @@ If you already have a home server running `nginx` with TLS and a public domain (
 ## Running the Localhost E2E Test
 
 ```bash
-~/.venvs/redfin-mcp/bin/python /mnt/d/ClaudeProjects/iOS_Pixel5/mcp-server/test_e2e.py
+~/.venvs/redfin-mcp/bin/python ~/ios-redfin/tools/mcp/test_e2e.py
 ```

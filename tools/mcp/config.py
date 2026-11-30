@@ -67,6 +67,7 @@ def load_or_create_auth_secret() -> tuple[str, bool]:
 
 AUTH_SECRET, AUTH_SECRET_GENERATED = load_or_create_auth_secret()
 
+AGENT_DIR: Path = Path(__file__).resolve().parent.parent / "agent"  # tools/agent in this checkout
 PF_ROOT: Path = Path(os.environ.get("REDFIN_PF_ROOT", "/mnt/d/ClaudeProjects/iOS_Pixel5")).resolve()
 REPO_ROOT: Path = Path(os.environ.get("REDFIN_REPO_ROOT", str(Path.home() / "ios-redfin"))).resolve()
 
@@ -130,8 +131,8 @@ AUDIT_LOG_FILE: Path = Path(
 AUDIT_LOG_FILE.parent.mkdir(parents=True, exist_ok=True)
 
 DOCS_MAP: dict[str, Path] = {
-    "pa": PF_ROOT / "tools-claude" / "README-pa.md",
-    "ctx": PF_ROOT / "tools-claude" / "README-ctx.md",
+    "pa": AGENT_DIR / "README-pa.md",
+    "ctx": AGENT_DIR / "README-ctx.md",
     "common": PF_ROOT / "agent" / "briefs" / "2026-11-26" / "COMMON.md",
     "agents": REPO_ROOT / "AGENTS.md",
 }

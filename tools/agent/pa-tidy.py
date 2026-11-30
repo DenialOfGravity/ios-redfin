@@ -9,7 +9,7 @@ logs/hmetal/*), worktrees (~/wt/*, ~/redfin-work/*), scratch (~/*scratch* and si
 
 Kept, whatever its age:
   - anything named in the keep sources: agent/cycle-base.txt, agent/last-boot.txt, the last 150 lines of KNOWN-GOOD.txt,
-    the state manifest (state/manifest-ref.txt), state/temp-overrides.json, tools-claude/tidy-keep.txt (one name or
+    the state manifest (state/manifest-ref.txt), state/temp-overrides.json, tools/agent/tidy-keep.txt (one name or
     glob per line; the owner's list), and the README.txt of every kept image (its base image and kernel dir);
   - anything modified in the last --days (default 7) days;
   - the --keep-recent (default 10 images, 5 builds per target) newest of each kind;
@@ -83,7 +83,7 @@ def keep_sources():
         blob.append(git('show', f'{r}:{p}'))
     elif ref:
         blob.append(read(os.path.join(PF, ref)))
-    globs = [l.strip() for l in read(f'{PF}/tools-claude/tidy-keep.txt').splitlines() if l.strip() and not l.startswith('#')]
+    globs = [l.strip() for l in read(os.path.join(os.path.dirname(os.path.realpath(__file__)), 'tidy-keep.txt')).splitlines() if l.strip() and not l.startswith('#')]
     return '\n'.join(blob), globs
 
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""python3 -I tools-claude/test_quickwins_launchd.py  (synthetic root in a temp dir)"""
+"""python3 -I tools/agent/test_quickwins_launchd.py  (synthetic root in a temp dir)"""
 import os, plistlib, subprocess, sys, tempfile, unittest
 
 S = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'quickwins-launchd.py')

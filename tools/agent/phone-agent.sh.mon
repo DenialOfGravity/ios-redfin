@@ -21,8 +21,8 @@
 #   files VERB ARGS            tools/flame-files.py VERB ARGS   (VERB: put get mkdir read chmod link)
 #   poke TEXT                  tools/flame-cmd.py TEXT          (the phone's command server)
 #   install-audio NAME         tools/redfin-install-audio.sh NAME
-#   fpsbench [LABEL [PA]]     touch-driven UI benchmark (tools-claude/redfin-fpsbench.sh) -> one row, logs/fpsbench.tsv
-#   klog [PA]                  the kernel log ring -> logs/klog.txt (tools-claude/klog.py)
+#   fpsbench [LABEL [PA]]     touch-driven UI benchmark (tools/agent/redfin-fpsbench.sh) -> one row, logs/fpsbench.tsv
+#   klog [PA]                  the kernel log ring -> logs/klog.txt (tools/agent/klog.py)
 #   twrp-pull                  TWRP: /vendor mounted read-only, ADSP + amplifier firmware and the audio
 #                              configuration copied to ios-redfin-tree/ios-redfin/recon/fw-adsp
 #   twrp-pull-sensors          TWRP: /vendor/etc/sensors, /vendor/dsp, /vendor/etc/acdbdata and /sys/devices/soc0 (read
@@ -42,12 +42,12 @@
 #   pull REMOTE LOCAL [gunzip] copy a phone file to the project folder over SSH (cat; size checked against the phone's
 #                              toybox stat; the kernel file server only as the fallback); gunzip: also write LOCAL
 #                              without .gz decompressed (sweettrace -z traces). Prints MB/s.
-#   exp PLAN                   background: tools-claude/exp-run.py PLAN (an A/B experiment, no LLM in the loop; PLAN a
+#   exp PLAN                   background: tools/agent/exp-run.py PLAN (an A/B experiment, no LLM in the loop; PLAN a
 #                              path in the project folder, e.g. agent/exp/x.plan) -> logs/exp-NAME-*/ (summary.tsv, ab.txt)
 #   exp-status                 the running/last experiment: alive?, the last lines of its log, its A/B table when done
 #   exp-stop                   stop it after the current step (STOP file; the env is restored); exp-kill: at once
 #   mkimage NAME KDIR [BASE] [CMDLINE_FILE]
-#                              tools-claude/mkimage.py: NAME/redfin-NAME.img = BASE (default r47a) repacked with
+#                              tools/agent/mkimage.py: NAME/redfin-NAME.img = BASE (default r47a) repacked with
 #                              KDIR/kernel.development.sweet(.gz) (shim, ADT/GPU firmware, cmdline, AVB salt from BASE;
 #                              refuses DO-NOT-BOOT / no COMPILER.txt / no "ISA check ok" / NAME existing)
 #
@@ -62,15 +62,15 @@
 #   cycle-status               the running/last cycle: alive?, the end of its log
 #   cycle-stop                 stop at the next stage boundary (never inside fastboot boot); cycle-kill: at once
 #
-# sweetmon (live monitor; tools-claude/sweetmon/README.md; dashboard http://localhost:8765/):
-#   mon-start / mon-stop / mon-status   the collector (tools-claude/sweetmon/collector.py, log logs/mon/collector.log;
+# sweetmon (live monitor; tools/agent/sweetmon/README.md; dashboard http://localhost:8765/):
+#   mon-start / mon-stop / mon-status   the collector (tools/agent/sweetmon/collector.py, log logs/mon/collector.log;
 #                              started by itself when the agent starts and when the phone's USB network comes up)
 #   mon ARGS                   the collector's API: trace NAME [kdebug|prof] [SECS] [k=v ...] | stop | snap | traces
 #                              | wait [SECS] | link usb|wifi|auto | speed [MB] | frames on|off | klog-pa PA | rate MS
 #   mon install                files put the newest builds/userland/*/sweetmon -> /var/local/bin/sweetmon 755, the key
 #                              agent/sweetmon.key -> /var/local/sweetmon.key (600, ssh), then start `sweetmon -D`
 #
-# Local builds (tools-claude/localbuild, in WSL as this user, never root; output and logs in builds/):
+# Local builds (tools/agent/localbuild, in WSL as this user, never root; output and logs in builds/):
 #   build-env                  what the build host has (cores, memory, disk, toolchain, SDKs)
 #   build-apt                  sudo apt-get install the fixed package list below (the only step that uses sudo)
 #   build-setup STEP           background: lb.sh setup STEP  (toolchain into ~/redfin-build/toolchain)
@@ -112,7 +112,7 @@ with open(sys.argv[1], "ab") as f:
 	echo "live log -> $log"
 }
 
-# sweetmon collector (tools-claude/sweetmon/collector.py): one per agent, in the background, restarted by mon-start
+# sweetmon collector (tools/agent/sweetmon/collector.py): one per agent, in the background, restarted by mon-start
 MONPIDF=/tmp/phone-agent-mon.pid MON=$P/tools-claude/sweetmon/collector.py
 mon_running() { [ -f $MONPIDF ] && kill -0 "$(cat $MONPIDF)" 2>/dev/null; }
 mon_start() {

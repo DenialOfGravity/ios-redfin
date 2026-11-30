@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """exp-run.py PLAN [--dry-run] [--out DIR] [--analyze-only DIR]: run a whole A/B experiment on the phone with no LLM in
 the loop (u-lab). Runs in WSL as the user (the phone agent's `exp PLAN` action starts it in the background; by hand:
-python3 tools-claude/exp-run.py agent/exp/NAME.plan). Needs the USB network (192.168.7.2), dropbear with the key
+python3 tools/agent/exp-run.py agent/exp/NAME.plan). Needs the USB network (192.168.7.2), dropbear with the key
 ~/.ssh/redfin-claude, the agent's live log (logs/live-*.txt, newest) and sweettrace from ws-u-lab (-f -z; an older one
 works too: full traces, reduced on the PC).
 
@@ -62,7 +62,7 @@ import sys
 import time
 
 P = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-TOOLS = os.path.join(P, 'tools-claude')
+TOOLS = os.path.dirname(os.path.realpath(__file__))
 PHONE = os.environ.get('PHONE_IP', '192.168.7.2')
 KEY = os.path.expanduser('~/.ssh/redfin-claude')
 SSH = ['ssh', '-i', KEY, '-o', 'StrictHostKeyChecking=no', '-o', 'UserKnownHostsFile=/dev/null', '-o', 'ConnectTimeout=5',

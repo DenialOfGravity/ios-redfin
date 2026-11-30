@@ -151,7 +151,7 @@ HM_PREWARM=1
 
 # (hm-trace) HM_TRACE=1: per command buffer records (CPU per entry-point group, blocked, GPU per pass), first-use events
 # (compiles, disk-cache reads, GEM objects, maps, uploads, pipeline states) and hitch lines, in a 4 MB ring written to
-# /var/local/hmetal/trace/NAME-PID-SEQ.hmt on a touch of /var/local/hmetal/ca/trace-go (tools-claude/hm-trace.py reads
+# /var/local/hmetal/trace/NAME-PID-SEQ.hmt on a touch of /var/local/hmetal/ca/trace-go (tools/agent/hm-trace.py reads
 # them). HM_TRACE=2 adds every draw; HM_TRACE_DRAW_TS=1 GPU-stamps each sysmem draw (RB_DONE_TS, not yet run on the
 # phone). Put "HM_TRACE=1" in place of the HM_TRACE=0 above (backboardd) or "*:HM_TRACE=1" for every process.
 #HM_TRACE_DRAW_TS=0
@@ -170,7 +170,7 @@ HM_PREWARM=1
 #HM_DEFER_NAME=hakios.metal.defer
 #HM_DEFER_THREAD=com.apple.coreanimation.
 
-# (ws-hm-csdiff) HM_RD_DUMP=<dir>: the command stream as Mesa .rd files for cffdump / tools-claude/rd-summary.py (default
+# (ws-hm-csdiff) HM_RD_DUMP=<dir>: the command stream as Mesa .rd files for cffdump / tools/agent/rd-summary.py (default
 # off). With it set, write a number N into <dir>/hm_<process>_<pid>.trigger to dump the next N submissions as
 # <dir>/hm_<process>_<pid>_submitNNNNN.rd; HM_RD_DUMP_BOS=all every BO of the process (default: those the submission
 # names), HM_RD_DUMP_MAXKB=4096 the largest BO whose contents go in, HM_RD_DUMP_SURF=1 IOSurface contents too,

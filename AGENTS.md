@@ -15,6 +15,15 @@
   shaders), Google and Qualcomm images and firmware, and Wi-Fi credentials (`/var/local/wlan.conf` lives on
   the phone only).
 
+## Tools live in this repo (since 2026-11-30)
+
+- `pa`, `ctx`, `state`, the phone agent and sweetmon: `tools/agent/`. The MCP server: `tools/mcp/`. Change them
+  here, on a task branch, like any other code. The old copies in `D:\ClaudeProjects\iOS_Pixel5\tools-claude` and
+  `mcp-server` are retired: do not edit them.
+- `~/ios-redfin` always stays on `main`; `~/bin/pa`, `~/bin/ctx` and the MCP server run from it. Do task work in a
+  worktree: `git worktree add ~/wt/<ID> -b task/<ID> main`.
+- `D:\ClaudeProjects\iOS_Pixel5` (`$P`/`PF`) holds data only: builds, logs, the state cache, briefs.
+
 ## Phone state (redfin): `state/redfin.toml` is the source of truth
 
 - The phone's configuration lives in git: `state/redfin.toml` (files + build provenance + sha256, flag/env file

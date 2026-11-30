@@ -31,14 +31,14 @@
 #   manifest.json     chunks (start/end mach time, events, wrapped/dropped), gaps, the phone wall clock <-> mach time
 #                     (from each chunk header), the PC <-> phone clock offset (ssh probe), shots, args.
 #   chain.log         the phone-side chain's log (chunk start/done lines).
-# Then runs tools-claude/session-analyse.py on it (--no-analyse: skip; run it later by hand).
+# Then runs tools/agent/session-analyse.py on it (--no-analyse: skip; run it later by hand).
 #
 # Safety: takes the phone lock (/tmp/pa-phone.lock) for the whole session so no cycle/poke runs into it (--no-lock:
 # don't); refuses while a cycle runs; checks free space first; on the phone it only writes /var/tmp/pa-sess-NAME/
 # (deleted after a complete pull). Stop: `pa session-stop`, Ctrl-C, or the time running out.
 set -uo pipefail
 P=/mnt/d/ClaudeProjects/iOS_Pixel5
-T=$P/tools-claude
+T=${T:-$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)}	# tools/agent in the checkout
 PA_LIB=1 source "$T/phone-agent.sh" || { echo "session: cannot load phone-agent.sh"; exit 2; }
 set +e
 PT=/var/local/bin/toybox PTF=/var/local/bin/toybox-full ST=/var/local/bin/sweettrace DASH=/var/local/bin/dash
@@ -397,5 +397,5 @@ if [ -n "$analyse" ]; then
 	python3 "$T/session-analyse.py" "$dir" | tail -40
 	log "analysis took $(python3 -c "print(f'{$(now)-$ta:.0f}')") s -> ${dir#$P/}/report.txt, report.html"
 else
-	log "analyse later: python3 tools-claude/session-analyse.py ${dir#$P/}"
+	log "analyse later: python3 tools/agent/session-analyse.py ${dir#$P/}"
 fi

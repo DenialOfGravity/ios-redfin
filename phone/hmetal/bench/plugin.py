@@ -3592,7 +3592,7 @@ EDITS += HM_B3A8_EDITS   # (ws-hm-alib) HM_CA_B3A8
 # HM_TRACE=2 adds a "D" line per draw (program, fragment words, pass, area, CPU us of the whole draw call) and, with
 # HM_TRACE_DRAW_TS=1, the GPU us each sysmem draw added (an RB_DONE_TS timestamp after it, no wait for idle: see the
 # core's CommandBuffer::traceStamp; NOT yet run on the phone, so 0 by default: then per-pass GPU only).
-# tools-claude/hm-trace.py reads the files.
+# tools/agent/hm-trace.py reads the files.
 HMT_HELPERS = r'''/* ---- (redfin hm-trace) HM_TRACE=1/2 (bench/plugin.py "hm-trace"): records, first-use events, hitches ---- */
 enum { HMT_PASS, HMT_PSO, HMT_BIND, HMT_STATE, HMT_DRAW, HMT_BLIT, HMT_COMPUTE, HMT_COMMIT, HMT_PRESENT, HMT_WAIT, HMT_GROUPS };
 static const char *const hmt_group_name[HMT_GROUPS] = { "pass", "pso", "bind", "state", "draw", "blit", "compute", "commit", "present", "wait" };

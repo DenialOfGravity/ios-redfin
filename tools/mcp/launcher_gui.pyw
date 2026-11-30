@@ -18,7 +18,7 @@ from typing import Any
 from urllib.parse import urlparse
 
 CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-START_SH_WSL = "/mnt/d/ClaudeProjects/iOS_Pixel5/mcp-server/start.sh"
+START_SH_WSL = "ios-redfin/tools/mcp/start.sh"  # relative to the WSL home (wsl --cd ~)
 
 DEFAULT_SETTINGS_PATH = (
     Path(os.environ.get("APPDATA", str(Path.home()))) / "redfin-mcp" / "launcher_settings.json"
@@ -411,7 +411,7 @@ class RedfinMcpLauncher:
             env["WSLENV"] = ":".join(existing_wsl)
 
             self.wsl_proc = subprocess.Popen(
-                ["wsl", "bash", START_SH_WSL],
+                ["wsl", "--cd", "~", "bash", START_SH_WSL],
                 env=env,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.STDOUT,

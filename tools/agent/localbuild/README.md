@@ -36,9 +36,9 @@ One build per target at a time (later ones wait for the lock); different targets
 
 ## Updating these scripts
 
-The agent runs the copies in the project folder (`tools-claude/localbuild`), not the repo's. Edit in the
+The agent runs the copies in the project folder (`tools/agent/localbuild`), not the repo's. Edit in the
 container, pack to a uniquely named tar (device_commit_files may reuse an earlier upload under the same path), commit
-it to `agent/stage/`, then `tar xf agent/stage/NAME.tar --overwrite -C tools-claude` (plain tar cannot replace files:
+it to `agent/stage/`, then `tar xf agent/stage/NAME.tar --overwrite -C ~/ios-redfin/tools/agent` (plain tar cannot replace files:
 deleting is not allowed there). `bin/*` wrappers are re-installed by each userland/metal2 build. Commit the changes
 to the repo afterwards.
 

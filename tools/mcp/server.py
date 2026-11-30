@@ -586,7 +586,7 @@ def redfin_guide() -> str:
             "  pa_start_job(['build'|'cycle'|'trace'|'session',...]) -> poll with job('status', job_id, wait_s=30)",
             "  pa_shot() | fs_list / fs_read / fs_read_image / fs_write / fs_edit / fs_manage / fs_search | run_shell",
             "Hints:",
-            "  Userland build env: source /mnt/d/ClaudeProjects/iOS_Pixel5/tools-claude/localbuild/env.sh && export PATH=\"$LBIN:$PATH\"",
+            "  Userland build env: source ~/ios-redfin/tools/agent/localbuild/env.sh && export PATH=\"$LBIN:$PATH\"",
             "  Log queries: avoid recursive grep over logs/; use pa_run(['klog','--grep',...]), pa_run(['digest','klog',...]), or fs_search on one file.",
             "Safety:",
             "  Check pa_run(['snap','--short']) and pa_run(['lock']) before phone actions.",

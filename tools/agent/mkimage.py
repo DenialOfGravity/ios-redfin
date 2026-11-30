@@ -16,7 +16,7 @@ Refused: NAME exists (P/NAME), KERNEL_DIR without COMPILER.txt, with DO-NOT-BOOT
 Output P/NAME/: redfin-NAME.img, redfin-NAME.sha256, NAME.cmdline, mkpayload.log, README.txt (base, kernel sha256,
 KLOG_PA, compiler, tool versions). Written to P/.NAME.tmp first and renamed at the end (a failure leaves no NAME).
 
-Tools: ~/redfin-build/tools/{mkbootimg,avb} (cloned there once, --depth 1), else P/tools-claude/vendor/{mkbootimg,avb}
+Tools: ~/redfin-build/tools/{mkbootimg,avb} (cloned there once, --depth 1), else tools/agent/vendor/{mkbootimg,avb}
 (vendored copies, Apache-2.0). mkpayload.py + adt.py: $MKPAYLOAD_DIR, else $REPO/tools (REPO default ~/ios-redfin).
 """
 import gzip
@@ -71,11 +71,11 @@ def tool_dir(name):
     if os.path.isdir(d):
         rev = subprocess.run(['git', '-C', d, 'log', '-1', '--format=%H'], capture_output=True, text=True).stdout.strip()
         return d, f'{CLONES[name]} {rev or "?"}'
-    v = os.path.join(P, 'tools-claude', 'vendor', name)
+    v = os.path.join(os.path.dirname(os.path.realpath(__file__)), 'vendor', name)
     if os.path.isdir(v):
         ver = open(os.path.join(v, 'VERSION.txt')).read().strip() if os.path.exists(os.path.join(v, 'VERSION.txt')) else '?'
         return v, f'vendored {ver}'
-    die(f'!no {name}: clone of {CLONES[name]} failed and no tools-claude/vendor/{name}')
+    die(f'!no {name}: clone of {CLONES[name]} failed and no tools/agent/vendor/{name}')
 
 
 def resolve_in_p(path):
@@ -248,7 +248,7 @@ def main():
     klog = open(os.path.join(kdir, 'KLOG_PA.txt')).read().strip() if os.path.exists(os.path.join(kdir, 'KLOG_PA.txt')) \
         else 'unknown (no KLOG_PA.txt)'
     build = open(os.path.join(kdir, 'BUILD.txt')).read().strip() if os.path.exists(os.path.join(kdir, 'BUILD.txt')) else ''
-    readme = f"""redfin-{name}.img  made {time.strftime('%Y-%m-%d %H:%M:%S %z')} by tools-claude/mkimage.py (local repack)
+    readme = f"""redfin-{name}.img  made {time.strftime('%Y-%m-%d %H:%M:%S %z')} by tools/agent/mkimage.py (local repack)
 image sha256   {isha}
 base           {base} (redfin-{base}.img sha256 {bsha}): boot header, shim, ADT (GPU firmware, poke script),
                {'payload cmdline' if not clfile else 'cmdline from ' + clfile}, AVB footer parameters (salt {bi['Salt']})

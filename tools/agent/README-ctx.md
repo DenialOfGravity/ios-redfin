@@ -1,6 +1,6 @@
 # ctx: read the code in small, exact pieces (2026-11-26)
 
-`ctx` (`~/bin/ctx` -> `tools-claude/ctx.py`, pure Python + git; no ctags/ripgrep needed) answers code questions in a few
+`ctx` (`~/bin/ctx` -> `tools/agent/ctx.py`, pure Python + git; no ctags/ripgrep needed) answers code questions in a few
 lines instead of whole-file reads. It reads git refs of `~/ios-redfin` directly (no checkout), so it shows the code
 that was really built and installed.
 

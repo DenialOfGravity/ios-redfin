@@ -1,7 +1,7 @@
 #!/bin/bash
 # Used once on 2026-11-18 (redfin-int d07a2b7 -> xnu-main af6d91e). Env: PRISTINE, DXB, REDFIN_MD.
 # convert.sh SRC_REPO REF OUT: build xnu-redfin history from ios-redfin's xnu/patches at REF.
-# Replays tools-claude/localbuild/xnu.sh step 1 (pristine xnu-8796.141.3, darwin-xnu-build seds, staging scripts,
+# Replays tools/agent/localbuild/xnu.sh step 1 (pristine xnu-8796.141.3, darwin-xnu-build seds, staging scripts,
 # patches in C order with patch-skip-allow.txt, Linux source fixes), one commit per step.
 set -euo pipefail
 SRC=$1 REF=$2 OUT=$3
@@ -47,7 +47,7 @@ napp=0 nskip=0
 for pp in "$OUT.p"/*.patch; do
 	b=$(basename "$pp")
 	if git apply --check "$pp" 2>/dev/null; then git apply "$pp"
-	elif grep -qxF "$b" "$SRC/tools-claude/localbuild/patch-skip-allow.txt"; then echo "skip $b"; nskip=$((nskip+1)); continue
+	elif grep -qxF "$b" "$SRC/tools/agent/localbuild/patch-skip-allow.txt"; then echo "skip $b"; nskip=$((nskip+1)); continue
 	else echo "FAIL $b"; exit 1; fi
 	napp=$((napp+1))
 	if [ -f "$SRC/xnu/patches/$b" ]; then
@@ -63,7 +63,7 @@ Last changed in $l" "${a%%$'\t'*}" "$(echo "$a" | cut -f2)"
 done
 echo "applied $napp skipped $nskip"
 # 5. Linux / upstream-clang source fixes (the python block of localbuild/xnu.sh, idempotent there)
-sed -n "/python3 - <<'PY'/,/^PY$/p" "$SRC/tools-claude/localbuild/xnu.sh" | sed '1d;$d' > "$STUB/fix.py"
+sed -n "/python3 - <<'PY'/,/^PY$/p" "$SRC/tools/agent/localbuild/xnu.sh" | sed '1d;$d' > "$STUB/fix.py"
 python3 "$STUB/fix.py"
 commit "build: upstream clang and Linux host fixes" "The source edits of localbuild/xnu.sh (after UniXNU scripts/linux/prepare-xnu.py): makesyscalls.sh mawk escape,
 arm64_isa_compatibility.h, kextsymboltool lseek on /dev/null, kalloc.h type check in C++."

@@ -17,7 +17,7 @@ The phone agent starts the collector by itself, both when the agent starts and w
 Wi-Fi works too: once the collector has seen the phone over USB, it remembers the phone's Wi-Fi address.
 To start it by hand in WSL:
 
-    python3 /mnt/d/ClaudeProjects/iOS_Pixel5/tools-claude/sweetmon/collector.py
+    python3 ~/ios-redfin/tools/agent/sweetmon/collector.py
 
 Then open **http://localhost:8765/** in a Windows browser. WSL2 forwards localhost to Windows by default.
 
@@ -110,7 +110,7 @@ HTTP API (127.0.0.1:8765):
 
 ## Test without the phone
 
-    bash tools-claude/sweetmon/e2e-test.sh SMALL.swtr     (TOOLS=dir with sweet-trace.py and sweet-prof.py)
+    bash tools/agent/sweetmon/e2e-test.sh SMALL.swtr     (TOOLS=dir with sweet-trace.py and sweet-prof.py)
 
 The test runs the fake daemon on 127.0.0.2 (USB) and 127.0.0.3 (Wi-Fi). It checks connect and auth, samples into
 now.json, klog gap fill, ring overrun, both trace modes (byte-identical to the source), abort, the profiler path,

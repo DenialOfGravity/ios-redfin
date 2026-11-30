@@ -19,7 +19,7 @@
                                      experiment: install one file now (REMOTE.st-new, sha check, mv). The first put
                                      keeps the phone's previous file as REMOTE.st-prev. Recorded as file:REMOTE in
                                      temp-overrides.json; `revert file:REMOTE` restores it, `promote` writes it into
-                                     the manifest ([[file]] source = LOCAL). Used by tools-claude/pa (`pa put`).
+                                     the manifest ([[file]] source = LOCAL). Used by tools/agent/pa (`pa put`).
   state.py revert KEY|all            put a temp override back to the manifest value and drop it
   state.py promote KEY --manifest FILE   write a temp override's value into the manifest file, drop it
   state.py summary                   the manifest as a short text (what KNOWN-GOOD.txt used to say)
@@ -255,7 +255,7 @@ class Direct:
 
 
 class Agent:
-    """The request files of tools-claude/phone-agent.sh; one request at a time, unique names."""
+    """The request files of tools/agent/phone-agent.sh; one request at a time, unique names."""
     name = 'agent'
 
     def __init__(self):
@@ -351,7 +351,7 @@ def sweetstate_script(m):
             pass
     for p in (os.path.join(os.path.dirname(os.path.abspath(spec)), '..', 'phone/tools/sweetstate.sh') if not spec.startswith('git:') else '',
               os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'phone/tools/sweetstate.sh'),
-              os.path.join(PF, 'tools-claude/sweetstate.sh')):
+              os.path.join(os.path.dirname(os.path.realpath(__file__)), 'sweetstate.sh')):
         if os.path.exists(p):
             return open(p).read()
     die('no phone/tools/sweetstate.sh')

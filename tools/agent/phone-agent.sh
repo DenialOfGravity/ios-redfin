@@ -1,7 +1,7 @@
 #!/bin/bash
 # phone-agent: lets Claude drive the phone from this WSL session through the shared project folder.
 #
-# Start once per session, in WSL:   bash /mnt/d/ClaudeProjects/iOS_Pixel5/tools-claude/phone-agent.sh
+# Start once per session, in WSL:   bash ~/ios-redfin/tools/agent/phone-agent.sh
 # (asks for your sudo password once, for the USB network; Ctrl-C stops it).
 #
 # Claude writes one request per file into  D:\ClaudeProjects\iOS_Pixel5\agent\inbox\NAME.req  and
@@ -22,8 +22,8 @@
 #   files VERB ARGS            tools/flame-files.py VERB ARGS   (VERB: put get mkdir read chmod link)
 #   poke TEXT                  tools/flame-cmd.py TEXT          (the phone's command server)
 #   install-audio NAME         tools/redfin-install-audio.sh NAME
-#   fpsbench [LABEL [PA]]     touch-driven UI benchmark (tools-claude/redfin-fpsbench.sh v3) -> one row, logs/fpsbench2.tsv; ≤560 s (TEMP gate)
-#   klog [PA]                  the kernel log ring -> logs/klog.txt (tools-claude/klog.py)
+#   fpsbench [LABEL [PA]]     touch-driven UI benchmark (tools/agent/redfin-fpsbench.sh v3) -> one row, logs/fpsbench2.tsv; ≤560 s (TEMP gate)
+#   klog [PA]                  the kernel log ring -> logs/klog.txt (tools/agent/klog.py)
 #   twrp-pull                  TWRP: /vendor mounted read-only, ADSP + amplifier firmware and the audio
 #                              configuration copied to ios-redfin-tree/ios-redfin/recon/fw-adsp
 #   twrp-pull-sensors          TWRP: /vendor/etc/sensors, /vendor/dsp, /vendor/etc/acdbdata and /sys/devices/soc0 (read
@@ -49,12 +49,12 @@
 #   pull REMOTE LOCAL [gunzip] copy a phone file to the project folder over SSH (cat; size checked against the phone's
 #                              toybox stat; the kernel file server only as the fallback); gunzip: also write LOCAL
 #                              without .gz decompressed (sweettrace -z traces). Prints MB/s.
-#   exp PLAN                   background: tools-claude/exp-run.py PLAN (an A/B experiment, no LLM in the loop; PLAN a
+#   exp PLAN                   background: tools/agent/exp-run.py PLAN (an A/B experiment, no LLM in the loop; PLAN a
 #                              path in the project folder, e.g. agent/exp/x.plan) -> logs/exp-NAME-*/ (summary.tsv, ab.txt)
 #   exp-status                 the running/last experiment: alive?, the last lines of its log, its A/B table when done
 #   exp-stop                   stop it after the current step (STOP file; the env is restored); exp-kill: at once
 #   mkimage NAME KDIR [BASE] [CMDLINE_FILE]
-#                              tools-claude/mkimage.py: NAME/redfin-NAME.img = BASE (default r47a) repacked with
+#                              tools/agent/mkimage.py: NAME/redfin-NAME.img = BASE (default r47a) repacked with
 #                              KDIR/kernel.development.sweet(.gz) (shim, ADT/GPU firmware, cmdline, AVB salt from BASE;
 #                              refuses DO-NOT-BOOT / no COMPILER.txt / no "ISA check ok" / NAME existing)
 #
@@ -72,7 +72,7 @@
 #                              print what cycle-status prints. One call instead of several polls.
 #   cycle-stop                 stop at the next stage boundary (never inside fastboot boot); cycle-kill: at once
 #
-# Phone state (ws-tools-state: tools/state.py + state/redfin.toml in git; copy in tools-claude/state.py):
+# Phone state (ws-tools-state: tools/state.py + state/redfin.toml in git; copy in tools/agent/state.py):
 #   state diff [--json]        the phone vs the manifest: drift report (expected last line "state diff: no drift ...")
 #   state apply [--dry-run] [--retire]   install exactly the drifted files/flags, set sysctls, restart only the named
 #                              processes, re-dump and verify; never reboots or flashes (refused while a cycle runs)
@@ -84,14 +84,14 @@
 #   state summary | state index | state adopt --out PATH
 #                              (manifest: state/manifest-ref.txt, e.g. git:origin/main:state/redfin.toml; --manifest X)
 #
-# sweetmon (live monitor; tools-claude/sweetmon/README.md; dashboard http://localhost:8765/):
-#   mon-start / mon-stop / mon-status   the collector (tools-claude/sweetmon/collector.py, log logs/mon/collector.log;
+# sweetmon (live monitor; tools/agent/sweetmon/README.md; dashboard http://localhost:8765/):
+#   mon-start / mon-stop / mon-status   the collector (tools/agent/sweetmon/collector.py, log logs/mon/collector.log;
 #                              started by itself when the agent starts and when the phone's USB network comes up)
 #   mon ARGS                   the collector's API: trace NAME [kdebug|prof] [SECS] [k=v ...] | stop | snap | traces
 #                              | wait [SECS] | link usb|wifi|auto | speed [MB] | frames on|off | klog-pa PA | rate MS
 #   mon install                files put the newest builds/userland/*/sweetmon -> /var/local/bin/sweetmon 755, the key
 #                              agent/sweetmon.key -> /var/local/sweetmon.key (600, ssh), then start `sweetmon -D`
-#   netlog-start / netlog-stop / netlog-status   kernel NETLOG receiver (UDP 6666, tools-claude/netlog-rx.py,
+#   netlog-start / netlog-stop / netlog-status   kernel NETLOG receiver (UDP 6666, tools/agent/netlog-rx.py,
 #                              50 ms cadence + polled stall/bark dumps -> logs/netlog-*.txt; auto-started by agent)
 #   crashdump [LABEL] [--twrp] [--stay-twrp] | list [N] | show [NAME|latest]
 #                              save a crash dump bundle -> logs/crashes/LABEL-YYYYMMDD-HHMMSS/ (fastboot getvar,
@@ -99,7 +99,7 @@
 #                              TWRP from RAM to also rescue UFS sweetlog + pstore before returning to fastboot).
 #                              Also triggered automatically when auto_usb sees an unexpected drop into fastboot.
 #
-# Local builds (tools-claude/localbuild, in WSL as this user, never root; output and logs in builds/):
+# Local builds (tools/agent/localbuild, in WSL as this user, never root; output and logs in builds/):
 #   build-env                  what the build host has (cores, memory, disk, toolchain, SDKs)
 #   build-apt                  sudo apt-get install the fixed package list below (the only step that uses sudo)
 #   build-setup STEP           background: lb.sh setup STEP  (toolchain into ~/redfin-build/toolchain)
@@ -109,6 +109,7 @@
 #   build-diag                 run localbuild/diag.sh (a throwaway inspection script Claude writes; foreground)
 set -uo pipefail
 P=/mnt/d/ClaudeProjects/iOS_Pixel5
+T=${T:-$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)}	# tools/agent in the checkout
 REPO=${REPO:-$HOME/ios-redfin}
 IN=$P/agent/inbox OUT=$P/agent/outbox
 mkdir -p "$IN" "$OUT" "$P/logs"
@@ -117,7 +118,7 @@ USBIPD=$(command -v usbipd.exe || ls "/mnt/c/Program Files/usbipd-win/usbipd.exe
 FB=$(command -v fastboot.exe || command -v fastboot || true)
 ADB=$(command -v adb.exe || command -v adb || true)
 
-# PA_LIB=1 (set by tools-claude/pa): load the functions and run() only; no sudo, no background jobs, no loop.
+# PA_LIB=1 (set by tools/agent/pa): load the functions and run() only; no sudo, no background jobs, no loop.
 if [ -z "${PA_LIB:-}" ]; then
 echo "phone-agent: repo $REPO, fastboot ${FB:-none}, adb ${ADB:-none}, usbipd ${USBIPD:-none}"
 sudo -v || { echo "need sudo for the USB network"; exit 1; }
@@ -144,8 +145,8 @@ with open(sys.argv[1], "ab") as f:
 	echo "live log -> $log"
 }
 
-# sweetmon collector (tools-claude/sweetmon/collector.py): one per agent, in the background, restarted by mon-start
-MONPIDF=/tmp/phone-agent-mon.pid MON=$P/tools-claude/sweetmon/collector.py
+# sweetmon collector (tools/agent/sweetmon/collector.py): one per agent, in the background, restarted by mon-start
+MONPIDF=/tmp/phone-agent-mon.pid MON=$T/sweetmon/collector.py
 mon_running() { [ -f $MONPIDF ] && kill -0 "$(cat $MONPIDF)" 2>/dev/null; }
 mon_start() {
 	mon_running && return 0
@@ -157,10 +158,10 @@ mon_start() {
 	echo "sweetmon collector pid $! (http://localhost:8765/, log logs/mon/collector.log)"
 }
 
-# kernel NETLOG receiver (UDP 6666, tools-claude/netlog-rx.py): lowest-latency kernel log capture (50 ms + polled)
-NETLOGPIDF=/tmp/phone-agent-netlog.pid NETLOG=$P/tools-claude/netlog-rx.py
+# kernel NETLOG receiver (UDP 6666, tools/agent/netlog-rx.py): lowest-latency kernel log capture (50 ms + polled)
+NETLOGPIDF=/tmp/phone-agent-netlog.pid NETLOG=$T/netlog-rx.py
 netlog_running() {
-	([ -f $NETLOGPIDF ] && kill -0 "$(cat $NETLOGPIDF)" 2>/dev/null) || pgrep -f '^python3.*tools-claude/netlog-rx\.py' >/dev/null 2>&1
+	([ -f $NETLOGPIDF ] && kill -0 "$(cat $NETLOGPIDF)" 2>/dev/null) || pgrep -f '^python3.*(tools-claude|tools/agent)/netlog-rx\.py' >/dev/null 2>&1
 }
 netlog_start() {
 	netlog_running && return 0
@@ -219,7 +220,7 @@ auto_usb() {
 			seen_ios=0
 			if ! cycle_running && ! intentional_fb_recent; then
 				echo "$(date +%T) auto: phone dropped to fastboot -> saving crash dump"
-				P="$P" python3 -I "$P/tools-claude/crashdump.py" save auto-fastboot --auto ${PA_AUTO_CRASHDUMP_TWRP:+--twrp} \
+				P="$P" python3 -I "$T/crashdump.py" save auto-fastboot --auto ${PA_AUTO_CRASHDUMP_TWRP:+--twrp} \
 					>>"$P/logs/crashdump-auto.log" 2>&1 &
 			fi
 		fi
@@ -286,7 +287,7 @@ net_use() {
 # fastboot.exe / adb.exe (Windows) take Windows paths
 winpath() { case $1 in *.exe) wslpath -w "$2";; *) echo "$2";; esac; }
 
-LB=$P/tools-claude/localbuild/lb.sh
+LB=$T/localbuild/lb.sh
 BUILD_APT="build-essential pkg-config ninja-build python3 python3-dev python3-venv python3-pip xz-utils libssl-dev
  zlib1g-dev libbsd-dev uuid-dev llvm llvm-dev libclang-dev clang lld device-tree-compiler git patch flex bison bzip2
  cpio rsync curl wget ca-certificates tcsh unifdef cmake mtools lz4 m4 jq file libxml2-dev glslang-tools meson
@@ -361,7 +362,7 @@ cycle_job() {	# NAME SRC BASE CLFILE SETTLE CHECK   (runs in a background subshe
 	cy_stop
 
 	cy_stage image
-	REPO=$REPO timeout 600 python3 -I "$P/tools-claude/mkimage.py" "$name" "$kdir" "${base:--}" ${cl:+"$cl"} 2>&1 | tail -6
+	REPO=$REPO timeout 600 python3 -I "$T/mkimage.py" "$name" "$kdir" "${base:--}" ${cl:+"$cl"} 2>&1 | tail -6
 	[ -f "$P/$name/redfin-$name.img" ] || cy_fail "mkimage made no image"
 	cy_stop
 
@@ -386,7 +387,7 @@ cycle_job() {	# NAME SRC BASE CLFILE SETTLE CHECK   (runs in a background subshe
 		[ $(( $(date +%s) - t_b )) -ge 300 ] && cy_fail "no answer 300 s after boot"
 		n=$((n + 1))
 		if [ $((n % 6)) = 0 ] && [ $(( $(date +%s) - t_b )) -ge 30 ] && fb_here; then
-			P="$P" python3 -I "$P/tools-claude/crashdump.py" save "cycle-$name" --auto 2>&1 | tail -8
+			P="$P" python3 -I "$T/crashdump.py" save "cycle-$name" --auto 2>&1 | tail -8
 			cy_fail "the kernel reset into fastboot"
 		fi
 		sleep 3
@@ -399,7 +400,7 @@ cycle_job() {	# NAME SRC BASE CLFILE SETTLE CHECK   (runs in a background subshe
 	cy_stage klog
 	pa=$(grep -o -m1 '0x[0-9a-fA-F]*' "$P/$kdir/KLOG_PA.txt" 2>/dev/null | head -1)
 	if [ -n "$pa" ]; then
-		(cd "$REPO" && timeout 300 python3 "$P/tools-claude/klog.py" "$pa") 2>&1 | tail -2
+		(cd "$REPO" && timeout 300 python3 "$T/klog.py" "$pa") 2>&1 | tail -2
 		kl=$P/logs/cycle-$name-klog.txt
 		cp -f "$P/logs/klog.txt" "$kl" 2>/dev/null && {
 			echo "klog PA $pa -> ${kl#$P/}: panic $(grep -c 'panic(' "$kl"), CRASH $(grep -c CRASH "$kl"), watchdog $(grep -c -i watchdog "$kl")"
@@ -413,7 +414,7 @@ cycle_job() {	# NAME SRC BASE CLFILE SETTLE CHECK   (runs in a background subshe
 	cy_end ok
 }
 
-# Phone lock (shared by this agent and tools-claude/pa): actions that drive the screen or the boot state take
+# Phone lock (shared by this agent and tools/agent/pa): actions that drive the screen or the boot state take
 # /tmp/pa-phone.lock so that two of them never overlap; everything else runs at once. PA_LOCK_WAIT s (default 900).
 PHONE_LOCKED_ACTIONS=" boot boot-twrp to-fastboot adb-to-fastboot fb-reboot-bootloader fpsbench poke install-audio "
 run() {	# one request line, under the phone lock when it needs one
@@ -475,8 +476,8 @@ run_action() {	# one request line
 	install-audio)
 		ok_name "$rest" || { echo "bad name"; return 1; }
 		(cd "$REPO" && timeout 300 bash tools/redfin-install-audio.sh "$P/$rest");;
-	fpsbench) read -r l pa <<<"$rest"; REPO=$REPO timeout 560 bash "$P/tools-claude/redfin-fpsbench.sh" "${l:-run}" ${pa:-};;
-	klog) (cd "$REPO" && timeout 300 python3 "$P/tools-claude/klog.py" $rest);;
+	fpsbench) read -r l pa <<<"$rest"; REPO=$REPO timeout 560 bash "$T/redfin-fpsbench.sh" "${l:-run}" ${pa:-};;
+	klog) (cd "$REPO" && timeout 300 python3 "$T/klog.py" $rest);;
 	twrp-pull)
 		local dst=$P/ios-redfin-tree/ios-redfin/recon/fw-adsp
 		mkdir -p "$dst"
@@ -599,7 +600,7 @@ run_action() {	# one request line
 		exp_running && { echo "an experiment runs already (pid $(cat $EXPPID)): exp-status / exp-stop"; return 1; }
 		local plan log; plan=$(in_p "$rest") && [ -f "$plan" ] || { echo "PLAN: a file in the project folder"; return 1; }
 		log=$P/logs/exp-run-$(date +%Y%m%d-%H%M%S).log
-		REPO=$REPO setsid nohup python3 -I "$P/tools-claude/exp-run.py" "$plan" </dev/null >"$log" 2>&1 &
+		REPO=$REPO setsid nohup python3 -I "$T/exp-run.py" "$plan" </dev/null >"$log" 2>&1 &
 		echo $! > $EXPPID; echo "$log" > $EXPLOG
 		sleep 2; echo "started pid $(cat $EXPPID) -> ${log#$P/}"; head -20 "$log";;
 	exp-status)
@@ -636,7 +637,7 @@ run_action() {	# one request line
 		[[ $rest =~ ^[A-Za-z0-9._=,:/@\ +-]*$ && $rest != *..* ]] || { echo "bad arguments"; return 1; }
 		case $rest in apply*|set*|revert*|put*) cycle_running && { echo "a cycle is using the phone (cycle-status / cycle-stop)"; return 1; };; esac
 		# shellcheck disable=SC2086
-		(cd "$P" && PHONE_AGENT_INSIDE=1 PF=$P REPO=$REPO timeout 900 python3 -I "$P/tools-claude/state.py" $rest);;
+		(cd "$P" && PHONE_AGENT_INSIDE=1 PF=$P REPO=$REPO timeout 900 python3 -I "$T/state.py" $rest);;
 	cycle-log)
 		[ -f $CYCLOG ] || { echo "no cycle started by this agent"; return 0; }
 		cycle_running && echo "running (pid $(cat $CYCPID))" || echo "not running"
@@ -663,28 +664,28 @@ run_action() {	# one request line
 	netlog-stop)
 		if [ -f $NETLOGPIDF ] && kill -0 "$(cat $NETLOGPIDF)" 2>/dev/null; then
 			kill "$(cat $NETLOGPIDF)" && rm -f $NETLOGPIDF && echo stopped
-		elif pkill -f '^python3.*tools-claude/netlog-rx\.py' 2>/dev/null; then
+		elif pkill -f '^python3.*(tools-claude|tools/agent)/netlog-rx\.py' 2>/dev/null; then
 			echo stopped
 		else echo "not running"; fi;;
 	netlog-status)
-		netlog_running && echo "netlog-rx running ($(pgrep -f '^python3.*tools-claude/netlog-rx\.py' | tr '\n' ' '))" || echo "netlog-rx not running"
+		netlog_running && echo "netlog-rx running ($(pgrep -f '^python3.*(tools-claude|tools/agent)/netlog-rx\.py' | tr '\n' ' '))" || echo "netlog-rx not running"
 		[ -f "$P/logs/.netlog-state.json" ] && cat "$P/logs/.netlog-state.json" && echo
 		tail -n 5 "$P/logs/netlog-rx.out" 2>/dev/null;;
 	crashdump)
 		local sub=
 		read -r sub _ <<<"$rest"
 		case $sub in
-		list|show) P="$P" python3 -I "$P/tools-claude/crashdump.py" $rest;;
+		list|show) P="$P" python3 -I "$T/crashdump.py" $rest;;
 		save)
 			if [[ " $rest " == *" --twrp "* ]]; then
 				[ -z "${IN_CYCLE:-}" ] && cycle_running && { echo "a cycle is using the phone (cycle-status / cycle-stop)"; return 1; }
 				(
 					flock -w "${PA_LOCK_WAIT:-900}" 9 || { echo "phone busy: $(cat /tmp/pa-phone.owner 2>/dev/null)"; exit 75; }
 					echo "pid $$/$BASHPID 'crashdump $rest' since $(date +%T)" > /tmp/pa-phone.owner
-					P="$P" python3 -I "$P/tools-claude/crashdump.py" $rest
+					P="$P" python3 -I "$T/crashdump.py" $rest
 				) 9>>/tmp/pa-phone.lock
 			else
-				P="$P" python3 -I "$P/tools-claude/crashdump.py" $rest
+				P="$P" python3 -I "$T/crashdump.py" $rest
 			fi;;
 		*)
 			if [[ " $rest " == *" --twrp "* ]]; then
@@ -692,10 +693,10 @@ run_action() {	# one request line
 				(
 					flock -w "${PA_LOCK_WAIT:-900}" 9 || { echo "phone busy: $(cat /tmp/pa-phone.owner 2>/dev/null)"; exit 75; }
 					echo "pid $$/$BASHPID 'crashdump $rest' since $(date +%T)" > /tmp/pa-phone.owner
-					P="$P" python3 -I "$P/tools-claude/crashdump.py" save $rest
+					P="$P" python3 -I "$T/crashdump.py" save $rest
 				) 9>>/tmp/pa-phone.lock
 			else
-				P="$P" python3 -I "$P/tools-claude/crashdump.py" save $rest
+				P="$P" python3 -I "$T/crashdump.py" save $rest
 			fi;;
 		esac;;
 	mon)
@@ -721,7 +722,7 @@ run_action() {	# one request line
 	mkimage)
 		[[ $rest =~ ^[A-Za-z0-9._/\ -]+$ && $rest != *..* ]] || { echo "usage: mkimage NAME KERNEL_DIR [BASE] [CMDLINE_FILE]"; return 1; }
 		# shellcheck disable=SC2086
-		REPO=$REPO timeout 600 python3 -I "$P/tools-claude/mkimage.py" $rest;;
+		REPO=$REPO timeout 600 python3 -I "$T/mkimage.py" $rest;;
 	build-env) timeout 120 bash "$LB" env;;
 	build-diag) timeout 170 bash "$LB" diag;;	# runs localbuild/diag.sh: one-off checks while porting a build
 	build-apt)
@@ -765,7 +766,7 @@ while true; do
 		tail -1 "$OUT/$n.out"
 		if [ "${RELOAD:-0}" = 1 ]; then
 			kill $KEEP $AUTO 2>/dev/null
-			exec bash "$P/tools-claude/phone-agent.sh"
+			exec bash "$T/phone-agent.sh"
 		fi
 	done
 	sleep 1

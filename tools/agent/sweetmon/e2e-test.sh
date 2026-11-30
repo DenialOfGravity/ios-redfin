@@ -1,6 +1,6 @@
 #!/bin/bash
 # e2e-test.sh SRC.swtr [WORKDIR]: collector.py against fakephone.py on loopback (usb=127.0.0.2, wifi=127.0.0.3),
-# every API endpoint with curl, trace round trips compared with cmp. Needs python3, curl; tools-claude/sweet-trace.py
+# every API endpoint with curl, trace round trips compared with cmp. Needs python3, curl; tools/agent/sweet-trace.py
 # and sweet-prof.py next to this folder's parent (or in $TOOLS) for the analysis step.
 set -u
 H=$(cd "$(dirname "$0")" && pwd)
