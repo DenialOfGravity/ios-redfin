@@ -14,6 +14,18 @@
 #                             Done automatically for actions that need its sudo or must outlive this command:
 #                             cycle exp mon-start mon-stop netlog-start netlog-stop reload attach net net-use build-apt
 #
+# Who did what, and what runs (2026-11-30, tools/agent/phonelog.py; files in PF: logs/journal.jsonl, state/booted.json):
+#   pa start TASK [--agent NAME] [--force]   take the phone for TASK: shown in pa snap; refused while another holds it
+#   pa end                    release the phone        pa holder   who holds it (old name: pa lock)
+#   pa log [N] [--task T]     the journal: every action that changed the phone, every boot seen, notes
+#   pa note TEXT              journal something done by hand ("pressed power", "cellular data off")
+#   pa flashed [NAME]         the image flashed to the boot slot (what a power press boots); record it once
+#                             Boots are checked: pa boot / cycle compare the phone's kern.uuid with the image's kernel,
+#                             the agent re-checks whenever iOS reappears, and pa snap's first line says verified,
+#                             MISMATCH or UNEXPECTED. Before each boot and after a failed one, slot-unbootable is
+#                             checked and fastboot --set-active=<slot> run when it is set. PA_ACTOR=TASK/agent names
+#                             you in the journal.
+#
 # Combined commands (new):
 #   pa crashdump [LABEL] [--twrp] [--stay-twrp] | list [N] | show [NAME|latest]   (alias: pa crash)
 #                             save a crash dump bundle -> logs/crashes/LABEL-YYYYMMDD-HHMMSS/ (fastboot getvar, flushed
@@ -26,7 +38,7 @@
 #                             test install = `state put ... --temp`: REMOTE.st-new, sha checked, mv (never over a live
 #                             file); the first put keeps the old file as REMOTE.st-prev; recorded as the temp override
 #                             file:REMOTE (shows in `state diff`). Only inside the manifest's managed roots, never
-#                             firmware. --kg also appends a KNOWN-GOOD.txt line. MODE default: LOCAL's mode.
+#                             firmware. Journaled (source path + sha; --kg NOTE goes into that line). MODE default: LOCAL's mode.
 #   pa revert KEY|all         undo temp overrides (file:REMOTE restores REMOTE.st-prev; kern.X / FLAG:VAR back to manifest)
 #   pa keep KEY --manifest F  promote a temp override into manifest file F (a worktree's state/redfin.toml; commit it)
 #                             Permanent changes: edit the manifest, then `pa state apply`. All of `state ...` works too.
@@ -140,16 +152,16 @@ pa_put() {	# -> state.py put --temp (state lock, cycle check, managed roots, fir
 	[ -f "$l" ] || { echo "no local file $l"; return 2; }
 	l=$(realpath "$l")
 	run "state put $l $r $m --temp --by pa"; rc=$?
+	P="$P" python3 -I "$T/phonelog.py" add put --args "$r" --rc $rc --detail "from ${l#$P/} sha $(sha256sum "$l" | cut -c1-16)${kg:+; $kg}"
 	if [ $rc = 0 ]; then
-		echo "$(date '+%F %T') $l -> $r sha $(sha256sum "$l" | cut -c1-16)" >> "$P/logs/pa-put.log"
-		[ -n "$kg" ] && { echo "$(date) pa put $r (sha $(sha256sum "$l" | cut -c1-16), from ${l#$P/}; temp override file:$r, previous -> $r.st-prev if it existed): $kg" >> "$P/KNOWN-GOOD.txt"; echo "KNOWN-GOOD.txt: line added"; }
+		[ -n "$kg" ] && echo "journaled with your note (KNOWN-GOOD.txt is retired: pa log)"
 	fi
 	return $rc
 }
 
 klog_pa() {	# the PA for the running kernel, best guess
 	local lb kd pa
-	lb=$(tr -d '\r\n ' < "$P/agent/last-boot.txt" 2>/dev/null)
+	lb=$(P="$P" python3 -I "$T/phonelog.py" image 2>/dev/null)
 	kd=$(sed -n 's/^kernel *\(builds\/xnu\/[^/ ]*\)\/.*/\1/p' "$P/$lb/README.txt" 2>/dev/null | head -1)
 	[ -n "$kd" ] && pa=$(grep -o -m1 '0x[0-9a-fA-F]*' "$P/$kd/KLOG_PA.txt" 2>/dev/null | head -1)
 	[ -n "$pa" ] || pa=$(curl -s -m 2 localhost:8765/api/now | python3 -c 'import json,sys; k=json.load(sys.stdin).get("klog") or {}; print(k.get("pa") or k.get("klog_pa") or "")' 2>/dev/null)
@@ -199,13 +211,17 @@ pa_snap() {
 	now=$(curl -s -m 3 localhost:8765/api/now 2>/dev/null)
 	local fb; fb=$(HMFB_HOST=$h hmfb_run status 2>/dev/null | hmfb_render short 2>/dev/null)
 	ph=$(ssh_to "$h" "/var/local/bin/dash -s" <<EOF 2>&1
-for n in kern.uuid $names; do o=\$(/var/local/bin/sctl \$n 2>/dev/null) && echo "\$o" || echo "\$n: (none)"; done
+for n in kern.uuid kern.boottime $names; do o=\$(/var/local/bin/sctl \$n 2>/dev/null) && echo "\$o" || echo "\$n: (none)"; done
 [ -f /var/local/hmetal/env ] && echo "hmetal_env: \$($PTF sha256sum /var/local/hmetal/env | $PT cut -c1-8)"
 [ -f /var/local/sweetctl/boot.conf ] && echo "boot.conf: \$($PTF tr '\n' ' ' < /var/local/sweetctl/boot.conf)"
 echo "disk: \$($PT df -h /private/var | $PT tail -1)"
 EOF
 )
-	FB="$fb" PH="$ph" NOW="$now" HOST="$h" JSON="$json" SHORT="$short" PF="$P" python3 - <<'EOF'
+	local u bt st
+	u=$(sed -n 's/^kern\.uuid: *\([0-9A-Fa-f-]\{36\}\).*/\1/p' <<<"$ph" | head -1)
+	bt=$(sed -n 's/^kern\.boottime: *\([0-9a-fA-F]\{16,\}\).*/\1/p' <<<"$ph" | head -1)
+	st=$(P="$P" python3 -I "$T/phonelog.py" status ${u:+--uuid "$u"} ${bt:+--boottime "$bt"} 2>&1)
+	ST="$st" FB="$fb" PH="$ph" NOW="$now" HOST="$h" JSON="$json" SHORT="$short" PF="$P" python3 - <<'EOF'
 import json, os
 ph = os.environ['PH']; host = os.environ['HOST']
 try: now = json.loads(os.environ['NOW'] or '{}')
@@ -214,7 +230,7 @@ kv = {}
 for line in ph.splitlines():
     if ': ' in line:
         k, v = line.split(': ', 1); kv[k.strip()] = v.strip()
-out = {'host': host, 'phone': kv, 'metal': [l for l in os.environ.get('FB', '').splitlines() if l.strip()] or ['metal: unknown (no answer)']}
+out = {'boot': os.environ.get('ST', ''), 'host': host, 'phone': kv, 'metal': [l for l in os.environ.get('FB', '').splitlines() if l.strip()] or ['metal: unknown (no answer)']}
 if now:
     link = now.get('link') or {}; mem = now.get('mem') or {}; cpu = now.get('cpu') or {}
     procs = now.get('procs') or {}
@@ -245,6 +261,7 @@ if os.environ['JSON']:
     print(json.dumps(out, separators=(',', ':')))
 elif os.environ.get('SHORT'):
     m = out.get('monitor') or {}
+    print(out['boot'])
     print(f"phone via {host}; kern.uuid {kv.get('kern.uuid', '(no ssh answer)')[:36]}")
     for l in out['metal']: print(l)
     if m:
@@ -254,6 +271,7 @@ elif os.environ.get('SHORT'):
     for k, v in st.items(): print(f"  {k}: {v}")
     print("  (full: pa snap)")
 else:
+    print(out['boot'])
     print(f"phone via {host}")
     for l in out['metal']: print(l)
     for k, v in kv.items(): print(f"  {k}: {v[:150]}")
@@ -346,6 +364,12 @@ def age(s):
     s = int(s); return f"{s // 3600} h {s % 3600 // 60} min" if s >= 3600 else f"{s // 60} min" if s >= 60 else f"{s} s"
 build = ""
 if mode == "long" and key[2]:
+    try:
+        for l in open(os.path.join(P, "logs", "journal.jsonl"), errors="replace"):
+            if '"put"' in l and "HakiosMetal" in l and "sha " + key[2] in l:
+                m = re.search(r"from (\S+?) sha", l); build = m.group(1) if m else build
+    except OSError: pass
+if mode == "long" and key[2] and not build:
     try:
         for l in open(os.path.join(P, "KNOWN-GOOD.txt"), errors="replace"):
             if "HakiosMetal" in l and "sha " + key[2] in l:
@@ -729,8 +753,23 @@ case $act in session|session-stop|help|-h|--help) ;; *)
 esac
 cap_done() { local rc=$?; [ -n "$CAP_PID" ] && { exec >&- 2>&-; wait "$CAP_PID" 2>/dev/null; }; exit $rc; }
 trap cap_done EXIT
+JOURNALED=" revert keep wake sleep key boot-twrp to-fastboot adb-to-fastboot fb-reboot-bootloader install-audio cycle exp "
+pa_journal() {	# RC ARGS: journal the actions that change the phone (pa put and pa boot journal themselves)
+	local rc=$1; shift
+	case $act in
+	state) [[ ${1:-} =~ ^(apply|set|revert|promote|put)$ ]] || return 0;;
+	files) [[ ${1:-} =~ ^(put|mkdir|chmod|link)$ ]] || return 0;;
+	disp|perf) [ -n "${1:-}" ] && [ "$1" != status ] || return 0;;
+	fallback) [[ ${1:-} =~ ^(clear|test)$ ]] || return 0;;
+	crashdump|crash) [[ ${1:-} =~ ^(list|show)$ ]] && return 0;;
+	*) [[ $JOURNALED == *" $act "* ]] || return 0;;
+	esac
+	P="$P" python3 -I "$T/phonelog.py" add "$act" --args "$*" --rc "$rc" >/dev/null 2>&1
+}
+pa_dispatch() {
 case $act in
 	help|-h|--help) pa_help "${1:-}";;
+	start|end|note|log|holder|flashed) P="$P" python3 -I "$T/phonelog.py" "$act" "$@";;
 	q) queue "$@";;
 	sh) [ $# -gt 0 ] || { echo "pa sh CMD"; exit 2; }; ssh_to "$(pick_host)" "$*";;
 	put) pa_put "$@";;
@@ -755,8 +794,13 @@ case $act in
 	trace) pa_trace "$@";;
 	session) exec bash "$T/pa-session.sh" "$@";;
 	session-stop) touch /tmp/pa-session.stop; echo "stop requested (the session stops its current chunk, pulls and analyses)";;
-	lock) if flock -n /tmp/pa-phone.lock true 2>/dev/null; then echo "phone lock free"; else echo "held: $(cat /tmp/pa-phone.owner 2>/dev/null)"; fi;;
+	lock) P="$P" python3 -I "$T/phonelog.py" holder; echo "(pa lock is retired: take the phone with pa start TASK, release it with pa end)"
+		flock -n /tmp/pa-phone.lock true 2>/dev/null || echo "a screen/boot action is running now: $(cat /tmp/pa-phone.owner 2>/dev/null)";;
 	*)
 		if [[ $FORWARD == *" $act "* ]]; then queue "$act" "$@"
 		else run "$act $*"; fi;;
 esac
+}
+pa_dispatch "$@"; rc=$?
+pa_journal "$rc" "$@"
+exit $rc

@@ -99,9 +99,17 @@ def local_table(img, dirs):
     return LOCAL[img]
 
 
+def booted_image():
+    """The image really running: state/booted.json via tools/agent/phonelog.py (agent/last-boot.txt is retired)."""
+    import sys
+    sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+    import phonelog
+    return phonelog.running_image() or ''
+
+
 def last_kernel_dir():
     try:
-        lb = open(os.path.join(PF, 'agent/last-boot.txt')).read().strip()
+        lb = booted_image()
         m = re.search(r'^kernel\s+(builds/xnu/[^/\s]+)', open(os.path.join(PF, lb, 'README.txt')).read(), re.M)
         return os.path.join(PF, m.group(1)) if m else None
     except OSError:

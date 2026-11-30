@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import os as _os
+_os.environ.setdefault("PA_ACTOR_DEFAULT", "mcp")  # the journal names MCP callers (tools/agent/phonelog.py)
 import base64
 import fnmatch
 import functools
@@ -589,7 +591,7 @@ def redfin_guide() -> str:
             "  Userland build env: source ~/ios-redfin/tools/agent/localbuild/env.sh && export PATH=\"$LBIN:$PATH\"",
             "  Log queries: avoid recursive grep over logs/; use pa_run(['klog','--grep',...]), pa_run(['digest','klog',...]), or fs_search on one file.",
             "Safety:",
-            "  Check pa_run(['snap','--short']) and pa_run(['lock']) before phone actions.",
+            "  Before phone work: pa_run(['start','TASK','--agent','gemini']) and pa_run(['snap','--short']); after: pa_run(['end']). pa_run(['log']) shows what happened before you.",
             "  Never flash ABL/XBL/TZ/modem/firmware, never relock bootloader, never push privr-*/stall-det/wake-combo to origin.",
             "  Read redfin_doc('common') for ownership boundaries before editing kernel/GPU files.",
         ]

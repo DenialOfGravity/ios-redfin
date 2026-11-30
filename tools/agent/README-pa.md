@@ -11,7 +11,10 @@ Full docs: project doc claude/redfin-pa-2026-11-16.md.
 - cycle, exp, mon-start/stop, reload, attach, net, net-use, build-apt go through the running agent's queue.
 - `pa put` = `state put --temp`: recorded test install (.st-new, sha check, old -> .st-prev once, mv), managed roots
   only. `pa revert file:PATH` undoes it, `pa keep KEY --manifest FILE` makes it permanent. `pa state ...` = state.py.
-- Locks: /tmp/pa-phone.lock (screen/boot actions), /tmp/pa-state.lock (state apply/set/revert/put).
+- Locks (internal, never held by hand): /tmp/pa-phone.lock (screen/boot actions), /tmp/pa-state.lock (state
+  apply/set/revert/put). Who uses the phone: `pa start TASK` / `pa end` / `pa holder` (`pa lock` is retired).
+- Journal and checked boots (phonelog.py): `pa log`, `pa note`, `pa flashed`; `pa boot`/`cycle` verify the kernel by
+  kern.uuid, the agent re-checks whenever iOS reappears, `pa snap` prints the result first. See `pa help start`.
 - The desktop relay drops a wsl__run reply after ~80 s: keep calls short or use start_job.
 - `pa wake` (final 2026-11-19): no input within 15 s of a backboardd start (its pid's line in the hm starts file;
   PA_WAKE_BBD_QUIET=N changes it), since an early touch leaves SpringBoard hanging the screen; after the wake it checks

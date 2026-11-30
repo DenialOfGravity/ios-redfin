@@ -576,6 +576,17 @@ class Collector:
             c.append((self.cfg['klog_pa'], 'config.json'))
         if self.hello and self.hello.get('klog_pa'):
             c.append((self.hello['klog_pa'], 'phone'))
+        try:   # the kernel really running (state/booted.json, tools/agent/phonelog.py)
+            sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.realpath(__file__))))
+            import phonelog
+            img = phonelog.running_image()
+            k = phonelog.image_kernel(img) if img else None
+            if k:
+                pm = re.search(r'0x[0-9a-fA-F]+', open(os.path.join(self.root, os.path.dirname(k), 'KLOG_PA.txt')).read())
+                if pm:
+                    c.append((pm.group(0), 'booted ' + img))
+        except Exception:
+            pass
         try:
             for ln in open(os.path.join(self.root, 'KNOWN-GOOD.txt'), errors='replace'):
                 m = re.match(r'\s*Kernel:\s*(builds/xnu/[^\s/]+)', ln)

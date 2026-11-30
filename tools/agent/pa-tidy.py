@@ -75,7 +75,7 @@ def git(*a, cwd=REPO):
 
 
 def keep_sources():
-    blob = [read(f'{PF}/agent/cycle-base.txt'), read(f'{PF}/agent/last-boot.txt'), read(f'{PF}/KNOWN-GOOD.txt', 150),
+    blob = [read(f'{PF}/agent/cycle-base.txt'), read(f'{PF}/agent/last-boot.txt'), read(f'{PF}/state/booted.json'), read(f'{PF}/KNOWN-GOOD.txt', 150),
             read(f'{PF}/state/temp-overrides.json')]
     ref = read(f'{PF}/state/manifest-ref.txt').strip()
     if ref.startswith('git:'):

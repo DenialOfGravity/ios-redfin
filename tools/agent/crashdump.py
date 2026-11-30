@@ -342,11 +342,18 @@ def capture_twrp_logs(dst_dir, stay_twrp=False):
     return result
 
 
+def booted_image():
+    """The image really running: state/booted.json via tools/agent/phonelog.py (agent/last-boot.txt is retired)."""
+    import sys
+    sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+    import phonelog
+    return phonelog.running_image() or ''
+
+
 def read_boot_info(dst_dir):
     info = {}
-    lb_path = os.path.join(P, 'agent', 'last-boot.txt')
-    if os.path.isfile(lb_path):
-        lb = open(lb_path).read().strip()
+    lb = booted_image()
+    if lb:
         info['last_boot'] = lb
         readme = os.path.join(P, lb, 'README.txt')
         if os.path.isfile(readme):

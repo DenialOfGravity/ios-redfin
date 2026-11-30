@@ -7,13 +7,25 @@
   `NOTES.md` ("Flame patches") too.
 - Kernel changes: edit `work/dxb/xnu` (a git repo, HEAD = baseline + applied patches), commit, and save the diff
   as the next `xnu/patches/NNNN-flame-*.patch`. `tools/build-xnu.sh` builds locally in minutes.
-- Device bring-up uses temporary `fastboot boot` images. Never flash ABL, XBL, TZ, modem or other firmware
+- Device bring-up uses temporary `fastboot boot` images. The boot slot holds an older iOS image the owner flashed as a
+  fallback (`pa flashed` names it): flash a boot image only with the owner's explicit approval for that flash.
+  Never flash ABL, XBL, TZ, modem or other firmware
   partitions, never relock the bootloader on modified software, and keep the partition backups intact.
   Confirm each destructive step with the user before running it. `RECOVERY.md` restores stock Android.
 - Keep out of git: partition dumps, device trees and logs from a phone (serials, IMEI, network names),
   Apple's files (IPSW parts, the root image, shared cache, kernelcache, anything translated from Apple's
   shaders), Google and Qualcomm images and firmware, and Wi-Fi credentials (`/var/local/wlan.conf` lives on
   the phone only).
+
+## Every phone session (since 2026-11-30)
+
+- Start: `pa log 20` (what happened before you: actions, boots seen, owner notes), then `pa start <TASK> --agent <you>`
+  (refused while someone else holds the phone; never `--force` without the owner) and `pa snap --short`. Its first line
+  is the truth about the boot: `verified`, `NOT VERIFIED yet`, `MISMATCH`, `NOT REBOOTED` or `UNEXPECTED`. Do not trust
+  a boot that is not `verified`; files such as `agent/last-boot.txt` and `KNOWN-GOOD.txt` are retired history.
+- Set `PA_ACTOR=<TASK>/<you>` so the journal (`logs/journal.jsonl` in the workspace) names you. pa journals every action
+  that changes the phone by itself; write down what it cannot see with `pa note TEXT`.
+- End: `pa end`. The owner adds manual actions with `pa note` ("pressed power", "cellular data off").
 
 ## Tools live in this repo (since 2026-11-30)
 

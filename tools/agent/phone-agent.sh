@@ -182,7 +182,7 @@ intentional_fb_recent() {
 # Also detects unexpected drops from iOS -> fastboot and saves a crash dump automatically.
 auto_usb() {
 	sudo modprobe vhci_hcd 2>/dev/null; sudo modprobe cdc_ether 2>/dev/null
-	local seen_ios=0
+	local seen_ios=0 ios_net=0
 	while true; do
 		if [ -n "$USBIPD" ]; then
 			"$USBIPD" list 2>/dev/null | tr -d '\r' | awk '/^[0-9]+-[0-9]+/ && /1209:0001/ && /Shared|Not attached/ && !/Attached/ {print $1}' | while read -r b; do
@@ -212,18 +212,24 @@ auto_usb() {
 				sudo -n ip addr flush dev "$ifc"; sudo -n ip addr add 192.168.7.1/24 dev "$ifc"; sudo -n ip link set "$ifc" up
 				echo "$(date +%T) auto: $ifc up (192.168.7.1)"
 			fi
-			seen_ios=1
+			if [ "$ios_net" = 0 ]; then	# iOS (re)appeared: which kernel is it? (manual boots, resets, power presses)
+				P="$P" PA_ACTOR=phone-agent setsid nohup python3 -I "$T/phonelog.py" observe --wait 180 --source agent --quiet \
+					>>"$P/logs/phonelog-observe.log" 2>&1 </dev/null &
+			fi
+			ios_net=1 seen_ios=1
 			live_start
 			netlog_start >/dev/null
 			mon_start >/dev/null
 		elif [ "$seen_ios" = 1 ] && fb_here; then
-			seen_ios=0
+			seen_ios=0 ios_net=0
 			if ! cycle_running && ! intentional_fb_recent; then
 				echo "$(date +%T) auto: phone dropped to fastboot -> saving crash dump"
 				P="$P" python3 -I "$T/crashdump.py" save auto-fastboot --auto ${PA_AUTO_CRASHDUMP_TWRP:+--twrp} \
 					>>"$P/logs/crashdump-auto.log" 2>&1 &
+				P="$P" PA_ACTOR=phone-agent python3 -I "$T/phonelog.py" add fastboot-drop --detail "iOS dropped to fastboot by itself; crash dump in logs/crashes" >/dev/null 2>&1
 			fi
 		fi
+		[ -z "$ifc" ] && ios_net=0
 		sleep 3
 	done
 }
@@ -393,6 +399,9 @@ cycle_job() {	# NAME SRC BASE CLFILE SETTLE CHECK   (runs in a background subshe
 		sleep 3
 	done
 	echo "phone answers $(( $(date +%s) - t_b )) s after boot"
+	cy_stage verify
+	vr=$(P="$P" python3 -I "$T/phonelog.py" observe --wait 120 --source "cycle $name" 2>&1); echo "$vr"
+	case $vr in *MISMATCH*|*UNEXPECTED*|*"NOT REBOOTED"*|*"did not answer"*) cy_fail "the phone does not run $name's kernel (pa log)";; esac
 
 	cy_stage settle
 	cy_wait "$settle" false || true
@@ -461,7 +470,19 @@ run_action() {	# one request line
 		local d=$P/$rest img=$P/$rest/redfin-$rest.img
 		[ -f "$img" ] || { echo "no $img"; return 1; }
 		(cd "$d" && sha256sum -c "redfin-$rest.sha256" 2>&1 | grep "redfin-$rest.img") || { echo "checksum failed"; return 1; }
-		timeout 120 "$FB" boot "$(winpath "$FB" "$img")" && echo "$rest" > "$P/agent/last-boot.txt";;
+		# (2026-11-30) checked boots: slot-unbootable before/after, the request journaled, kern.uuid verified
+		FB="$FB" P="$P" python3 -I "$T/phonelog.py" slot-check --when "before boot $rest"
+		local brc; timeout 120 "$FB" boot "$(winpath "$FB" "$img")"; brc=$?
+		P="$P" python3 -I "$T/phonelog.py" boot-request "$rest" --rc $brc
+		if [ $brc != 0 ]; then
+			echo "fastboot boot of $rest FAILED (rc $brc): the phone is still in fastboot (journaled)."
+			FB="$FB" P="$P" python3 -I "$T/phonelog.py" slot-check --when "after failed boot $rest" --verbose
+			echo "A power press now boots the flashed fallback, not $rest: retry pa boot $rest."
+			return $brc
+		fi
+		[ -n "${IN_CYCLE:-}" ] || { P="$P" setsid nohup python3 -I "$T/phonelog.py" observe --wait 300 --source "boot $rest" --quiet \
+			>>"$P/logs/phonelog-observe.log" 2>&1 </dev/null & }
+		echo "fastboot boot of $rest sent; its kernel is verified when iOS answers (pa snap, pa log)";;
 	boot-twrp) timeout 120 "$FB" boot "$(winpath "$FB" "$P/twrp-3.7.0_11-0-redfin.img")";;
 	to-fastboot) date +%s > /tmp/pa-intentional-fb; (cd "$REPO" && timeout 20 python3 -I tools/flame-cmd.py --wait 2 reboot);;
 	adb-to-fastboot) timeout 20 "$ADB" -d reboot bootloader;;

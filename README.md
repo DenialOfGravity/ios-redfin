@@ -7,7 +7,8 @@ Snapdragon 765G, Adreno 620). This repository is a fork of [ios-flame](https://g
 Pixel 4 port), by way of its [sunfish branch](https://github.com/Yofuness/ios-flame/tree/sunfish). Apple's
 open-source XNU kernel (xnu-8796, the iOS 16 generation), with ios-sweet's patches and the redfin ones on top, runs
 the **unmodified iOS 16.7.16 (20H392) userland of the iPhone X**. The phone is booted with `fastboot boot` from
-Google's own bootloader. Nothing is flashed to the boot chain; the iOS root lives in the `userdata` partition.
+Google's own bootloader. Test images are RAM-booted; the boot slot holds an older port image as a fallback
+(flashed by the owner), no firmware is modified, and the iOS root lives in the `userdata` partition.
 
 > Experimental bring-up, not a usable phone OS. It **erases Android's user data**, Apple's security model is mostly
 > switched off (permissive AMFI and sandbox, stub keystore), and many parts are missing. Do not put anything
@@ -23,7 +24,7 @@ Auto-Brightness, True Tone, and kernel-driven MPSS/IPA/QRTR modem bring-up are o
 
 | Area | State |
 | --- | --- |
-| Boot | Google ABL (unlocked) -> `fastboot boot` of the shim -> XNU, RAM only; nothing flashed. Early-boot sysctls & scratch cleanup via `sweetearly` |
+| Boot | Google ABL (unlocked) -> `fastboot boot` of the shim -> XNU, RAM only; an older port image in the boot slot as the fallback. Early-boot sysctls & scratch cleanup via `sweetearly` |
 | Graphics | CoreAnimation on native Metal (`HakiosMetal` on Adreno 620): draw culling, uncached-read avoidance, render-target reuse, per-plane textures, crash-trip filter, and `IOSurface` GPU/display use-count tracking (`1258`) |
 | Display | 90 Hz panel (`1180–1182` AMP + `SweetCLPC`), multi-layer 2D composition (`1262–1264`, `1294`), brightness slider, **Night Shift** (DSPP PCC `kern.sweet_cm`), **Auto-Brightness** (fast 15 ms wake repost avoiding the 250 ms timeout flash, `1298`), and **True Tone** (`TCS3701` RGB -> CIE XYZ in XNU driving `CoreBrightness`, `1298`) |
 | Hardware video | Venus H.264/HEVC decode & VideoToolbox encode (`venusd`, `vtvenc.dylib` with firmware rate control), `/dev/vmmu` SMMU isolation (`1270`), 2 MB carveout guard (`1268`), per-client RPMh bus votes & TCS completion (`1269`, `1277`) |

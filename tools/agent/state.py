@@ -1370,6 +1370,14 @@ def resolve_by_name(d, entries, idx):
             e['target'], e['ref'], e['sha'] = si
 
 
+def booted_image():
+    """The image really running: state/booted.json via tools/agent/phonelog.py (agent/last-boot.txt is retired)."""
+    import sys
+    sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+    import phonelog
+    return phonelog.running_image() or ''
+
+
 def adopt_boot(d, idx):
     b = {'image': '', 'base': '', 'kernel_dir': '', 'kernel_branch': '', 'kernel_sha': '', 'kernel_uuid': d.h.get('kern.uuid', ''),
          'cmdline_file': '', 'bootargs': d.h.get('kern.bootargs', '')}
@@ -1377,9 +1385,8 @@ def adopt_boot(d, idx):
         if u == b['kernel_uuid']:
             info = idx['sums'].get(key, {})
             b['kernel_dir'], b['kernel_branch'], b['kernel_sha'] = key, info.get('ref', ''), info.get('source', '')
-    lb = os.path.join(PF, 'agent/last-boot.txt')
-    if os.path.exists(lb):
-        img = open(lb).read().strip()
+    img = booted_image()
+    if img:
         b['image'] = img
         rd = os.path.join(PF, img, 'README.txt')
         if os.path.exists(rd):
