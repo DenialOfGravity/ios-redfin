@@ -78,6 +78,7 @@ void sweet_bt_start(void);
 #define EV_CMD_STATUS           0x0Fu
 #define EV_HW_ERROR             0x10u
 #define EV_NUM_COMPLETED_PKTS   0x13u
+#define EV_SYNC_CONN_COMPLETE   0x2Cu
 #define EV_VENDOR               0xFFu
 
 /* 1470 (TEL-06a): HCI SCO/eSCO Link Control opcodes */
@@ -139,6 +140,7 @@ static int bt_vsc_mode = 1;
 static int bt_compat_mode = 1;
 static int bt_fwd_vendor = 0;
 static int bt_sco_refuse = 1;           /* 1470 (TEL-06a): 1 refuse SCO/eSCO & drop H4_SCO (default), 0 pass through */
+static int bt_sco_hci = 0;              /* 1480 (TEL-06b): 1 translate SCO setup to Enhanced HCI Data_Path=0 & pass H4_SCO */
 static int bt_jam_sec = 5;              /* 1470 (TEL-06a): jam watchdog timeout in seconds (0 disables) */
 
 static struct {
@@ -159,6 +161,9 @@ static struct {
 	uint64_t ibs_dropped[3], n_wake_ack, n_wake_tx;
 	uint32_t fake_cnt, fixed_cnt, first_host_logged;
 	uint32_t sco_refused_cmd, sco_refused_req, sco_dropped_tx, sco_dropped_rx;
+	uint16_t sco_xlate_orig, sco_xlate_sent;
+	uint64_t sco_tx_pkts, sco_rx_pkts;
+	uint32_t sco_xlate_cnt;
 	uint32_t jam_detected, recover_req, recover_cnt, recover_fail;
 } bt;
 
@@ -223,6 +228,8 @@ SYSCTL_INT(_kern, OID_AUTO, sweet_bt_fwd_vendor, CTLFLAG_RW | CTLFLAG_LOCKED, &b
     "redfin 1305: BT forward vendor cmds (0 off, 1 on)");
 SYSCTL_INT(_kern, OID_AUTO, sweet_bt_sco_refuse, CTLFLAG_RW | CTLFLAG_LOCKED, &bt_sco_refuse, 0,
     "redfin 1470 (TEL-06a): refuse SCO/eSCO setup and drop H4_SCO packets (1 default, 0 pass through)");
+SYSCTL_INT(_kern, OID_AUTO, sweet_bt_sco, CTLFLAG_RW | CTLFLAG_LOCKED, &bt_sco_hci, 0,
+    "redfin 1480 (TEL-06b): HFP SCO over HCI via 0x043d/0x043e Data_Path=0 (0 default off, 1 on)");
 SYSCTL_INT(_kern, OID_AUTO, sweet_bt_jam_sec, CTLFLAG_RW | CTLFLAG_LOCKED, &bt_jam_sec, 0,
     "redfin 1470 (TEL-06a): WCN3998 jam watchdog timeout in seconds (5 default, 0 off)");
 
@@ -253,7 +260,7 @@ sysctl_bt_stats SYSCTL_HANDLER_ARGS
 	int n = snprintf(buf, sizeof(buf),
 	    "ready %d | baud %u os %u | soc %#x rom %#x patch %#x | bd %02x:%02x:%02x:%02x:%02x:%02x | "
 	    "host %lluB/%lluP ctrl %lluP fake %u fix %u | ibs fd=%llu fe=%llu fc=%llu ack=%llu wtx=%llu junk=%llu | "
-	    "sco ref=%u/%u drop=%u/%u | jam=%u rec=%u/%u acl=%u hwerr=%llu",
+	    "sco hci=%d xl=%u tx=%llu rx=%llu ref=%u/%u drop=%u/%u | jam=%u rec=%u/%u acl=%u hwerr=%llu",
 	    bt_ready_state, sweet_btuart_baud_k(), sweet_btuart_os_k(),
 	    bt.ver.soc_id, bt.ver.rom_ver, bt.ver.patch_ver,
 	    bt.bdaddr[0], bt.bdaddr[1], bt.bdaddr[2], bt.bdaddr[3], bt.bdaddr[4], bt.bdaddr[5],
@@ -262,6 +269,7 @@ sysctl_bt_stats SYSCTL_HANDLER_ARGS
 	    (unsigned long long)bt.ibs_dropped[0], (unsigned long long)bt.ibs_dropped[1],
 	    (unsigned long long)bt.ibs_dropped[2], (unsigned long long)bt.n_wake_ack,
 	    (unsigned long long)bt.n_wake_tx, (unsigned long long)bt.n_junk,
+	    bt_sco_hci, bt.sco_xlate_cnt, (unsigned long long)bt.sco_tx_pkts, (unsigned long long)bt.sco_rx_pkts,
 	    bt.sco_refused_cmd, bt.sco_refused_req, bt.sco_dropped_tx, bt.sco_dropped_rx,
 	    bt.jam_detected, bt.recover_cnt, bt.recover_fail, bt.acl_inflight,
 	    (unsigned long long)bt.n_hwerr);
@@ -1112,6 +1120,45 @@ bt_is_sco_cmd(uint16_t op)
 	    op == OP_ENH_SETUP_SYNC_CONN || op == OP_ENH_ACCEPT_SYNC_CONN;
 }
 
+/* 1480 (TEL-06b): fill the 57-byte Enhanced SCO body (after Handle or BD_ADDR) with HCI Data_Path=0x00 */
+static void
+bt_fill_enh_sco_body(uint8_t *dst, const uint8_t *txrx_bw, uint16_t max_lat, uint16_t voice_setting,
+    uint8_t retx, uint16_t pkt_type)
+{
+	bool transp = (voice_setting & 0x0003u) == 0x0003u;
+	uint8_t air_fmt = transp ? 0x03u : 0x02u;       /* 0x03 Transparent (mSBC), 0x02 CVSD */
+	uint8_t host_fmt = transp ? 0x03u : 0x04u;      /* 0x03 Transparent, 0x04 Linear PCM */
+	uint32_t host_bw = transp ? 8000u : 16000u;     /* 8000 B/s mSBC, 16000 B/s 8kHz 16-bit PCM */
+	uint16_t host_bits = transp ? 8u : 16u;
+	uint8_t pcm_fmt = transp ? 0x00u : 0x02u;       /* 0x02 2's complement for Linear PCM */
+
+	memset(dst, 0, 57);
+	memcpy(dst + 0, txrx_bw, 8);                    /* Transmit_Bandwidth (4B) + Receive_Bandwidth (4B) */
+	dst[8] = air_fmt;                               /* Transmit_Coding_Format (5B) */
+	dst[13] = air_fmt;                              /* Receive_Coding_Format (5B) */
+	dst[18] = 60u; dst[19] = 0u;                    /* Transmit_Codec_Frame_Size = 60 */
+	dst[20] = 60u; dst[21] = 0u;                    /* Receive_Codec_Frame_Size = 60 */
+	dst[22] = (uint8_t)host_bw; dst[23] = (uint8_t)(host_bw >> 8);
+	dst[24] = (uint8_t)(host_bw >> 16); dst[25] = (uint8_t)(host_bw >> 24);  /* Input_Bandwidth */
+	dst[26] = (uint8_t)host_bw; dst[27] = (uint8_t)(host_bw >> 8);
+	dst[28] = (uint8_t)(host_bw >> 16); dst[29] = (uint8_t)(host_bw >> 24);  /* Output_Bandwidth */
+	dst[30] = host_fmt;                             /* Input_Coding_Format (5B) */
+	dst[35] = host_fmt;                             /* Output_Coding_Format (5B) */
+	dst[40] = (uint8_t)host_bits; dst[41] = 0u;     /* Input_Coded_Data_Size */
+	dst[42] = (uint8_t)host_bits; dst[43] = 0u;     /* Output_Coded_Data_Size */
+	dst[44] = pcm_fmt;                              /* Input_PCM_Data_Format */
+	dst[45] = pcm_fmt;                              /* Output_PCM_Data_Format */
+	dst[46] = 0x00u;                                /* Input_PCM_Sample_Payload_MSB_Position */
+	dst[47] = 0x00u;                                /* Output_PCM_Sample_Payload_MSB_Position */
+	dst[48] = 0x00u;                                /* Input_Data_Path = 0x00 (HCI) */
+	dst[49] = 0x00u;                                /* Output_Data_Path = 0x00 (HCI) */
+	dst[50] = 0x00u;                                /* Input_Transport_Unit_Size (0 for HCI) */
+	dst[51] = 0x00u;                                /* Output_Transport_Unit_Size (0 for HCI) */
+	dst[52] = (uint8_t)max_lat; dst[53] = (uint8_t)(max_lat >> 8);
+	dst[54] = (uint8_t)pkt_type; dst[55] = (uint8_t)(pkt_type >> 8);
+	dst[56] = retx;
+}
+
 static void
 bt_trigger_recover_locked(const char *why)
 {
@@ -1190,14 +1237,27 @@ bt_hci_send_bridge(uint8_t type, const uint8_t *data, unsigned len)
 static void
 bt_handle_host_pkt(const struct bt_h4 *cp)
 {
-	if (bt_sco_refuse && cp->type == H4_SCO) {
-		lck_mtx_lock(&bt_mtx);
-		uint32_t d = ++bt.sco_dropped_tx;
-		lck_mtx_unlock(&bt_mtx);
-		if (d <= 8) {
-			BT_SAY("dropped TX H4_SCO packet #%u (%u bytes)\n", d, cp->got);
+	if (cp->type == H4_SCO) {
+		if (bt_sco_hci) {
+			lck_mtx_lock(&bt_mtx);
+			uint64_t n = ++bt.sco_tx_pkts;
+			lck_mtx_unlock(&bt_mtx);
+			if (n <= 4) {
+				BT_SAY("SCO TX #%llu handle %#04x len %u\n", (unsigned long long)n,
+				    cp->got >= 2 ? (unsigned)(le16(cp->data) & 0x0fffu) : 0u, cp->got);
+			}
+			bt_hci_send_bridge(cp->type, cp->data, cp->got);
+			return;
 		}
-		return;
+		if (bt_sco_refuse) {
+			lck_mtx_lock(&bt_mtx);
+			uint32_t d = ++bt.sco_dropped_tx;
+			lck_mtx_unlock(&bt_mtx);
+			if (d <= 8) {
+				BT_SAY("dropped TX H4_SCO packet #%u (%u bytes)\n", d, cp->got);
+			}
+			return;
+		}
 	}
 	if (cp->type == H4_CMD) {
 		uint16_t op = le16(cp->data);
@@ -1212,7 +1272,58 @@ bt_handle_host_pkt(const struct bt_h4 *cp)
 		bt.host_pkts++;
 		lck_mtx_unlock(&bt_mtx);
 
-		if (bt_sco_refuse && bt_is_sco_cmd(op)) {
+		if (bt_sco_hci && op == OP_SETUP_SYNC_CONN && cp->got >= 20) {
+			uint8_t enh[3 + 59];
+			uint16_t max_lat = le16(cp->data + 3 + 10);
+			uint16_t vs = le16(cp->data + 3 + 12);
+			uint8_t retx = cp->data[3 + 14];
+			uint16_t pt = le16(cp->data + 3 + 15);
+			enh[0] = (uint8_t)OP_ENH_SETUP_SYNC_CONN;
+			enh[1] = (uint8_t)(OP_ENH_SETUP_SYNC_CONN >> 8);
+			enh[2] = 59u;
+			enh[3] = cp->data[3];
+			enh[4] = cp->data[4];
+			bt_fill_enh_sco_body(enh + 5, cp->data + 5, max_lat, vs, retx, pt);
+			lck_mtx_lock(&bt_mtx);
+			bt.sco_xlate_orig = OP_SETUP_SYNC_CONN;
+			bt.sco_xlate_sent = OP_ENH_SETUP_SYNC_CONN;
+			bt.sco_xlate_cnt++;
+			bt.cmd_pending_op = OP_ENH_SETUP_SYNC_CONN;
+			bt.cmd_pending_ms = bt_now_ms();
+			if (bt_jam_sec > 0) {
+				wakeup(&bt.wd_chan);
+			}
+			lck_mtx_unlock(&bt_mtx);
+			BT_SAY("SCO 0x0428 -> 0x043d (HCI path=0, vs %#04x, lat %u, pt %#04x)\n", vs, max_lat, pt);
+			bt_hci_send_bridge(H4_CMD, enh, sizeof(enh));
+			return;
+		}
+		if (bt_sco_hci && op == OP_ACCEPT_SYNC_CONN && cp->got >= 24) {
+			uint8_t enh[3 + 63];
+			uint16_t max_lat = le16(cp->data + 3 + 14);
+			uint16_t vs = le16(cp->data + 3 + 16);
+			uint8_t retx = cp->data[3 + 18];
+			uint16_t pt = le16(cp->data + 3 + 19);
+			enh[0] = (uint8_t)OP_ENH_ACCEPT_SYNC_CONN;
+			enh[1] = (uint8_t)(OP_ENH_ACCEPT_SYNC_CONN >> 8);
+			enh[2] = 63u;
+			memcpy(enh + 3, cp->data + 3, 6); /* BD_ADDR */
+			bt_fill_enh_sco_body(enh + 9, cp->data + 9, max_lat, vs, retx, pt);
+			lck_mtx_lock(&bt_mtx);
+			bt.sco_xlate_orig = OP_ACCEPT_SYNC_CONN;
+			bt.sco_xlate_sent = OP_ENH_ACCEPT_SYNC_CONN;
+			bt.sco_xlate_cnt++;
+			bt.cmd_pending_op = OP_ENH_ACCEPT_SYNC_CONN;
+			bt.cmd_pending_ms = bt_now_ms();
+			if (bt_jam_sec > 0) {
+				wakeup(&bt.wd_chan);
+			}
+			lck_mtx_unlock(&bt_mtx);
+			BT_SAY("SCO 0x0429 -> 0x043e (HCI path=0, vs %#04x, lat %u, pt %#04x)\n", vs, max_lat, pt);
+			bt_hci_send_bridge(H4_CMD, enh, sizeof(enh));
+			return;
+		}
+		if (!bt_sco_hci && bt_sco_refuse && bt_is_sco_cmd(op)) {
 			char hex[196];
 			unsigned plen = cp->got > 3 ? (unsigned)(cp->got - 3u) : 0u;
 			unsigned show = plen > 60u ? 60u : plen;
@@ -1268,13 +1379,23 @@ bt_handle_host_pkt(const struct bt_h4 *cp)
 static void
 bt_handle_ctrl_pkt(uint8_t type, const uint8_t *data, uint16_t len)
 {
-	if (bt_sco_refuse && type == H4_SCO) {
+	if (type == H4_SCO) {
+		if (!bt_sco_hci && bt_sco_refuse) {
+			lck_mtx_lock(&bt_mtx);
+			bt.sco_dropped_rx++;
+			lck_mtx_unlock(&bt_mtx);
+			return;
+		}
 		lck_mtx_lock(&bt_mtx);
-		bt.sco_dropped_rx++;
+		uint64_t n = ++bt.sco_rx_pkts;
 		lck_mtx_unlock(&bt_mtx);
-		return;
+		if (n <= 4) {
+			BT_SAY("SCO RX #%llu handle %#04x len %u\n", (unsigned long long)n,
+			    len >= 2 ? (unsigned)(le16(data) & 0x0fffu) : 0u, len);
+		}
 	}
 	bool swallow = false;
+	uint16_t rewrite_cs_op = 0;
 	lck_mtx_lock(&bt_mtx);
 	bt.n_rx++;
 	bt.ctrl_pkts++;
@@ -1294,9 +1415,16 @@ bt_handle_ctrl_pkt(uint8_t type, const uint8_t *data, uint16_t len)
 			if (cop == OP_REJECT_SYNC_CONN && bt.internal_reject_pending) {
 				bt.internal_reject_pending = false;
 				swallow = true;
-			} else if (bt.cmd_pending_op == cop || bt.cmd_pending_op != 0) {
-				bt.cmd_pending_op = 0;
-				bt.cmd_pending_ms = 0;
+			} else {
+				if (bt.sco_xlate_sent != 0 && cop == bt.sco_xlate_sent) {
+					rewrite_cs_op = bt.sco_xlate_orig;
+					bt.sco_xlate_orig = 0;
+					bt.sco_xlate_sent = 0;
+				}
+				if (bt.cmd_pending_op == cop || bt.cmd_pending_op != 0) {
+					bt.cmd_pending_op = 0;
+					bt.cmd_pending_ms = 0;
+				}
 			}
 		} else if (ev == EV_NUM_COMPLETED_PKTS && len >= 3) {
 			unsigned nh = data[2];
@@ -1325,7 +1453,14 @@ bt_handle_ctrl_pkt(uint8_t type, const uint8_t *data, uint16_t len)
 	if (swallow) {
 		return;
 	}
-	if (bt_sco_refuse && type == H4_EVT && len >= 12 && data[0] == EV_CONN_REQ &&
+	if (rewrite_cs_op != 0) {
+		BT_SAY("SCO cmd_status for %#04x: status %#02x\n", rewrite_cs_op, data[2]);
+	}
+	if (type == H4_EVT && len >= 19 && data[0] == EV_SYNC_CONN_COMPLETE) {
+		BT_SAY("SYNC_CONN_COMPLETE status %#02x handle %#04x link %u tx_int %u retx %u rx_len %u tx_len %u air %u\n",
+		    data[2], le16(data + 3), data[11], data[12], data[13], le16(data + 14), le16(data + 16), data[18]);
+	}
+	if (!bt_sco_hci && bt_sco_refuse && type == H4_EVT && len >= 12 && data[0] == EV_CONN_REQ &&
 	    (data[11] == 0x00u || data[11] == 0x02u)) {
 		uint8_t rej[10];
 		rej[0] = (uint8_t)OP_REJECT_SYNC_CONN;
@@ -1373,6 +1508,10 @@ bt_handle_ctrl_pkt(uint8_t type, const uint8_t *data, uint16_t len)
 	uint8_t b[1 + H4_MAX];
 	b[0] = type;
 	memcpy(b + 1, data, len);
+	if (rewrite_cs_op != 0 && len >= 6) {
+		b[1 + 4] = (uint8_t)rewrite_cs_op;
+		b[1 + 5] = (uint8_t)(rewrite_cs_op >> 8);
+	}
 	if (bt_vsc_mode >= 1 && type == H4_EVT && len >= 25 && data[0] == EV_CMD_COMPLETE &&
 	    data[3] == 0x02 && data[4] == 0x10 && data[5] == 0x00) {
 		b[1 + 6 + 18] |= 0x08u;
@@ -1557,6 +1696,8 @@ bt_main_thread(__unused void *param, __unused wait_result_t wr)
 		bt.acl_inflight = 0;
 		bt.acl_stuck_ms = 0;
 		bt.internal_reject_pending = false;
+		bt.sco_xlate_orig = 0;
+		bt.sco_xlate_sent = 0;
 		lck_mtx_unlock(&bt_mtx);
 		bt_sleep_ms(50);
 		if (bt_bringup() == 0) {
