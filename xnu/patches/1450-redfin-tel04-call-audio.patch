@@ -45,6 +45,15 @@ diff --git a/bsd/dev/sweet_voice.c b/bsd/dev/sweet_voice.c
 +extern int sweet_vproxy_muted(void);            /* 1450 (TEL-04) */
 +void sweet_voice_wake(void);                    /* 1450 (TEL-04) */
  extern void sweet_qmux_vocoder_note(uint32_t rate_hz, int up);  /* 1093: sweet_qmux.c (acts only with kern.sweet_qmi_vocoder 1) */
+@@ -196,7 +199,7 @@
+ #define VSS_IVPCM_CMD_START_V2                          0x00011339u
+ #define VSS_IVPCM_CMD_STOP                              0x0001100bu
+ #define VSS_IVPCM_TAP_POINT_TX_DEFAULT                  0x00011289u
+-static int voice_proxy;                         /* kern.sweet_voice_proxy */
++static int voice_proxy = 2;                     /* kern.sweet_voice_proxy (1450 TEL-04: default Stage-4 /dev/redwood-voice) */
+ static uint32_t proxy_opts;                     /* kern.sweet_voice_proxy_opts */
+ static bool proxy_up;                           /* this call runs on the proxy ports (the AFE side is up) */
+ static bool proxy_refused;                      /* this start: the proxy failed once, the session is made again directly */
 @@ -562,6 +565,7 @@
  		SAY("mic path let go\n");
  	}
@@ -185,7 +194,20 @@ diff --git a/bsd/dev/sweet_vproxy.c b/bsd/dev/sweet_vproxy.c
  static bool paced;                              /* this call's data path (vp_pace at its start) */
  static volatile uint32_t ev_wm[2][2];           /* [0x2000, 0x2001][LOW_WM, HIGH_WM] */
  static int16_t dl_last[160];                    /* the previous downlink frame (duplicate check) */
-@@ -765,6 +775,146 @@
+@@ -714,7 +726,12 @@
+ 	}
+ 	cw.dl_peak = peak > cw.dl_peak ? peak : cw.dl_peak;
+ 	dtmf_frame(x, n, at);
+ 	if (px.mode == 2) {
++		if (g12 != 4096) {
++			for (uint32_t i = 0; i < n; i++) {
++				x[i] = gain_apply(x[i], g12);   /* 1450 (TEL-04): kern.sweet_voice_proxy_gain_dl */
++			}
++		}
+ 		sweet_voicedev_dl(x, n, at);    /* 1091: to /dev/redwood-voice, not played here */
+ 		return;
+ 	}
+@@ -765,6 +782,146 @@
  	cw.dl_rings++;
  }
  
