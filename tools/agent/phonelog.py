@@ -12,7 +12,7 @@ Every agent, session and the owner share three files in the workspace (PF):
   phonelog.py add ACTION [--args S] [--rc N] [--detail S]   journal one action
   phonelog.py log [N] [--task T] [--json]                   the newest N entries (default 20)
   phonelog.py start TASK [--agent NAME] [--force] | end | holder | touch
-                                                            the holder's lease ends after PA_HOLD_LEASE_MIN (45) min
+                                                            the holder's lease ends after PA_HOLD_LEASE_MIN (20) min
                                                             without pa activity: then anyone may pa start (journaled)
   phonelog.py approve ACTION NAME                           the owner, in a terminal: allow ACTION (flash-boot) for NAME
                                                             once, within 30 min. use-approval ACTION NAME consumes it
@@ -40,7 +40,7 @@ HOLDER = os.path.join(PF, 'state', 'phone-holder.json')
 FLASHED = os.path.join(PF, 'state', 'flashed-boot.json')
 UUIDS = os.path.join(PF, 'state', 'kernel-uuids.json')
 LAST_BOOT = os.path.join(PF, 'agent', 'last-boot.txt')    # read once to seed booted.json; no longer written
-LEASE_S = int(os.environ.get('PA_HOLD_LEASE_MIN') or 45) * 60
+LEASE_S = int(os.environ.get('PA_HOLD_LEASE_MIN') or 20) * 60
 APPROVALS = os.path.join(PF, 'state', 'approvals')
 APPROVAL_S = 1800
 

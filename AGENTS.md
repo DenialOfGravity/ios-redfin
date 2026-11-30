@@ -25,6 +25,13 @@
   a boot that is not `verified`; files such as `agent/last-boot.txt` and `KNOWN-GOOD.txt` are retired history.
 - Set `PA_ACTOR=<TASK>/<you>` so the journal (`logs/journal.jsonl` in the workspace) names you. pa journals every action
   that changes the phone by itself; write down what it cannot see with `pa note TEXT`.
+- Before working on an area: `pa learnings` / `pa learnings TOPIC`: hints from earlier sessions (not facts: check the
+  evidence). Write what you had to find out with `pa learn TOPIC "..." --evidence "..."`.
+- Checkpoint as you go: commit work in progress on `task/<ID>` and run `pa checkpoint <ID> "what is done, what is next"`
+  at every milestone. A session can stop at any moment (tokens); the next one must be able to continue from that.
+- `pa tasks` shows every task; `STALE` means doing but quiet for 2 h (its session probably died). Leave a stale task
+  and its worktree alone unless the owner assigns it to you; then `pa start <ID> --resume`.
+- The phone lease ends after 20 min without pa calls from the holder (`PA_ACTOR`); then anyone may `pa start`.
 - End: `pa end`. The owner adds manual actions with `pa note` ("pressed power", "cellular data off").
 
 ## Tools live in this repo (since 2026-11-30)
