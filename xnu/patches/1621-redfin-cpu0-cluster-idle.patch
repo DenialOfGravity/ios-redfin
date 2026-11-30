@@ -33,10 +33,11 @@ diff --git a/bsd/dev/sweet_rpmh.c b/bsd/dev/sweet_rpmh.c
 index 4bc6506..a00a069 100644
 --- a/bsd/dev/sweet_rpmh.c
 +++ b/bsd/dev/sweet_rpmh.c
-@@ -1256,6 +1256,15 @@ rh_sw_record_locked(uint32_t addr, uint32_t val)
+@@ -1256,6 +1256,16 @@ rh_sw_record_locked(uint32_t addr, uint32_t val)
  	rh_sw_dirty = true;
  }
  
++int sweet_rpmh_sw_flush(void);
 +void sweet_rpmh_sw_pre_collapse(void);
 +void
 +sweet_rpmh_sw_pre_collapse(void)
