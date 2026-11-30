@@ -43,6 +43,12 @@ apple() {	# project -> $SRC/<project>-<tag> (shallow clone at the 13.5 tag)
 	echo "$d"
 }
 
+# The private kernel overlay (PRIVATE/camera, never in git): patches applied on top of the public kernel when the
+# folder exists; XNU_PRIVATE_OVERLAY= (empty) builds the public kernel only. Recorded in BUILD.txt.
+OVERLAY=${XNU_PRIVATE_OVERLAY-/mnt/d/ClaudeProjects/iOS_Pixel5/private/camera/kernel/series}
+overlay_list() { [ -n "$OVERLAY" ] && ls "$OVERLAY"/*.patch >/dev/null 2>&1 || return 0
+	(cd "$OVERLAY" && for f in *.patch; do printf '%s (sha256 %s) ' "$f" "$(sha256sum "$f" | cut -c1-16)"; done); }
+ovl=$(overlay_list); echo "${ovl:-none}" > "$OUT/PRIVATE-OVERLAY.txt"
 # ---- 1. patched source ----
 PREP=$X/prep
 if [ -n "${XNU_TREE:-}" ]; then
@@ -55,6 +61,10 @@ if [ -n "${XNU_TREE:-}" ]; then
 		cp "$MAC_SDK/usr/include/TargetConditionals.h" "$PREP/xnu/$d/" 2>/dev/null || cp "$TC/TargetConditionals.h" "$PREP/xnu/$d/" || die "TargetConditionals.h"
 	done
 	say "source: xnu tree $(git -C "$XNU_TREE" rev-parse HEAD) ($(git -C "$XNU_TREE" rev-list --count HEAD) commits)"
+	if [ -n "$ovl" ]; then for p in "$OVERLAY"/*.patch; do
+		(cd "$PREP/xnu" && git apply "$p") || die "private overlay $(basename "$p") does not apply on the tree"
+	done; fi
+	say "private overlay: ${ovl:-none}"
 else
 PRISTINE=$(apple xnu)
 [ "$(basename "$PRISTINE")" = "$XNU_TAG" ] || die "13.5's xnu is $(basename "$PRISTINE"), expected $XNU_TAG"
@@ -65,6 +75,8 @@ PREP=$X/prep
 rm -rf "$PREP"; mkdir -p "$PREP/patches"
 cp -a "$PRISTINE" "$PREP/xnu"
 cp "$DXB"/patches/*.patch "$R"/xnu/patches/*.patch "$R"/xnu/patches/*.sh "$PREP/patches/" 2>/dev/null
+[ -n "$ovl" ] && cp "$OVERLAY"/*.patch "$PREP/patches/"	# they sort into the series by number
+say "private overlay: ${ovl:-none}"
 say "patching: $(ls "$PREP/patches" | wc -l) files"
 (
 	cd "$PREP/xnu" || exit 1

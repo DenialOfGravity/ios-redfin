@@ -35,7 +35,9 @@ mkdir -p "$OUT"
 say "$T at $REF = $SHA -> ${OUT#$P/}"
 stamp() {
 	{ echo "source $SHA"; echo "ref $REF"; echo "target $T"; echo "built $(date -Is) on $(hostname) in $(( $(date +%s) - START )) s"
-	  echo "host $(grep PRETTY /etc/os-release | cut -d= -f2) $(uname -r)"; echo "result $1"; } > "$OUT/BUILD.txt"
+	  echo "host $(grep PRETTY /etc/os-release | cut -d= -f2) $(uname -r)"
+	  [ -f "$OUT/PRIVATE-OVERLAY.txt" ] && echo "private overlay $(cat "$OUT/PRIVATE-OVERLAY.txt")"
+	  echo "result $1"; } > "$OUT/BUILD.txt"
 	cat "$OUT/BUILD.txt"
 }
 ios_env() {	# iOS cross builds: our wrappers first (xcrun, codesign->ldid, nm/strip/lipo->LLVM, ios-cc)
