@@ -25,4 +25,4 @@
   SMS, BT, sensors, temps, no new Metal trips) + the owner's call test. Push to GitHub only after that + a final scan.
 
 ## Result log
-
+- 2026-11-30 23:00 INT-01/claude [rtel06b (67268D98)]: main + the 7 approved branches merged on task/INT-01 (61342629, 152 commits past 0599d53e). Conflicts resolved: tools/agent lastlog/netlog-rx/wake-top -> main's supersets; NOTES.md both blocks; camera_device.c -> int-1129-u Video-60 4224x2376 (MED-01); xtrafetch plist -> int-1129-u RunAtLoad/KeepAlive. 75 archive/* tags. Next: 1257 out to the private overlay, build.
