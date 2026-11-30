@@ -26,3 +26,4 @@
 
 ## Result log
 - 2026-11-30 23:00 INT-01/claude [rtel06b (67268D98)]: main + the 7 approved branches merged on task/INT-01 (61342629, 152 commits past 0599d53e). Conflicts resolved: tools/agent lastlog/netlog-rx/wake-top -> main's supersets; NOTES.md both blocks; camera_device.c -> int-1129-u Video-60 4224x2376 (MED-01); xtrafetch plist -> int-1129-u RunAtLoad/KeepAlive. 75 archive/* tags. Next: 1257 out to the private overlay, build.
+- 2026-11-30 23:04 INT-01/claude [rtel06b (67268D98)]: 1257 + 1670's sweet_cam_ife.h hunk (as 1670a) moved to private/camera/kernel/series; xnu.sh applies that overlay when present and records it in BUILD.txt. task/INT-01 e6216b28 builds both ways: public (no overlay) and with overlay (klog PA 0x101e4c1c0). localbuild now fetches from ~/ios-redfin (no push/bundle needed). Next: series -> git tree xnu/src.
