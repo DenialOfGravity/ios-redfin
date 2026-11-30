@@ -117,6 +117,7 @@ static struct {
 static struct {
 	vm_offset_t va;
 	uint64_t win;
+	uint64_t size;
 } pm_map[PMEM_MAPS];
 static unsigned pm_map_next;
 static uint32_t pm_bounce[PAGE_SIZE / 4];
@@ -137,22 +138,47 @@ static LCK_MTX_DECLARE(sweet_pmem_lock, &sweet_pmem_grp);
 static volatile uint32_t *
 pm_io(uint64_t pa)
 {
-	uint64_t win = pa & ~(PMEM_WIN - 1);
 	for (unsigned i = 0; i < PMEM_MAPS; i++) {
-		if (pm_map[i].va && pm_map[i].win == win) {
-			return (volatile uint32_t *)(pm_map[i].va + (pa - win));
+		if (pm_map[i].va && pa >= pm_map[i].win && pa < pm_map[i].win + pm_map[i].size) {
+			return (volatile uint32_t *)(pm_map[i].va + (pa - pm_map[i].win));
 		}
 	}
 	if (pm_venus && pa >= PM_VEN_PA && pa < PM_VEN_PA + PM_VEN_LEN) {
 		return NULL;    /* 1057: never a device alias of the Venus window while it has its own mapping */
 	}
+	uint64_t lo = pa & ~(PMEM_WIN - 1);
+	uint64_t hi = lo + PMEM_WIN;
+	/*
+	 * SYS-02: never map VM-managed RAM (including non-2MB-aligned low-bank xram such as 0xb8654000 next to
+	 * alt_ramoops 0xb8241000..0xb8641000) into a cached device window: ml_io_map_unmappable enters kernel_pmap
+	 * PTEs into pv_head_table, causing pmap_assert_free panics when those pages are later allocated by the VM.
+	 */
+	if (pmap_has_managed_page((ppnum_t)atop_64(lo), (ppnum_t)atop_64(hi - 1))) {
+		uint64_t page = pa & ~(uint64_t)PAGE_MASK;
+		if (pmap_valid_address(page)) {
+			return NULL;
+		}
+		uint64_t wlo = page, whi = page + PAGE_SIZE;
+		while (wlo > lo && !pmap_valid_address(wlo - PAGE_SIZE)) {
+			wlo -= PAGE_SIZE;
+		}
+		while (whi < hi && !pmap_valid_address(whi)) {
+			whi += PAGE_SIZE;
+		}
+		lo = wlo;
+		hi = whi;
+	}
+	uint64_t sz = hi - lo;
 	unsigned i = pm_map_next++ % PMEM_MAPS;
 	if (pm_map[i].va) {
-		ml_io_unmap(pm_map[i].va, PMEM_WIN);
+		ml_io_unmap(pm_map[i].va, (vm_size_t)pm_map[i].size);
+		pm_map[i].va = 0;
+		pm_map[i].size = 0;
 	}
-	pm_map[i].va = ml_io_map_unmappable((vm_offset_t)win, PMEM_WIN, VM_WIMG_IO);
-	pm_map[i].win = win;
-	return pm_map[i].va ? (volatile uint32_t *)(pm_map[i].va + (pa - win)) : NULL;
+	pm_map[i].va = ml_io_map_unmappable((vm_offset_t)lo, (vm_size_t)sz, VM_WIMG_IO);
+	pm_map[i].win = lo;
+	pm_map[i].size = pm_map[i].va ? sz : 0;
+	return pm_map[i].va ? (volatile uint32_t *)(pm_map[i].va + (pa - lo)) : NULL;
 }
 
 /*
@@ -173,9 +199,10 @@ pm_ven_map(void)
 		pm_ven_mapped = 0;
 	}
 	for (unsigned i = 0; i < PMEM_MAPS; i++) {
-		if (pm_map[i].va && pm_map[i].win + PMEM_WIN > PM_VEN_PA && pm_map[i].win < PM_VEN_PA + PM_VEN_LEN) {
-			ml_io_unmap(pm_map[i].va, PMEM_WIN);
+		if (pm_map[i].va && pm_map[i].win + pm_map[i].size > PM_VEN_PA && pm_map[i].win < PM_VEN_PA + PM_VEN_LEN) {
+			ml_io_unmap(pm_map[i].va, (vm_size_t)pm_map[i].size);
 			pm_map[i].va = 0;
+			pm_map[i].size = 0;
 		}
 	}
 	if (!pm_venus) {

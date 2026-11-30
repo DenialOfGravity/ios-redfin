@@ -470,6 +470,8 @@ SweetAcceleratorUserClient::free(void)
 		sweet_gpu_window_free(fWinBase);
 		fWinSize = 0;
 	}
+	/* SYS-02: drop kernel IOMemoryMap mappings before md->complete() unwires pages */
+	OSSafeReleaseNULL(fMaps);
 	if (fMem != NULL) {
 		for (unsigned i = 0; i < fMem->getCount(); i++) {
 			IOMemoryDescriptor *md = OSDynamicCast(IOMemoryDescriptor, fMem->getObject(i));
@@ -488,7 +490,6 @@ SweetAcceleratorUserClient::free(void)
 		fLen = NULL;
 	}
 	OSSafeReleaseNULL(fMem);
-	OSSafeReleaseNULL(fMaps);
 	if (fLock != NULL) {
 		IOLockFree(fLock);
 		fLock = NULL;
@@ -657,9 +658,9 @@ SweetAcceleratorUserClient::externalMethod(uint32_t selector, IOExternalMethodAr
 		    OSDynamicCast(IOMemoryDescriptor, fMem->getObject((unsigned)in[0] - 1)) : NULL;
 		if (md != NULL) {
 			sweet_gpu_unmap_user(fVA[in[0] - 1], fLen[in[0] - 1]);
+			fMaps->replaceObject((unsigned)in[0] - 1, kOSBooleanFalse);
 			md->complete();
 			fMem->replaceObject((unsigned)in[0] - 1, kOSBooleanFalse);
-			fMaps->replaceObject((unsigned)in[0] - 1, kOSBooleanFalse);
 		}
 		IOLockUnlock(fLock);
 		return md != NULL ? kIOReturnSuccess : kIOReturnBadArgument;
