@@ -1,0 +1,447 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Mon, 30 Nov 2026 18:00:00 +0100
+Subject: [PATCH] 1470 redfin: BT SCO/eSCO safe refusal and WCN3998 jam recovery (TEL-06a)
+
+- Refuse host-initiated SCO/eSCO setup commands (0x0407, 0x0428, 0x0429,
+  0x043d, 0x043e) locally with HCI_Command_Status 0x1A and log their full
+  payloads; reject remote SCO/eSCO Connection_Request (0x04) with 0x042a
+  (0x13); drop stray H4_SCO packets. Controlled by kern.sweet_bt_sco_refuse
+  (RW, default 1).
+- Add zero-poll jam watchdog (kern.sweet_bt_jam_sec, RW, default 5 s)
+  tracking pending HCI commands, inflight ACL TX credits, and EV_HW_ERROR,
+  plus manual trigger kern.sweet_bt_recover=1 to reset and re-init WCN3998
+  and notify bluetoothd via EV_HW_ERROR without rebooting.
+---
+diff --git a/bsd/dev/sweet_bt.c b/bsd/dev/sweet_bt.c
+--- a/bsd/dev/sweet_bt.c
++++ b/bsd/dev/sweet_bt.c
+@@ -73,11 +73,23 @@
+ #define IBS_SLEEP_IND           0xFEu
+ #define IBS_WAKE_ACK            0xFCu
+ 
++#define EV_CONN_REQ             0x04u
++#define EV_DISCONN_COMPLETE     0x05u
+ #define EV_CMD_COMPLETE         0x0Eu
+ #define EV_CMD_STATUS           0x0Fu
+ #define EV_HW_ERROR             0x10u
++#define EV_NUM_COMPLETED_PKTS   0x13u
+ #define EV_VENDOR               0xFFu
+ 
++/* 1470 (TEL-06a): HCI SCO/eSCO Link Control opcodes */
++#define OP_ADD_SCO_CONN         0x0407u
++#define OP_SETUP_SYNC_CONN      0x0428u
++#define OP_ACCEPT_SYNC_CONN     0x0429u
++#define OP_REJECT_SYNC_CONN     0x042au
++#define OP_ENH_SETUP_SYNC_CONN  0x043du
++#define OP_ENH_ACCEPT_SYNC_CONN 0x043eu
++#define OP_HCI_RESET            0x0c03u
++
+ /* QCA EDL + TLV */
+ #define EDL_OP                  0xFC00u
+ #define EDL_VER_REQ             0x19u
+@@ -127,23 +139,32 @@
+ static int bt_vsc_mode = 1;
+ static int bt_compat_mode = 1;
+ static int bt_fwd_vendor = 0;
++static int bt_sco_refuse = 1;           /* 1470 (TEL-06a): 1 refuse SCO/eSCO & drop H4_SCO (default), 0 pass through */
++static int bt_jam_sec = 5;              /* 1470 (TEL-06a): jam watchdog timeout in seconds (0 disables) */
+ 
+ static struct {
+ 	bool ibs_on, peer_asleep, bridge_active;
+-	int wake_chan;
++	bool recovering, internal_reject_pending;
++	int wake_chan, wd_chan, rec_chan;
+ 	struct bt_h4 rx, tx;
+ 	uint8_t rbuf[512];
+ 	size_t rpos, rlen;
+ 	struct bt_qca_ver ver;
+ 	uint8_t bdaddr[6];
+-	uint16_t last_op;
++	uint16_t last_op, cmd_pending_op;
+ 	uint8_t last_sub;
+ 	bool last_has_sub;
++	uint64_t cmd_pending_ms, acl_stuck_ms;
++	uint32_t acl_inflight;
+ 	uint64_t host_bytes, host_pkts, ctrl_pkts, n_tx, n_rx, n_junk, n_hwerr;
+ 	uint64_t ibs_dropped[3], n_wake_ack, n_wake_tx;
+ 	uint32_t fake_cnt, fixed_cnt, first_host_logged;
++	uint32_t sco_refused_cmd, sco_refused_req, sco_dropped_tx, sco_dropped_rx;
++	uint32_t jam_detected, recover_req, recover_cnt, recover_fail;
+ } bt;
+ 
++static void bt_trigger_recover_locked(const char *why);
++
+ static uint16_t
+ le16(const uint8_t *p)
+ {
+@@ -201,15 +222,39 @@
+     "redfin 1305: BT HCI compat CC fixups (0 off, 1 on)");
+ SYSCTL_INT(_kern, OID_AUTO, sweet_bt_fwd_vendor, CTLFLAG_RW | CTLFLAG_LOCKED, &bt_fwd_vendor, 0,
+     "redfin 1305: BT forward vendor cmds (0 off, 1 on)");
++SYSCTL_INT(_kern, OID_AUTO, sweet_bt_sco_refuse, CTLFLAG_RW | CTLFLAG_LOCKED, &bt_sco_refuse, 0,
++    "redfin 1470 (TEL-06a): refuse SCO/eSCO setup and drop H4_SCO packets (1 default, 0 pass through)");
++SYSCTL_INT(_kern, OID_AUTO, sweet_bt_jam_sec, CTLFLAG_RW | CTLFLAG_LOCKED, &bt_jam_sec, 0,
++    "redfin 1470 (TEL-06a): WCN3998 jam watchdog timeout in seconds (5 default, 0 off)");
++
++static int
++sysctl_bt_recover SYSCTL_HANDLER_ARGS
++{
++#pragma unused(oidp, arg1, arg2)
++	int v = 0, error = sysctl_handle_int(oidp, &v, 0, req);
++	if (error != 0 || req->newptr == USER_ADDR_NULL) {
++		return error;
++	}
++	if (v != 1) {
++		return EINVAL;
++	}
++	lck_mtx_lock(&bt_mtx);
++	bt_trigger_recover_locked("sysctl");
++	lck_mtx_unlock(&bt_mtx);
++	return 0;
++}
++SYSCTL_PROC(_kern, OID_AUTO, sweet_bt_recover, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0, sysctl_bt_recover, "I",
++    "redfin 1470 (TEL-06a): write 1 to force WCN3998 reset and re-init without reboot");
+ 
+ static int
+ sysctl_bt_stats SYSCTL_HANDLER_ARGS
+ {
+ #pragma unused(oidp, arg1, arg2)
+-	char buf[384];
++	char buf[512];
+ 	int n = snprintf(buf, sizeof(buf),
+ 	    "ready %d | baud %u os %u | soc %#x rom %#x patch %#x | bd %02x:%02x:%02x:%02x:%02x:%02x | "
+-	    "host %lluB/%lluP ctrl %lluP fake %u fix %u | ibs fd=%llu fe=%llu fc=%llu ack=%llu wtx=%llu junk=%llu",
++	    "host %lluB/%lluP ctrl %lluP fake %u fix %u | ibs fd=%llu fe=%llu fc=%llu ack=%llu wtx=%llu junk=%llu | "
++	    "sco ref=%u/%u drop=%u/%u | jam=%u rec=%u/%u acl=%u hwerr=%llu",
+ 	    bt_ready_state, sweet_btuart_baud_k(), sweet_btuart_os_k(),
+ 	    bt.ver.soc_id, bt.ver.rom_ver, bt.ver.patch_ver,
+ 	    bt.bdaddr[0], bt.bdaddr[1], bt.bdaddr[2], bt.bdaddr[3], bt.bdaddr[4], bt.bdaddr[5],
+@@ -217,7 +262,10 @@
+ 	    bt.fake_cnt, bt.fixed_cnt,
+ 	    (unsigned long long)bt.ibs_dropped[0], (unsigned long long)bt.ibs_dropped[1],
+ 	    (unsigned long long)bt.ibs_dropped[2], (unsigned long long)bt.n_wake_ack,
+-	    (unsigned long long)bt.n_wake_tx, (unsigned long long)bt.n_junk);
++	    (unsigned long long)bt.n_wake_tx, (unsigned long long)bt.n_junk,
++	    bt.sco_refused_cmd, bt.sco_refused_req, bt.sco_dropped_tx, bt.sco_dropped_rx,
++	    bt.jam_detected, bt.recover_cnt, bt.recover_fail, bt.acl_inflight,
++	    (unsigned long long)bt.n_hwerr);
+ 	return SYSCTL_OUT(req, buf, (size_t)n + 1);
+ }
+ SYSCTL_PROC(_kern, OID_AUTO, sweet_bt_stats, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, NULL, 0, sysctl_bt_stats, "A",
+@@ -1052,6 +1100,35 @@
+ }
+ 
+ static void
++bt_local_cs(uint16_t op, uint8_t status)
++{
++	uint8_t e[7] = { H4_EVT, EV_CMD_STATUS, 4, status, 1, (uint8_t)op, (uint8_t)(op >> 8) };
++	sweet_btbridge_to_host(e, sizeof(e));
++}
++
++static bool
++bt_is_sco_cmd(uint16_t op)
++{
++	return op == OP_ADD_SCO_CONN || op == OP_SETUP_SYNC_CONN || op == OP_ACCEPT_SYNC_CONN ||
++	    op == OP_ENH_SETUP_SYNC_CONN || op == OP_ENH_ACCEPT_SYNC_CONN;
++}
++
++static void
++bt_trigger_recover_locked(const char *why)
++{
++	if (!bt.bridge_active || bt.recovering) {
++		return;
++	}
++	bt.recovering = true;
++	bt.recover_req++;
++	BT_SAY("recovery requested (%s, req #%u)\n", why, bt.recover_req);
++	lck_mtx_unlock(&bt_mtx);
++	sweet_btuart_close_k();
++	lck_mtx_lock(&bt_mtx);
++	wakeup(&bt.wd_chan);
++}
++
++static void
+ bt_fake_cc(uint16_t op, bool has_sub, uint8_t sub)
+ {
+ 	uint8_t e[16];
+@@ -1114,6 +1191,15 @@
+ static void
+ bt_handle_host_pkt(const struct bt_h4 *cp)
+ {
++	if (bt_sco_refuse && cp->type == H4_SCO) {
++		lck_mtx_lock(&bt_mtx);
++		uint32_t d = ++bt.sco_dropped_tx;
++		lck_mtx_unlock(&bt_mtx);
++		if (d <= 8) {
++			BT_SAY("dropped TX H4_SCO packet #%u (%u bytes)\n", d, cp->got);
++		}
++		return;
++	}
+ 	if (cp->type == H4_CMD) {
+ 		uint16_t op = le16(cp->data);
+ 		bool vendor = (op >> 10) == 0x3fu;
+@@ -1127,6 +1213,22 @@
+ 		bt.host_pkts++;
+ 		lck_mtx_unlock(&bt_mtx);
+ 
++		if (bt_sco_refuse && bt_is_sco_cmd(op)) {
++			char hex[196];
++			unsigned plen = cp->got > 3 ? (unsigned)(cp->got - 3u) : 0u;
++			unsigned show = plen > 60u ? 60u : plen;
++			int ho = 0;
++			for (unsigned i = 0; i < show && ho + 3 < (int)sizeof(hex); i++) {
++				ho += snprintf(hex + ho, sizeof(hex) - (size_t)ho, "%s%02x", i ? " " : "", cp->data[3 + i]);
++			}
++			hex[ho] = '\0';
++			lck_mtx_lock(&bt_mtx);
++			bt.sco_refused_cmd++;
++			lck_mtx_unlock(&bt_mtx);
++			BT_SAY("SCO cmd %#04x len %u refused (0x1a): %s%s\n", op, plen, hex, plen > show ? " ..." : "");
++			bt_local_cs(op, 0x1au); /* Unsupported Remote Feature / LMP Feature */
++			return;
++		}
+ 		if (bt_vsc_mode >= 1 && op == 0x0c5bu) {
+ 			bt_local_cc(op, 0x00);
+ 			return;
+@@ -1139,6 +1241,27 @@
+ 			bt_fake_cc(op, has_sub, sub);
+ 			return;
+ 		}
++		lck_mtx_lock(&bt_mtx);
++		bt.cmd_pending_op = op;
++		bt.cmd_pending_ms = bt_now_ms();
++		if (op == OP_HCI_RESET) {
++			bt.acl_inflight = 0;
++			bt.acl_stuck_ms = 0;
++		}
++		if (bt_jam_sec > 0) {
++			wakeup(&bt.wd_chan);
++		}
++		lck_mtx_unlock(&bt_mtx);
++	} else if (cp->type == H4_ACL) {
++		lck_mtx_lock(&bt_mtx);
++		if (bt.acl_inflight == 0) {
++			bt.acl_stuck_ms = bt_now_ms();
++		}
++		bt.acl_inflight++;
++		if (bt_jam_sec > 0) {
++			wakeup(&bt.wd_chan);
++		}
++		lck_mtx_unlock(&bt_mtx);
+ 	}
+ 	bt_hci_send_bridge(cp->type, cp->data, cp->got);
+ }
+@@ -1146,16 +1269,78 @@
+ static void
+ bt_handle_ctrl_pkt(uint8_t type, const uint8_t *data, uint16_t len)
+ {
++	if (bt_sco_refuse && type == H4_SCO) {
++		lck_mtx_lock(&bt_mtx);
++		bt.sco_dropped_rx++;
++		lck_mtx_unlock(&bt_mtx);
++		return;
++	}
++	bool swallow = false;
+ 	lck_mtx_lock(&bt_mtx);
+ 	bt.n_rx++;
+ 	bt.ctrl_pkts++;
+ 	uint16_t lop = bt.last_op;
+ 	bool lhas = bt.last_has_sub;
+ 	uint8_t lsub = bt.last_sub;
++	if (type == H4_EVT && len >= 2) {
++		uint8_t ev = data[0];
++		if (ev == EV_CMD_COMPLETE && len >= 5) {
++			uint16_t cop = le16(data + 3);
++			if (bt.cmd_pending_op == cop || bt.cmd_pending_op != 0) {
++				bt.cmd_pending_op = 0;
++				bt.cmd_pending_ms = 0;
++			}
++		} else if (ev == EV_CMD_STATUS && len >= 6) {
++			uint16_t cop = le16(data + 4);
++			if (cop == OP_REJECT_SYNC_CONN && bt.internal_reject_pending) {
++				bt.internal_reject_pending = false;
++				swallow = true;
++			} else if (bt.cmd_pending_op == cop || bt.cmd_pending_op != 0) {
++				bt.cmd_pending_op = 0;
++				bt.cmd_pending_ms = 0;
++			}
++		} else if (ev == EV_NUM_COMPLETED_PKTS && len >= 3) {
++			unsigned nh = data[2];
++			uint32_t done = 0;
++			for (unsigned i = 0; i < nh && (3u + 4u * i + 4u) <= len; i++) {
++				done += le16(data + 3u + 4u * i + 2u);
++			}
++			if (done >= bt.acl_inflight) {
++				bt.acl_inflight = 0;
++				bt.acl_stuck_ms = 0;
++			} else if (done > 0) {
++				bt.acl_inflight -= done;
++				bt.acl_stuck_ms = bt_now_ms();
++			}
++		} else if (ev == EV_DISCONN_COMPLETE) {
++			bt.acl_inflight = 0;
++			bt.acl_stuck_ms = 0;
++		} else if (ev == EV_HW_ERROR) {
++			bt.n_hwerr++;
++			if (bt_jam_sec > 0) {
++				bt_trigger_recover_locked("HW_ERROR");
++			}
++		}
++	}
+ 	lck_mtx_unlock(&bt_mtx);
+-
+-	if (type == H4_EVT && data[0] == EV_HW_ERROR) {
+-		bt.n_hwerr++;
++	if (swallow) {
++		return;
++	}
++	if (bt_sco_refuse && type == H4_EVT && len >= 12 && data[0] == EV_CONN_REQ &&
++	    (data[11] == 0x00u || data[11] == 0x02u)) {
++		uint8_t rej[10];
++		rej[0] = (uint8_t)OP_REJECT_SYNC_CONN;
++		rej[1] = (uint8_t)(OP_REJECT_SYNC_CONN >> 8);
++		rej[2] = 7u;
++		memcpy(rej + 3, data + 2, 6);
++		rej[9] = 0x13u; /* Remote User Terminated Connection */
++		lck_mtx_lock(&bt_mtx);
++		bt.sco_refused_req++;
++		bt.internal_reject_pending = true;
++		lck_mtx_unlock(&bt_mtx);
++		BT_SAY("remote %s Connection_Request rejected (0x13)\n", data[11] == 0x02u ? "eSCO" : "SCO");
++		bt_hci_send_bridge(H4_CMD, rej, sizeof(rej));
++		return;
+ 	}
+ 	if (bt_compat_mode && type == H4_EVT && len >= 6 && data[0] == EV_CMD_COMPLETE) {
+ 		uint16_t op = le16(data + 3);
+@@ -1206,6 +1391,14 @@
+ 		if (sweet_btbridge_from_host(buf, sizeof(buf), &n) != 0) {
+ 			break;
+ 		}
++		lck_mtx_lock(&bt_mtx);
++		while (bt.recovering) {
++			(void)assert_wait(&bt.rec_chan, THREAD_UNINT);
++			lck_mtx_unlock(&bt_mtx);
++			(void)thread_block(THREAD_CONTINUE_NULL);
++			lck_mtx_lock(&bt_mtx);
++		}
++		lck_mtx_unlock(&bt_mtx);
+ 		if (!bt.first_host_logged && n > 0) {
+ 			bt.first_host_logged = 1;
+ 			BT_SAY("first %u bytes from host (bluetoothd)\n", n);
+@@ -1224,6 +1417,45 @@
+ }
+ 
+ static void
++bt_wd_thread(__unused void *param, __unused wait_result_t wr)
++{
++	BT_SAY("jam watchdog thread started (zero-poll idle, timeout %d s)\n", bt_jam_sec);
++	lck_mtx_lock(&bt_mtx);
++	for (;;) {
++		int sec = bt_jam_sec;
++		if (sec <= 0 || bt.recovering || (bt.cmd_pending_ms == 0 && bt.acl_inflight == 0)) {
++			(void)assert_wait(&bt.wd_chan, THREAD_UNINT);
++			lck_mtx_unlock(&bt_mtx);
++			(void)thread_block(THREAD_CONTINUE_NULL);
++			lck_mtx_lock(&bt_mtx);
++			continue;
++		}
++		uint64_t lim = (uint64_t)sec * 1000ULL;
++		uint64_t now = bt_now_ms();
++		uint64_t cmd_age = bt.cmd_pending_ms ? (now - bt.cmd_pending_ms) : 0;
++		uint64_t acl_age = (bt.acl_inflight && bt.acl_stuck_ms) ? (now - bt.acl_stuck_ms) : 0;
++		if (cmd_age >= lim || acl_age >= lim) {
++			bt.jam_detected++;
++			BT_SAY("jam detected (#%u: cmd %#04x age %llu ms, acl %u age %llu ms)\n",
++			    bt.jam_detected, bt.cmd_pending_op, (unsigned long long)cmd_age,
++			    bt.acl_inflight, (unsigned long long)acl_age);
++			bt_trigger_recover_locked("jam");
++			continue;
++		}
++		uint64_t rem = lim - (cmd_age > acl_age ? cmd_age : acl_age);
++		if (rem < 50ULL) {
++			rem = 50ULL;
++		}
++		uint64_t dl;
++		clock_interval_to_deadline((uint32_t)rem, NSEC_PER_MSEC, &dl);
++		(void)assert_wait_deadline(&bt.wd_chan, THREAD_UNINT, dl);
++		lck_mtx_unlock(&bt_mtx);
++		(void)thread_block(THREAD_CONTINUE_NULL);
++		lck_mtx_lock(&bt_mtx);
++	}
++}
++
++static void
+ bt_rx_loop(void)
+ {
+ 	uint8_t buf[512];
+@@ -1288,6 +1520,13 @@
+ 	}
+ 	thread_deallocate(tx_th);
+ 
++	thread_t wd_th;
++	if (kernel_thread_start(bt_wd_thread, NULL, &wd_th) == KERN_SUCCESS) {
++		thread_deallocate(wd_th);
++	} else {
++		BT_SAY("warning: failed to start jam watchdog thread\n");
++	}
++
+ 	/* Mark readiness for stock bluetool (PID 1 = launchd -> kill(1, 0) EPERM = alive). */
+ 	int pe = bt_write_pid_file(BT_READY_PID, "1\n");
+ 	if (pe != 0) {
+@@ -1295,7 +1534,54 @@
+ 	}
+ 	bt.bridge_active = true;
+ 	bt_ready_state = 1;
+-	bt_rx_loop();
++	for (;;) {
++		bt_rx_loop();
++		lck_mtx_lock(&bt_mtx);
++		bool do_rec = bt.recovering;
++		lck_mtx_unlock(&bt_mtx);
++		if (!do_rec) {
++			break;
++		}
++		BT_SAY("recovery: resetting WCN3998 and re-running bring-up\n");
++		bt_ready_state = 0;
++		/* Wait briefly for any in-flight TX to leave bt_uart_tx, then reset parser/state. */
++		lck_mtx_lock(&bt_tx_mtx);
++		lck_mtx_unlock(&bt_tx_mtx);
++		lck_mtx_lock(&bt_mtx);
++		memset(&bt.rx, 0, sizeof(bt.rx));
++		memset(&bt.tx, 0, sizeof(bt.tx));
++		bt.rpos = bt.rlen = 0;
++		bt.ibs_on = false;
++		bt.peer_asleep = false;
++		bt.cmd_pending_op = 0;
++		bt.cmd_pending_ms = 0;
++		bt.acl_inflight = 0;
++		bt.acl_stuck_ms = 0;
++		bt.internal_reject_pending = false;
++		lck_mtx_unlock(&bt_mtx);
++		bt_sleep_ms(50);
++		if (bt_bringup() == 0) {
++			static const uint8_t hw_err[4] = { H4_EVT, EV_HW_ERROR, 0x01u, 0x00u };
++			lck_mtx_lock(&bt_mtx);
++			bt.recover_cnt++;
++			bt.recovering = false;
++			bt_ready_state = 1;
++			wakeup(&bt.rec_chan);
++			lck_mtx_unlock(&bt_mtx);
++			BT_SAY("recovery #%u ok: notifying bluetoothd (EV_HW_ERROR)\n", bt.recover_cnt);
++			sweet_btbridge_to_host(hw_err, sizeof(hw_err));
++		} else {
++			sweet_btuart_close_k();
++			lck_mtx_lock(&bt_mtx);
++			bt.recover_fail++;
++			bt.recovering = false;
++			bt_ready_state = -1;
++			wakeup(&bt.rec_chan);
++			lck_mtx_unlock(&bt_mtx);
++			BT_SAY("recovery FAILED (#%u)\n", bt.recover_fail);
++			break;
++		}
++	}
+ }
+ 
+ void
