@@ -504,6 +504,8 @@ public:
 	bool           fBlReq;
 	bool           fBlSvc;          /* 1099: AppleARMBacklight published (sweetbl=1) */
 	bool           fSlpWant, fSlpHave;      /* 1186: panel blanked (DCS 0x28) for display off: wanted / sent */
+	bool           fSlpInHave;              /* 1624: panel in DCS 0x10 Sleep In + MDP autorefresh paused */
+	uint32_t       fSlpAutoRef;             /* 1624: saved INTF_TEAR_AUTOREFRESH value */
 	void           sleepBlank(bool off);
 	void           sleepBlankSend(bool off);
 	bool           blStart(void);
@@ -1049,23 +1051,54 @@ sweet_wk_forced(AppleCLCD *fb)
 void
 AppleCLCD::sleepBlankSend(bool off)
 {
-	bool ok, ok2 = true;
+	bool ok, ok2 = true, ok3 = true, did_slpin = false;
 	if (off) {
 		const uint8_t dispoff[4] = { 0x28, 0x00, 0x05, 0x80 };     /* DCS short write, no parameter, last */
 		ok = dsiSend(dispoff, sizeof(dispoff));
-		IODelay(10000);                                 /* the dtsi's 10 ms after 0x28 */
+		IOSleep(10);                                    /* the dtsi's 10 ms after 0x28 */
 		const uint8_t bl0[3] = { 0x51, 0x00, 0x00 };
 		ok2 = dsiDcs(bl0, sizeof(bl0));
 		fBlHave = 0;                                    /* the level goes out again at wake */
+		if (sweet_fb_sleep_blank & 2u) {
+			uint32_t ar = sweet_mdp_rd(SWEET_INTF1 + INTF_TEAR_AUTOREFRESH);
+			if (ar & (1u << 31)) {
+				fSlpAutoRef = ar;
+				sweet_mdp_wr(SWEET_INTF1 + INTF_TEAR_AUTOREFRESH, ar & ~(1u << 31));
+			}
+			for (int i = 0; i < 20 && (dsi_rd(fDsi, DSI_STATUS0) & 4u); i++) {
+				IOSleep(1);
+			}
+			const uint8_t slpin[4] = { 0x10, 0x00, 0x05, 0x80 };
+			ok3 = dsiSend(slpin, sizeof(slpin));
+			IOSleep(120);                           /* tSLPIN */
+			fSlpInHave = true;
+			did_slpin = true;
+		}
 	} else {
-		IODelay(34000);                                 /* two frames: the redraw reaches the panel first */
+		if (fSlpInHave) {
+			did_slpin = true;
+			const uint8_t slpout[4] = { 0x11, 0x00, 0x05, 0x80 };
+			ok3 = dsiSend(slpout, sizeof(slpout));
+			IOSleep(120);                           /* tSLPOUT */
+			const uint8_t hzpkt[4] = { 0x53, (uint8_t)(fHz == 90 ? 0x38 : 0x28), 0x15, 0x80 };
+			(void)dsiSend(hzpkt, sizeof(hzpkt));
+			if (fSlpAutoRef & (1u << 31)) {
+				sweet_mdp_wr(SWEET_INTF1 + INTF_TEAR_AUTOREFRESH, fSlpAutoRef);
+			}
+			fSlpInHave = false;
+		}
+		IOSleep(34);                                    /* two frames: the redraw reaches the panel first */
 		const uint8_t dispon[4] = { 0x29, 0x00, 0x05, 0x80 };
 		ok = dsiSend(dispon, sizeof(dispon));
 		fBlHave = 0;
 	}
 	fSlpHave = off;
-	IOLog("SWEET FB sleep-blank %s (1186: DCS %#x %s%s; level %#x %s)\n", off ? "on" : "off", off ? 0x28 : 0x29,
-	    ok ? "sent" : "NO DMA DONE", off ? (ok2 ? ", 0x51 0 sent" : ", 0x51 0 NO DMA DONE") : "", fBlWant,
+	IOLog("SWEET FB sleep-blank %s (1186/1624: DCS %#x %s%s%s; autoref %#x; level %#x %s)\n",
+	    off ? "on" : "off", off ? 0x28 : 0x29,
+	    ok ? "sent" : "NO DMA DONE",
+	    off ? (ok2 ? ", 0x51 0 sent" : ", 0x51 0 NO DMA DONE") : "",
+	    did_slpin ? (off ? (ok3 ? ", 0x10 sent" : ", 0x10 NO DMA DONE") : (ok3 ? ", 0x11 sent" : ", 0x11 NO DMA DONE")) : "",
+	    sweet_mdp_rd(SWEET_INTF1 + INTF_TEAR_AUTOREFRESH), fBlWant,
 	    off ? "stored" : "follows");
 }
 
