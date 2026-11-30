@@ -221,7 +221,9 @@ build_hmetal-mesa() {
 }
 
 # ---- xnu (xnu.yml) ----
-build_xnu() { bash "$HERE/xnu.sh" "$R" "$OUT"; }
+build_xnu() {	# the kernel source of REF: xnu/src (git tree) when the branch has it, else the old xnu/patches series
+	if [ -f "$R/xnu/src/Makefile" ]; then XNU_TREE=$R XNU_TREE_PATH=xnu/src bash "$HERE/xnu.sh" "$R" "$OUT"
+	else bash "$HERE/xnu.sh" "$R" "$OUT"; fi; }
 build_xnu-tree() { XNU_TREE=$R bash "$HERE/xnu.sh" "$R" "$OUT"; }
 
 LOG=$OUT/build.log

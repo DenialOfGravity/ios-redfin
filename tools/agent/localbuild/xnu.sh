@@ -55,12 +55,12 @@ if [ -n "${XNU_TREE:-}" ]; then
 	# xnu-tree: the source is a git tree (ios-redfin branch xnu-main) with every change committed; no patching here.
 	# Only the macOS SDK's TargetConditionals.h is added (not in git: the staged libpthread and HFS include it).
 	rm -rf "$PREP"; mkdir -p "$PREP/xnu"
-	git -C "$XNU_TREE" archive HEAD | tar x -C "$PREP/xnu" || die "xnu tree: git archive"
+	git -C "$XNU_TREE" archive "HEAD${XNU_TREE_PATH:+:$XNU_TREE_PATH}" | tar x -C "$PREP/xnu" || die "xnu tree: git archive"
 	for d in bsd/pthread/sweet_libpthread bsd/sweet_hfs; do
 		[ -d "$PREP/xnu/$d" ] || continue
 		cp "$MAC_SDK/usr/include/TargetConditionals.h" "$PREP/xnu/$d/" 2>/dev/null || cp "$TC/TargetConditionals.h" "$PREP/xnu/$d/" || die "TargetConditionals.h"
 	done
-	say "source: xnu tree $(git -C "$XNU_TREE" rev-parse HEAD) ($(git -C "$XNU_TREE" rev-list --count HEAD) commits)"
+	say "source: xnu tree ${XNU_TREE_PATH:+$XNU_TREE_PATH at }$(git -C "$XNU_TREE" rev-parse HEAD)"
 	if [ -n "$ovl" ]; then for p in "$OVERLAY"/*.patch; do
 		(cd "$PREP/xnu" && git apply "$p") || die "private overlay $(basename "$p") does not apply on the tree"
 	done; fi
