@@ -4,10 +4,10 @@ Date: Mon, 30 Nov 2026 11:30:00 +0100
 Subject: [PATCH] 1621 redfin: CPU0 PSCI power collapse (mode 3) and cluster/AOSS collapse (modes 4/5) with pre-collapse RPMh TCS flush
 
 ---
-diff --git a/a/bsd/dev/sweet_cpufreq.c b/b/bsd/dev/sweet_cpufreq.c
+diff --git a/bsd/dev/sweet_cpufreq.c b/bsd/dev/sweet_cpufreq.c
 index 72e3185..586fbd3 100644
---- a/a/bsd/dev/sweet_cpufreq.c
-+++ b/b/bsd/dev/sweet_cpufreq.c
+--- a/bsd/dev/sweet_cpufreq.c
++++ b/bsd/dev/sweet_cpufreq.c
 @@ -365,7 +365,19 @@ sysctl_sweet_idle SYSCTL_HANDLER_ARGS
  	return rc == 0 ? 0 : (rc == -2 ? ENXIO : EINVAL);
  }
@@ -29,10 +29,10 @@ index 72e3185..586fbd3 100644
  
  /* 1037: the lowest choosable position at or above PCT % of the top (0 = no hold) */
  static unsigned
-diff --git a/a/bsd/dev/sweet_rpmh.c b/b/bsd/dev/sweet_rpmh.c
+diff --git a/bsd/dev/sweet_rpmh.c b/bsd/dev/sweet_rpmh.c
 index 4bc6506..a00a069 100644
---- a/a/bsd/dev/sweet_rpmh.c
-+++ b/b/bsd/dev/sweet_rpmh.c
+--- a/bsd/dev/sweet_rpmh.c
++++ b/bsd/dev/sweet_rpmh.c
 @@ -1256,6 +1256,15 @@ rh_sw_record_locked(uint32_t addr, uint32_t val)
  	rh_sw_dirty = true;
  }
@@ -49,10 +49,10 @@ index 4bc6506..a00a069 100644
  int sweet_rpmh_sw_flush(void);
  int
  sweet_rpmh_sw_flush(void)
-diff --git a/a/osfmk/arm64/cpu.c b/b/osfmk/arm64/cpu.c
+diff --git a/osfmk/arm64/cpu.c b/osfmk/arm64/cpu.c
 index 0164ed5..3a8fbce 100644
---- a/a/osfmk/arm64/cpu.c
-+++ b/b/osfmk/arm64/cpu.c
+--- a/osfmk/arm64/cpu.c
++++ b/osfmk/arm64/cpu.c
 @@ -501,6 +501,8 @@ wfe_to_deadline_or_interrupt(uint32_t cid, uint64_t wfe_deadline, cpu_data_t *cd
   */
  #define SWEET_IDLE_PC           0x40000003u
