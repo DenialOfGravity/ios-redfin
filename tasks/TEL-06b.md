@@ -1,0 +1,41 @@
+# TEL-06b: Bluetooth HFP call audio
+
+| | |
+|---|---|
+| State | paused |
+| Owner | unassigned |
+| Branch | `task/TEL-06b` (worktree `~/wt/TEL-06b`) |
+| Priority | tier 4 of 4 (2026-11-26 ranking) |
+| Category | Not implemented |
+| Value / complexity | 3/5 / 5/5 |
+| Estimate | 7-10 agent-days |
+| Phone use | heavy |
+| Owner needed | Several calls with a BT headset. |
+| Depends on | TEL-06a |
+| Overlaps (coordinate) | TEL-04 |
+| Kernel changes | commits on `task/TEL-06b` in `xnu/src` (no patch numbers any more); old reserved range 1480-1489 |
+
+## Read
+- claude/redfin-handover-2026-11-14.md
+- claude/redfin-metal-plan-and-inventory-2026-11-14.md (Bluetooth in calls: 'Yofuness has HFP working')
+
+## Where it stands (2026-11-26; verify on the phone before relying on it)
+No SCO path. On the Pixel 5 the WCN3998 routes SCO audio to its own audio interface (slimbus/PCM to the WCD/ADSP), not over the host UART. Yofuness's sunfish port reportedly has HFP working: study it first.
+
+## Goal
+Call audio through a BT headset, selectable from the iOS call audio route menu.
+
+## Steps
+1. Research (1 day, report before coding): Yofuness ios-flame sunfish branch HFP implementation; how the chip is told to route SCO over HCI (vendor command) vs PCM; which side does mSBC/CVSD.
+2. Pick: (a) SCO over HCI into the kernel, then into the 'Baseband Voice' proxy pipeline, or (b) PCM path through the ADSP (AFE port for BT SCO + CVP device change).
+3. Implement behind kern.sweet_bt_sco; iOS must see the headset route as call-capable only when this is on.
+
+## Done when
+Owner call over a BT headset both ways.
+
+## Stop and report if
+If research shows only path (b) and it needs ADSP topology we don't have, stop after the research report.
+
+## Result log
+
+- 2026-11-30 00:00 migration: state paused: paused by the owner on 2026-11-30 until the cleanup is done. Done so far: patch 1480 (HFP SCO over HCI via 0x043d/0x043e Data_Path=0, behind kern.sweet_bt_sco) is in main. Next: fix the SCO recovery loop it triggers, then test 0x043d Data_Path=0; if the WCN3998 cannot sustain SCO over HCI, keep kern.sweet_bt_sco=0 and record why here

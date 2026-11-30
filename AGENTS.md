@@ -2,11 +2,16 @@
 
 - Read `README.md`, then `NOTES.md` (hardware facts, ABL boot image rules, test loop) and the top of
   `HANDOFF.md` ("Start here": the newest state, newest first). ios-sweet's history is in `docs/ios-sweet/`.
-- Record each milestone in `HANDOFF.md` under "Start here", with the kernel number, the boot args, exact
-  results and what is still open. Keep observations apart from guesses. A new kernel patch is one line in
-  `NOTES.md` ("Flame patches") too.
-- Kernel changes: edit `work/dxb/xnu` (a git repo, HEAD = baseline + applied patches), commit, and save the diff
-  as the next `xnu/patches/NNNN-flame-*.patch`. `tools/build-xnu.sh` builds locally in minutes.
+- Work is tracked in `tasks/` only (`tasks/README.md`): one file per task, `pa tasks`, `pa checkpoint` for milestones
+  (exact results and what is still open; observations apart from guesses). `HANDOFF.md` is no longer updated.
+- Kernel changes: commits in `xnu/src` on your `task/<ID>` branch (`xnu/src/REDFIN.md`); `pa build xnu <branch>`.
+  `xnu/patches/` is frozen history.
+- Owner's working rules: alpha build on a spare phone, so fix forward (no simulated runs, no rollback rehearsals, stability
+  checks of minutes, not 30-minute soaks). Never patch iOS apps or Apple binaries around a port bug: make the kernel and
+  drivers behave like Apple's hardware. Keep alternative paths alive; prefer simpler, more flexible designs. Trigger
+  wake/sleep/taps yourself (`pa wake/sleep/tap/swipe/key`); ask the owner only for what needs hands (calls, tags, cables).
+  Reading unknown physical addresses through /dev/pmem resets the phone: don't probe them. No automatic return to
+  fastboot from the kernel (battery, thermal or anything else).
 - Device bring-up uses temporary `fastboot boot` images. The boot slot holds an older iOS image the owner flashed as a
   fallback (`pa flashed` names it): flash a boot image only with the owner's explicit approval for that flash.
   Never flash ABL, XBL, TZ, modem or other firmware
@@ -41,7 +46,7 @@
   `mcp-server` are retired: do not edit them.
 - `~/ios-redfin` always stays on `main`; `~/bin/pa`, `~/bin/ctx` and the MCP server run from it. Do task work in a
   worktree: `git worktree add ~/wt/<ID> -b task/<ID> main`.
-- `D:\ClaudeProjects\iOS_Pixel5` (`$P`/`PF`) holds data only: builds, logs, the state cache, briefs.
+- `D:\ClaudeProjects\iOS_Pixel5` (`$P`/`PF`) holds data only: builds, logs, the state cache.
 
 ## Phone state (redfin): `state/redfin.toml` is the source of truth
 

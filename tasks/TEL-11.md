@@ -4,13 +4,14 @@
 |---|---|
 | State | todo |
 | Owner | unassigned |
+| Priority | - |
 | Branch | `task/TEL-11` (worktree `~/wt/TEL-11`) |
 | Value / complexity | 5 / 3 |
 | Phone use | light (read-only diagnosis first; one owner action) |
 | Owner needed | yes: toggle Cellular Data off/on once (step 1); confirm the SIM's data plan still has allowance |
 | Depends on | nothing |
 | Related | TEL-07 / TEL-08 (more PDP contexts on the same WDS path), TEL-04 / TEL-06b (kernels booted around when it was seen) |
-| Kernel patch numbers | none expected; if one is needed, take the next free number and record it here |
+| Kernel changes | commits on `task/TEL-11` in `xnu/src` |
 
 ## Problem (seen 2026-11-30 21:30, image `rtel06b`, kern.uuid `67268D98…`, uptime 3.3 h)
 

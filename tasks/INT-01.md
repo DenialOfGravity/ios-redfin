@@ -4,13 +4,14 @@
 |---|---|
 | State | done |
 | Owner | HK-tools/claude |
+| Priority | - |
 | Branch | `task/INT-01` (worktree `~/wt/INT-01`) |
 | Value / complexity | 5 / 5 |
 | Phone use | heavy at the end (boot + smoke test), owner call test |
 | Owner needed | yes: the call test before main moves |
 | Depends on | nothing |
 | Related | all `archive/*` tags (branches left out), private/camera overlay |
-| Kernel patch numbers | none new |
+| Kernel changes | none new (converted the series into `xnu/src`) |
 
 ## Goal (owner decisions 2026-11-30)
 

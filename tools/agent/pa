@@ -23,6 +23,7 @@
 #   pa approve flash-boot NAME   the OWNER, typing in a terminal: allow one pa flash-boot NAME within 30 min
 #   pa start ID --resume      take over a task whose session died: its checkpoints, worktree state, phone actions
 #   pa tasks [--all]          every task: state, owner, last activity, uncommitted files; STALE = doing but 2 h quiet
+#   pa newtask ID TITLE       a new tasks/ID.md from the template (state todo), committed to main
 #   pa checkpoint ID TEXT [--state todo|doing|blocked|paused|done]   a dated line in tasks/ID.md, committed to main;
 #                             at every milestone (and WIP commits on task/ID), so a dead session loses little
 #   pa learn TOPIC TEXT --evidence E [--status observed|inferred|guess]   a hint for later sessions in
@@ -785,7 +786,7 @@ case $act in
 		P="$P" python3 -I "$T/phonelog.py" start "${a2[@]}" || return
 		if [ -n "$resume" ]; then P="$P" python3 -I "$T/track.py" resume "${a2[0]}"; fi;;
 	end|note|log|holder|flashed|approve) P="$P" python3 -I "$T/phonelog.py" "$act" "$@";;
-	tasks|checkpoint|learn|learnings) P="$P" python3 -I "$T/track.py" "$act" "$@";;
+	tasks|newtask|checkpoint|learn|learnings) P="$P" python3 -I "$T/track.py" "$act" "$@";;
 	q) queue "$@";;
 	sh) [ $# -gt 0 ] || { echo "pa sh CMD"; exit 2; }; ssh_to "$(pick_host)" "$*";;
 	put) pa_put "$@";;

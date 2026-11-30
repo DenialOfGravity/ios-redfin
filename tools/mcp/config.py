@@ -133,7 +133,7 @@ AUDIT_LOG_FILE.parent.mkdir(parents=True, exist_ok=True)
 DOCS_MAP: dict[str, Path] = {
     "pa": AGENT_DIR / "README-pa.md",
     "ctx": AGENT_DIR / "README-ctx.md",
-    "common": PF_ROOT / "agent" / "briefs" / "2026-11-26" / "COMMON.md",
+    "common": REPO_ROOT / "tasks" / "README.md",
     "agents": REPO_ROOT / "AGENTS.md",
 }
 

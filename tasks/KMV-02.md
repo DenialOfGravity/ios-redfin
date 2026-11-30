@@ -1,0 +1,40 @@
+# KMV-02: Move the fingerprint / QSEECOM path into the kernel
+
+| | |
+|---|---|
+| State | todo |
+| Owner | unassigned |
+| Branch | `task/KMV-02` (worktree `~/wt/KMV-02`) |
+| Priority | tier 3 of 4 (2026-11-26 ranking) |
+| Category | Userland -> kernel |
+| Value / complexity | 3/5 / 4/5 |
+| Estimate | 5-7 agent-days |
+| Phone use | heavy |
+| Owner needed | Re-enrol a finger at the end if the template store has to move. |
+| Depends on | nothing |
+| Overlaps (coordinate) | Touch ID baseline (must not regress) |
+| Kernel changes | commits on `task/KMV-02` in `xnu/src` (no patch numbers any more); old reserved range 1660-1669 |
+
+## Read
+- claude/redfin-status-2026-11-18-touchid-baseline.md
+- PF/logs/research/touchid-integration-2026-11-18.md and touchid-persistence-store-2026-11-18.md (on disk; targeted)
+
+## Where it stands (2026-11-26; verify on the phone before relying on it)
+Touch ID works (enrol, unlock, screen-off unlock, lockout, persistence). sweetfpcd (userland) drives the FPC sensor + the TrustZone fingerprint TA through qsee_lib (QSEECOM-like), including RPMB/SFS listener services; still ~88-90 wakeups/s idle after the 6fe11097 fix; launchd KeepAlive quirk (SIGTERM exit 0 = no respawn). Apple's design: the sensor/SEP path is kernel (AppleMesa + SEP) with biometrickitd above it.
+
+## Goal
+A kernel driver owns the sensor IRQ/SPI, the QSEECOM channel and the listener services; biometrickitd's path (our SweetMesaBridge) talks to it directly; sweetfpcd retired; idle wakeups from this path ~0.
+
+## Steps
+1. Inventory sweetfpcd + qsee_lib: TA load, command buffers, listeners (RPMB, SFS/file), finger-detect wait, enrol/match flows.
+2. Design: which parts go to kernel (IRQ wait, SCM calls, listener servicing) and whether the TA command marshalling can stay in a thin library inside the bridge. Write it in the result before coding.
+3. Never change the persisted template store format or the gatekeeper state without owner OK.
+4. Regression: enrol a new finger? NO: use the existing enrolment; unlock from lock screen, passcode pad, screen-off; wrong-finger lockout after 5; reboot persistence.
+
+## Done when
+All Touch ID checks pass with sweetfpcd absent; wakeups measured.
+
+## Stop and report if
+Any TA error that could corrupt RPMB/SFS state: stop.
+
+## Result log

@@ -5,6 +5,8 @@ Both are small append-only edits to files on main in the main checkout (~/ios-re
 a time (flock), each its own commit touching only that file. Code changes stay on task branches.
 
   track.py tasks [--all]                         every task: state, owner, last activity, uncommitted files, STALE
+  track.py newtask ID TITLE...                   a new tasks/ID.md from the template (state todo), committed to main
+  track.py index                                 rewrite tasks/INDEX.md from the task files (done on every state change)
   track.py checkpoint ID TEXT... [--state S]     a dated line in tasks/ID.md's result log (+ State: todo|doing|
                                                  blocked|paused|done); run it at each milestone, not only at the end
   track.py resume ID                             what a session needs to pick ID up: last checkpoints, worktree status,
@@ -51,17 +53,17 @@ def running():
     return f'{img} ({u})' if u else img
 
 
-def commit_to_main(path, message, write):
-    """Run write() on PATH in the main checkout and commit only that file, under a lock."""
+def commit_to_main(path, message, write, also=()):
+    """Run write() on PATH in the main checkout and commit only that file (+ ALSO), under a lock."""
     with open('/tmp/pa-main-commit.lock', 'a') as lk:
         fcntl.flock(lk, fcntl.LOCK_EX)
         br = git('branch', '--show-current')
         if br != 'main':
             sys.exit(f'track: {REPO} is on {br!r}, not main: put it back on main first (it must stay there)')
         write()
-        rel = os.path.relpath(path, REPO)
-        git('add', '--', rel)
-        r = subprocess.run(['git', '-C', REPO, 'commit', '-q', '-m', message, '--', rel], capture_output=True, text=True)
+        rel = [os.path.relpath(x, REPO) for x in (path, *also)]
+        git('add', '--', *rel)
+        r = subprocess.run(['git', '-C', REPO, 'commit', '-q', '-m', message, '--', *rel], capture_output=True, text=True)
         if r.returncode != 0 and 'nothing to commit' not in r.stdout + r.stderr:
             sys.exit(f'track: commit failed: {(r.stderr or r.stdout).strip()[:300]}')
 
@@ -144,9 +146,96 @@ def cmd_checkpoint(a):
         if '## Result log' not in s:
             s = s.rstrip('\n') + '\n\n## Result log\n\n'
         open(p, 'w').write(s.rstrip('\n') + '\n' + line)
+        if a.state:
+            write_index()
 
-    commit_to_main(p, f'{a.id}: checkpoint{" (" + a.state + ")" if a.state else ""}: {" ".join(a.text)[:60]}', write)
+    commit_to_main(p, f'{a.id}: checkpoint{" (" + a.state + ")" if a.state else ""}: {" ".join(a.text)[:60]}', write,
+                   also=(INDEX,) if a.state else ())
     print(f'checkpoint in tasks/{a.id}.md (committed to main){"; state " + a.state if a.state else ""}')
+
+
+INDEX = os.path.join(REPO, 'tasks', 'INDEX.md')
+ORDER = {'doing': 0, 'blocked': 1, 'paused': 2, 'todo': 3, 'done': 4}
+
+
+def write_index():
+    """tasks/INDEX.md: one table row per task, grouped by state. No times in it, so it only changes when a task does."""
+    rows = []
+    for p in sorted(glob.glob(os.path.join(REPO, 'tasks', '*.md'))):
+        tid = os.path.basename(p)[:-3]
+        if tid in ('README', 'INDEX'):
+            continue
+        t = open(p, errors='replace').read()
+        title = t.splitlines()[0].lstrip('# ').split(':', 1)[-1].strip()
+        pr = header(t, 'Priority')
+        rows.append((ORDER.get(header(t, 'State'), 9), pr.split(' of ')[0] if pr.startswith('tier') else 'tier ?', tid,
+                     f"| [{tid}]({tid}.md) | {title} | {header(t, 'Owner')} | {pr.split(' (')[0] or '-'} | "
+                     f"{header(t, 'Value / complexity') or '-'} | {header(t, 'Phone use') or '-'} | "
+                     f"{header(t, 'Owner needed') or '-'} | {header(t, 'Depends on') or '-'} |", header(t, 'State')))
+    out = ['# Task index', '',
+           'Generated from the task files by `pa tasks` tooling (track.py index) on every state change: do not edit it.',
+           'The task file is the truth. Live view with activity and STALE flags: `pa tasks` (`--all` for done ones).', '']
+    for st in ORDER:
+        rs = sorted(r for r in rows if r[4] == st)
+        if not rs:
+            continue
+        out += [f'## {st} ({len(rs)})', '', '| Task | Title | Owner | Priority | Value / complexity | Phone | Owner needed | Depends on |',
+                '|---|---|---|---|---|---|---|---|'] + [r[3] for r in rs] + ['']
+    open(INDEX, 'w').write('\n'.join(out))
+
+
+def cmd_index(a):
+    commit_to_main(INDEX, 'tasks: regenerate INDEX.md', write_index)
+    print('tasks/INDEX.md rewritten (committed to main if it changed)')
+
+
+TEMPLATE = '''# {id}: {title}
+
+| | |
+|---|---|
+| State | todo |
+| Owner | unassigned |
+| Branch | `task/{id}` (worktree `~/wt/{id}`) |
+| Priority | - |
+| Value / complexity | ?/5 / ?/5 |
+| Phone use | none / light / heavy |
+| Owner needed | no |
+| Depends on | nothing |
+| Related | - |
+| Kernel changes | commits on `task/{id}` in `xnu/src` |
+
+## Problem
+
+(what is wrong or missing, with the evidence)
+
+## Goal
+
+## Steps
+
+1. 
+
+## Done when
+
+## Stop and report if
+
+## Result log
+
+'''
+
+
+def cmd_newtask(a):
+    if not re.fullmatch(r'[A-Z]{2,4}-\d{2}[a-z]?', a.id):
+        sys.exit('track: ID = area + number, e.g. TEL-12, PWR-07, SYS-07 (see tasks/INDEX.md for the next free one)')
+    p = os.path.join(REPO, 'tasks', f'{a.id}.md')
+    if os.path.exists(p):
+        sys.exit(f'track: tasks/{a.id}.md exists')
+
+    def write():
+        open(p, 'w').write(TEMPLATE.format(id=a.id, title=' '.join(a.title)))
+        write_index()
+
+    commit_to_main(p, f'{a.id}: new task: {" ".join(a.title)[:60]}', write, also=(INDEX,))
+    print(f'tasks/{a.id}.md created (committed to main): fill in the brief, then pa checkpoint {a.id} ... --state doing')
 
 
 def cmd_resume(a):
@@ -286,6 +375,8 @@ def main():
     p = sp.add_parser('checkpoint'); p.add_argument('id'); p.add_argument('text', nargs='+')
     p.add_argument('--state', choices=STATES); p.set_defaults(f=cmd_checkpoint)
     p = sp.add_parser('resume'); p.add_argument('id'); p.set_defaults(f=cmd_resume)
+    p = sp.add_parser('newtask'); p.add_argument('id'); p.add_argument('title', nargs='+'); p.set_defaults(f=cmd_newtask)
+    p = sp.add_parser('index'); p.set_defaults(f=cmd_index)
     p = sp.add_parser('learn'); p.add_argument('topic'); p.add_argument('text', nargs='*')
     p.add_argument('--evidence'); p.add_argument('--status', choices=('observed', 'inferred', 'guess'), default='observed')
     p.add_argument('--confirm', type=int); p.add_argument('--contradict', type=int); p.set_defaults(f=cmd_learn)

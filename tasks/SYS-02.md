@@ -1,0 +1,76 @@
+# SYS-02: Root-cause the spontaneous resets
+
+| | |
+|---|---|
+| State | paused |
+| Owner | unassigned |
+| Branch | `task/SYS-02` (worktree `~/wt/SYS-02`) |
+| Priority | tier 2 of 4 (2026-11-26 ranking) |
+| Category | Implemented, not finished/validated |
+| Value / complexity | 5/5 / 4/5 |
+| Estimate | 3-10 (waits for resets) agent-days |
+| Phone use | light |
+| Owner needed | no |
+| Depends on | SYS-01 (helps, not required) |
+| Overlaps (coordinate) | SYS-01, Gemini (GPU stalls) |
+| Earlier work | in main (xnu/src): patch 1410 |
+| Kernel changes | commits on `task/SYS-02` in `xnu/src` (no patch numbers any more); old reserved range 1410-1419 |
+
+## Read
+- claude/redfin-status-2026-11-25-phase2-env.md
+- claude/redfin-status-2026-11-26-ui90-mem.md (silent freeze at ~598 s)
+
+## Where it stands (2026-11-26; verify on the phone before relying on it)
+Resets into fastboot without panic text at random uptimes (63 s to 10236 s), both instant and progressive shapes. Hypothesis: a CPU stuck in an MMIO access to an unclocked/unpowered block, others pile up, APSS WDT bites. 1311 stall detector (heartbeats + per-CPU MMIO breadcrumbs), 1312 WDT bark at 20 s, 1313 netlog are in place. Collector: tools-claude/netlog-rx.py -> PF/logs/netlog-*.txt and logs/netlog-stall.txt. Owner decision: find it by analysis, no soak tests.
+
+## Goal
+Name the block/driver whose access hangs (or rule the hypothesis out) and land a fix or a guard.
+
+## Steps
+1. Check the collector is running (logs/netlog-rx.out). If not, restart it with the command in the status doc.
+2. Go through every reset captured since 2026-11-25 (netlog files whose last line is not a planned reboot; logs/netlog-stall.txt). For each: last line host time, overdue heartbeat, per-CPU breadcrumbs, which CPUs didn't answer the IPI ping, bark dump if any.
+3. Cross-check with the breadcrumb coverage: list MMIO paths that are NOT breadcrumbed (e.g. UFS, IPA, QUP/SPI for the fingerprint sensor, display DSI, camera, Venus) and add breadcrumbs for the likely ones in your patch range.
+4. If GPU (a6_rd/wr) or GPU-dcvs is implicated, hand the evidence to Gemini (NEEDS GEMINI) rather than changing GPU code.
+5. Don't run soaks. Use the phone normally for other briefs and let resets come; check the logs when they do.
+
+## Done when
+A reset explained by a breadcrumb/bark dump with a fix or guard on wq/SYS-02, or a report with the evidence gathered and the next instrumentation added.
+
+## Stop and report if
+Don't run long soak tests (owner decision). Don't compare against old kernels (raud28).
+
+## Out of scope
+GPU driver changes (Gemini).
+
+## Result log
+
+- 2026-11-29 21:22 migration: the report below moved here from agent/briefs/2026-11-26/results/SYS-02.md; state paused: in progress when the session ended; two real panics symbolized, see the report
+
+### Report
+
+
+- **Outcome**: in progress — analyzed all post-11-25 `netlog-*.txt` captures, found and symbolized **two real kernel panics** (including a live `rint1129` `pmap_assert_free` panic on a low-bank `xram` page at `21:10:49` today), and added remaining MMIO stall breadcrumbs on `wq/SYS-02` (patch `1410`).
+
+#### Captured Reset Analysis (`netlog-*.txt` & `logs/crashes/`)
+- Collector `netlog-rx.py` is running (`UDP 6666`, `logs/netlog-rx.out`).
+- **2026-11-29 21:10:49 (`netlog-20261129-204125.txt`, `rint1129`, uptime `1818.281 s`):**
+  - Caught cleanly by `1327` panic netlog (`SWEET NETLOG: panic flush`, no stall/WDT bark — direct kernel panic):
+  - `panic(cpu 7 caller 0xfffffe00075223a4): pmap_assert_free: Found at least one mapping to 0xb8784000. First PTEP (0xfffffdf00d46a780) is a Kernel CPU mapping (pmap: 0xfffffe0007dca730) @pmap.c:2812`
+  - Panicked task: `pid 65 backboardd` (`tid 12063`).
+  - Symbolized backtrace: `_pmap_assert_free+0x1b4` ← `_vm_page_grab_options+0x438` ← `_vm_page_alloc+0x30` ← `_vm_fault_internal+0x2174` ← `_copyout+0x70` ← `_vm_map_copyout_kernel_buffer+0x16c` ← `_ipc_kmsg_copyout+0x654`.
+  - **Significance:** `0xb8784000` is a low-bank `xram` page (`0xb8654000+`) returned to XNU's VM free list while still mapped in `kernel_pmap` (`0xfffffe0007dca730`). Likely GPU/IOSurface/display `ml_io_map`/kernel mapping not unmapped before page release.
+- **2026-11-27 10:55:13 (`netlog-20261127-105502.txt`, uptime `1179.157 s`):**
+  - `panic(cpu 4 caller 0xfffffe000742a920): thread already waiting on 0xfffffe3da5124bd8 @waitq.c:1350` immediately after `SWEET NFC: com.apple.uart.stockholm: CLOSE (nfcd, unit 1)`.
+- **2026-11-26 / 2026-11-27 silent resets (`netlog-20261126-231458.txt` @ `1812 s`, `netlog-20261126-234612.txt` @ `1970 s`, `fastboot-1027` @ `25206 s`):**
+  - All occurred **before** `1327` (`panic` netlog flush) and `1400` (`WARM_RESET` LASTLOG survival), so no panic/bark text survived; `netlog-stall.txt` shows 0 stall dumps prior to `1327`.
+
+#### Breadcrumb Coverage & Changes
+- Already breadcrumbed by `1311`/`1327`: `sweet_usb`, `sweet_wlan`, `sweet_ipa`, `sweet_ufs`, `sweet_bb` (IPCC/TCSR), `SweetFramebuffer` (DSI), `sweet_cpufreq`, `sweet_gpu`, `sweet_spmi`, `sweet_thermal`.
+- Added on branch `wq/SYS-02` (local only, based on `int-1129` @ `69451a29d4`):
+  - Patch: `xnu/patches/1410-redfin-mmio-breadcrumbs-cam-fpc-rpmh-vmmu.patch` (dry-run verified against XNU; bundled to `agent/stage/wq-SYS-02.bundle`).
+  - Covers `sweet_cam.c` (`cam_rd`/`cam_wr`), `sweet_fpc.c` (`fpc_rd`/`fpc_wr`), `sweet_rpmh.c` (`rpmh_rd`/`rpmh_wr`), and `sweet_vmmu.c` (`vmmu_tlb`).
+
+#### Open Issues / Handoffs
+- **`NEEDS GEMINI`:** Investigate `pmap_assert_free` on low-bank `xram` page `0xb8784000` (`kernel_pmap`, `pid 65 backboardd`, `netlog-20261129-204125.txt` L46769–46847) — a kernel CPU mapping survived after the physical page was freed back to the VM free list (check GPU/IOSurface/display `xram` mapping teardown).
+- **NFC waitq panic:** `sweet_nfc.c` close path triggered `thread already waiting @waitq.c:1350` on `2026-11-27 10:55:13` — audit `sweet_nfc.c` wakeup/sleep channel use when `nfcd` closes `com.apple.uart.stockholm`.
+- **No soak tests run** (per brief). With `1327` panic netlog + `1400` WARM_RESET LASTLOG + `1410` breadcrumbs, any future spontaneous reset will leave both a live netlog and a surviving `alt_ramoops` record.
