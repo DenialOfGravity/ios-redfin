@@ -1,0 +1,548 @@
+#!/usr/bin/env python3
+"""phonelog: what was done to the phone, by whom, and which kernel is really running.
+
+Every agent, session and the owner share three files in the workspace (PF):
+  logs/journal.jsonl       one JSON line per action that changes the phone, and per observed boot (append only)
+  state/booted.json        the current boot: the image asked for, the kern.uuid/boottime seen, verified or not
+  state/phone-holder.json  the task + agent using the phone right now (`pa start` / `pa end`)
+  state/flashed-boot.json  the image flashed to the boot slot as the fallback (`pa flashed NAME`)
+
+`pa` calls this; agents use the pa commands (pa log / note / start / end / flashed), not this file directly.
+
+  phonelog.py add ACTION [--args S] [--rc N] [--detail S]   journal one action
+  phonelog.py log [N] [--task T] [--json]                   the newest N entries (default 20)
+  phonelog.py start TASK [--agent NAME] [--force] | end | holder | touch
+                                                            the holder's lease ends after PA_HOLD_LEASE_MIN (20) min
+                                                            without pa activity: then anyone may pa start (journaled)
+  phonelog.py approve ACTION NAME                           the owner, in a terminal: allow ACTION (flash-boot) for NAME
+                                                            once, within 30 min. use-approval ACTION NAME consumes it
+  phonelog.py note TEXT...                                  a manual action (by the owner when typed in a terminal)
+  phonelog.py flashed [NAME] [--name]                      show / set the image flashed to the boot slot (the baseline
+                                                            new images build on); --name: just the name
+  phonelog.py boot-request IMAGE --rc N                     pa boot: what was asked and fastboot's exit code
+  phonelog.py observe [--wait S] [--source S] [--uuid U --boottime HEX]
+                                                            settle booted.json from the phone's kern.uuid + boottime
+                                                            (read over ssh unless given); journals each new boot
+  phonelog.py slot-check [--when S]                         (phone in fastboot) slot-unbootable on the current slot
+                                                            -> fastboot --set-active=<slot>; journaled
+  phonelog.py image                                         the image really running (klog PA, crash dumps, ctx)
+  phonelog.py status [--uuid U --boottime HEX]              one line for pa snap
+
+Actor: PA_ACTOR (e.g. TEL-11/claude), else PA_ACTOR_DEFAULT (the MCP server sets "mcp"), else "local".
+"""
+import argparse, fcntl, getpass, glob, gzip, json, os, re, struct, subprocess, sys, time, uuid
+
+PF = os.environ.get('PF') or os.environ.get('P') or '/mnt/d/ClaudeProjects/iOS_Pixel5'
+T = os.path.dirname(os.path.realpath(__file__))
+JOURNAL = os.path.join(PF, 'logs', 'journal.jsonl')
+BOOTED = os.path.join(PF, 'state', 'booted.json')
+HOLDER = os.path.join(PF, 'state', 'phone-holder.json')
+FLASHED = os.path.join(PF, 'state', 'flashed-boot.json')
+UUIDS = os.path.join(PF, 'state', 'kernel-uuids.json')
+LAST_BOOT = os.path.join(PF, 'agent', 'last-boot.txt')    # read once to seed booted.json; no longer written
+LEASE_S = int(os.environ.get('PA_HOLD_LEASE_MIN') or 20) * 60
+APPROVALS = os.path.join(PF, 'state', 'approvals')
+APPROVAL_S = 1800
+
+
+# ------------------------------------------------------------------------------------------------ small helpers
+def now():
+    return time.time()
+
+
+def iso(t=None):
+    return time.strftime('%Y-%m-%dT%H:%M:%S', time.localtime(now() if t is None else t))
+
+
+def hm(t):
+    return time.strftime('%m-%d %H:%M', time.localtime(t)) if t else '?'
+
+
+def ago(t):
+    s = int(now() - t)
+    return f'{s} s' if s < 120 else f'{s // 60} min' if s < 7200 else f'{s // 3600} h'
+
+
+def load(path, default=None):
+    try:
+        with open(path) as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return {} if default is None else default
+
+
+def save(path, obj):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = f'{path}.tmp{os.getpid()}'
+    with open(tmp, 'w') as f:
+        json.dump(obj, f, indent=1)
+    os.replace(tmp, path)
+
+
+def actor():
+    return os.environ.get('PA_ACTOR') or os.environ.get('PA_ACTOR_DEFAULT') or 'local'
+
+
+def holder_str(h=None):
+    h = load(HOLDER) if h is None else h
+    if not h.get('task'):
+        return ''
+    return f"{h['task']}/{h.get('agent') or '?'}"
+
+
+def journal(action, **kw):
+    e = {'ts': iso(), 'by': kw.pop('by', None) or actor(), 'holder': holder_str() or None, 'action': action}
+    e.update({k: v for k, v in kw.items() if v not in (None, '')})
+    os.makedirs(os.path.dirname(JOURNAL), exist_ok=True)
+    with open(JOURNAL, 'a') as f:
+        fcntl.flock(f, fcntl.LOCK_EX)
+        f.write(json.dumps(e, separators=(',', ':')) + '\n')
+    return e
+
+
+def entries():
+    try:
+        with open(JOURNAL) as f:
+            for line in f:
+                try:
+                    yield json.loads(line)
+                except ValueError:
+                    pass
+    except OSError:
+        return
+
+
+def fmt(e):
+    who = e.get('by', '?') + (f" [holder {e['holder']}]" if e.get('holder') and e.get('holder') != e.get('by') else '')
+    bits = [e.get('args', ''), f"rc {e['rc']}" if e.get('rc') not in (None, 0) else '', e.get('detail', '')]
+    return f"{e.get('ts', '?')[5:16].replace('T', ' ')}  {e.get('action', '?'):<14} {who:<26} " + ' | '.join(b for b in bits if b)
+
+
+# ------------------------------------------------------------------------------------------- kernel UUIDs
+def macho_uuid(path):
+    """LC_UUID of a Mach-O kernel (plain or .gz); None when unreadable."""
+    for p, op in ((path, open), (path + '.gz', gzip.open)):
+        if not os.path.exists(p):
+            continue
+        try:
+            with op(p, 'rb') as f:
+                magic, _, _, _, ncmds, sizeofcmds, _, _ = struct.unpack('<IiiIIIII', f.read(32))
+                if magic != 0xfeedfacf:
+                    return None
+                cmds = f.read(sizeofcmds)
+            off = 0
+            for _ in range(ncmds):
+                cmd, size = struct.unpack_from('<II', cmds, off)
+                if cmd == 0x1b:  # LC_UUID
+                    return str(uuid.UUID(bytes=cmds[off + 8:off + 24])).upper()
+                off += size
+        except (OSError, struct.error, EOFError):
+            return None
+    return None
+
+
+def image_kernel(name):
+    """builds/xnu/... kernel path named in IMAGE/README.txt, or None."""
+    try:
+        m = re.search(r'^kernel\s+(builds/\S+)', open(os.path.join(PF, name, 'README.txt'), errors='replace').read(), re.M)
+        return m.group(1) if m else None
+    except OSError:
+        return None
+
+
+def image_uuid(name, cache=None):
+    rd = os.path.join(PF, name, 'README.txt')
+    try:
+        mt = os.path.getmtime(rd)
+    except OSError:
+        return None
+    c = load(UUIDS) if cache is None else cache
+    hit = c.get(name)
+    if hit and hit[0] == mt:
+        return hit[1]
+    k = image_kernel(name)
+    u = macho_uuid(os.path.join(PF, k)) if k else None
+    c[name] = [mt, u]
+    if cache is None:
+        save(UUIDS, c)
+    return u
+
+
+def images_with_uuid(u):
+    """Image folders whose kernel has uuid U (cached in state/kernel-uuids.json)."""
+    c = load(UUIDS)
+    out = []
+    for rd in glob.glob(os.path.join(PF, '*', 'README.txt')):
+        name = os.path.basename(os.path.dirname(rd))
+        if image_uuid(name, c) == u:
+            out.append(name)
+    save(UUIDS, c)
+    return sorted(out, key=lambda n: os.path.getmtime(os.path.join(PF, n, 'README.txt')), reverse=True)
+
+
+# ------------------------------------------------------------------------------------------- phone access
+def phone_read(wait):
+    """(kern.uuid, boottime epoch) over ssh, retrying for up to WAIT s; (None, None) when the phone doesn't answer."""
+    end = now() + wait
+    cmd = '/var/local/bin/sctl kern.uuid; /var/local/bin/sctl kern.boottime'
+    while True:
+        try:
+            r = subprocess.run([os.path.join(T, 'pa'), 'sh', cmd], capture_output=True, text=True, timeout=40,
+                               env=dict(os.environ, PA_FULL='1', PA_SSH_TIMEOUT='30'))
+            u, bt = parse_sctl(r.stdout)
+            if u and bt:
+                return u, bt
+        except subprocess.TimeoutExpired:
+            pass
+        if now() >= end:
+            return None, None
+        time.sleep(5)
+
+
+def parse_sctl(text):
+    u = re.search(r'kern\.uuid:\s*([0-9A-Fa-f-]{36})', text or '')
+    b = re.search(r'kern\.boottime:\s*([0-9a-fA-F]{16,})', text or '')
+    return (u.group(1).upper() if u else None), (boottime(b.group(1)) if b else None)
+
+
+def boottime(hexstr):
+    """kern.boottime as sctl prints it (struct timeval, little endian hex) -> epoch seconds."""
+    try:
+        return struct.unpack('<q', bytes.fromhex(hexstr[:16]))[0]
+    except (ValueError, struct.error):
+        return None
+
+
+def fastboot():
+    fb = os.environ.get('FB')
+    if fb:
+        return fb
+    for c in ('fastboot.exe', 'fastboot'):
+        p = subprocess.run(['bash', '-c', f'command -v {c}'], capture_output=True, text=True).stdout.strip()
+        if p:
+            return p
+    return None
+
+
+def fb_var(fb, var):
+    r = subprocess.run([fb, 'getvar', var], capture_output=True, text=True, timeout=15)
+    m = re.search(re.escape(var) + r':\s*(\S+)', (r.stdout or '') + (r.stderr or ''))
+    return m.group(1).strip().lower() if m else None
+
+
+# ------------------------------------------------------------------------------------------- commands
+def cmd_add(a):
+    warn_not_holder()
+    journal(a.action, args=a.args, rc=a.rc, detail=a.detail)
+    touch_holder()
+
+
+def cmd_log(a):
+    es = list(entries())
+    if a.task:
+        es = [e for e in es if a.task in (e.get('holder') or '') or a.task in (e.get('by') or '')]
+    es = es[-a.n:]
+    if a.json:
+        for e in es:
+            print(json.dumps(e))
+        return
+    if not es:
+        print(f'journal empty ({JOURNAL})')
+    for e in es:
+        print(fmt(e))
+
+
+def idle_s(h):
+    return now() - h.get('touched', h.get('since', 0))
+
+
+def cmd_start(a):
+    h = load(HOLDER)
+    me = f'{a.task}/{a.agent}'
+    prev, detail = holder_str(h), None
+    if h.get('task') and prev != me:
+        if idle_s(h) > LEASE_S:
+            detail = f'lease of {prev} had expired (no pa activity for {ago(h.get("touched", h.get("since", 0)))}): taken over'
+        elif a.force:
+            detail = f'FORCED takeover from {prev} (active {ago(h.get("touched", h.get("since", 0)))} ago)'
+        else:
+            print(f"phone held by {prev} since {hm(h.get('since'))}, last pa activity {ago(h.get('touched', h.get('since', 0)))} ago; "
+                  f"its lease ends in {int((LEASE_S - idle_s(h)) // 60) + 1} min. Do desk work, or ask the owner; --force only "
+                  f"with the owner's OK (journaled).")
+            sys.exit(1)
+    save(HOLDER, {'task': a.task, 'agent': a.agent, 'since': h.get('since') if prev == me else now(), 'touched': now()})
+    journal('start', by=me, detail=detail)
+    print(f'phone held by {me} (lease {LEASE_S // 60} min, renewed by every pa call with PA_ACTOR={me}). End with: pa end')
+    if detail:
+        print(detail + '. Check pa log and pa snap: the previous session may have left temp overrides or a different boot.')
+
+
+def cmd_end(a):
+    h = load(HOLDER)
+    if not h.get('task'):
+        print('nobody holds the phone')
+        return
+    journal('end', by=holder_str(h), detail=f'held {ago(h.get("since", now()))}')
+    save(HOLDER, {})
+    print(f'released ({holder_str(h)})')
+
+
+def touch_holder(only_if_actor=False):
+    h = load(HOLDER)
+    if h.get('task') and (not only_if_actor or os.environ.get('PA_ACTOR') == holder_str(h)):
+        h['touched'] = now()
+        save(HOLDER, h)
+
+
+def cmd_touch(a):
+    touch_holder(only_if_actor=True)
+
+
+def warn_not_holder():
+    h, me = load(HOLDER), os.environ.get('PA_ACTOR')
+    if h.get('task') and me and me != holder_str(h) and idle_s(h) <= LEASE_S:
+        print(f'phonelog: note: the phone is held by {holder_str(h)}, you are {me}', file=sys.stderr)
+
+
+def cmd_holder(a):
+    h = load(HOLDER)
+    if not h.get('task'):
+        print('phone: nobody holds it (pa start TASK --agent NAME)')
+    else:
+        left = LEASE_S - idle_s(h)
+        print(f"phone held by {holder_str(h)} since {hm(h.get('since'))}, last pa activity {ago(h.get('touched', h['since']))} ago; "
+              + (f'lease ends in {int(left // 60) + 1} min' if left > 0 else 'lease EXPIRED: anyone may pa start'))
+
+
+def cmd_note(a):
+    by = os.environ.get('PA_ACTOR') or ('owner' if sys.stdin.isatty() else actor())
+    journal('note', by=by, detail=' '.join(a.text))
+    print('noted')
+
+
+def cmd_flashed(a):
+    if a.just_name:
+        print(load(FLASHED).get('image') or '')
+        return
+    if not a.name:
+        f = load(FLASHED)
+        print(f"boot slot fallback: {f.get('image') or 'not recorded'}"
+              + (f" (kern.uuid {f.get('uuid')}, set {hm(f.get('set'))})" if f.get('image') else ' (pa flashed NAME)'))
+        return
+    u = image_uuid(a.name)
+    if not u:
+        sys.exit(f'{a.name}: no README.txt with a readable kernel in {PF}/{a.name}')
+    save(FLASHED, {'image': a.name, 'uuid': u, 'set': now()})
+    journal('flashed-set', detail=f'boot slot fallback recorded as {a.name} ({u})')
+    print(f'recorded: the boot slot holds {a.name} (kern.uuid {u})')
+
+
+def seed():
+    """booted.json, seeded once from the retired agent/last-boot.txt."""
+    b = load(BOOTED)
+    if not b:
+        try:
+            img = open(LAST_BOOT).read().strip()
+        except OSError:
+            img = ''
+        if img:
+            b = {'requested': img, 'requested_at': os.path.getmtime(LAST_BOOT), 'fb_rc': 0, 'state': 'requested',
+                 'seeded_from': 'agent/last-boot.txt'}
+    return b
+
+
+def cmd_boot_request(a):
+    b = seed()
+    b.update({'requested': a.image, 'requested_at': now(), 'fb_rc': a.rc, 'requested_by': actor(),
+              'expected_uuid': image_uuid(a.image), 'state': 'requested' if a.rc == 0 else 'fastboot-failed'})
+    save(BOOTED, b)
+    journal('boot', args=a.image, rc=a.rc,
+            detail=f'{a.via} sent; verifying' if a.rc == 0 else 'fastboot boot FAILED: phone still in fastboot '
+            '(a power press now boots the flashed fallback, not this image)')
+    touch_holder()
+
+
+def settle(u, bt, source):
+    """Compare what the phone runs with what was asked; update booted.json; journal a new boot. -> booted dict."""
+    b = seed()
+    new_boot = bt and abs((b.get('boottime') or 0) - bt) > 5
+    if not new_boot and b.get('uuid') == u:
+        return b, False
+    req, rq_at = b.get('requested'), b.get('requested_at') or 0
+    exp = image_uuid(req) if req else None
+    # the request belongs to this boot when it came before it (fastboot boot + kernel start: < 10 min)
+    asked = bool(req and b.get('fb_rc') == 0 and bt and rq_at - 30 <= bt <= rq_at + 600)
+    flashed = load(FLASHED)
+    if asked and exp == u:
+        state, image, msg = 'verified', req, f'{req} verified (kern.uuid {u[:8]})'
+    else:
+        names = images_with_uuid(u)
+        image = names[0] if names else None
+        if flashed.get('uuid') == u:
+            image = flashed.get('image')
+        what = (f"the flashed fallback {image}" if flashed.get('uuid') == u else
+                f"{image}'s kernel" if image else f'an unknown kernel (uuid {u[:8]})')
+        if b.get('state') == 'requested' and b.get('fb_rc') == 0 and bt and bt < rq_at - 30:
+            state, msg = 'mismatch', (f'NOT REBOOTED: {req} was sent {ago(rq_at)} ago, but the phone still runs '
+                                      f'its boot from {hm(bt)} ({what})')
+        elif asked:
+            state, msg = 'mismatch', f'MISMATCH: asked for {req}, the phone runs {what}'
+        elif req and b.get('fb_rc') not in (0, None) and bt and bt >= rq_at:
+            state, msg = 'mismatch', f'MISMATCH: fastboot boot of {req} failed, then the phone booted {what}'
+        else:
+            state, msg = 'unexpected', f'UNEXPECTED BOOT (no pa boot before it): the phone runs {what}'
+        if image == req and exp == u:   # same image, booted again without pa (reset, manual): still that kernel
+            state, msg = 'verified-rebooted', f'{req} again, but it rebooted without pa boot (reset or manual boot)'
+    b.update({'uuid': u, 'boottime': bt, 'image': image, 'state': state, 'observed_at': now(), 'observed_by': source})
+    if state == 'mismatch':
+        b['slot_check'] = 'pending'
+    save(BOOTED, b)
+    if new_boot:
+        journal('boot-seen', args=image or '?', detail=f'{msg}; up since {hm(bt)}', by=f'{actor()} ({source})')
+    return b, new_boot
+
+
+def cmd_observe(a):
+    if a.uuid:
+        u, bt = a.uuid.upper(), boottime(a.boottime) if a.boottime else None
+    else:
+        u, bt = phone_read(a.wait)
+    if not u:
+        print('phonelog: the phone did not answer; nothing settled')
+        sys.exit(2)
+    b, new = settle(u, bt, a.source)
+    if not a.quiet or new or b['state'] not in ('verified',):
+        print(status_line(b, live_uuid=u))
+
+
+def cmd_slot_check(a):
+    fb = fastboot()
+    if not fb:
+        print('slot-check: no fastboot binary')
+        return
+    try:
+        slot = fb_var(fb, 'current-slot') or 'a'
+        unb = fb_var(fb, f'slot-unbootable:{slot}')
+        retry = fb_var(fb, f'slot-retry-count:{slot}')
+    except subprocess.TimeoutExpired:
+        print('slot-check: fastboot did not answer (phone not in fastboot?)')
+        return
+    b = load(BOOTED)
+    if unb == 'yes':
+        r = subprocess.run([fb, f'--set-active={slot}'], capture_output=True, text=True, timeout=30)
+        ok = r.returncode == 0
+        journal('slot-reset', args=slot, rc=r.returncode,
+                detail=f'{a.when}: slot {slot} was marked unbootable (retry count {retry}); fastboot --set-active={slot} '
+                       + ('done' if ok else 'FAILED: ' + (r.stderr or r.stdout).strip()[:160]))
+        print(f'slot {slot} was marked unbootable -> --set-active={slot}: {"ok" if ok else "FAILED"}')
+    elif unb is None:
+        print(f'slot-check: no slot-unbootable answer for slot {slot} (fastboot not reachable?)')
+        return
+    elif a.verbose:
+        print(f'slot {slot} bootable (retry count {retry})')
+    if b.get('slot_check') == 'pending':
+        b['slot_check'] = f'done {iso()} ({unb})'
+        save(BOOTED, b)
+
+
+def cmd_approve(a):
+    if not sys.stdin.isatty():
+        sys.exit('pa approve: only the owner, typing in a terminal, can approve (no terminal here)')
+    ans = input(f'Allow {a.action} {a.name} once within the next {APPROVAL_S // 60} min? Type the name to confirm: ').strip()
+    if ans != a.name:
+        sys.exit('not approved')
+    save(os.path.join(APPROVALS, f'{a.action}-{a.name}.json'), {'action': a.action, 'name': a.name, 'at': now()})
+    journal('approve', by='owner', args=f'{a.action} {a.name}', detail=f'valid {APPROVAL_S // 60} min, once')
+    print(f'approved: {a.action} {a.name} (once, {APPROVAL_S // 60} min)')
+
+
+def cmd_use_approval(a):
+    f = os.path.join(APPROVALS, f'{a.action}-{a.name}.json')
+    ap_ = load(f)
+    if not ap_ or ap_.get('used') or now() - ap_.get('at', 0) > APPROVAL_S:
+        print(f'{a.action} {a.name} needs the owner\'s approval: the owner runs  pa approve {a.action} {a.name}  in a terminal '
+              f'(valid {APPROVAL_S // 60} min, once). Ask them; never work around it.')
+        sys.exit(1)
+    ap_['used'] = now()
+    ap_['used_by'] = actor()
+    save(f, ap_)
+
+
+def running_image():
+    b = seed()
+    if b.get('state') in ('verified', 'verified-rebooted', 'mismatch', 'unexpected'):
+        return b.get('image')           # what was seen running (None when the kernel is unknown)
+    return b.get('requested')           # asked for, not seen yet
+
+
+def cmd_image(a):
+    print(running_image() or '')
+
+
+def status_line(b=None, live_uuid=None):
+    b = seed() if b is None else b
+    st = b.get('state', 'unknown')
+    img = b.get('image') or b.get('requested') or '?'
+    if live_uuid and b.get('uuid') and live_uuid != b.get('uuid'):
+        boot = f'booted: kernel changed since the last check (uuid {live_uuid[:8]}): run pa snap again'
+    elif st == 'verified':
+        boot = f"booted: {img} (verified, up since {hm(b.get('boottime'))})"
+    elif st == 'verified-rebooted':
+        boot = f"booted: {img} (verified; rebooted without pa at {hm(b.get('boottime'))})"
+    elif st == 'requested':
+        boot = f"booted: {img} asked {ago(b.get('requested_at', now()))} ago, NOT VERIFIED yet"
+    elif st == 'fastboot-failed':
+        boot = f"booted: fastboot boot of {b.get('requested')} FAILED {ago(b.get('requested_at', now()))} ago"
+    elif st in ('mismatch', 'unexpected'):
+        boot = (f"booted: {st.upper()}: running {b.get('image') or 'unknown kernel ' + (b.get('uuid') or '?')[:8]}"
+                f" (asked: {b.get('requested') or '-'})")
+    else:
+        boot = 'booted: unknown (no boot recorded)'
+    h = load(HOLDER)
+    hold = ((f"holder {holder_str(h)} ({ago(h.get('touched', h.get('since', now())))} idle"
+             + (')' if idle_s(h) <= LEASE_S else ', lease EXPIRED)')) if h.get('task') else 'holder: none')
+    return f'{boot} | {hold}'
+
+
+def cmd_status(a):
+    if a.uuid:
+        b, _ = settle(a.uuid.upper(), boottime(a.boottime) if a.boottime else None, 'snap')
+        print(status_line(b, live_uuid=a.uuid.upper()))
+    else:
+        print(status_line())
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sp = ap.add_subparsers(dest='cmd', required=True)
+    p = sp.add_parser('add'); p.add_argument('action'); p.add_argument('--args', default=''); p.add_argument('--rc', type=int)
+    p.add_argument('--detail', default=''); p.set_defaults(f=cmd_add)
+    p = sp.add_parser('log'); p.add_argument('n', nargs='?', type=int, default=20); p.add_argument('--task')
+    p.add_argument('--json', action='store_true'); p.set_defaults(f=cmd_log)
+    p = sp.add_parser('start'); p.add_argument('task'); p.add_argument('--agent', default=os.environ.get('PA_AGENT') or getpass.getuser())
+    p.add_argument('--force', action='store_true'); p.set_defaults(f=cmd_start)
+    p = sp.add_parser('end'); p.set_defaults(f=cmd_end)
+    p = sp.add_parser('holder'); p.set_defaults(f=cmd_holder)
+    p = sp.add_parser('touch'); p.set_defaults(f=cmd_touch)
+    p = sp.add_parser('approve'); p.add_argument('action', choices=['flash-boot']); p.add_argument('name')
+    p.set_defaults(f=cmd_approve)
+    p = sp.add_parser('use-approval'); p.add_argument('action'); p.add_argument('name'); p.set_defaults(f=cmd_use_approval)
+    p = sp.add_parser('note'); p.add_argument('text', nargs='+'); p.set_defaults(f=cmd_note)
+    p = sp.add_parser('flashed'); p.add_argument('name', nargs='?'); p.add_argument('--name', dest='just_name', action='store_true')
+    p.set_defaults(f=cmd_flashed)
+    p = sp.add_parser('boot-request'); p.add_argument('image'); p.add_argument('--rc', type=int, required=True)
+    p.add_argument('--via', default='fastboot boot')
+    p.set_defaults(f=cmd_boot_request)
+    p = sp.add_parser('observe'); p.add_argument('--wait', type=int, default=0); p.add_argument('--source', default='check')
+    p.add_argument('--uuid'); p.add_argument('--boottime'); p.add_argument('--quiet', action='store_true')
+    p.set_defaults(f=cmd_observe)
+    p = sp.add_parser('slot-check'); p.add_argument('--when', default='check'); p.add_argument('--verbose', action='store_true')
+    p.set_defaults(f=cmd_slot_check)
+    p = sp.add_parser('image'); p.set_defaults(f=cmd_image)
+    p = sp.add_parser('status'); p.add_argument('--uuid'); p.add_argument('--boottime'); p.set_defaults(f=cmd_status)
+    a = ap.parse_args()
+    a.f(a)
+
+
+if __name__ == '__main__':
+    main()

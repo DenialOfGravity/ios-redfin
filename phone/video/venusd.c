@@ -58,6 +58,7 @@
  * (or "ended with the session"). Log and console. 0: no stall lines.
  */
 #include <errno.h>
+#include <math.h>
 #include <fcntl.h>
 #include <limits.h>
 #include <poll.h>
@@ -75,11 +76,15 @@
 #include <time.h>
 #include <unistd.h>
 #include <mach/mach_time.h>
+#include <pthread.h>
+#include <sys/qos.h>
 #include <IOSurface/IOSurfaceRef.h>
 #include "pmem.h"
 #include "venus_core.h"
+#include "venus_rails.h"	/* rpmh-tcs: rails_rpmh_soft */
 #include "venus_hevc.h"
 #include "venus_proto.h"
+#include "venus_vmmu.h"
 
 #define LOG_MAX		(1 << 20)
 #define MAXCL		16	/* vdleak: was 4 */
@@ -124,7 +129,9 @@ static uint32_t sent, hint_w, hint_h;
 static unsigned last_acts;
 static uint8_t *au;
 static unsigned cold_s = 20;	/* vdcold: VENUSD_COLD_S */
-static int sess_hevc, hevc_ok = 1;	/* 4e: the session's codec; VENUSD_HEVC */
+static int sess_hevc, hevc_ok = 1;
+static int sess_enc;	/* ws-vt-venc: the session is an encoder (VD_ENC_OPEN) */
+static void enc_reset(void), enc_log_end(void);	/* venusd_enc.inc */	/* 4e: the session's codec; VENUSD_HEVC */
 static jmp_buf stop_jb, rec_jb;	/* vdstop: the main loop; recover() itself */
 static int stop_armed, recovering, opening = -1, ending, warmed;
 static int nopay;	/* vdnopay: NOPAY_FILE at this session's OPEN */
@@ -512,6 +519,11 @@ static void down(const char *why)
 	note("venusd: Venus down (%s)", why);
 	if (pc_down) {	/* collapsed: the PAS shutdown wants the core powered and the firmware awake */
 		if (resume_cmd()) {	/* venus-robust: e.g. an RPMh BCM vote timeout (TCS quarantined for the boot) */
+			if (rails_rpmh_soft() && vc_resume_failed_off()) {	/* rpmh-tcs */
+				note("venusd: resume before the shutdown failed in power on (rpmh soft): Venus stays"
+				     " power-collapsed with the image in TZ; the next OPEN resumes it again");
+				return;
+			}
 			fault = 1;
 			note("venusd: resume before the shutdown failed: Venus stays power-collapsed with the image in TZ (core"
 			     " off, STATE kept, no PAS shutdown possible); OPEN refused until a reboot");
@@ -617,7 +629,10 @@ static void sess_end(const char *how)
 		sess_log(how);
 	}
 	vsurf_drop();
+	enc_log_end();
+	enc_reset();	/* ws-vt-venc: frames still out told, surfaces unmapped */
 	sess = S_NONE;
+	sess_enc = 0;
 	owner = -1;
 	idle_since = mono();
 }
@@ -666,39 +681,14 @@ static void clk_for_open(const struct venusd_msg *m)
 	     mhz);
 }
 
+static int32_t open_common(int i, const struct venusd_msg *m, int enc);
+
 static void do_open(int i, const struct venusd_msg *m)
 {
-	struct stat sb;
-	int32_t rc = 0;
-	clk_for_open(m);
-	if (owner >= 0 && owner != i)
-		rc = -EBUSY, printf("venusd: OPEN from fd %d refused: one session at a time (fd %d has it)\n", cl[i].fd,
-				  cl[owner].fd);
-	else if (owner == i)
-		rc = -EINVAL, printf("venusd: second OPEN on fd %d refused (session %s)\n", cl[i].fd, sname[sess]);
-	else if (m->codec && m->codec != VD_CODEC_H264 && (m->codec != VD_CODEC_HEVC || !hevc_ok))
-		rc = -EINVAL, printf("venusd: OPEN codec %u refused: H.264 (%u)%s only\n", m->codec, VD_CODEC_H264,
-				     hevc_ok ? " or HEVC (2)" : " (VENUSD_HEVC=0)");
-	else if (!stat(OFF_FILE, &sb))
-		rc = -ENODEV, printf("venusd: OPEN refused: %s exists\n", OFF_FILE);
-	else if (stat(ON_FILE, &sb))
-		rc = -ENODEV, printf("venusd: OPEN refused: no %s\n", ON_FILE);
-	else if (fault)
-		rc = -EIO, printf("venusd: OPEN refused: Venus was left powered after a failed shutdown (reboot)\n");
-	else if (!up && up_for(i))
-		rc = -EIO;
-	else if (up && pc_down) {
-		double t0 = mono();
-		if (resume_cmd()) {
-			rc = -EIO;
-			note("venusd: resume from power collapse FAILED: Venus down");
-			down("resume failed");	/* venus-robust: down() resumes once more, else marks the collapsed fault */
-		} else {
-			pc_down = 0;
-			note("venusd: resumed from power collapse in %.0f ms", 1e3 * (mono() - t0));
-		}
-	}
+	int32_t rc = open_common(i, m, 0);
 	if (!rc) {
+		sess_enc = 0;
+		enc_reset();
 		owner = i;
 		sess = S_OPEN;
 		nsess++;
@@ -713,6 +703,7 @@ static void do_open(int i, const struct venusd_msg *m)
 		wall_due = 0;	/* vdstamp: the wall clock on this line */
 		note("venusd: session %u opened (fd %d, %s, hint %ux%u)", nsess, cl[i].fd, sess_hevc ? "HEVC" : "H.264", hint_w,
 		     hint_h);
+		struct stat sb;
 		test_file();
 		nopay = !stat(NOPAY_FILE, &sb);	/* vdnopay */
 		if (nopay)
@@ -720,6 +711,86 @@ static void do_open(int i, const struct venusd_msg *m)
 	}
 	reply(i, VD_OPEN, rc, 0);
 }
+
+/* ws-vt-venc: session buffers through /dev/vmmu (xnu 1270) whenever the kernel allows it: VENUSD_VMMU=0 keeps the
+ * window; a VENUSCTL_VMMU set before start wins. Checked at start and again at every OPEN/ENC_OPEN while no session is
+ * open: launchd starts venusd (~4 s) before boot.conf sets kern.sweet_vmmu=1, and venus_core attaches /dev/vmmu per
+ * session (vmmu_want() && !vmmu_active()), so a later 0 -> 1 takes effect at the next session. */
+static void vmmu_check(int at_open)
+{
+	static int fixed = -1;	/* 1: VENUSCTL_VMMU came from the environment */
+	if (fixed < 0)
+		fixed = getenv("VENUSCTL_VMMU") != NULL;
+	if (fixed || (at_open && vmmu_want()))
+		return;
+	int vm = -1;
+	size_t vn = sizeof(vm);
+	if (sysctlbyname("kern.sweet_vmmu", &vm, &vn, NULL, 0))
+		vm = -1;
+	int want = !getenv("VENUSD_VMMU") || atoi(getenv("VENUSD_VMMU"));
+	if (want && vm == 1)
+		setenv("VENUSCTL_VMMU", "1", 1);
+	if (!at_open || vmmu_want())
+		note("venusd: kern.sweet_vmmu %d, VENUSD_VMMU %s%s: session buffers %s", vm, want ? "on" : "off",
+		     at_open ? " (rechecked at OPEN)" : "",
+		     vmmu_want() ? "through /dev/vmmu (encoder available)" : "in the window (no encoder)");
+}
+
+/* the checks and the bring-up (or resume) shared by OPEN and ENC_OPEN; 0 = Venus ready for a session */
+static int32_t open_common(int i, const struct venusd_msg *m, int enc)
+{
+	struct stat sb;
+	int32_t rc = 0;
+	if (owner < 0)
+		vmmu_check(1);
+	clk_for_open(m);
+	if (owner >= 0 && owner != i)
+		rc = -EBUSY, printf("venusd: OPEN from fd %d refused: one session at a time (fd %d has it)\n", cl[i].fd,
+				  cl[owner].fd);
+	else if (owner == i)
+		rc = -EINVAL, printf("venusd: second OPEN on fd %d refused (session %s)\n", cl[i].fd, sname[sess]);
+	else if (enc && (m->codec != VD_CODEC_H264 && m->codec != VD_CODEC_HEVC))
+		rc = -EINVAL, printf("venusd: ENC_OPEN codec %u refused: H.264 (1) or HEVC (2)\n", m->codec);
+	else if (enc && !vmmu_want())
+		rc = -ENOTSUP, printf("venusd: ENC_OPEN refused: the encoder needs /dev/vmmu (kern.sweet_vmmu=1, VENUSD_VMMU)\n");
+	else if (!enc && m->codec && m->codec != VD_CODEC_H264 && (m->codec != VD_CODEC_HEVC || !hevc_ok))
+		rc = -EINVAL, printf("venusd: OPEN codec %u refused: H.264 (%u)%s only\n", m->codec, VD_CODEC_H264,
+				     hevc_ok ? " or HEVC (2)" : " (VENUSD_HEVC=0)");
+	else if (!stat(OFF_FILE, &sb))
+		rc = -ENODEV, printf("venusd: OPEN refused: %s exists\n", OFF_FILE);
+	else if (stat(ON_FILE, &sb))
+		rc = -ENODEV, printf("venusd: OPEN refused: no %s\n", ON_FILE);
+	else if (fault)
+		rc = -EIO, printf("venusd: OPEN refused: Venus was left powered after a failed shutdown (reboot)\n");
+	else if (!up && up_for(i))
+		rc = -EIO;
+	else if (up && pc_down) {
+		double t0 = mono();
+		int r = resume_cmd();
+		/* rpmh-tcs: soft mode: a resume that failed in power on (a bus vote) left nothing on: try again (50, 150,
+		 * 450 ms), then answer -EIO and stay collapsed; the next OPEN tries once more. Never the LEFT POWERED fault. */
+		for (unsigned k = 0, w = 50; r && k < 3 && rails_rpmh_soft() && vc_resume_failed_off(); k++, w *= 3) {
+			note("venusd: resume failed in power on (rpmh soft): retry %u of 3 in %u ms", k + 1, w);
+			usleep(w * 1000);
+			r = resume_cmd();
+		}
+		if (r && rails_rpmh_soft() && vc_resume_failed_off()) {
+			rc = -EIO;
+			note("venusd: resume from power collapse FAILED in power on (rpmh soft): stays collapsed, the next OPEN"
+			     " retries");
+		} else if (r) {
+			rc = -EIO;
+			note("venusd: resume from power collapse FAILED: Venus down");
+			down("resume failed");	/* venus-robust: down() resumes once more, else marks the collapsed fault */
+		} else {
+			pc_down = 0;
+			note("venusd: resumed from power collapse in %.0f ms", 1e3 * (mono() - t0));
+		}
+	}
+	return rc;
+}
+
+#include "venusd_enc.inc"	/* ws-vt-venc: the encoder sessions */
 
 /* the first FRAME: the size from its SPS (else the OPEN hint, else 1920x1088 as venusctl), then the decoder start */
 static int sess_start(const uint8_t *p, uint32_t len)
@@ -779,6 +850,10 @@ static void command(int i)
 		do_open(i, &m);
 		return;
 	}
+	if (m.type == VD_ENC_OPEN) {	/* ws-vt-venc */
+		do_enc_open(i, &m, au);
+		return;
+	}
 	if (m.type == VD_CREDIT) {	/* vdcredit: before the owner and state checks: never an ERROR */
 		do_credit(i, &m);
 		return;
@@ -800,6 +875,10 @@ static void command(int i)
 	}
 	if (sess == S_FAILED) {
 		reply(i, VD_ERROR, -EIO, m.seq);
+		return;
+	}
+	if (sess_enc) {	/* ws-vt-venc: ENC_FRAME, ENC_QP, EOS */
+		enc_command(i, &m);
 		return;
 	}
 	if (m.type == VD_FRAME) {
@@ -1134,6 +1213,12 @@ int main(int argc, char **argv)
 		     kv == 1 ? "write-combined window" : kv == 0 ? "device mapping (slow copy-out; boot-arg sweetvenus=1|2)" :
 		     "no xnu 1057 (device mapping, slow copy-out)");
 	}
+	vmmu_check(0);
+	/* ws-vt-venc: the queue polling (1-4 ms sleeps) stretches ~10-30x under timer coalescing when venusd is not started
+	 * as launchd's Interactive job (e.g. from a shell): the encoder open took ~1 s (30 ms a property). The main thread
+	 * asks for user-interactive QoS (tight timers) itself; VENUSD_QOS=0: not */
+	if (!getenv("VENUSD_QOS") || atoi(getenv("VENUSD_QOS")))
+		note("venusd: main thread QoS user-interactive: %d", pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0));
 	au = malloc(VENUSD_MAX_AU);
 	if (!au)
 		return 1;
@@ -1157,6 +1242,8 @@ int main(int argc, char **argv)
 	signal(SIGTERM, on_term);
 	signal(SIGINT, on_term);
 	vdec_sink = sink;
+	venc_sink = enc_sink;	/* ws-vt-venc */
+	venc_in_done = enc_in_done;
 	vdec_place = place;	/* vdcredit */
 	int ls = sock_create();
 	if (ls < 0)

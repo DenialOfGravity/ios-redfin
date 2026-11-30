@@ -5,7 +5,7 @@
 #   hmetal-host-tests.txt  the host tests' summary (both chips), run first: a red host suite stops the build
 #   bench/                 hmbench, hmbench.metallib, HakiosMetal.bundle (bench/build.sh; README.md "hmbench")
 #
-#   phone/hmetal/build.sh              (WSL local build: tools-claude/localbuild sets up ios-cc; or on a Mac)
+#   phone/hmetal/build.sh              (WSL local build: tools/agent/localbuild sets up ios-cc; or on a Mac)
 #   HMETAL_HOST_TESTS=0 phone/hmetal/build.sh   skip the host tests
 #
 # Inputs: work/userland/bin/ios-cc (clang -target arm64-apple-ios16.0 -isysroot <iPhoneOS SDK>), as phone/metal2/build.sh.
@@ -52,7 +52,7 @@ if [ "${HMETAL_HOST_TESTS:-1}" != 0 ]; then
 fi
 
 # 2. the library: upstream's CORE list (Makefile), plus the transport; not upstream's iokit_transport.cpp (HakiosGPU)
-[ -x "$CC" ] || { echo "no $CC (the iOS cross compiler: tools-claude/localbuild ios_env, or a Mac's phone/metal2 setup)"; exit 1; }
+[ -x "$CC" ] || { echo "no $CC (the iOS cross compiler: tools/agent/localbuild ios_env, or a Mac's phone/metal2 setup)"; exit 1; }
 CXXFLAGS="-x c++ -std=c++17 -O2 -g -Wall -Wextra -Werror -DHAKIOS_METAL_NATIVE_ADRENO -I$UP/include -Iredfin -I../turnip"
 LIBS=
 if [ -n "${MESA:-}" ]; then

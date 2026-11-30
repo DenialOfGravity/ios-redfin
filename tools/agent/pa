@@ -1,0 +1,822 @@
+#!/bin/bash
+# pa: the phone agent as a direct command (WSL). Same actions, checks and logs as phone-agent.sh, without the
+# inbox/outbox queue: Claude (wsl__run), subagents and the user call `pa ACTION ARGS` and get the answer at once.
+# Docs: tools/agent/README-pa.md (project doc claude/redfin-pa-2026-11-16.md).
+#
+#   pa help [ACTION|--brief]  this text, the agent's line(s) for ACTION, or one line per action (--brief)
+#   Output cap: when Claude calls pa through the WSL bridge, output over PA_MAX_LINES (40) is cut to head + tail
+#                             and saved in full to logs/pa-out/ (path printed). PA_FULL=1 turns it off. Pipes and
+#                             redirects inside scripts are never cut.
+#   pa ACTION ARGS            any phone-agent action (status, phone, pull, files, poke, klog, boot, cycle-status, mon,
+#                             fpsbench, build, mkimage, ...). Screen/boot actions take the shared phone lock
+#                             (/tmp/pa-phone.lock); the rest run in parallel with each other and with the agent.
+#   pa q ACTION ARGS          send ACTION through the running agent's queue instead (needs phone-agent.sh running).
+#                             Done automatically for actions that need its sudo or must outlive this command:
+#                             cycle exp mon-start mon-stop netlog-start netlog-stop reload attach net net-use build-apt
+#
+# Who did what, and what runs (2026-11-30, tools/agent/phonelog.py; files in PF: logs/journal.jsonl, state/booted.json):
+#   pa start TASK [--agent NAME] [--force]   take the phone for TASK: shown in pa snap; refused while another holds it
+#   pa end                    release the phone        pa holder   who holds it (old name: pa lock)
+#   pa log [N] [--task T]     the journal: every action that changed the phone, every boot seen, notes
+#   pa note TEXT              journal something done by hand ("pressed power", "cellular data off")
+#   pa flashed [NAME]         the image flashed to the boot slot (what a power press boots; new images build on it)
+#   pa approve flash-boot NAME   the OWNER, typing in a terminal: allow one pa flash-boot NAME within 30 min
+#   pa start ID --resume      take over a task whose session died: its checkpoints, worktree state, phone actions
+#   pa tasks [--all]          every task: state, owner, last activity, uncommitted files; STALE = doing but 2 h quiet
+#   pa checkpoint ID TEXT [--state todo|doing|blocked|paused|done]   a dated line in tasks/ID.md, committed to main;
+#                             at every milestone (and WIP commits on task/ID), so a dead session loses little
+#   pa learn TOPIC TEXT --evidence E [--status observed|inferred|guess]   a hint for later sessions in
+#                             docs/learnings/TOPIC.md (main); --confirm N / --contradict N WHY on someone else's
+#   pa learnings [TOPIC] [--grep RE]   read them: hints, not facts (flags: confirmed, CONTRADICTED, other kernel)
+#                             The holder's lease ends after 20 min without its pa calls (PA_ACTOR=TASK/agent renews it):
+#                             then anyone may pa start; pa log + pa snap show what the dead session left.
+#                             Boots are checked: pa boot / cycle compare the phone's kern.uuid with the image's kernel,
+#                             the agent re-checks whenever iOS reappears, and pa snap's first line says verified,
+#                             MISMATCH or UNEXPECTED. Before each boot and after a failed one, slot-unbootable is
+#                             checked and fastboot --set-active=<slot> run when it is set. PA_ACTOR=TASK/agent names
+#                             you in the journal.
+#
+# Combined commands (new):
+#   pa crashdump [LABEL] [--twrp] [--stay-twrp] | list [N] | show [NAME|latest]   (alias: pa crash)
+#                             save a crash dump bundle -> logs/crashes/LABEL-YYYYMMDD-HHMMSS/ (fastboot getvar, flushed
+#                             kernel NETLOG, sweetmon klog/now/metrics, live tail, boot README, summary.txt).
+#                             --twrp: when in fastboot, RAM-boot TWRP first to rescue the UFS persistent log (sweetlog)
+#                             and /sys/fs/pstore before iOS overwrites them, then reboot back to fastboot.
+#                             Also saved automatically by phone-agent.sh when the phone drops unexpectedly to fastboot.
+#   pa sh CMD                 run CMD on the phone over SSH: USB, or Wi-Fi when USB doesn't answer (PA_LINK=usb|wifi)
+#   pa put LOCAL REMOTE [MODE] [--kg NOTE]
+#                             test install = `state put ... --temp`: REMOTE.st-new, sha checked, mv (never over a live
+#                             file); the first put keeps the old file as REMOTE.st-prev; recorded as the temp override
+#                             file:REMOTE (shows in `state diff`). Only inside the manifest's managed roots, never
+#                             firmware. Journaled (source path + sha; --kg NOTE goes into that line). MODE default: LOCAL's mode.
+#   pa revert KEY|all         undo temp overrides (file:REMOTE restores REMOTE.st-prev; kern.X / FLAG:VAR back to manifest)
+#   pa keep KEY --manifest F  promote a temp override into manifest file F (a worktree's state/redfin.toml; commit it)
+#                             Permanent changes: edit the manifest, then `pa state apply`. All of `state ...` works too.
+#   pa get REMOTE LOCAL [gunzip]   = agent `pull` (ssh cat, size check, file-server fallback)
+#   pa klog [PA] [--tail N] [--grep RE] [--count RE] [--last S] [--after RE] [--digest]
+#                             kernel log ring -> logs/klog.txt; PA default: the last-booted image's KLOG_PA, else the
+#                             collector's. Prints panic/CRASH counts plus the newest lines (default 15, time-sorted)
+#                             or the matches. --last S / --after RE: only the last S s / after the last RE line.
+#                             --digest: repeated lines grouped with counts (= pa digest klog)
+#   pa digest klog|FILE [--last S] [--after RE] [--grep RE] [--lines N] [--max N]
+#                             any log in ~30 lines (tools/agent/logdigest.py): lines differing only in numbers grouped
+#                             with counts and time span, important ones (panic/fail/stall/fallback/...) first, newest
+#                             one-offs last, then the full path. klog: pulls the ring first. Read logs this way.
+#   pa oslog PROC SECS [--grep RE] [--raw] [--debug]
+#                             bounded unified log of PROC on the phone -> logs/oslog/PROC-*.txt, printed as a digest
+#   pa snap [--json] [--drift] [--short]
+#                             one-call phone snapshot: link, uptime, kern.uuid, temps, thermal, CPU, memory, top
+#                             processes, wakeups, crashes, the sysctls in tools/agent/pa-snap.sysctls, Metal env hash,
+#                             pinned boot values, disk, temp overrides, and the last `state diff` counts (its age and
+#                             whether the kernel changed since). --drift runs a fresh diff first (~45 s).
+#                             Also prints the Metal driver per process: one "FALLBACK: NAME -> SweetMetal2 ..." line
+#                             per process the hakios-metal dispatcher tripped (reason, age), or "metal: all on hm".
+#                             --short: ~10 lines (kernel, uptime, temp/thermal, link, crashes, metal, overrides, drift)
+#   pa fallback [clear PROC...|clear all|test PROC]
+#                             (ws-hm-fallback) the hakios-metal dispatcher's fallbacks to SweetMetal2: trip markers with
+#                             their reasons (.why), m2-fallback, m2-procs, hm-off, the hm build, fallback.log's tail.
+#                             clear: deletes the trip marker; the owner allows clearing to return to the newest driver.
+#                             Removes the marker(s), .why (kept as .why.cleared-TIME), the m2-fallback and trip-test lines,
+#                             adds "c TIME" to the starts file (earlier starts no longer count), then restarts the process
+#                             once on purpose (sweetctl kill: not counted; backboardd in the list: only it is restarted,
+#                             its followers come back with it). test PROC: trip-test lists PROC and it restarts once:
+#                             its next start trips with reason "test" (undo: pa fallback clear PROC).
+#   pa lock                   who holds the phone lock
+#   pa disp [on|off]          the panel only: report, or force it (kernel 1162 `p disp on|off`; older kernels: the
+#                             power key when it toggles the right way). Forcing on shows frames but does not wake iOS
+#   pa wake                   iOS awake and the UI usable: power key only when iOS is asleep (its last own display
+#                             change says off), an up-swipe so press-to-wake doesn't re-sleep it ~6 s later (unlocks
+#                             the lock screen; no-op on home), then p disp on. Retried once. Taps work after it.
+#   pa sleep                  iOS's own sleep (power key, only when it is awake), then p disp off
+#   pa shot [NAME]            screenshot -> logs/shots/NAME-MMDD-HHMMSS.png + .thumb.jpg (360 px, cheap to look at);
+#                             finds what the display engine scans (direct slot surface or the panel buffer) first
+#                             composed: every pipe CTL0/1 stages, src rect -> dst rect, mixer blend (mdp-layers.py);
+#                             prints one line per layer (+ NAME-*.layers.txt); PA_SHOT_V1=1: VIG0 only (old)
+#   pa tap X Y | pa swipe X1 Y1 X2 Y2 [MS] | pa key N [MS]
+#                             injected touch / buttons (panel pixels 1080x2340; key 0 power, 1 vol+, 2 vol-, 3 home)
+#   pa perf on|off [--restart] | status
+#                             GPU profiling: sweetmon counters (`mon gpuperf overview`) + HM_PERF=0xf as a temp
+#                             override of /var/local/hmetal/env (--restart: restart the render server so it applies)
+#   pa trace NAME SECS [--swipe pages|cc|none] [--procs LIST] [--app NAME]
+#                             wake the display, record sweettrace (+ Core Animation and hakios-metal events) while
+#                             swiping, pull, analyse -> logs/traces/NAME-*/ report.txt, summary.json, perfetto.json
+#   pa session NAME [SECS] [--chunk S] [--shots S] [--pull auto|live|end] [--no-analyse] [--no-lock] [--no-rotate]
+#                             free-form UI session recorder (tools/agent/pa-session.sh): you use the phone, it records
+#                             sweettrace in back-to-back chunks, a screenshot every 3 s and the klog (default 180 s; no
+#                             input, no wake/sleep), then session-analyse.py -> logs/sessions/NAME-*/ report.txt/.html
+#   pa session-stop           stop a running session early
+#   pa tidy [AREA...] [--days N] [--apply]
+#                             tools/agent/pa-tidy.py: dry run (default) of what can be archived in images, builds,
+#                             logs, worktrees, scratch; --apply AREA moves (never deletes) to PF/attic/<date> or
+#                             ~/attic/<date> with INDEX.tsv. Report in logs/tidy/. Keep list: tools/agent/tidy-keep.txt
+set -uo pipefail
+P=/mnt/d/ClaudeProjects/iOS_Pixel5
+T=${T:-$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)}	# tools/agent in the checkout
+PA_LIB=1 source "$T/phone-agent.sh" || { echo "pa: cannot load phone-agent.sh"; exit 2; }
+[ -n "${PA_ACTOR:-}" ] && P="$P" python3 -I "$T/phonelog.py" touch 2>/dev/null	# the holder's lease: renewed by its own pa calls
+set +e
+FORWARD=" cycle exp mon-start mon-stop netlog-start netlog-stop reload attach net net-use build-apt "
+PT=/var/local/bin/toybox PTF=/var/local/bin/toybox-full
+
+pa_help() {
+	if [ "${1:-}" = --brief ]; then
+		grep -E '^#   pa [a-z]' "$T/pa" | sed 's/^#   //; s/  \+/  /' | cut -c1-118
+		echo "agent actions (pa help ACTION for args):"
+		sed -n '/^#   status /,/^set -uo/p' "$T/phone-agent.sh" | grep -E '^#   [a-z]' | awk '{print $2}' | sort -u | tr '\n' ' ' | fold -s -w 118; echo
+		return
+	fi
+	if [ -n "${1:-}" ]; then
+		grep -E "^#   (pa )?$1( |\$|/)" "$T/pa" "$T/phone-agent.sh" | sed 's/^[^#]*#   /  /' || echo "no help for $1"
+		return
+	fi
+	sed -n '2,/^set -uo/p' "$T/pa" | sed '$d; s/^# \{0,1\}//'
+	echo "Agent actions:"; sed -n '/^#   status /,/^set -uo/p' "$T/phone-agent.sh" | sed '$d' | grep -E '^#   [a-z]' | awk '{print "  " $2}' | sort -u | tr '\n' ' '; echo
+}
+
+queue() {	# ACTION ARGS through the running agent
+	pgrep -f '(tools-claude|tools/agent)/phone-agent.sh' >/dev/null || { echo "pa: the phone agent isn't running (needed for: $1). Start it in WSL."; return 69; }
+	local n="pa-$(date +%s%N)-$$" i
+	echo "$*" > "$IN/$n.req"
+	for i in $(seq "${PA_QUEUE_WAIT:-600}"); do [ -f "$OUT/$n.out" ] && break; sleep 1; done
+	[ -f "$OUT/$n.out" ] || { echo "pa: no answer for $n yet (agent busy?); later: cat $OUT/$n.out"; return 70; }
+	sed '1d' "$OUT/$n.out"; tail -1 "$OUT/$n.out" | grep -q '== exit 0 ' 
+}
+
+wifi_host() {
+	local h; h=$(curl -s -m 2 localhost:8765/api/now 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin)["link"].get("wifi_host") or "")' 2>/dev/null)
+	echo "${h:-${WIFI_HOST:-192.168.0.238}}"
+}
+pick_host() {	# -> 192.168.7.2 (USB) or the Wi-Fi address
+	case ${PA_LINK:-auto} in usb) echo 192.168.7.2; return;; wifi) wifi_host; return;; esac
+	phone_up && { echo 192.168.7.2; return; }
+	local w; w=$(wifi_host); ping -c 1 -W 2 "$w" >/dev/null 2>&1 && { echo "$w"; echo "pa: USB down, using Wi-Fi $w" >&2; return; }
+	echo 192.168.7.2
+}
+ssh_to() { local h=$1; shift; timeout "${PA_SSH_TIMEOUT:-300}" ssh -i ~/.ssh/redfin-claude -o StrictHostKeyChecking=no \
+	-o UserKnownHostsFile=/dev/null -o ConnectTimeout=10 -o LogLevel=ERROR -o BatchMode=yes "root@$h" "$@"; }
+
+pa_put() {	# -> state.py put --temp (state lock, cycle check, managed roots, firmware refused)
+	local l= r= m= kg= rc
+	while [ $# -gt 0 ]; do case $1 in --kg) kg=$2; shift 2;; *) if [ -z "$l" ]; then l=$1; elif [ -z "$r" ]; then r=$1; else m=$1; fi; shift;; esac; done
+	[ -n "$l" ] && [ -n "$r" ] || { echo "usage: pa put LOCAL REMOTE [MODE] [--kg NOTE]"; return 2; }
+	[ -f "$l" ] || l=$(in_p "$l") || return 2
+	[ -f "$l" ] || { echo "no local file $l"; return 2; }
+	l=$(realpath "$l")
+	run "state put $l $r $m --temp --by pa"; rc=$?
+	P="$P" python3 -I "$T/phonelog.py" add put --args "$r" --rc $rc --detail "from ${l#$P/} sha $(sha256sum "$l" | cut -c1-16)${kg:+; $kg}"
+	if [ $rc = 0 ]; then
+		[ -n "$kg" ] && echo "journaled with your note (KNOWN-GOOD.txt is retired: pa log)"
+	fi
+	return $rc
+}
+
+klog_pa() {	# the PA for the running kernel, best guess
+	local lb kd pa
+	lb=$(P="$P" python3 -I "$T/phonelog.py" image 2>/dev/null)
+	kd=$(sed -n 's/^kernel *\(builds\/xnu\/[^/ ]*\)\/.*/\1/p' "$P/$lb/README.txt" 2>/dev/null | head -1)
+	[ -n "$kd" ] && pa=$(grep -o -m1 '0x[0-9a-fA-F]*' "$P/$kd/KLOG_PA.txt" 2>/dev/null | head -1)
+	[ -n "$pa" ] || pa=$(curl -s -m 2 localhost:8765/api/now | python3 -c 'import json,sys; k=json.load(sys.stdin).get("klog") or {}; print(k.get("pa") or k.get("klog_pa") or "")' 2>/dev/null)
+	echo "$pa"
+}
+pa_klog() {
+	local pa= tail=15 grep= count= f=$P/logs/klog.txt dg= win=()
+	while [ $# -gt 0 ]; do case $1 in --tail) tail=$2; shift 2;; --grep) grep=$2; shift 2;; --count) count=$2; shift 2;;
+		--last|--after|--max) win+=("$1" "$2"); shift 2;; --digest) dg=1; shift;; 0x*) pa=$1; shift;;
+		*) echo "pa klog [PA] [--tail N] [--grep RE] [--count RE] [--last S] [--after RE] [--digest]"; return 2;; esac; done
+	[ -n "$pa" ] || pa=$(klog_pa)
+	[ -n "$pa" ] || { echo "no KLOG_PA known (last-boot.txt / collector): give it"; return 2; }
+	run "klog $pa" | tail -2
+	[ -s "$f" ] || return 1
+	echo "PA $pa: $(wc -l < "$f") lines, panic $(grep -c 'panic(' "$f"), CRASH $(grep -c CRASH "$f"), watchdog $(grep -ci watchdog "$f") -> logs/klog.txt"
+	if [ -n "$dg" ]; then python3 "$T/logdigest.py" "$f" --label logs/klog.txt "${win[@]}" ${grep:+--grep "$grep"}
+	elif [ -n "$count" ]; then echo "count /$count/: $(python3 "$T/logdigest.py" "$f" "${win[@]}" --grep "$count" --lines 1 | tail -1 | sed 's/^(\([0-9]*\) of.*/\1/')"
+	else python3 "$T/logdigest.py" "$f" --label logs/klog.txt "${win[@]}" ${grep:+--grep "$grep"} --lines "$tail"; fi
+}
+pa_digest() {	# klog|FILE [logdigest options]
+	local f=${1:-}; shift 2>/dev/null
+	case $f in
+		'') echo "pa digest klog|FILE [--last S] [--after RE] [--grep RE] [--lines N] [--max N]"; return 2;;
+		klog) pa_klog --digest "$@"; return;;
+	esac
+	[ -f "$f" ] || [ ! -f "$P/$f" ] || f=$P/$f
+	[ -f "$f" ] || { echo "digest: no file $f"; return 1; }
+	python3 "$T/logdigest.py" "$f" --label "${f#$P/}" "$@"
+}
+pa_oslog() {	# PROC SECS [--grep RE] [--raw]
+	local proc=${1:-} secs=${2:-} grep= raw= lv= f
+	[ -n "$proc" ] && [[ $secs =~ ^[0-9]+$ ]] || { echo "pa oslog PROC SECS [--grep RE] [--raw] [--debug]"; return 2; }
+	shift 2; while [ $# -gt 0 ]; do case $1 in --grep) grep=$2; shift 2;; --raw) raw=1; shift;; --debug) lv=-l; shift;; *) shift;; esac; done
+	[ "$secs" -le 60 ] || { echo "oslog: SECS max 60 (wsl__run drops replies after ~80 s)"; secs=60; }
+	mkdir -p "$P/logs/oslog"; f=$P/logs/oslog/$proc-$(date +%m%d-%H%M%S).txt
+	ssh_to "$(pick_host)" "/var/local/bin/oslog -t $secs $lv $proc" > "$f" 2>&1
+	[ -s "$f" ] || { echo "oslog: no $proc lines in $secs s${lv:+ (incl. info/debug)}${lv:- (errors/defaults only; --debug adds info/debug)}"; return 0; }
+	if [ -n "$raw" ]; then python3 "$T/logdigest.py" "$f" --label "${f#$P/}" ${grep:+--grep "$grep"} --lines 40
+	else python3 "$T/logdigest.py" "$f" --label "${f#$P/}" ${grep:+--grep "$grep"}; fi
+}
+
+pa_snap() {
+	local json= short= h names now ph a
+	for a in "$@"; do case $a in --json) json=1;; --short) short=1;; --drift) run "state diff" >/dev/null 2>&1;; esac; done
+	h=$(pick_host)
+	names=$(grep -vE '^\s*(#|$)' "$T/pa-snap.sysctls" 2>/dev/null | tr '\n' ' ')
+	now=$(curl -s -m 3 localhost:8765/api/now 2>/dev/null)
+	local fb; fb=$(HMFB_HOST=$h hmfb_run status 2>/dev/null | hmfb_render short 2>/dev/null)
+	ph=$(ssh_to "$h" "/var/local/bin/dash -s" <<EOF 2>&1
+for n in kern.uuid kern.boottime $names; do o=\$(/var/local/bin/sctl \$n 2>/dev/null) && echo "\$o" || echo "\$n: (none)"; done
+[ -f /var/local/hmetal/env ] && echo "hmetal_env: \$($PTF sha256sum /var/local/hmetal/env | $PT cut -c1-8)"
+[ -f /var/local/sweetctl/boot.conf ] && echo "boot.conf: \$($PTF tr '\n' ' ' < /var/local/sweetctl/boot.conf)"
+echo "disk: \$($PT df -h /private/var | $PT tail -1)"
+EOF
+)
+	local u bt st
+	u=$(sed -n 's/^kern\.uuid: *\([0-9A-Fa-f-]\{36\}\).*/\1/p' <<<"$ph" | head -1)
+	bt=$(sed -n 's/^kern\.boottime: *\([0-9a-fA-F]\{16,\}\).*/\1/p' <<<"$ph" | head -1)
+	st=$(P="$P" python3 -I "$T/phonelog.py" status ${u:+--uuid "$u"} ${bt:+--boottime "$bt"} 2>&1)
+	ST="$st" FB="$fb" PH="$ph" NOW="$now" HOST="$h" JSON="$json" SHORT="$short" PF="$P" python3 - <<'EOF'
+import json, os
+ph = os.environ['PH']; host = os.environ['HOST']
+try: now = json.loads(os.environ['NOW'] or '{}')
+except Exception: now = {}
+kv = {}
+for line in ph.splitlines():
+    if ': ' in line:
+        k, v = line.split(': ', 1); kv[k.strip()] = v.strip()
+out = {'boot': os.environ.get('ST', ''), 'host': host, 'phone': kv, 'metal': [l for l in os.environ.get('FB', '').splitlines() if l.strip()] or ['metal: unknown (no answer)']}
+if now:
+    link = now.get('link') or {}; mem = now.get('mem') or {}; cpu = now.get('cpu') or {}
+    procs = now.get('procs') or {}
+    out['monitor'] = {'stale': now.get('stale'), 'link': f"{link.get('via')} rtt {link.get('rtt_ms')} ms",
+        'uptime_s': (now.get('phone') or {}).get('uptime_s'), 'temp_max': (now.get('temp') or {}).get('max'),
+        'thermal': (now.get('thermal') or {}).get('level'), 'cpu_avg': cpu.get('avg'),
+        'mem_free_mb': mem.get('free_mb'), 'mem_used_mb': mem.get('used_mb'),
+        'top_cpu': [f"{p['name']} {p['cpu_pct']}%" for p in (procs.get('by_cpu') or [])[:4]],
+        'top_wakeups': [f"{p['name']} {p['wakeups_s']:.0f}/s" for p in (procs.get('by_wakeups') or [])[:3]],
+        'crashes': now.get('crashes'), 'battery': now.get('battery'), 'hot': now.get('hot')}
+import time, calendar
+st = {}
+try:
+    ld = json.load(open(os.path.join(os.environ['PF'], 'state', 'last-diff.json')))
+    age = (time.time() - calendar.timegm(time.strptime(ld['at'], '%Y-%m-%dT%H:%M:%SZ'))) / 60
+    same = ld.get('kern.uuid') == kv.get('kern.uuid')
+    st['last_diff'] = (f"drift {ld['drift']} ({', '.join(f'{k} {v}' for k, v in sorted(ld['counts'].items()))}), "
+                       f"{age:.0f} min ago, {'same kernel' if same else 'OLDER KERNEL: run pa snap --drift'}")
+except Exception:
+    st['last_diff'] = 'none yet (pa snap --drift or pa state diff)'
+try:
+    tmp = json.load(open(os.path.join(os.environ['PF'], 'state', 'temp-overrides.json')))
+    st['temp_overrides'] = ', '.join(tmp) or 'none'
+except Exception:
+    st['temp_overrides'] = 'none'
+out['state'] = st
+if os.environ['JSON']:
+    print(json.dumps(out, separators=(',', ':')))
+elif os.environ.get('SHORT'):
+    m = out.get('monitor') or {}
+    print(out['boot'])
+    print(f"phone via {host}; kern.uuid {kv.get('kern.uuid', '(no ssh answer)')[:36]}")
+    for l in out['metal']: print(l)
+    if m:
+        print(f"  uptime {m.get('uptime_s')} s, link {m.get('link')}, temp max {m.get('temp_max')}, thermal {m.get('thermal')}, cpu {m.get('cpu_avg')}")
+        print(f"  crashes: {m.get('crashes')}; hot: {m.get('hot')}")
+    else: print("  (sweetmon collector not answering: pa mon-start)")
+    for k, v in st.items(): print(f"  {k}: {v}")
+    print("  (full: pa snap)")
+else:
+    print(out['boot'])
+    print(f"phone via {host}")
+    for l in out['metal']: print(l)
+    for k, v in kv.items(): print(f"  {k}: {v[:150]}")
+    if not kv: print("  (no ssh answer)\n  " + ph[:300])
+    for k, v in (out.get('monitor') or {}).items():
+        if v not in (None, [], ''): print(f"  {k}: {v if not isinstance(v, list) else ', '.join(map(str, v))}")
+    if not now: print("  (sweetmon collector not answering: pa mon-start)")
+    for k, v in st.items(): print(f"  {k}: {v}")
+EOF
+}
+
+# ---------------------------------------------------------------- (ws-hm-fallback) the Metal dispatcher's fallbacks
+# The dispatcher (phone/hmetal/bench/m2shim.m, /System/Library/Extensions/SweetMetal2.bundle) puts a process on
+# SweetMetal2 after a crash trip; markers: ca/bbd-hm.tripped (backboardd), DARWIN_USER_TEMP_DIR/hakios-metal-NAME.m2
+# (others: /private/var/tmp or the app container's tmp), each with MARKER.why; trips/NAME.why; m2-fallback; fallback.log.
+hmfb_phone() {	# the phone side (dash + toybox): status | clear NAME... | test NAME
+cat <<'EOS'
+PT=/var/local/bin/toybox; D=/private/var/local/hmetal; now=$($PT date +%s); mode=$1; shift
+B=$D/lib/HakiosMetal.bundle/HakiosMetal; [ -f $B ] || B=$D/ca/HakiosMetal.bundle/HakiosMetal
+K=$($PT stat -c 'm%Y-s%s' $B 2>/dev/null || echo none)
+markers() {	# NAME|'' -> marker paths
+	if [ -z "$1" ] || [ "$1" = backboardd ]; then echo $D/ca/bbd-hm.tripped; fi
+	for m in /private/var/tmp/hakios-metal-${1:-*}.m2 /private/var/mobile/tmp/hakios-metal-${1:-*}.m2 \
+		/private/var/mobile/Containers/Data/*/*/tmp/hakios-metal-${1:-*}.m2 /private/var/root/tmp/hakios-metal-${1:-*}.m2; do
+		echo "$m"
+	done
+}
+mname() { case $1 in */bbd-hm.tripped) echo backboardd;; *) n=${1##*/hakios-metal-}; echo "${n%.m2}";; esac; }
+names() { [ -f "$1" ] && $PT sed -e 's/#.*//' "$1" | while read -r n k; do [ -n "$n" ] && echo "$n $k"; done; }
+drop() {	# FILE NAME: lines naming NAME removed (in place: owner and mode kept)
+	[ -f "$1" ] || return 0
+	re=$(echo "$2" | $PT sed 's/\./\\./g')
+	$PT grep -v -E "^[[:space:]]*$re([[:space:]#]|\$)" "$1" > "$1.pa-new"; $PT cat "$1.pa-new" > "$1"; $PT rm -f "$1.pa-new"
+}
+case $mode in
+status)
+	echo "key|$K|$($PT sha256sum $B 2>/dev/null | $PT cut -c1-16)"
+	[ -e $D/hm-off ] && echo "hmoff|"
+	for m in $(markers ''); do
+		[ -f "$m" ] || continue
+		n=$(mname "$m"); k=$($PT head -1 "$m"); t=$($PT stat -c %Y "$m"); st=held; [ "$k" = "$K" ] || st=expired
+		w=; if [ -f "$m.why" ]; then w=$($PT head -1 "$m.why"); elif [ -f $D/trips/$n.why ]; then w="$($PT head -1 $D/trips/$n.why) (trips/$n.why)"; fi
+		echo "trip|$n|$st|$((now - t))|$m|${w#reason: }"
+	done
+	names $D/m2-fallback | while read -r n k; do [ "$k" = "$K" ] && echo "list|$n"; done
+	names $D/m2-procs | while read -r n k; do echo "m2procs|$n"; done
+	names $D/trip-test | while read -r n k; do echo "triptest|$n"; done
+	[ -f $D/fallback.log ] && $PT tail -n ${TAILN:-6} $D/fallback.log | while read -r l; do echo "log|$l"; done
+	echo "now|$now";;
+clear)
+	$PT mkdir -p $D/trips; $PT chmod 777 $D/trips
+	for n in "$@"; do
+		for m in $(markers "$n"); do
+			[ -f "$m" ] || continue
+			[ -f "$m.why" ] && $PT mv "$m.why" "$m.why.cleared-$now"
+			$PT rm -f "$m"; echo "removed $m"
+		done
+		for s in $D/ca/bbd-hm.starts /private/var/tmp/hakios-metal-$n.starts /private/var/mobile/tmp/hakios-metal-$n.starts \
+			/private/var/mobile/Containers/Data/*/*/tmp/hakios-metal-$n.starts; do
+			case $s in */bbd-hm.starts) [ "$n" = backboardd ] || continue;; esac
+			[ -f "$s" ] && echo "c $now" >> "$s"
+		done
+		drop $D/m2-fallback "$n"; drop $D/trip-test "$n"
+		[ -f $D/trips/$n.why ] && $PT mv $D/trips/$n.why $D/trips/$n.why.cleared-$now
+		echo "$($PT date -u '+%Y-%m-%d %H:%M:%S UTC') $now $n CLEARED by pa fallback clear: back to hakios-metal at its next start" >> $D/fallback.log
+		$PT chmod 666 $D/fallback.log   # the dispatcher appends as the process's user (backboardd: mobile)
+		echo "cleared $n"
+	done
+	case " $* " in
+	*" backboardd "*) /var/local/bin/sweetctl kill backboardd;;
+	*) for n in "$@"; do /var/local/bin/sweetctl kill "$n" 2>&1; done;;
+	esac;;
+test)
+	echo "$1" >> $D/trip-test; $PT chmod 666 $D/trip-test
+	echo "trip-test: $1 (its next start trips with reason test)"
+	/var/local/bin/sweetctl kill "$1";;
+esac
+EOS
+}
+hmfb_run() { ssh_to "${HMFB_HOST:-$(pick_host)}" "TAILN=${TAILN:-6} /var/local/bin/dash -s $*" < <(hmfb_phone); }
+
+hmfb_render() {	# status lines on stdin -> the human lines (MODE short: pa snap's; long: pa fallback's)
+	FBMODE=$1 PF="$P" python3 <(cat <<'PY'
+import os, re, sys
+mode = os.environ["FBMODE"]; P = os.environ["PF"]
+L = [l.rstrip("\n").split("|", 5) for l in sys.stdin if "|" in l]
+key = next((l for l in L if l[0] == "key"), ["key", "?", ""])
+now = int(next((l[1] for l in L if l[0] == "now"), "0") or 0)
+def age(s):
+    s = int(s); return f"{s // 3600} h {s % 3600 // 60} min" if s >= 3600 else f"{s // 60} min" if s >= 60 else f"{s} s"
+build = ""
+if mode == "long" and key[2]:
+    try:
+        for l in open(os.path.join(P, "logs", "journal.jsonl"), errors="replace"):
+            if '"put"' in l and "HakiosMetal" in l and "sha " + key[2] in l:
+                m = re.search(r"from (\S+?) sha", l); build = m.group(1) if m else build
+    except OSError: pass
+if mode == "long" and key[2] and not build:
+    try:
+        for l in open(os.path.join(P, "KNOWN-GOOD.txt"), errors="replace"):
+            if "HakiosMetal" in l and "sha " + key[2] in l:
+                m = re.search(r"from (\S+?);", l); build = m.group(1) if m else l[:120]
+    except OSError: pass
+out = []
+trips = [l for l in L if l[0] == "trip" and l[2] == "held"]
+tripped = {l[1] for l in trips}
+if any(l[0] == "hmoff" for l in L):
+    out.append("FALLBACK: ALL processes -> SweetMetal2 (hm-off exists: the operator switch)")
+for l in trips:
+    out.append(f"FALLBACK: {l[1]} -> SweetMetal2 for {age(l[3])}: {l[5] or '(no .why: tripped by an older dispatcher; reason unknown)'}")
+for l in L:
+    if l[0] == "list" and l[1] not in tripped:
+        out.append(f"FALLBACK: {l[1]} -> SweetMetal2 (m2-fallback line with this bundle; no marker)"); tripped.add(l[1])
+recent = []
+for l in L:
+    if l[0] == "log":
+        f = l[1].split()
+        if len(f) > 4 and f[3].isdigit() and now - int(f[3]) < 600 and "this start only" in l[1]:
+            recent.append("FALLBACK (one start, " + age(now - int(f[3])) + " ago): " + " ".join(f[4:])[:200])
+out += recent
+m2p = [l[1] for l in L if l[0] == "m2procs"]
+tt = [l[1] for l in L if l[0] == "triptest"]
+if not out:
+    out.append("metal: all on hm" + (f" (m2-procs keeps {', '.join(m2p)} on SweetMetal2)" if m2p else ""))
+elif m2p:
+    out.append(f"metal: m2-procs keeps {', '.join(m2p)} on SweetMetal2 (operator list)")
+if tt: out.append(f"metal: trip-test armed for {', '.join(tt)} (pa fallback clear NAME disarms)")
+if mode == "short":
+    if trips or recent: out.append("  (details: pa fallback; back to hm: pa fallback clear NAME)")
+    print("\n".join(out)); sys.exit()
+print("\n".join(out))
+print(f"hm bundle: {key[1]} sha {key[2] or '?'}" + (f" = {build}" if build else " (no KNOWN-GOOD.txt line for it)"))
+for l in L:
+    if l[0] == "trip":
+        print(f"  marker {l[4]}: {l[1]} {l[2]}{' (bundle changed: ends at its next start)' if l[2] == 'expired' else ''}, {age(l[3])} old")
+logs = [l[1] for l in L if l[0] == "log"]
+if logs:
+    print("fallback.log (newest last):"); [print("  " + x[:300]) for x in logs]
+PY
+)
+}
+
+pa_fallback() {	# [clear PROC...|clear all|test PROC]
+	local h; h=$(pick_host); export HMFB_HOST=$h
+	case ${1:-} in
+	'')
+		local st n cmd=
+		st=$(TAILN=10 hmfb_run status)
+		echo "$st" | hmfb_render long
+		for n in $(echo "$st" | awk -F'|' '$1=="trip" && $3=="held" {print $2}'); do
+			cmd="$cmd echo '--- $n: why'; cat /private/var/local/hmetal/trips/$n.why 2>/dev/null ||"
+			cmd="$cmd echo '(no .why: tripped by a dispatcher older than ws-hm-fallback)';"
+		done
+		[ -n "$cmd" ] && ssh_to "$h" "$cmd" | cut -c1-400;;
+	clear)
+		shift
+		[ $# -gt 0 ] || { echo "pa fallback clear PROC...|all   (deletes the trip marker; the owner allows clearing to return to the newest driver)"; return 2; }
+		if [ "$1" = all ]; then
+			set -- $(hmfb_run status | awk -F'|' '($1=="trip" && $3=="held") || $1=="list" || $1=="triptest" {print $2}' | sort -u)
+			[ $# -gt 0 ] || { echo "nothing tripped"; return 0; }
+		fi
+		local n; for n in "$@"; do [[ $n =~ ^[A-Za-z0-9._-]+$ ]] || { echo "bad name: $n"; return 2; }; done
+		echo "clearing: $* (deletes the trip marker; the owner allows clearing to return to the newest driver)"
+		hmfb_run clear "$@"
+		sleep "${PA_FB_SETTLE:-10}"
+		hmfb_run status | hmfb_render short;;
+	test)
+		[[ ${2:-} =~ ^[A-Za-z0-9._-]+$ ]] || { echo "pa fallback test PROC"; return 2; }
+		hmfb_run test "$2"
+		sleep "${PA_FB_SETTLE:-10}"
+		hmfb_run status | hmfb_render short;;
+	*) pa_help fallback; return 2;;
+	esac
+}
+
+# ---------------------------------------------------------------- screen, UI input, screenshots (1162)
+pk() { PA_POKE_WAIT=${PA_POKE_WAIT:-0.3} run "poke $*"; }	# UI injection / FB command: no 3 s wait for replies
+# The display power is one flag in the framebuffer (fPowerOff). Kernels with 1162 set it with `p disp on|off`
+# (same path as backboardd's power button); older kernels only have the toggling power key (`key 0`).
+
+klog_line() {	# REGEX -> the newest kernel-log line matching it (reads the ring; quiet)
+	local pa_; pa_=$(klog_pa)
+	[ -n "$pa_" ] || return 1
+	run "klog $pa_" >/dev/null 2>&1
+	grep -aE -- "$1" "$P/logs/klog.txt" 2>/dev/null | tail -1
+}
+
+disp_state() {	# -> on | off | unknown, from a fresh `p disp` line
+	pk "p disp" >/dev/null 2>&1
+	sleep 0.3
+	local l; l=$(klog_line 'SWEET FB: display (on|off)')
+	case $l in *"display on"*) echo on;; *"display off"*) echo off;; *) echo unknown;; esac
+}
+
+pa_disp() {	# [on|off]
+	case ${1:-} in
+	on|off)
+		pk "p disp $1" >/dev/null 2>&1
+		sleep 0.4
+		local l; l=$(klog_line 'SWEET FB: display (on|off)')
+		if [[ $l == *"(p disp set)"* ]]; then
+			echo "display $1 (p disp set)"
+			return 0
+		fi
+		# kernel without 1162: the power key, only when it would toggle the right way
+		local s; s=$(disp_state)
+		if [ "$s" = "$1" ]; then
+			echo "display $1 (already; kernel without 1162)"
+			return 0
+		fi
+		[ "$s" = unknown ] && { echo "display state unknown: not pressing the power key blind"; return 1; }
+		pk "key 0 100" >/dev/null 2>&1
+		sleep 1.5
+		s=$(disp_state)
+		echo "display $s (power key; kernel without 1162)"
+		[ "$s" = "$1" ];;
+	'') echo "display $(disp_state)";;
+	*) echo "pa disp [on|off]"; return 2;;
+	esac
+}
+
+ios_state() {	# -> on | off | unknown: iOS's own view, = the last display change backboardd made (RequestPowerChange)
+	local l; l=$(klog_line 'SWEET FB: display (on|off)$')
+	case $l in *"display on") echo on;; *"display off") echo off;; *) echo unknown;; esac
+}
+
+bbd_age() {	# -> seconds since backboardd started (its pid's line in the hm starts file), or "?" when unknown
+	local o; o=$(PA_SSH_TIMEOUT=15 ssh_to "$(pick_host)" 'date +%s; echo ---; /var/local/bin/psx; echo ---;
+		/var/local/bin/toybox-full tail -n 40 /private/var/local/hmetal/ca/bbd-hm.starts 2>/dev/null' 2>/dev/null) || { echo "?"; return; }
+	echo "$o" | awk 'BEGIN{sec=0} /^---$/{sec++; next}
+		sec==0 && NR==1 {now=$1}
+		sec==1 && $5=="backboardd" {pid=$1}
+		sec==2 && $1 ~ /^[0-9]+$/ {st[$2]=$1}
+		END{ if (pid != "" && (pid in st) && now > 0) print now - st[pid]; else print "?" }'
+}
+
+fb_moving() {	# -> 0 when kern.sweet_fb_frames moves within ${1:-3} s of a no-op swipe (frames reach the panel)
+	# An idle screen draws nothing (fb_frames stays put), so the check makes iOS draw: the wake's own swipe up
+	# (home: the no-op home gesture; lock screen: unlock / passcode page), then counts the frames.
+	local a b
+	a=$(PA_SSH_TIMEOUT=10 ssh_to "$(pick_host)" '/var/local/bin/sctl kern.sweet_fb_frames' 2>/dev/null | sed 's/.*: *//')
+	pk "swipe 540 2335 540 1500 120" >/dev/null 2>&1
+	sleep "${1:-3}"
+	b=$(PA_SSH_TIMEOUT=10 ssh_to "$(pick_host)" '/var/local/bin/sctl kern.sweet_fb_frames' 2>/dev/null | sed 's/.*: *//')
+	FB_DELTA="${a:-?} -> ${b:-?}"
+	[[ $a =~ ^[0-9]+$ && $b =~ ^[0-9]+$ ]] && [ "$b" -gt "$a" ]
+}
+
+wake_once() {	# the wake sequence: power key when iOS is asleep, a swipe, p disp on -> 0 when iOS's display is on
+	local s; s=$(ios_state)
+	if [ "$s" != on ]; then
+		pk "key 0 100" >/dev/null 2>&1           # iOS asleep (or unknown at boot): power key = iOS's own wake
+		sleep 1
+	fi
+	pk "swipe 540 2335 540 1500 120" >/dev/null 2>&1  # an interaction, so press-to-wake doesn't re-sleep
+	sleep 1.2                                         # (lock screen: unlock; home: no-op home gesture)
+	pk "p disp on" >/dev/null 2>&1                    # 1162: the panel shows frames whatever happens
+	sleep 0.3
+	[ "$(ios_state)" = on ]
+}
+
+pa_wake() {	# iOS awake + display on + UI usable (not just pixels): see the pa doc, "screen"
+	# (final 2026-11-19) No input within ${PA_WAKE_BBD_QUIET:-15} s of a backboardd start: an early touch leaves
+	# SpringBoard in a state that hangs the screen (ws-k-wakefix). Then: frames must move (kern.sweet_fb_frames within
+	# 3 s), else one real power off/on (key 0, pause, key 0) and check again.
+	local i age q=${PA_WAKE_BBD_QUIET:-15} ok=
+	age=$(bbd_age)
+	if [[ $age =~ ^[0-9]+$ ]] && [ "$age" -lt "$q" ]; then
+		echo "wake: backboardd started ${age}s ago: waiting $((q - age))s before any input"
+		sleep $((q - age))
+	elif [ "$age" = "?" ]; then
+		echo "wake: backboardd start time unknown (no starts line for its pid / no ssh): going ahead"
+	fi
+	for i in 1 2; do wake_once && { ok=1; break; }; done
+	[ -n "$ok" ] || { echo "wake failed: iOS display $(ios_state)"; return 1; }
+	if fb_moving 3; then
+		echo "awake (iOS display on; pa disp: $(disp_state); frames moving: $FB_DELTA)"
+		return 0
+	fi
+	echo "wake: iOS display on but frames NOT moving ($FB_DELTA): real power off/on"
+	pk "key 0 100" >/dev/null 2>&1; sleep 2.5
+	pk "key 0 100" >/dev/null 2>&1; sleep 1
+	wake_once >/dev/null 2>&1
+	if fb_moving 3; then
+		echo "awake after power off/on (iOS display $(ios_state); pa disp: $(disp_state); frames moving: $FB_DELTA)"
+		return 0
+	fi
+	echo "WAKE FAILED: frames still not moving after power off/on ($FB_DELTA; iOS display $(ios_state)); the screen is stuck"
+	return 1
+}
+
+pa_sleep() {
+	if [ "$(ios_state)" = on ]; then
+		pk "key 0 100" >/dev/null 2>&1    # iOS's own sleep (it turns the display off itself)
+		sleep 1.2
+	fi
+	pa_disp off >/dev/null 2>&1                # and the panel, in case p disp on forced it
+	echo "asleep (iOS display $(ios_state); pa disp: $(disp_state))"
+}
+
+pa_shot() {	# [NAME] -> logs/shots/NAME-MMDD-HHMMSS.png + .thumb.jpg + .layers.txt: the frame the MDP composes
+	# (ws-int-tools-shot) every pipe CTL0/1 stages (tools/agent/mdp-layers.py: CTL/SSPP/LM registers via `pmem r`,
+	# read-only, the blocks `p mdp dump` reads), each surface read raw (VIG0's through pmemsnap as before), cropped by
+	# its source rect, placed at its output rect, blended in stage order with its mixer blend op. UBWC/tiled layers
+	# are not readable raw: hatched in the PNG and named in the layer lines. PA_SHOT_V1=1: the old VIG0-only shot
+	# (also the fallback when the registers can't be read).
+	[ -n "${PA_SHOT_V1:-}" ] && { pa_shot_v1 "$@"; return; }
+	local name=${1:-shot} d=$P/logs/shots stamp; stamp=$(date +%m%d-%H%M%S)
+	mkdir -p "$d"
+	local base=$d/$name-$stamp tmp=$d/.layers-$stamp L=$T/mdp-layers.py host plan out geo cls snapinfo= flip=
+	host=$(pick_host)
+	mkdir -p "$tmp"
+	# the registers, then VIG0/VIG1's SRC0 and CTL0's FLUSH again. The SSPP registers read back what the kernel last
+	# wrote: while CTL0 FLUSH (+0x18) is pending, or between the kernel's VIG0 and VIG1 writes of a flip, they name a
+	# surface the panel does not show yet (one the GPU may still be drawing: half a frame, garbage below). So only a
+	# dump with FLUSH 0 before and after and the same SRC0s is taken (up to 12 tries, ~0.25 s each).
+	local rc i settled= src='/var/local/bin/pmem r 0x0ae05014 1; /var/local/bin/pmem r 0x0ae07014 1; /var/local/bin/pmem r 0x0ae02018 1'
+	rc="$(python3 "$L" regs-cmd); echo ===; $src"
+	for i in 1 2 3 4 5 6 7 8 9 10 11 12; do
+		PA_SSH_TIMEOUT=15 ssh_to "$host" "$rc" > "$tmp/regs2.txt" 2>/dev/null </dev/null || continue
+		sed '/^===/,$d' "$tmp/regs2.txt" > "$tmp/regs.txt"
+		if [ "$(sed '1,/^===/d' "$tmp/regs2.txt" | sort)" = "$(grep -E '^0ae0(5014|7014|2018):' "$tmp/regs.txt" | sort)" ] &&
+			grep -q '^0ae02018: 00000000' "$tmp/regs.txt"; then
+			settled=1; cp "$tmp/regs.txt" "$tmp/regs-ok.txt"
+			# one surface on both halves (the usual latched state): done; halves on two surfaces (a flip that
+			# latched one pipe first) is real but brief: try a few more times for a single-surface frame
+			[ "$(grep -E '^0ae0[57]014:' "$tmp/regs.txt" | awk '{print $2}' | sort -u | wc -l)" = 1 ] && break
+		fi
+		sleep 0.05
+	done
+	[ -f "$tmp/regs-ok.txt" ] && cp "$tmp/regs-ok.txt" "$tmp/regs.txt"
+	if ! grep -q '^0ae05014:' "$tmp/regs.txt" 2>/dev/null || ! plan=$(python3 "$L" plan "$tmp/regs.txt" 2>&1); then
+		rm -rf "$tmp"
+		echo "(shot: MDP layer registers not read: VIG0-only fallback)"
+		pa_shot_v1 "$@"; return
+	fi
+	local a n p st f s
+	while read -r _ a n p st <&3; do	# fd 3: ssh and the file server read stdin
+		[ -n "$a" ] || continue
+		f=$tmp/surf-$a.bin
+		if [ "$p" = vig0 ] && [ -z "${PA_SHOT_PLAIN:-}" ] && s=$(PA_SSH_TIMEOUT=30 ssh_to "$host" \
+			"[ -x /var/local/bin/pmemsnap ] && /var/local/bin/pmemsnap /var/tmp/pa-shot.raw /var/tmp/pa-shot.regs $((n / st)) $((st / 4))" 2>/dev/null) &&
+			[ "${s%% *}" = "$a" ] && [ "$(echo "$s" | cut -d' ' -f2)" = "$n" ] &&
+			run "pull /var/tmp/pa-shot.raw $f" >/dev/null 2>&1 && [ "$(stat -c %s "$f" 2>/dev/null)" = "$n" ]; then
+			snapinfo=" pmemsnap $(echo "$s" | cut -d' ' -f4-8)"
+		else
+			run "files read /dev/pmem $a $n $f" >/dev/null 2>&1 || { sleep 0.3; run "files read /dev/pmem $a $n $f" >/dev/null 2>&1; }
+		fi
+	done 3<<< "$(grep '^read ' <<< "$plan")" </dev/null
+	# a flip between the register read and the surface reads: the frame may mix two presents (say so)
+	local now; now=$(PA_SSH_TIMEOUT=10 ssh_to "$host" '/var/local/bin/pmem r 0x0ae05014 1; /var/local/bin/pmem r 0x0ae07014 1' 2>/dev/null)
+	for a in 0ae05014 0ae07014; do
+		[ -n "$now" ] && [ "$(grep "^$a:" <<< "$now")" != "$(grep "^$a:" "$tmp/regs.txt")" ] && flip=" FLIPPED during the read"
+	done
+	out=$(python3 "$L" compose "$tmp/regs.txt" "$tmp" "$tmp/frame.bgra" 2>&1) || { echo "shot: compose failed: $out"; rm -rf "$tmp"; return 1; }
+	geo=$(head -1 <<< "$out"); geo=${geo#frame }
+	cls=$(python3 "$T/fb-shot.py" "$tmp/frame.bgra" "$base.png" 2 "$geo")
+	rm -rf "$tmp"
+	python3 - "$base.png" "$base.thumb.jpg" <<'EOF' 2>/dev/null
+import sys
+from PIL import Image
+im = Image.open(sys.argv[1]).convert('RGB'); im.thumbnail((360, 780)); im.save(sys.argv[2], quality=70)
+EOF
+	local nl na; nl=$(grep -c '^layer ' <<< "$out"); na=$(grep '^layer ' <<< "$out" | awk '{print $6}' | sort -u | wc -l)
+	grep '^layer ' <<< "$out" > "$base.layers.txt"
+	local st; [ -n "$settled" ] && st="latched, $i reg reads" || st="NOT SETTLED: flush pending or pipes mid-flip in $i reads, may show a frame not yet on the panel"
+	echo "${base#$P/}.png (composed: $nl layers, $na surfaces$snapinfo$flip; $st; $geo) class $cls; thumbnail ${base#$P/}.thumb.jpg"
+	sed 's/^/  /' "$base.layers.txt"
+	grep -q 'NOT READ' "$base.layers.txt" && echo "  (hatched = a layer that could not be read raw, see NOT READ above)"
+	return 0
+}
+
+pa_shot_v1() {	# [NAME] (the pre-ws-int-tools-shot shot: VIG0's surface only) -> logs/shots/NAME-HHMMSS.png + .thumb.jpg, prints both paths and the fb-shot CLASS
+	local name=${1:-shot} d=$P/logs/shots stamp; stamp=$(date +%m%d-%H%M%S)
+	mkdir -p "$d"
+	local base=$d/$name-$stamp regs=$d/.vig0-$stamp.bin raw=$d/.raw-$stamp.bin snap=
+	# (ws-cam-lines) /var/local/bin/pmemsnap on the phone: the scanned slot read there, read again where the first read
+	# has black runs (a ~1 s read of a slot redrawn every frame catches redraws: thin black lines that are not on the
+	# screen, e.g. over the Camera preview); without it (or PA_SHOT_PLAIN=1) the file-server read as before
+	if [ -z "${PA_SHOT_PLAIN:-}" ] && snap=$(PA_SSH_TIMEOUT=30 ssh_to "$(pick_host)" \
+		'[ -x /var/local/bin/pmemsnap ] && /var/local/bin/pmemsnap /var/tmp/pa-shot.raw /var/tmp/pa-shot.regs' 2>/dev/null) &&
+		[ -n "$snap" ] && run "pull /var/tmp/pa-shot.regs $regs" >/dev/null 2>&1; then :; else
+		snap=
+		run "files read /dev/pmem 0x0ae05000 64 $regs" >/dev/null 2>&1 || { echo "shot: register read failed"; return 1; }
+	fi
+	local mk; mk=$(ls -t "$P"/logs/mon/klog-*.txt 2>/dev/null | head -1)
+	local w; w=$(python3 "$T/fb-shot.py" --where "$regs" $mk)
+	local kind pa_ len geo; read -r kind pa_ len geo _ <<<"$w"
+	if [ -n "$snap" ] && [ "$kind" = direct ] && [ "${snap%% *}" = "$pa_" ] && [ "$(echo "$snap" | cut -d' ' -f2)" = "$len" ] &&
+		run "pull /var/tmp/pa-shot.raw $raw" >/dev/null 2>&1 && [ "$(stat -c %s "$raw" 2>/dev/null)" = "$len" ]; then
+		kind=direct-snap
+	fi
+	case $kind in
+	direct-snap) cls=$(python3 "$T/fb-shot.py" "$raw" "$base.png" 2 "$geo"); kind="direct (pmemsnap $(echo "$snap" | cut -d' ' -f4-8))";;
+	direct) run "files read /dev/pmem $pa_ $len $raw" >/dev/null 2>&1 || { echo "shot: read failed"; return 1; }
+		cls=$(python3 "$T/fb-shot.py" "$raw" "$base.png" 2 "$geo");;
+	blit) run "files read /dev/pmem $pa_ $len $raw" >/dev/null 2>&1 || { echo "shot: read failed"; return 1; }
+		cls=$(python3 "$T/fb-shot.py" "$raw" "$base.png" 2);;
+	*) echo "shot: $w"; return 1;;
+	esac
+	rm -f "$raw" "$regs" 2>/dev/null
+	python3 - "$base.png" "$base.thumb.jpg" <<'EOF' 2>/dev/null
+import sys
+from PIL import Image
+im = Image.open(sys.argv[1]).convert('RGB'); im.thumbnail((360, 780)); im.save(sys.argv[2], quality=70)
+EOF
+	echo "${base#$P/}.png ($kind $geo) class $cls; thumbnail ${base#$P/}.thumb.jpg"
+}
+
+# ---------------------------------------------------------------- profiling (1159-1161 + hakios-metal HM_PERF)
+pa_perf() {	# on [--restart] | off [--restart] | status
+	local restart=; [ "${2:-}" = --restart ] && restart=1
+	case ${1:-status} in
+	on)
+		run "mon gpuperf overview" | tail -2
+		run "state set /var/local/hmetal/env:HM_PERF 0xf --temp --by pa-perf" | tail -2
+		[ -n "$restart" ] && { ssh_to "$(pick_host)" '/var/local/bin/sweetctl render' >/dev/null 2>&1; echo "render server restarted (HM_PERF takes effect)"; } \
+			|| echo "HM_PERF takes effect when a Metal process starts (pa perf on --restart restarts the render server)";;
+	off)
+		run "mon gpuperf off" | tail -1
+		run "state revert /var/local/hmetal/env:HM_PERF" | tail -2
+		[ -n "$restart" ] && ssh_to "$(pick_host)" '/var/local/bin/sweetctl render' >/dev/null 2>&1;;
+	status)
+		ssh_to "$(pick_host)" '/var/local/bin/sctl kern.sweet_gpuperf_sel; /var/local/bin/sctl kern.sweet_gpustats; /var/local/bin/toybox-full grep -h HM_PERF /var/local/hmetal/env' 2>&1;;
+	*) echo "pa perf on|off [--restart] | status"; return 2;;
+	esac
+}
+
+pa_trace() {	# NAME SECS [--swipe pages|cc|none] [--procs LIST] [--app NAME]
+	local name=${1:-} secs=${2:-8} swipe=pages procs=backboardd,SpringBoard app=SpringBoard
+	[ -n "$name" ] || { echo "pa trace NAME SECS [--swipe pages|cc|none] [--procs LIST] [--app NAME]"; return 2; }
+	shift 2 2>/dev/null
+	while [ $# -gt 0 ]; do case $1 in --swipe) swipe=$2; shift 2;; --procs) procs=$2; shift 2;; --app) app=$2; shift 2;; *) shift;; esac; done
+	[[ $name =~ ^[A-Za-z0-9._-]+$ && $secs =~ ^[0-9]+$ && $secs -le 60 ]] || { echo "NAME: [A-Za-z0-9._-]; SECS <= 60"; return 2; }
+	[ "$(disp_state)" = on ] || pa_wake >/dev/null || echo "warning: display not confirmed on"
+	local h; h=$(pick_host)
+	local dir=$P/logs/traces/$name-$(date +%m%d-%H%M%S); mkdir -p "$dir"
+	ssh_to "$h" "/var/local/bin/sweettrace -t $secs -d 1 -n -c 0x21/0xa6,0x31 -o /var/tmp/pa-$name.swtr > /var/tmp/pa-$name.out 2>&1 &" </dev/null
+	sleep 2
+	local end=$(( $(date +%s) + secs - 1 ))
+	while [ "$(date +%s)" -lt $end ]; do
+		case $swipe in
+		pages) pk "swipe 900 1200 180 1200 250" >/dev/null 2>&1; sleep 0.9; pk "swipe 180 1200 900 1200 250" >/dev/null 2>&1; sleep 0.9;;
+		cc) pk "swipe 950 8 950 1250 250" >/dev/null 2>&1; sleep 1.2; pk "swipe 540 2335 540 1500 120" >/dev/null 2>&1; sleep 1.2;;
+		*) sleep 1;;
+		esac
+	done
+	sleep 3
+	ssh_to "$h" "tail -1 /var/tmp/pa-$name.out" | tee "$dir/sweettrace.out"
+	run "pull /var/tmp/pa-$name.swtr ${dir#$P/}/trace.swtr" | tail -1
+	[ -s "$dir/trace.swtr" ] || { echo "trace: nothing pulled"; return 1; }
+	python3 "$T/sweet-trace.py" "$dir/trace.swtr" --app "$app" --summary-json "$dir/summary.json" > "$dir/report.txt" 2>&1
+	python3 "$T/sweet-trace.py" "$dir/trace.swtr" --perfetto "$dir/perfetto.json" --procs "$procs" | tail -1
+	grep -E '^GPU time per frame|on-screen intervals|largest gap per frame' "$dir/report.txt" | cut -c1-160
+	echo "-> ${dir#$P/}/ (report.txt, summary.json, perfetto.json for ui.perfetto.dev)"
+}
+
+act=${1:-help}; shift 2>/dev/null
+
+to_bridge() {	# 0 when stdout goes straight back to the WSL bridge (Claude's wsl__run): not into a pipe or a file
+	local me p=$$ pp
+	me=$(readlink /proc/$$/fd/1) || return 1
+	while [ "$p" -gt 1 ]; do
+		pp=$(sed 's/.*) [A-Za-z] \([0-9]*\).*/\1/' /proc/$p/stat 2>/dev/null) || return 1
+		[ -n "$pp" ] || return 1
+		if tr '\0' ' ' < /proc/$pp/cmdline 2>/dev/null | grep -q wsl_bridge.py; then
+			[ "$(readlink /proc/$p/fd/1)" = "$me" ]; return
+		fi
+		p=$pp
+	done
+	return 1
+}
+CAP_PID=
+case $act in session|session-stop|help|-h|--help) ;; *)
+	if [ "${PA_FULL:-0}" != 1 ] && to_bridge; then
+		exec 3>&1 > >(python3 "$T/pa-cap.py" "$P/logs/pa-out/$act-$(date +%m%d-%H%M%S)-$$.txt" "${PA_MAX_LINES:-40}" >&3) 2>&1
+		CAP_PID=$!
+	fi;;
+esac
+cap_done() { local rc=$?; [ -n "$CAP_PID" ] && { exec >&- 2>&-; wait "$CAP_PID" 2>/dev/null; }; exit $rc; }
+trap cap_done EXIT
+JOURNALED=" revert keep wake sleep key boot-twrp to-fastboot adb-to-fastboot fb-reboot-bootloader install-audio cycle exp "
+pa_journal() {	# RC ARGS: journal the actions that change the phone (pa put and pa boot journal themselves)
+	local rc=$1; shift
+	case $act in
+	state) [[ ${1:-} =~ ^(apply|set|revert|promote|put)$ ]] || return 0;;
+	files) [[ ${1:-} =~ ^(put|mkdir|chmod|link)$ ]] || return 0;;
+	disp|perf) [ -n "${1:-}" ] && [ "$1" != status ] || return 0;;
+	fallback) [[ ${1:-} =~ ^(clear|test)$ ]] || return 0;;
+	crashdump|crash) [[ ${1:-} =~ ^(list|show)$ ]] && return 0;;
+	*) [[ $JOURNALED == *" $act "* ]] || return 0;;
+	esac
+	P="$P" python3 -I "$T/phonelog.py" add "$act" --args "$*" --rc "$rc" >/dev/null	# stderr: a note when you are not the holder
+}
+pa_dispatch() {
+case $act in
+	help|-h|--help) pa_help "${1:-}";;
+	start)	local resume= a2=()
+		for x in "$@"; do [ "$x" = --resume ] && resume=1 || a2+=("$x"); done
+		P="$P" python3 -I "$T/phonelog.py" start "${a2[@]}" || return
+		if [ -n "$resume" ]; then P="$P" python3 -I "$T/track.py" resume "${a2[0]}"; fi;;
+	end|note|log|holder|flashed|approve) P="$P" python3 -I "$T/phonelog.py" "$act" "$@";;
+	tasks|checkpoint|learn|learnings) P="$P" python3 -I "$T/track.py" "$act" "$@";;
+	q) queue "$@";;
+	sh) [ $# -gt 0 ] || { echo "pa sh CMD"; exit 2; }; ssh_to "$(pick_host)" "$*";;
+	put) pa_put "$@";;
+	get) run "pull $*";;
+	klog) pa_klog "$@";;
+	digest) pa_digest "$@";;
+	oslog) pa_oslog "$@";;
+	crashdump|crash) run "crashdump $*";;
+	snap) pa_snap "$@";;
+	fallback) pa_fallback "$@";;
+	revert) run "state revert $*";;
+	keep) run "state promote $*";;
+	tidy) python3 "$T/pa-tidy.py" "$@";;
+	disp) pa_disp "$@";;
+	wake) pa_wake;;
+	sleep) pa_sleep;;
+	shot) pa_shot "$@";;
+	tap) [ $# -eq 2 ] || { echo "pa tap X Y   (panel pixels 1080x2340)"; exit 2; }; pk "tap $1 $2";;
+	swipe) [ $# -ge 4 ] || { echo "pa swipe X1 Y1 X2 Y2 [MS]"; exit 2; }; pk "swipe $1 $2 $3 $4 ${5:-250}";;
+	key) pk "key ${1:?pa key N (0 power, 1 vol+, 2 vol-, 3 home)} ${2:-100}";;
+	perf) pa_perf "$@";;
+	trace) pa_trace "$@";;
+	session) exec bash "$T/pa-session.sh" "$@";;
+	session-stop) touch /tmp/pa-session.stop; echo "stop requested (the session stops its current chunk, pulls and analyses)";;
+	lock) P="$P" python3 -I "$T/phonelog.py" holder; echo "(pa lock is retired: take the phone with pa start TASK, release it with pa end)"
+		flock -n /tmp/pa-phone.lock true 2>/dev/null || echo "a screen/boot action is running now: $(cat /tmp/pa-phone.owner 2>/dev/null)";;
+	*)
+		if [[ $FORWARD == *" $act "* ]]; then queue "$act" "$@"
+		else run "$act $*"; fi;;
+esac
+}
+pa_dispatch "$@"; rc=$?
+pa_journal "$rc" "$@"
+exit $rc

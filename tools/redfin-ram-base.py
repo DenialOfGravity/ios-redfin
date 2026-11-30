@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """redfin-ram-base.py BASE_IMG SHIM_LZ4|patch OUT_IMG MKBOOTIMG_DIR AVB_DIR
 
-A base image for tools-claude/mkimage.py with the 1033 RAM layout. mkimage keeps BASE's shim and ADT,
+A base image for tools/agent/mkimage.py with the 1033 RAM layout. mkimage keeps BASE's shim and ADT,
 so a RAM-layout change needs a base that already has both:
   - the shim: SHIM_LZ4 (builds/shim/<ref>/shim-Image.lz4) replaces BASE's boot "kernel", or with `patch`
     BASE's own shim is kept and only its ramlog constants are moved (shim_patch below: the mailbox

@@ -7,13 +7,41 @@
   `NOTES.md` ("Flame patches") too.
 - Kernel changes: edit `work/dxb/xnu` (a git repo, HEAD = baseline + applied patches), commit, and save the diff
   as the next `xnu/patches/NNNN-flame-*.patch`. `tools/build-xnu.sh` builds locally in minutes.
-- Device bring-up uses temporary `fastboot boot` images. Never flash ABL, XBL, TZ, modem or other firmware
+- Device bring-up uses temporary `fastboot boot` images. The boot slot holds an older iOS image the owner flashed as a
+  fallback (`pa flashed` names it): flash a boot image only with the owner's explicit approval for that flash.
+  Never flash ABL, XBL, TZ, modem or other firmware
   partitions, never relock the bootloader on modified software, and keep the partition backups intact.
   Confirm each destructive step with the user before running it. `RECOVERY.md` restores stock Android.
 - Keep out of git: partition dumps, device trees and logs from a phone (serials, IMEI, network names),
   Apple's files (IPSW parts, the root image, shared cache, kernelcache, anything translated from Apple's
   shaders), Google and Qualcomm images and firmware, and Wi-Fi credentials (`/var/local/wlan.conf` lives on
   the phone only).
+
+## Every phone session (since 2026-11-30)
+
+- Start: `pa log 20` (what happened before you: actions, boots seen, owner notes), then `pa start <TASK> --agent <you>`
+  (refused while someone else holds the phone; never `--force` without the owner) and `pa snap --short`. Its first line
+  is the truth about the boot: `verified`, `NOT VERIFIED yet`, `MISMATCH`, `NOT REBOOTED` or `UNEXPECTED`. Do not trust
+  a boot that is not `verified`; files such as `agent/last-boot.txt` and `KNOWN-GOOD.txt` are retired history.
+- Set `PA_ACTOR=<TASK>/<you>` so the journal (`logs/journal.jsonl` in the workspace) names you. pa journals every action
+  that changes the phone by itself; write down what it cannot see with `pa note TEXT`.
+- Before working on an area: `pa learnings` / `pa learnings TOPIC`: hints from earlier sessions (not facts: check the
+  evidence). Write what you had to find out with `pa learn TOPIC "..." --evidence "..."`.
+- Checkpoint as you go: commit work in progress on `task/<ID>` and run `pa checkpoint <ID> "what is done, what is next"`
+  at every milestone. A session can stop at any moment (tokens); the next one must be able to continue from that.
+- `pa tasks` shows every task; `STALE` means doing but quiet for 2 h (its session probably died). Leave a stale task
+  and its worktree alone unless the owner assigns it to you; then `pa start <ID> --resume`.
+- The phone lease ends after 20 min without pa calls from the holder (`PA_ACTOR`); then anyone may `pa start`.
+- End: `pa end`. The owner adds manual actions with `pa note` ("pressed power", "cellular data off").
+
+## Tools live in this repo (since 2026-11-30)
+
+- `pa`, `ctx`, `state`, the phone agent and sweetmon: `tools/agent/`. The MCP server: `tools/mcp/`. Change them
+  here, on a task branch, like any other code. The old copies in `D:\ClaudeProjects\iOS_Pixel5\tools-claude` and
+  `mcp-server` are retired: do not edit them.
+- `~/ios-redfin` always stays on `main`; `~/bin/pa`, `~/bin/ctx` and the MCP server run from it. Do task work in a
+  worktree: `git worktree add ~/wt/<ID> -b task/<ID> main`.
+- `D:\ClaudeProjects\iOS_Pixel5` (`$P`/`PF`) holds data only: builds, logs, the state cache, briefs.
 
 ## Phone state (redfin): `state/redfin.toml` is the source of truth
 
@@ -36,3 +64,16 @@
   of hand-written hashes; `KNOWN-GOOD.txt` is no longer written by hand (`state summary` / snapshots replace it).
 - Never put a SIM PIN/PUK, ICCID, IMSI, IMEI, Wi-Fi password or `abp-policy.conf` content into the manifest,
   a status doc or a log in git. The dump replaces such values with `@PHONE@` on the phone.
+
+## iOSOnAnd tracker
+
+- This port is tracked at https://hackios.appaiproxy.com/device/pixel-5 (`DenialOfGravity/ios-redfin`, device slug
+  `pixel-5`).
+- Keep auth in `TRACKER_TOKEN` or `node cli.mjs login` (`~/.config/iosonand/tokens.json`), never in tracked files.
+- Before recording updates, read the current state first with `node cli.mjs status-get` (and `node cli.mjs areas` if
+  needed).
+- When a change makes an area work or breaks it, record it in the same session with
+  `node cli.mjs status-set pixel-5 <area> <state> --detail "<what the build, log or test showed>" --source "<commit or log link>"`
+  (plus `--os ios --version "iOS 16.7.16"`, and `feature-add` / `gpu-set` / `fork-sync` when notable features, GPU,
+  or best result change). Attach verified screenshots/clips with `--photo <file>` or `media-upload` when provided.
+- Only record what the build, log, or test directly showed; unproven stays `unknown`.

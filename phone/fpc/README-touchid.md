@@ -25,7 +25,7 @@ passcode). Owner-tested and declared the phone baseline on kernel ws-tid-k ec023
 - Userland: phone/fpc/sweetfpcd (FPC TA in TrustZone via phone/qsee), launchd job phone/fpc/com.redfin.sweetfpcd.plist,
   biometrickitd mesa job, phone/fps/SweetTIDUI.m (padlock), relinked iPhone 8 libBKDM1 + MG touch-id keys (not in git).
 
-## Switches (applied at boot by sweettouchid=1; kern.sweet_touchid_boot reports OK/FAILED per key; tools-claude/tid-bringup.sh only for kernels without 1256)
+## Switches (applied at boot by sweettouchid=1; kern.sweet_touchid_boot reports OK/FAILED per key; tools/agent/tid-bringup.sh only for kernels without 1256)
 kern.sweet_fpc=3, sweet_passcode=1, sweet_fb_sleep_blank=1, sweet_rpmb=1, sweet_mesa_match=2 (unverified),
 sweet_mesa_catacomb=7, sweet_mesa_offline=1, sweet_passcode_biostate=1, sweet_mesa_fix=0x17, sweet_mesa_lockout=0xf,
 sweet_passcode_bio_buzz=0x7f000c, sweet_mesa_wake=12 (match first; 5 = wake then match), sweet_mesa_fwd_wait_ms=15000,

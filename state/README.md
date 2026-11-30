@@ -2,10 +2,10 @@
 
 `state/redfin.toml` says what the Pixel 5 must hold: the boot image/kernel/cmdline, every installed file and bundle
 (with its sha256 and the build it came from), every flag/env file with its content, the boot sysctls, the
-processes that must be up, and the paths that must be gone (`retired`). `tools/state.py` compares it with the
+processes that must be up, and the paths that must be gone (`retired`). `tools/agent/state.py` compares it with the
 phone and fixes the difference. The phone is not the source of truth any more; this file is.
 
-## Use (phone agent requests; or `python3 tools/state.py ...` in WSL, which goes through the agent's inbox)
+## Use (phone agent requests; or `python3 tools/agent/state.py ...` in WSL, which goes through the agent's inbox)
 
 | request | what it does |
 | --- | --- |

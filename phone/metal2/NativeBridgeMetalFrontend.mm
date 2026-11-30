@@ -56,7 +56,7 @@ static const uint32_t kCpuFastDefault=CPUFAST_ANSWERS|CPUFAST_VIEWPORT;
 // mtime; one stat per second) and its values override the env for the knobs that need no pipeline, device or thread
 // setup: SWEET_CPUFAST (bits), SWEET_ENCSTAT, SWEET_FNSTAT (0/1, with the timeline on), SWEET_ENC_SLOW_MS. A key not in the
 // file (or no file) = the env value again. Changes are logged "native-metal: live: KEY=VALUE". No restart: an A/B of
-// these switches in a second (tools-claude/exp-run.py `live` lines). All else (TU_DEBUG, SWEET_UBWC, bridge knobs, QoS)
+// these switches in a second (tools/agent/exp-run.py `live` lines). All else (TU_DEBUG, SWEET_UBWC, bridge knobs, QoS)
 // is read once at startup and still needs the backboardd restart.
 // u-combo: also SWEET_M2V_SCRATCH (bridge 0111, chosen per pass: passed on with nmb_sweet_scratch_live) and
 // SWEET_ENCTHREAD_REPLACE (a flush before replaceRegion, per call; matters only with SWEET_ENCTHREAD on). Not live, by design:

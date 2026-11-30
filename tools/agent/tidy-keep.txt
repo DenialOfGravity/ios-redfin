@@ -1,0 +1,22 @@
+# pa tidy keep list: names or globs (image folders, build folders, log entries, worktree folders, branches) that are
+# never archived. One per line.
+# 2026-11-16 handover baseline
+r5p3a
+rk20a
+ws-int-k20-e4856b8fe4
+# NFC line in progress (2026-11-17)
+rk2[1-9]*
+ws-int-k2*
+ws-nfc-*
+# phone-state worktree
+state
+# 2026-11-24 stable build (raud16 / privr-audit1)
+raud16
+privr-audit1-2172618d2e
+privr-audit1-af82151603
+privr-rpmhtcs
+privr-audit1
+# 2026-11-25 stable build (raud21 / privr-pm)
+raud21
+privr-pm-e6287c14b4
+privr-pm
