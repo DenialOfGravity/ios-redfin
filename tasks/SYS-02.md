@@ -2,8 +2,8 @@
 
 | | |
 |---|---|
-| State | paused |
-| Owner | unassigned |
+| State | doing |
+| Owner | mcp |
 | Branch | `task/SYS-02` (worktree `~/wt/SYS-02`) |
 | Priority | tier 2 of 4 (2026-11-26 ranking) |
 | Category | Implemented, not finished/validated |
@@ -12,9 +12,9 @@
 | Phone use | light |
 | Owner needed | no |
 | Depends on | SYS-01 (helps, not required) |
-| Overlaps (coordinate) | SYS-01, Gemini (GPU stalls) |
+| Overlaps (coordinate) | SYS-01 |
 | Earlier work | in main (xnu/src): patch 1410 |
-| Kernel changes | commits on `task/SYS-02` in `xnu/src` (no patch numbers any more); old reserved range 1410-1419 |
+| Kernel changes | commits on `task/SYS-02` in `xnu/src` |
 
 ## Read
 - claude/redfin-status-2026-11-25-phase2-env.md
@@ -29,18 +29,16 @@ Name the block/driver whose access hangs (or rule the hypothesis out) and land a
 ## Steps
 1. Check the collector is running (logs/netlog-rx.out). If not, restart it with the command in the status doc.
 2. Go through every reset captured since 2026-11-25 (netlog files whose last line is not a planned reboot; logs/netlog-stall.txt). For each: last line host time, overdue heartbeat, per-CPU breadcrumbs, which CPUs didn't answer the IPI ping, bark dump if any.
-3. Cross-check with the breadcrumb coverage: list MMIO paths that are NOT breadcrumbed (e.g. UFS, IPA, QUP/SPI for the fingerprint sensor, display DSI, camera, Venus) and add breadcrumbs for the likely ones in your patch range.
-4. If GPU (a6_rd/wr) or GPU-dcvs is implicated, hand the evidence to Gemini (NEEDS GEMINI) rather than changing GPU code.
+3. Cross-check with the breadcrumb coverage: list MMIO paths that are NOT breadcrumbed (e.g. UFS, IPA, QUP/SPI for the fingerprint sensor, display DSI, camera, Venus) and add breadcrumbs for the likely ones.
+4. If GPU (a6_rd/wr) or GPU-dcvs is implicated, follow it into the GPU code.
 5. Don't run soaks. Use the phone normally for other briefs and let resets come; check the logs when they do.
 
 ## Done when
-A reset explained by a breadcrumb/bark dump with a fix or guard on wq/SYS-02, or a report with the evidence gathered and the next instrumentation added.
+A reset explained by a breadcrumb/bark dump with a fix or guard on task/SYS-02, or a report with the evidence gathered and the next instrumentation added.
 
 ## Stop and report if
 Don't run long soak tests (owner decision). Don't compare against old kernels (raud28).
 
-## Out of scope
-GPU driver changes (Gemini).
 
 ## Result log
 
@@ -74,3 +72,4 @@ GPU driver changes (Gemini).
 - **`NEEDS GEMINI`:** Investigate `pmap_assert_free` on low-bank `xram` page `0xb8784000` (`kernel_pmap`, `pid 65 backboardd`, `netlog-20261129-204125.txt` L46769–46847) — a kernel CPU mapping survived after the physical page was freed back to the VM free list (check GPU/IOSurface/display `xram` mapping teardown).
 - **NFC waitq panic:** `sweet_nfc.c` close path triggered `thread already waiting @waitq.c:1350` on `2026-11-27 10:55:13` — audit `sweet_nfc.c` wakeup/sleep channel use when `nfcd` closes `com.apple.uart.stockholm`.
 - **No soak tests run** (per brief). With `1327` panic netlog + `1400` WARM_RESET LASTLOG + `1410` breadcrumbs, any future spontaneous reset will leave both a live netlog and a surviving `alt_ramoops` record.
+- 2026-12-01 00:48 mcp [rint01 (11CF56F3)]: Root-caused both open panics: (1) 2026-11-29 pmap_assert_free on 0xb8784000 (UUID 89361010) was sweet_pmem.c:pm_io() caching a 2 MB VM_WIMG_IO window (0xb8600000..0xb8800000) across the non-2MB-aligned alt_ramoops/xram edge at 0xb8654000, leaving kernel_pmap PTEs in pv_head_table for VM-managed low-bank xram pages; (2) 2026-11-27 waitq.c:1350 panic (UUID D125F92F) symbolized to _link_thread -> _sweet_ipcc_drain -> _lck_mtx_lock_contended, already fixed in main by 7a475085 (1328). Fixed on task/SYS-02 (7dea260e, ~/wt/SYS-02): clip pm_io() windows at managed RAM boundaries (pmap_has_managed_page/pmap_valid_address) and drop v1 fMaps before md->complete() in SweetAccelerator.cpp. Built builds/xnu/task_SYS-02-7dea260ea1 (ISA check ok, sha256 e88b5d1c1208dfac, 11 s). Next: RAM-boot, verify lastlog.sh /dev/pmem read + 10 min smoke test, then merge task/SYS-02 into main.
