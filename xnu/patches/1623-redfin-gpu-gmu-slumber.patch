@@ -167,13 +167,16 @@ diff --git a/bsd/dev/sweet_gpu.c b/bsd/dev/sweet_gpu.c
 index 6f8a9e9..7ba5ab9 100644
 --- a/bsd/dev/sweet_gpu.c
 +++ b/bsd/dev/sweet_gpu.c
-@@ -76,6 +76,10 @@ static vm_offset_t pool_kva;
+@@ -76,6 +76,13 @@ static vm_offset_t pool_kva;
  static vm_offset_t pt_kva;
  static uint64_t pt_pa;
  static volatile bool gpu_ready;
 +static volatile bool gpu_slumbering;
 +static int gpu_slumber_cfg;
 +static uint32_t gpu_slumber_cnt, gpu_wake_cnt, gpu_slumber_err, gpu_last_wake_ms;
++static int dcvs_chan;
++static uint32_t back_fence;
++static int tlbva_cpre;
 +static void gpu_ensure_awake_locked(void);
  static int gpu_irq_chan;                /* 0999: fence waiters asleep until the GPU interrupt */
  static LCK_GRP_DECLARE(sweet_gpu_grp, "sweet_gpu");
