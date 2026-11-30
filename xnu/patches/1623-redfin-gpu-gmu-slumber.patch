@@ -17,6 +17,19 @@ index 34f3174..d5fe15f 100644
  }
  
  /* ---- stage 1: clocks and CX power ---- */
+@@ -234,11 +234,11 @@ static void branch_on(const char *name, uint64_t reg)
+ 
+ static int power_cx(void)
+ {
++	branch_on("gcc gpu_cfg_ahb", GCC + 0x71004);
+ 	a6_log("before: cx_gdsc %x gx_gdsc %x gmu_rcg %x/%x ahb %x cxo %x cx_gmu %x\n",
+ 	       rd32(GPUCC + GPUCC_CX_GDSCR), rd32(GPUCC + GPUCC_GX_GDSCR), rd32(GPUCC + GPUCC_GMU_RCG),
+ 	       rd32(GPUCC + GPUCC_GMU_RCG + 4), rd32(GPUCC + GPUCC_AHB), rd32(GPUCC + GPUCC_CXO),
+ 	       rd32(GPUCC + GPUCC_CX_GMU));
+-	branch_on("gcc gpu_cfg_ahb", GCC + 0x71004);
+ #if A6_GPU_ID == 618
+ 	branch_on("gcc ddrss_gpu_axi", GCC + 0x4452c);	/* gcc-sdmmagpie (sm8150: 0x71154) */
+ #else
 @@ -358,6 +358,8 @@ static int smmu_pick(int32_t *smr_out, int32_t *cb_out, int cb_min)
  
  void a6_tlb_flush(const struct a6_gpu *g)
@@ -106,7 +119,6 @@ index 34f3174..d5fe15f 100644
 +	branch_off("gcc gpu_snoc_dvm_gfx", GCC + 0x71018);
 +	branch_off("gcc gpu_memnoc_gfx", GCC + 0x7100c);
 +	branch_off("gcc ddrss_gpu_axi", GCC + 0x71154);
-+	branch_off("gcc gpu_cfg_ahb", GCC + 0x71004);
 +	a6_log("slumber: hfi %d, gx_gdsc %x cx_gdsc %x\n", hrc, gx, cx);
 +	return 0;
 +#endif
@@ -119,6 +131,7 @@ index 34f3174..d5fe15f 100644
 +	(void)g;
 +	return -1;
 +#else
++	a6_log("wake: power_cx\n");
 +	if (power_cx())
 +		return -1;
 +	smmu_bank(g->gmu_smr, g->gmu_cb, GMEM_L1(g), GMU_SID, GMU_SID_MASK);
