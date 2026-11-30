@@ -71,13 +71,14 @@ index 0164ed5..3a8fbce 100644
  extern bool sweet_spi_attach(uint32_t intid, bool edge, void (*fn)(void *arg), void *arg);
  void sweet_idle_setup(void);
  void sweet_idle_resume(cpu_data_t *cdp);
-@@ -530,6 +533,10 @@ static _Atomic uint32_t sweet_bc_lock;
+@@ -530,6 +533,11 @@ static _Atomic uint32_t sweet_bc_lock;
  static uint64_t sweet_idle_enters[MAX_CPUS], sweet_idle_rail[MAX_CPUS];
  static uint64_t sweet_idle_resumes[MAX_CPUS], sweet_idle_early[MAX_CPUS];
  static uint64_t sweet_bc_fires, sweet_bc_kicks;
 +static uint64_t sweet_idle_cl_min_abs, sweet_idle_aoss_min_abs, sweet_idle_cl_exit_abs;
 +static uint32_t sweet_idle_mask, sweet_idle_all_mask;
 +static uint64_t sweet_idle_cpu0_res, sweet_idle_cl_enters, sweet_idle_aoss_enters;
++static uint64_t sweet_idle_all8, sweet_idle_max_cre_us;
 +static int64_t sweet_psci_smode_feat;
  
  static int64_t
@@ -121,12 +122,13 @@ index 0164ed5..3a8fbce 100644
  		return false;
  	}
  	uint64_t now = mach_absolute_time(), pop = cdp->rtcPop;
-@@ -647,18 +655,47 @@ sweet_idle_enter(cpu_data_t *cdp)
+@@ -647,18 +655,54 @@ sweet_idle_enter(cpu_data_t *cdp)
  	}
  	sweet_bc_lock_take();
  	sweet_idle_deadline[cpu] = pop - exit_abs;     /* wake early by the exit latency */
 +	sweet_idle_mask |= (1u << cpu);
-+	if (mode >= 4 && sweet_idle_all_mask && sweet_idle_mask == sweet_idle_all_mask) {
++	if (mode >= 3 && sweet_idle_all_mask && sweet_idle_mask == sweet_idle_all_mask) {
++		sweet_idle_all8++;
 +		uint64_t earliest = EndOfAllTime;
 +		for (unsigned i = 0; i < MAX_CPUS; i++) {
 +			if (sweet_idle_deadline[i] && sweet_idle_deadline[i] < earliest) {
@@ -135,10 +137,16 @@ index 0164ed5..3a8fbce 100644
 +		}
 +		if (earliest > now) {
 +			uint64_t cre = earliest - now;
++			uint64_t cre_ns = 0;
++			absolutetime_to_nanoseconds(cre, &cre_ns);
++			uint64_t cre_us = cre_ns / NSEC_PER_USEC;
++			if (cre_us > sweet_idle_max_cre_us) {
++				sweet_idle_max_cre_us = cre_us;
++			}
 +			if (mode >= 5 && cre >= sweet_idle_aoss_min_abs) {
 +				state = SWEET_IDLE_AOSS_SLEEP;
 +				sweet_idle_aoss_enters++;
-+			} else if (cre >= sweet_idle_cl_min_abs) {
++			} else if (mode >= 4 && cre >= sweet_idle_cl_min_abs) {
 +				state = SWEET_IDLE_CLUSTER_PC;
 +				sweet_idle_cl_enters++;
 +			}
@@ -190,7 +198,7 @@ index 0164ed5..3a8fbce 100644
  	}
  	int64_t feat = sweet_psci(0x8400000AULL, 0xC4000001ULL, 0, 0);  /* PSCI_FEATURES(CPU_SUSPEND) */
 -	printf("SWEET IDLE: PSCI_FEATURES(CPU_SUSPEND) = %lld\n", feat);
-+	sweet_psci_smode_feat = sweet_psci(0x8400000AULL, 0x8400000EULL, 0, 0); /* PSCI_FEATURES(SET_SUSPEND_MODE) */
++	sweet_psci_smode_feat = sweet_psci(0x8400000AULL, 0x8400000FULL, 0, 0); /* PSCI_FEATURES(SET_SUSPEND_MODE) */
 +	printf("SWEET IDLE: PSCI_FEATURES(CPU_SUSPEND) = %lld, SET_SUSPEND_MODE = %lld\n", feat, sweet_psci_smode_feat);
  	if (feat < 0) {
  		return;
@@ -199,8 +207,8 @@ index 0164ed5..3a8fbce 100644
  		nanoseconds_to_absolutetime((i >= 6 ? 5555ULL : 4001ULL) * NSEC_PER_USEC, &sweet_idle_rail_min_abs[i]);
  		nanoseconds_to_absolutetime((i >= 6 ? 1854ULL : 915ULL) * NSEC_PER_USEC, &sweet_idle_rail_exit_abs[i]);
  	}
-+	nanoseconds_to_absolutetime(10000ULL * NSEC_PER_USEC, &sweet_idle_cl_min_abs);
-+	nanoseconds_to_absolutetime(15000ULL * NSEC_PER_USEC, &sweet_idle_aoss_min_abs);
++	nanoseconds_to_absolutetime(4000ULL * NSEC_PER_USEC, &sweet_idle_cl_min_abs);
++	nanoseconds_to_absolutetime(6000ULL * NSEC_PER_USEC, &sweet_idle_aoss_min_abs);
 +	nanoseconds_to_absolutetime(3000ULL * NSEC_PER_USEC, &sweet_idle_cl_exit_abs);
 +	sweet_idle_all_mask = (real_ncpus > 0 && real_ncpus <= MAX_CPUS) ? ((1u << real_ncpus) - 1u) : 0xFFu;
 +	CleanPoC_DcacheRegion_Force((vm_offset_t)&BootCpuData, sizeof(cpu_data_t));
@@ -217,7 +225,7 @@ index 0164ed5..3a8fbce 100644
  		return -1;
  	}
  	if (mode > 0 && (!sweet_bc || !sweet_idle_entry_pa)) {
-@@ -769,14 +817,15 @@ void
+@@ -769,14 +817,16 @@ void
  sweet_idle_stats(char *buf, size_t len)
  {
  	uint64_t e = 0, rl = 0, r = 0, x = 0;
@@ -230,9 +238,10 @@ index 0164ed5..3a8fbce 100644
  	}
 -	snprintf(buf, len, "idle m%d: p%llu rl%llu res%llu e%llu bc%llu/%llu err%d",
 -	    sweet_idle_on, e, rl, r, x, sweet_bc_fires, sweet_bc_kicks, sweet_idle_err);
-+	snprintf(buf, len, "idle m%d: p%llu rl%llu res%llu c0:%llu cl:%llu ao:%llu e%llu bc%llu/%llu sm%lld err%d",
-+	    sweet_idle_on, e, rl, r, sweet_idle_cpu0_res, sweet_idle_cl_enters, sweet_idle_aoss_enters,
-+	    x, sweet_bc_fires, sweet_bc_kicks, sweet_psci_smode_feat, sweet_idle_err);
++	snprintf(buf, len, "idle m%d: p%llu rl%llu res%llu c0:%llu a8:%llu/%lluus cl:%llu ao:%llu e%llu bc%llu/%llu sm%lld err%d",
++	    sweet_idle_on, e, rl, r, sweet_idle_cpu0_res, sweet_idle_all8, sweet_idle_max_cre_us,
++	    sweet_idle_cl_enters, sweet_idle_aoss_enters, x, sweet_bc_fires, sweet_bc_kicks,
++	    sweet_psci_smode_feat, sweet_idle_err);
  }
  #endif /* SWEET */
  
