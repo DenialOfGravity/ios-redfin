@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| State | blocked |
+| State | done |
 | Owner | HK-tools/claude |
 | Branch | `task/INT-01` (worktree `~/wt/INT-01`) |
 | Value / complexity | 5 / 5 |
@@ -29,3 +29,4 @@
 - 2026-11-30 23:04 INT-01/claude [rtel06b (67268D98)]: 1257 + 1670's sweet_cam_ife.h hunk (as 1670a) moved to private/camera/kernel/series; xnu.sh applies that overlay when present and records it in BUILD.txt. task/INT-01 e6216b28 builds both ways: public (no overlay) and with overlay (klog PA 0x101e4c1c0). localbuild now fetches from ~/ios-redfin (no push/bundle needed). Next: series -> git tree xnu/src.
 - 2026-11-30 23:06 INT-01/claude [rtel06b (67268D98)]: Kernel is a git tree: xnu/src (498 commits, converted from the series at task/INT-01; file-for-file identical to the series build's source). Target xnu builds xnu/src when present; overlay applies on the tree. task/INT-01 e1ad86a2 builds (klog PA 0x101e4c1c0). Note: xnu-tree-convert ran rm -rf on its new output dir ~/redfin-build/xnu-conv(.p) (nothing referenced it before). Next: image rint01, boot, smoke test.
 - 2026-11-30 23:26 INT-01/claude [rint01 (11CF56F3)]: Smoke test of rint01 (task/INT-01 e1ad86a2 + overlay 1257/1670a, base rtel06b; RAM boot 23:08, kern.uuid 11CF56F3): verified by the agent; 17 min, panic 0, one CRASH (driverkitd sig 9 at 48 s, not repeated); idle cpu 1-3 %, temp 44 C (no CommCenter storm); display on, frames moving (shot unreadable: UBWC layers from the hm userland, ubwc_mdss unchanged 0); BT ready 1, sensors 6/6, wlan kernel 1, loc kernel 1; voice_proxy 2 (TEL-04), bt_sco 0, ife 1 (overlay); no new Metal trips (mediaserverd/Maps fallbacks from 11-27/28). Cellular/SMS not checkable: SIM PIN after reboot (NAS held, no BSP activation). Fixed on the way: mkimage/exp-run found the workspace by their own path. OWNER ACTION: unlock the SIM, make one test call (audio both ways), then main moves.
+- 2026-11-30 23:31 INT-01/claude [rint01 (11CF56F3)]: Owner check passed (2026-11-30): SMS and calls work on rint01, no regressions. main fast-forwarded to task/INT-01 (9cb96e50). Open, each needs an owner decision: flash rint01 as the new baseline (pa approve), publishing (1257 is in the history of the baseline commits), branch/worktree/remote cleanup batches. SIM PIN prompt: matches native iOS; it vanished because pa wake's frame check swipes from the bottom edge (home gesture) right after unlock.
