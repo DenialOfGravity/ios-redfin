@@ -501,6 +501,8 @@ wfe_to_deadline_or_interrupt(uint32_t cid, uint64_t wfe_deadline, cpu_data_t *cd
  */
 #define SWEET_IDLE_PC           0x40000003u
 #define SWEET_IDLE_RAIL_PC      0x40000004u
+#define SWEET_IDLE_CLUSTER_PC   0x41002244u
+#define SWEET_IDLE_AOSS_SLEEP   0x4100c244u
 #define SWEET_BC_CTL_PA         0x17c20000u     /* CNTCTLBase */
 #define SWEET_BC_FRAME_PA       0x17c21000u     /* frame 0 CNTBase */
 #define SWEET_BC_INTID          (32u + 8u)      /* frame 0 physical timer, SPI 8, level */
@@ -510,6 +512,7 @@ wfe_to_deadline_or_interrupt(uint32_t cid, uint64_t wfe_deadline, cpu_data_t *cd
 
 extern void sweet_secondary_entry(void);
 extern void sweet_gic_cpu_resume(void);
+extern void sweet_rpmh_sw_pre_collapse(void);
 extern bool sweet_spi_attach(uint32_t intid, bool edge, void (*fn)(void *arg), void *arg);
 void sweet_idle_setup(void);
 void sweet_idle_resume(cpu_data_t *cdp);
@@ -530,6 +533,13 @@ static _Atomic uint32_t sweet_bc_lock;
 static uint64_t sweet_idle_enters[MAX_CPUS], sweet_idle_rail[MAX_CPUS];
 static uint64_t sweet_idle_resumes[MAX_CPUS], sweet_idle_early[MAX_CPUS];
 static uint64_t sweet_bc_fires, sweet_bc_kicks;
+static uint64_t sweet_idle_cl_min_abs, sweet_idle_aoss_min_abs, sweet_idle_cl_exit_abs;
+static uint32_t sweet_idle_mask, sweet_idle_all_mask;
+static uint64_t sweet_idle_cpu0_res, sweet_idle_cl_enters, sweet_idle_aoss_enters;
+static uint64_t sweet_idle_cl_res, sweet_idle_aoss_res, sweet_idle_denied;
+static uint64_t sweet_idle_all8, sweet_idle_max_cre_us;
+static uint32_t sweet_idle_req_state[MAX_CPUS];
+static int64_t sweet_psci_smode_feat, sweet_psci_smode_rc;
 
 static int64_t
 sweet_psci(uint64_t fn, uint64_t a1, uint64_t a2, uint64_t a3)
@@ -573,7 +583,7 @@ static void
 sweet_bc_program_locked(void)
 {
 	uint64_t min = EndOfAllTime;
-	for (unsigned i = 1; i < MAX_CPUS; i++) {
+	for (unsigned i = 0; i < MAX_CPUS; i++) {
 		if (sweet_idle_deadline[i] && sweet_idle_deadline[i] < min) {
 			min = sweet_idle_deadline[i];
 		}
@@ -602,7 +612,7 @@ sweet_bc_fire(void *arg __unused)
 	sweet_bc_wr(SWEET_BC_CTL, 0);   /* level interrupt: drop it */
 	sweet_bc_armed = 0;
 	sweet_bc_fires++;
-	for (unsigned i = 1; i < MAX_CPUS; i++) {
+	for (unsigned i = 0; i < MAX_CPUS; i++) {
 		if (sweet_idle_deadline[i] && sweet_idle_deadline[i] <= now) {
 			sweet_idle_deadline[i] = 0;
 			kick |= 1u << i;
@@ -611,8 +621,9 @@ sweet_bc_fire(void *arg __unused)
 	sweet_bc_armed = 1;     /* force a reprogram */
 	sweet_bc_program_locked();
 	sweet_bc_lock_drop();
-	for (unsigned i = 1; i < MAX_CPUS; i++) {
-		if (kick & (1u << i)) {
+	unsigned me = (unsigned)cpu_number();
+	for (unsigned i = 0; i < MAX_CPUS; i++) {
+		if ((kick & (1u << i)) && i != me) {
 			sweet_bc_kicks++;
 			(void)cpu_signal(cpu_datap((int)i), SIGPnop, NULL, NULL);
 		}
@@ -625,7 +636,7 @@ sweet_idle_enter(cpu_data_t *cdp)
 {
 	int mode = sweet_idle_on;
 	unsigned cpu = cdp->cpu_number;
-	if (!mode || cpu == 0 || cpu >= MAX_CPUS) {
+	if (!mode || (cpu == 0 && mode < 3) || cpu >= MAX_CPUS) {
 		return false;
 	}
 	uint64_t now = mach_absolute_time(), pop = cdp->rtcPop;
@@ -647,18 +658,60 @@ sweet_idle_enter(cpu_data_t *cdp)
 	}
 	sweet_bc_lock_take();
 	sweet_idle_deadline[cpu] = pop - exit_abs;     /* wake early by the exit latency */
+	sweet_idle_mask |= (1u << cpu);
+	if (mode >= 3 && sweet_idle_all_mask && sweet_idle_mask == sweet_idle_all_mask) {
+		sweet_idle_all8++;
+		uint64_t earliest = EndOfAllTime;
+		for (unsigned i = 0; i < MAX_CPUS; i++) {
+			if (sweet_idle_deadline[i] && sweet_idle_deadline[i] < earliest) {
+				earliest = sweet_idle_deadline[i];
+			}
+		}
+		if (earliest > now) {
+			uint64_t cre = earliest - now;
+			uint64_t cre_ns = 0;
+			absolutetime_to_nanoseconds(cre, &cre_ns);
+			uint64_t cre_us = cre_ns / NSEC_PER_USEC;
+			if (cre_us > sweet_idle_max_cre_us) {
+				sweet_idle_max_cre_us = cre_us;
+			}
+			if (mode >= 5 && cre >= sweet_idle_aoss_min_abs) {
+				state = SWEET_IDLE_AOSS_SLEEP;
+				sweet_idle_aoss_enters++;
+			} else if (mode >= 4 && cre >= sweet_idle_cl_min_abs) {
+				state = SWEET_IDLE_CLUSTER_PC;
+				sweet_idle_cl_enters++;
+			}
+		}
+	}
+	sweet_idle_req_state[cpu] = state;
 	sweet_bc_program_locked();
 	sweet_bc_lock_drop();
+	if (state == SWEET_IDLE_AOSS_SLEEP) {
+		sweet_rpmh_sw_pre_collapse();
+	}
 	__builtin_arm_dsb(DSB_SY);
 	int64_t rc = sweet_psci(0xC4000001ULL, state, sweet_idle_entry_pa, cpu);
 	/* Back here: the core did not power down (a wake-up was pending), or an error. */
 	sweet_bc_lock_take();
+	sweet_idle_req_state[cpu] = 0;
+	sweet_idle_mask &= ~(1u << cpu);
 	sweet_idle_deadline[cpu] = 0;
 	sweet_bc_program_locked();
 	sweet_bc_lock_drop();
 	if (rc != 0) {
+		if (rc == -3 && (state == SWEET_IDLE_CLUSTER_PC || state == SWEET_IDLE_AOSS_SLEEP)) {
+			sweet_idle_denied++;
+			return false;
+		}
 		sweet_idle_err = (int)rc;
-		sweet_idle_on = 0;
+		if (state == SWEET_IDLE_AOSS_SLEEP) {
+			sweet_idle_on = 4;
+		} else if (state == SWEET_IDLE_CLUSTER_PC) {
+			sweet_idle_on = 3;
+		} else {
+			sweet_idle_on = 0;
+		}
 		return false;
 	}
 	sweet_idle_early[cpu]++;
@@ -673,10 +726,21 @@ sweet_idle_resume(cpu_data_t *cdp)
 	sweet_gic_cpu_resume();
 	if (cpu < MAX_CPUS && sweet_bc) {
 		sweet_bc_lock_take();
+		uint32_t req_st = sweet_idle_req_state[cpu];
+		sweet_idle_req_state[cpu] = 0;
+		sweet_idle_mask &= ~(1u << cpu);
 		sweet_idle_deadline[cpu] = 0;
 		sweet_bc_program_locked();
 		sweet_bc_lock_drop();
 		sweet_idle_resumes[cpu]++;
+		if (cpu == 0) {
+			sweet_idle_cpu0_res++;
+		}
+		if (req_st == SWEET_IDLE_CLUSTER_PC) {
+			sweet_idle_cl_res++;
+		} else if (req_st == SWEET_IDLE_AOSS_SLEEP) {
+			sweet_idle_aoss_res++;
+		}
 	}
 	cdp->rtcPop = EndOfAllTime;
 	timer_resync_deadlines();
@@ -692,7 +756,10 @@ sweet_idle_setup(void)
 		want = 1;
 	}
 	int64_t feat = sweet_psci(0x8400000AULL, 0xC4000001ULL, 0, 0);  /* PSCI_FEATURES(CPU_SUSPEND) */
-	printf("SWEET IDLE: PSCI_FEATURES(CPU_SUSPEND) = %lld\n", feat);
+	sweet_psci_smode_feat = sweet_psci(0x8400000AULL, 0x8400000FULL, 0, 0); /* PSCI_FEATURES(SET_SUSPEND_MODE) */
+	sweet_psci_smode_rc = (sweet_psci_smode_feat == 0) ? sweet_psci(0x8400000FULL, 1, 0, 0) : -1;
+	printf("SWEET IDLE: PSCI_FEATURES(CPU_SUSPEND) = %lld, SET_SUSPEND_MODE feat=%lld rc=%lld\n",
+	    feat, sweet_psci_smode_feat, sweet_psci_smode_rc);
 	if (feat < 0) {
 		return;
 	}
@@ -733,6 +800,12 @@ sweet_idle_setup(void)
 		nanoseconds_to_absolutetime((i >= 6 ? 5555ULL : 4001ULL) * NSEC_PER_USEC, &sweet_idle_rail_min_abs[i]);
 		nanoseconds_to_absolutetime((i >= 6 ? 1854ULL : 915ULL) * NSEC_PER_USEC, &sweet_idle_rail_exit_abs[i]);
 	}
+	nanoseconds_to_absolutetime(4000ULL * NSEC_PER_USEC, &sweet_idle_cl_min_abs);
+	nanoseconds_to_absolutetime(6000ULL * NSEC_PER_USEC, &sweet_idle_aoss_min_abs);
+	nanoseconds_to_absolutetime(3000ULL * NSEC_PER_USEC, &sweet_idle_cl_exit_abs);
+	sweet_idle_all_mask = (real_ncpus > 0 && real_ncpus <= MAX_CPUS) ? ((1u << real_ncpus) - 1u) : 0xFFu;
+	CleanPoC_DcacheRegion_Force((vm_offset_t)&BootCpuData, sizeof(cpu_data_t));
+	__builtin_arm_dsb(DSB_SY);
 	sweet_idle_entry_pa = ml_static_vtop((vm_offset_t)&sweet_secondary_entry);
 	__builtin_arm_dmb(DMB_ISH);
 	sweet_idle_on = (int)want;
@@ -752,7 +825,7 @@ sweet_idle_mode_get(void)
 int
 sweet_idle_mode_set(int mode)
 {
-	if (mode < 0 || mode > 2) {
+	if (mode < 0 || mode > 5) {
 		return -1;
 	}
 	if (mode > 0 && (!sweet_bc || !sweet_idle_entry_pa)) {
@@ -769,14 +842,16 @@ void
 sweet_idle_stats(char *buf, size_t len)
 {
 	uint64_t e = 0, rl = 0, r = 0, x = 0;
-	for (unsigned i = 1; i < MAX_CPUS; i++) {
+	for (unsigned i = 0; i < MAX_CPUS; i++) {
 		e += sweet_idle_enters[i];
 		rl += sweet_idle_rail[i];
 		r += sweet_idle_resumes[i];
 		x += sweet_idle_early[i];
 	}
-	snprintf(buf, len, "idle m%d: p%llu rl%llu res%llu e%llu bc%llu/%llu err%d",
-	    sweet_idle_on, e, rl, r, x, sweet_bc_fires, sweet_bc_kicks, sweet_idle_err);
+	snprintf(buf, len, "idle m%d: p%llu rl%llu res%llu c0:%llu a8:%llu/%lluus cl:%llu/%llu ao:%llu/%llu d%llu e%llu sm%lld err%d",
+	    sweet_idle_on, e, rl, r, sweet_idle_cpu0_res, sweet_idle_all8, sweet_idle_max_cre_us,
+	    sweet_idle_cl_res, sweet_idle_cl_enters, sweet_idle_aoss_res, sweet_idle_aoss_enters,
+	    sweet_idle_denied, x, sweet_psci_smode_rc, sweet_idle_err);
 }
 #endif /* SWEET */
 

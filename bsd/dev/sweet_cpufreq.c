@@ -365,7 +365,19 @@ sysctl_sweet_idle SYSCTL_HANDLER_ARGS
 	return rc == 0 ? 0 : (rc == -2 ? ENXIO : EINVAL);
 }
 SYSCTL_PROC(_kern, OID_AUTO, sweet_idle, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED,
-    0, 0, sysctl_sweet_idle, "I", "PSCI CPU_SUSPEND idle mode for CPUs 1-7: 0 off, 1 pc (0x40000003), 2 rail-pc (0x40000004)");
+    0, 0, sysctl_sweet_idle, "I", "PSCI CPU_SUSPEND idle: 0 off, 1 pc, 2 rail-pc (1-7), 3 +CPU0, 4 +cluster(0x41002244), 5 +AOSS(0x4100c244)");
+
+extern void sweet_idle_stats(char *buf, size_t len);
+static int
+sysctl_sweet_idle_stats SYSCTL_HANDLER_ARGS
+{
+#pragma unused(oidp, arg1, arg2)
+	char buf[192];
+	sweet_idle_stats(buf, sizeof(buf));
+	return SYSCTL_OUT(req, buf, strlen(buf) + 1);
+}
+SYSCTL_PROC(_kern, OID_AUTO, sweet_idle_stats, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED,
+    0, 0, sysctl_sweet_idle_stats, "A", "1621: PSCI CPU/cluster idle collapse counters");
 
 /* 1037: the lowest choosable position at or above PCT % of the top (0 = no hold) */
 static unsigned

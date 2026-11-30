@@ -1257,6 +1257,16 @@ rh_sw_record_locked(uint32_t addr, uint32_t val)
 }
 
 int sweet_rpmh_sw_flush(void);
+void sweet_rpmh_sw_pre_collapse(void);
+void
+sweet_rpmh_sw_pre_collapse(void)
+{
+	if ((rh_sw_mode & 1u) && rh_sw_dirty && rh_sw_cnt > 0) {
+		(void)sweet_rpmh_sw_flush();
+	}
+}
+
+int sweet_rpmh_sw_flush(void);
 int
 sweet_rpmh_sw_flush(void)
 {
