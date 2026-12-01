@@ -25,6 +25,7 @@
 #include <thread>
 #include <optional>
 #include <tuple>
+#include <unistd.h>
 
 #include "hakios-metal/a6xx.hpp"
 #include "hakios-metal/command.hpp"
@@ -4582,12 +4583,22 @@ void prefixDumpDraw(const Program& program, const RenderPass& pass, const Draw& 
     if (path == nullptr || pass.color0 == nullptr) return;
     const auto [W, H] = render::windowOf(pass);
     if (W < 1000 || H < 2000) return;
+#ifdef __APPLE__
+    const char* proc = getprogname();
+    if (proc == nullptr || strcmp(proc, "backboardd") != 0) return;
+#else
+    const char* proc = "host";
+#endif
     static std::mutex mu;
     static FILE* fp = nullptr;
     static uint32_t passSeq = 0;
+    static bool passActive = false;
     std::lock_guard<std::mutex> g(mu);
-    if (newPass) passSeq++;
-    if (passSeq > 120 || drawIdx >= 30) return;
+    if (newPass) {
+        passActive = (access("/var/local/hmetal/trace/prefix-go", F_OK) == 0);
+        if (passActive) passSeq++;
+    }
+    if (!passActive || passSeq > 200 || drawIdx >= 50) return;
     if (fp == nullptr) {
         fp = fopen(path, "a");
         if (fp == nullptr) return;
@@ -4595,8 +4606,8 @@ void prefixDumpDraw(const Program& program, const RenderPass& pass, const Draw& 
     if (newPass) {
         uint32_t moreN = 0;
         for (const ColorAttachment& a : pass.more) if (a.texture != nullptr) moreN++;
-        fprintf(fp, "PASS %u %ux%u fmt=%s ubwc=%d load=%u store=%u depth=%d sten=%d more=%u tex=%llu surf=%u gmem=%d dual=%d cullOk=%d\n",
-                passSeq, W, H, pass.color0->info().name, pass.color0->compressed() ? 1 : 0, unsigned(pass.load), unsigned(pass.store),
+        fprintf(fp, "PASS %u pid=%d proc=%s %ux%u fmt=%s ubwc=%d load=%u store=%u depth=%d sten=%d more=%u tex=%llu surf=%u gmem=%d dual=%d cullOk=%d\n",
+                passSeq, int(getpid()), proc, W, H, pass.color0->info().name, pass.color0->compressed() ? 1 : 0, unsigned(pass.load), unsigned(pass.store),
                 pass.depth != nullptr ? 1 : 0, pass.stencil != nullptr ? 1 : 0, moreN,
                 (unsigned long long)pass.color0->resourceId(), pass.color0->surface(), gmem ? 1 : 0, dual ? 1 : 0, cullOk ? 1 : 0);
     }
