@@ -2,8 +2,8 @@
 
 | | |
 |---|---|
-| State | todo |
-| Owner | unassigned |
+| State | doing |
+| Owner | GPU-05/claude |
 | Branch | `task/GPU-05` (worktree `~/wt/GPU-05`) |
 | Priority | tier 2 of 4 |
 | Value / complexity | 4/5 (image layers are the heaviest draws left after GPU-03's cull fix) / 2/5 (a microbenchmark first) |
@@ -65,4 +65,4 @@ driver-side fix if there is one (format, layout, sampler state, UBWC, cache sett
 - Reading a texture or surface would need probing unknown physical memory (forbidden: `/dev/pmem` resets the phone).
 
 ## Result log
-
+- 2026-12-02 00:08 GPU-05/claude [rdsp01a (0944DF45)]: hmbench full-size sources reproduce 2-3 ms/layer on a linear target (BGRA8 1:1 blended 2.7 ms; ASTC 2.0; UBWC target -0.6..0.9 ms). CA home pass (6.9 ms, cull fix build): no single 2-3 ms layer; the memoryless a1 (BGRA8 1125x2436, linear in sysmem) costs 2.9 ms (clear 0.38 + 2 draws 0.88 each + fetch 0.74), the gradient 1.26. Prototype HM_UBWC_MEMLESS (plugin.py, off) committed f7f37f03, build running; next: install temp, hmbench-free check via prof.sh + one v4 bench
