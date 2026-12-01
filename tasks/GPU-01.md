@@ -53,6 +53,44 @@ Eliminate `gem-new` allocation spikes, move `backboardd`'s full-screen UBWC comp
 - `pool_v2=1` triggers GPU faults, visual corruption, or instability.
 - `HM_GMEM_UBWC` or `HM_UBWC_RT` introduces CC/dock/App Library visual corruption that cannot be isolated cleanly.
 
+## Conclusion (2026-12-01, closed; work continues in GPU-03 and DSP-01)
+
+**Result, merged into main (`0d1fa6d3`, merge `43a8dfbd`): HakiosMetal from `task/GPU-01` `188fa00d18` with
+`HM_MEMLESS=1`.** That is `fb4583c72a` (the previous default) plus deferred blits (`a3532ff1`), the UBWC full fetch
+barrier (`b3863fcc`), `HM_GMEM_UBWC` / `HM_GMEM_ATEND` (present, off), ui90-memless (memoryless attachments, on), the
+plug-in patcher fixed (`754e7a2e`) and a notice when a VSC overflow turns hardware binning off (`188fa00d`).
+`kern.sweet_gpu_pool_v2` stays at its boot value (0).
+
+How it was judged: fps averages were replaced by per-frame consistency during interaction (GPU-02, `pa fpsbench` v4,
+`pa benchsum`), 3+ interleaved runs per variant:
+
+| variant | pages on-time | warm open | Settings scroll | CC | verdict |
+|---|---|---|---|---|---|
+| A fb4583c72a (previous default) | 67.0% | 42% | 96.6% | 54.1% | baseline |
+| B + deferred blits, UBWC fetch barrier | 67.6% | 42% | 97.4% | 52.1% | neutral |
+| **C = B + HM_MEMLESS=1 (the result)** | ~70-71% | 41-44% | ~97.5% | 53-57% | neutral to slightly better |
+| D = C + pool_v2=1 | 67.2% | 39% | 97.9% | 54.9% | neutral |
+| E = C + HM_GMEM=auto,128 + HM_GMEM_UBWC=1 | 59% | 35% | 97.2% | 53.2% | worse: rejected |
+
+What GPU-01 established (details in the result log):
+- Hitch origins: most "client" hitches were metric artefacts (fixed in GPU-02); the real limit is **GPU time per
+  frame** on heavy frames (whole screen redrawn): GPU-bound frames are ~40% of page swipes, ~67% of CC, ~80% of a warm
+  app open, 0% of the Settings scroll. Scheduling is already handled (`kern.sweet_ui_bigcore` 127); not touched.
+- Where the time goes: backboardd's main 1125x2436 pass; in heavy frames its first ~14 draws, the CollectionsPoster
+  wallpaper stack (4 untextured opaque full-screen fills + Head/Body.HEIC layers with shadow draws), cost 9-11.5 ms of
+  an 11-14 ms pass. Every full-screen layer costs ~1.6-2 ms in sysmem on the A620 (`hmbench` W5-W7; Turnip the same).
+- Rejected: GMEM for these passes (slower: per-tile load/store of the UBWC display surface CA loads), HM_TEX_CACHE=1,
+  HM_UBWC_RT=1, forced GMEM, a scheduler change. Hardware binning was already on (the pinned plug-in turns it on).
+- Not done here, carried over: driver-side reuse of the static wallpaper prefix and hidden-draw removal (**GPU-03**);
+  display-plane composition, the Android model (**DSP-01**); CC's other full-screen passes and blur chain, the warm
+  open's app-snapshot passes, the pool_v2 ceiling (GPU-03 step 5); Maps / CollectionsPoster crash trips (Part 5, not
+  started: no trip is active now, `pa fallback` shows only mediaserverd; reopen as its own task if they return).
+- Phone at close: the result installed and in the manifest; drift left for the next routine `state apply`:
+  the bundle's `_CodeSignature/CodeResources` and a comment line in `/var/local/hmetal/env`; not GPU-01's: the
+  running kernel (rsys02) differs from the manifest's (INT-01), and `kern.sweet_qmi_vocoder` / `kern.sweet_voice_proxy`
+  are set live. Profile traces moved to `/var/local/scratch/gpu01-traces` (wiped at boot).
+- Tools left: `tools/agent/prof/` (per-pass profile), `hmbench` W5-W7, `bench-pace.py` / `pa benchsum` (GPU-02).
+
 ## Result log
 - 2026-12-01 01:18 mcp [rsys02 (E44DB69C)]: Brief written and assigned to GPU-01/gemini; starting Part 1 (A/B test kern.sweet_gpu_pool_v2=1 + reuse cache / gem-new hitch elimination).
 - 2026-12-01 01:38 mcp [rsys02 (E44DB69C)]: Part 1 complete (Safari HM_TRACE A/B + fpsbench A/B on rsys02): pool_v2=1 cut backboardd Safari scroll encode mean 1.56->0.82 ms (p50 0.72->0.41, p95 2.73->1.85 ms), hm CPU 0.55->0.26 ms, commit->completed 13.65->11.31 ms (p95 33.55->30.68 ms), and gem-new hitch causes 405->223 (-45%, allocs 487->258). Background zeroing offloaded 2055 MB (96.3% clean hits, 82% 2M / 86% 64K aligned, 0 KB leaked, 0 panics). Note: pool peaked at 862/920 MB under heavy Safari churn, causing 27 pool refusals + cache-drain spikes (up to 44.5 ms on 96-256 KB allocs). Part 2 started: ported HM_GMEM_UBWC (8cfedde9), HM_GMEM_ATEND (f25c967a), and ubwcfetch (b3863fcc) onto task/GPU-01; hmetal-mesa build running.
