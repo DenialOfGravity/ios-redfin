@@ -24,7 +24,7 @@ The task file is the truth. Live view with activity and STALE flags: `pa tasks` 
 | [MED-02](MED-02.md) | Camera: Time-lapse crash loop | unassigned | tier 3 of 4 | 2/5 / 3/5 | light | no | nothing |
 | [TEL-06b](TEL-06b.md) | Bluetooth HFP call audio | unassigned | tier 4 of 4 | 3/5 / 5/5 | heavy | Several calls with a BT headset. | TEL-06a |
 
-## todo (26)
+## todo (25)
 
 | Task | Title | Owner | Priority | Value / complexity | Phone | Owner needed | Depends on |
 |---|---|---|---|---|---|---|---|
@@ -43,7 +43,6 @@ The task file is the truth. Live view with activity and STALE flags: `pa tasks` 
 | [MED-06](MED-06.md) | Speaker sound quality (tuning / CS35L41 DSP) | unassigned | tier 3 of 4 | 3/5 / 4/5 | light | Owner listening tests. | nothing |
 | [NET-01](NET-01.md) | NFC: tag reading and long writes | unassigned | tier 3 of 4 | 2/5 / 2/5 | light | Owner taps an NFC tag (needs one). | nothing |
 | [NET-03](NET-03.md) | Wi-Fi: interrupt-driven CE path and WMI power save | unassigned | tier 3 of 4 | 3/5 / 4/5 | heavy | no | nothing |
-| [SEN-02](SEN-02.md) | True Tone feasibility | unassigned | tier 3 of 4 | 2/5 / 3/5 | light | no | SEN-01 |
 | [SEN-04](SEN-04.md) | Torch: UI state sync + shared SPMI lock | unassigned | tier 3 of 4 | 2/5 / 2/5 | light | no | nothing |
 | [SYS-04](SYS-04.md) | Siri: re-test on the native Metal path | unassigned | tier 3 of 4 | 2/5 / 2/5 | light | no | nothing |
 | [SYS-06](SYS-06.md) | Give iOS all 8 GB of RAM | unassigned | tier 3 of 4 | 3/5 / 4/5 | heavy (boots) | no | nothing |
@@ -55,7 +54,7 @@ The task file is the truth. Live view with activity and STALE flags: `pa tasks` 
 | [TEL-10](TEL-10.md) | VoLTE / Wi-Fi calling research | unassigned | tier 4 of 4 | 2/5 / 5/5 | none | no | nothing |
 | [TEL-11](TEL-11.md) | Mobile data activation retry storm (CommCenter ~290 % CPU, phone at 75-78 °C) | unassigned | - | 5 / 3 | light (read-only diagnosis first; one owner action) | yes: toggle Cellular Data off/on once (step 1); confirm the SIM's data plan still has allowance | nothing |
 
-## done (22)
+## done (23)
 
 | Task | Title | Owner | Priority | Value / complexity | Phone | Owner needed | Depends on |
 |---|---|---|---|---|---|---|---|
@@ -79,5 +78,6 @@ The task file is the truth. Live view with activity and STALE flags: `pa tasks` 
 | [TEL-01](TEL-01.md) | Modem survives offline/LPM (AOSS QMP) | unassigned | tier 2 of 4 | 5/5 / 4/5 | heavy (modem resets need reboots) | no | nothing |
 | [TEL-02](TEL-02.md) | Native SOS / baseband node in the device tree | unassigned | tier 2 of 4 | 4/5 / 3/5 | heavy (boots) | no | nothing |
 | [TEL-03](TEL-03.md) | Signal bars on home and lock screen | unassigned | tier 2 of 4 | 3/5 / 3/5 | light | no | TEL-02 (do after; may fix this) |
+| [SEN-02](SEN-02.md) | True Tone feasibility | unassigned | tier 3 of 4 | 2/5 / 3/5 | light | no | SEN-01 |
 | [SYS-05](SYS-05.md) | Design: booting the kernel without the PC | unassigned | tier 3 of 4 | 4/5 / 4/5 | none | Owner decision required before ANY implementation (safety rule: boot images RAM-only). | nothing |
 | [INT-01](INT-01.md) | One integration pass onto the rtel06b baseline, kernel as a git tree, camera 1257 as private overlay | HK-tools/claude | - | 5 / 5 | heavy at the end (boot + smoke test), owner call test | yes: the call test before main moves | nothing |
