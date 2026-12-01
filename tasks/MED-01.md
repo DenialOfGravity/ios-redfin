@@ -12,8 +12,8 @@
 | Phone use | heavy |
 | Owner needed | no |
 | Depends on | nothing |
-| Overlaps (coordinate) | MED-03, KMV-01, Gemini (if the cost is GPU-side) |
-| Kernel changes | commits on `task/MED-01` in `xnu/src` (no patch numbers any more); old reserved range 1580-1589 |
+| Overlaps (coordinate) | MED-03, KMV-01 |
+| Kernel changes | commits on `task/MED-01` in `xnu/src` |
 
 ## Read
 - claude/redfin-status-2026-11-21-venus-baseline.md (Open issues 1, 3)
@@ -26,7 +26,7 @@ The encoder does 4K30 at 31 fps; the camera's 4K path delivers ~14 fps. One unex
 
 ## Steps
 1. Profile one 20 s 4K recording: IFE frame rate (camera kernel counters), plug-in CPU per frame, mediaserverd threads, Venus input rate.
-2. Fix in our camera plug-in / IFE config (e.g. sensor mode, IFE clock for 4K, avoiding a CPU copy). GPU-side costs: NEEDS GEMINI.
+2. Fix in our camera plug-in / IFE config (e.g. sensor mode, IFE clock for 4K, avoiding a CPU copy). GPU-side costs are in scope too.
 3. Keep runs short (heat); stop if >75 C.
 
 ## Done when

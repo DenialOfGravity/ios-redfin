@@ -1,10 +1,10 @@
 # pa (tools/agent/pa)
 
-The phone agent as a direct command. `pa help` lists everything; `pa help ACTION` shows one action.
-Full docs: project doc claude/redfin-pa-2026-11-16.md.
+The phone agent as a direct command. `pa help` lists everything; `pa help ACTION` shows one action. The one-line list of
+every command is in docs/tools.md; this file has the details that don't fit there.
 
     pa status | pa snap | pa sh CMD | pa put LOCAL REMOTE [MODE] [--kg NOTE] | pa get REMOTE LOCAL
-    pa klog [--tail N] [--grep RE] [--count RE] | pa lock | pa q ACTION | pa <any phone-agent action>
+    pa klog [--tail N] [--grep RE] [--count RE] | pa holder | pa q ACTION | pa <any phone-agent action>
 
 - Same code as phone-agent.sh (loaded with PA_LIB=1). Screen/boot actions share /tmp/pa-phone.lock with the agent;
   the rest run in parallel.
@@ -31,7 +31,7 @@ Full docs: project doc claude/redfin-pa-2026-11-16.md.
   once on purpose. `test PROC` arms /var/local/hmetal/trip-test: the next start trips with reason "test".
   Deliberate restarts (`sweetctl kill NAME`, render, respring) are not counted toward a trip: sweetctl notes them in
   /var/local/hmetal/intent/ first (backboardd and SpringBoard also intent/_ui, for the processes that go down with them).
-- Installed as ~/bin/pa (symlink). Backup of the agent before this change: phone-agent.sh.pre-pa.
+- Installed as ~/bin/pa (symlink to tools/agent/pa in ~/ios-redfin, which stays on main).
 
 ## pa session: free-form UI session recorder + slow-moment finder (2026-11-17)
 

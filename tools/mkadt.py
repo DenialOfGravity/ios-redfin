@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Build the minimal Apple Device Tree that the SWEET xnu needs to boot on flame.
 
-Only what the early boot path actually reads (see ios-sweet's NOTES.md); every
+Only what the early boot path actually reads (see docs/history/ios-sweet/NOTES.md); every
 MMIO address comes from the flame (Pixel 4, SM8150) live FDT. The kernel's
 built-in drivers still match the Redmi names (xiaomi,sweet, qcom,kryo470,
 sweet,display), so those stay next to the flame ones.
@@ -12,7 +12,7 @@ import hashlib, os, struct, sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import adt  # noqa: E402
 
-# Kernel-managed RAM: above every Qualcomm XPU carve-out (see NOTES.md)
+# Kernel-managed RAM: above every Qualcomm XPU carve-out (see docs/history/NOTES.md)
 PHYS_BASE = 0xb0000000
 MEM_SIZE = 0x4d000000
 # --highmem (phone only): above 4G. The flame live FDT memory node is
@@ -164,7 +164,7 @@ def node(name, props=(), children=()):
 
 
 def build(seed=None, qemu=False, highmem=False, camera=False, flash=False, backlight=False, gamut=False, mesa=False):
-    """qemu=True: same tree, but with QEMU virt's GIC addresses and CNTFRQ (tools/qemu-sweet.py).
+    """qemu=True: same tree, but with QEMU virt's GIC addresses and CNTFRQ (tools/legacy/qemu-sweet.py).
     camera=True: /arm-io/isp (Camera.app on the home screen); flash=True: /product/camera flash
     (the flashlight in Control Center). See CAMERA below.
     gamut=True (--gamut, opt-in): /product artwork-display-gamut P3 -> sRGB (see below)."""

@@ -13,7 +13,7 @@
 | Owner needed | no |
 | Depends on | nothing |
 | Overlaps (coordinate) | NET-02, PWR-01 |
-| Kernel changes | commits on `task/NET-03` in `xnu/src` (no patch numbers any more); old reserved range 1570-1579 |
+| Kernel changes | commits on `task/NET-03` in `xnu/src` |
 
 ## Read
 - claude/redfin-status-2026-11-25-wakeups.md (1309, Next 5)
@@ -27,7 +27,7 @@ CE interrupts drive rx/tx completion (polling only as a fallback), WMI power sav
 
 ## Steps
 1. Find the WCN3990 CE IRQ lines on SM7250 (stock devicetree: wlan node interrupts) and how Linux ath10k_snoc enables them.
-2. Wire them through our interrupt controller code behind kern.sweet_wlan_irq; keep polling as fallback.
+2. Wire them through our interrupt controller code behind kern.sweet_wlan_irq (keep polling as fallback); default it on once verified.
 3. WMI_STA_POWERSAVE_MODE/PARAM like ath10k; DTIM-based listen interval.
 4. Measure: kernel_task wakeups (display off/on), ping RTT, throughput (SSH transfer as in the wake doc).
 

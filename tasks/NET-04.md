@@ -13,7 +13,7 @@
 | Owner needed | Owner pairs headphones and an LE device (watch/tracker/keyboard) if available. |
 | Depends on | nothing |
 | Overlaps (coordinate) | TEL-06a |
-| Kernel changes | commits on `task/NET-04` in `xnu/src` (no patch numbers any more); old reserved range none (no kernel patches expected; ask the coordinator if you need one) |
+| Kernel changes | commits on `task/NET-04` in `xnu/src` |
 
 ## Read
 - ctx patches 1305

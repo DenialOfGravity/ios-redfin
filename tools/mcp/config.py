@@ -117,6 +117,31 @@ def get_roots() -> dict[str, Path]:
         pass
     return roots
 
+
+def get_root_aliases() -> dict[str, str]:
+    """Lower-case branch names of worktrees ('task/tel-11' and 'tel-11') -> the worktree's root name."""
+    aliases: dict[str, str] = {}
+    try:
+        res = subprocess.run(
+            ["git", "-C", str(REPO_ROOT), "worktree", "list", "--porcelain"],
+            capture_output=True,
+            text=True,
+            timeout=3,
+        )
+        if res.returncode != 0:
+            return aliases
+        name = ""
+        for line in res.stdout.splitlines():
+            if line.startswith("worktree "):
+                name = Path(line[len("worktree "):].strip()).name
+            elif line.startswith("branch refs/heads/") and name:
+                branch = line[len("branch refs/heads/"):].strip().lower()
+                aliases.setdefault(branch, name)
+                aliases.setdefault(branch.rsplit("/", 1)[-1], name)
+    except Exception:
+        pass
+    return aliases
+
 PA_BIN: str = os.environ.get("REDFIN_PA_BIN", str(Path.home() / "bin" / "pa"))
 CTX_BIN: str = os.environ.get("REDFIN_CTX_BIN", str(Path.home() / "bin" / "ctx"))
 JOBS_DIR: Path = Path(os.environ.get("REDFIN_MCP_JOBS_DIR", str(PF_ROOT / "logs" / "mcp-jobs"))).resolve()
@@ -135,6 +160,10 @@ DOCS_MAP: dict[str, Path] = {
     "ctx": AGENT_DIR / "README-ctx.md",
     "common": REPO_ROOT / "tasks" / "README.md",
     "agents": REPO_ROOT / "AGENTS.md",
+    "tools": REPO_ROOT / "docs" / "tools.md",
+    "boot": REPO_ROOT / "docs" / "boot.md",
+    "build": REPO_ROOT / "docs" / "build-and-test.md",
+    "status": REPO_ROOT / "docs" / "devices" / "redfin.md",
 }
 
 

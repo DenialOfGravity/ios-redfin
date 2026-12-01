@@ -15,13 +15,14 @@ phone and fixes the difference. The phone is not the source of truth any more; t
 | `state apply --only-new` | only paths that do not exist yet; nothing overwritten, nothing restarted |
 | `state set KEY VALUE --temp` | an experiment: `kern.sweet_x 3` (sctl now) or `/var/local/cell.on:p2keep 3` (rewrites that token/line, restart the reader yourself). Recorded in `PF/state/temp-overrides.json`; `diff` lists it as `temp`, and as `temp-lost` after a reboot |
 | `state revert KEY` / `state revert all` | back to the manifest value |
-| `state promote KEY --manifest ~/wt/BR/state/redfin.toml` | writes the temp value into a manifest file; commit + push it |
+| `state promote KEY --manifest ~/wt/BR/state/redfin.toml` | writes the temp value into a manifest file; commit it on the task branch |
 | `state snapshot [LABEL]` | dated dump + diff + summary in `PF/state/snapshots/`; prints the line for the status doc |
 | `state summary` | the manifest in a few lines (what KNOWN-GOOD.txt used to say) |
 | `state adopt --out FILE` | writes the phone's current state as a manifest (bootstrap or a deliberate re-baseline); unknown provenance shows as `source = "unknown"` |
 
-Which manifest: `PF/state/manifest-ref.txt` (one line, e.g. `git:origin/main:state/redfin.toml`; state.py fetches
-that branch first), or `--manifest PATH|git:REF:PATH` on the command line.
+Which manifest: `state/redfin.toml` on the local `main` (`git:main:state/redfin.toml`), or `--manifest PATH|git:REF:PATH`
+on the command line: a task tests its own with `git:task/<ID>:state/redfin.toml` (committed) or
+`~/wt/<ID>/state/redfin.toml` (the working file). Nothing goes through GitHub; it merges into main with the task.
 
 ## Manifest sections
 

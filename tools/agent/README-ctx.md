@@ -20,7 +20,7 @@ Default: run + hm + xnu. Files under phone/hmetal are read from `hm` first.
 | `ctx show FILE[:A-B|:SYM]` | a range or a whole function (brace/indent matched), max 150 lines |
 | `ctx sysctl [RE]` | the kern.sweet_* registry: default, description, where (303 today; cached per commit set) |
 | `ctx patches [RE]`, `ctx patch N` | the kernel patch list; one patch's description, files with +/- and functions |
-| `ctx notes [TOPIC] [--file F]` | NOTES.md/HANDOFF.md headings, or only the matching sections |
+| `ctx notes [TOPIC] [--file F]` | headings of docs/boot.md, docs/build-and-test.md and the old docs/history/NOTES.md and HANDOFF.md, or only the matching sections |
 | `ctx fetch` | git fetch origin |
 
 Output over CTX_MAX (60) lines is cut with the full text in logs/ctx-out/; CTX_FULL=1 turns that off.

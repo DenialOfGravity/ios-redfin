@@ -12,8 +12,8 @@
 | Phone use | light |
 | Owner needed | Owner eyeballs the colour change. |
 | Depends on | nothing |
-| Overlaps (coordinate) | Gemini (display/scanout): report, don't change present/scanout code |
-| Kernel changes | commits on `task/SEN-03` in `xnu/src` (no patch numbers any more); old reserved range 1530-1539 |
+| Overlaps (coordinate) | display/scanout code (used by every app: A/B switch for timing changes) |
+| Kernel changes | commits on `task/SEN-03` in `xnu/src` |
 
 ## Read
 - claude/redfin-settings-and-nightshift-2026-11-16.md
@@ -33,6 +33,6 @@ Night Shift (scheduled and manual) warms the screen through the display engine's
 Visible warm shift on toggle, off again on toggle, owner-confirmed.
 
 ## Stop and report if
-Changes to present/scanout timing: NEEDS GEMINI.
+A fix needs present/scanout timing changes: put them behind an A/B switch.
 
 ## Result log

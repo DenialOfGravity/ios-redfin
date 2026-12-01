@@ -13,7 +13,7 @@
 | Owner needed | no |
 | Depends on | MED-04a |
 | Overlaps (coordinate) | SYS-06 (ICP carve-out) |
-| Kernel changes | commits on `task/MED-04b` in `xnu/src` (no patch numbers any more); old reserved range 1590-1599 |
+| Kernel changes | commits on `task/MED-04b` in `xnu/src` |
 
 ## Read
 - claude/redfin-camera-hw-isp-research-2026-11-18.md
@@ -28,7 +28,7 @@ The ICP (A5) firmware boots under our kernel and answers HFI SYS_INIT + PING; th
 ## Steps
 1. Load CAMERA_ICP.elf (from the phone's firmware partition copy on the PC, not git) into its carve-out, set up the ICP CSR/HFI queues per the public camera-kernel layout.
 2. PING round trip; then IPEBPS_CREATE_HANDLE.
-3. Keep it behind kern.sweet_icp; boot-time off.
+3. Keep it behind kern.sweet_icp (risky: ICP faults can reset the phone); default it on once verified.
 
 ## Done when
 PING reply logged; handle created.

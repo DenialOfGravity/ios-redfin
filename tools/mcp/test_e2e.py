@@ -240,7 +240,7 @@ async def run_tests() -> None:
                         res = await session.call_tool("redfin_guide", {})
                         assert not res.is_error and res.structured_content is None
                         gtxt = tool_text(res)
-                        assert len(gtxt) < 2000 and "git worktrees" in gtxt, f"Guide too big: {len(gtxt)}"
+                        assert len(gtxt) < 2000 and "git worktree" in gtxt and "pre-push" in gtxt, f"Guide too big: {len(gtxt)}"
 
                         # Compact vs full redfin_doc('pa') + resource
                         res_pa_short = await session.call_tool("redfin_doc", {"doc": "pa"})
@@ -262,10 +262,11 @@ async def run_tests() -> None:
                         assert "pa klog" in tool_text(res)
                         print("[PASS] 6c. ctx_run and pa_run plain-text output")
 
-                        # pa_run rejects long actions with helpful message
+                        # pa_run runs long actions as a job and waits for it (pa build without a target only prints usage)
                         res = await session.call_tool("pa_run", {"args": ["build"]})
-                        assert res.is_error and "pa_start_job" in tool_text(res)
-                        print("[PASS] 6d. pa_run(['build']) guardrail rejected")
+                        t = tool_text(res)
+                        assert not res.is_error and "TARGET:" in t, repr(t) + " LOG=" + repr(open(t.split("log=")[1].split()[0]).read() if "log=" in t else "")
+                        print("[PASS] 6d. pa_run(['build']) runs as a job and returns its output when it finishes")
 
                         # fs_write -> fs_edit -> fs_manage(move) -> fs_read -> fs_list(glob) -> fs_search -> fs_manage(delete)
                         res = await session.call_tool(
@@ -364,13 +365,13 @@ async def run_tests() -> None:
                             "run_shell",
                             {"command": "python3 -c \"print('X'*200 + '\\n' * 100, end='')\"", "root": "repo"},
                         )
-                        # Generate > 6000 chars cleanly
+                        # Generate > MAX_OUTPUT_CHARS (24000) chars
                         res = await session.call_tool(
                             "run_shell",
-                            {"command": "python3 -c \"print('\\n'.join(f'line_{i}_' + 'a'*40 for i in range(250)))\"", "root": "repo"},
+                            {"command": "python3 -c \"print('\\n'.join(f'line_{i}_' + 'a'*40 for i in range(1000)))\"", "root": "repo"},
                         )
                         spill_txt = tool_text(res)
-                        assert "pf:logs/mcp-out/" in spill_txt and len(spill_txt) < 7000, len(spill_txt)
+                        assert "pf:logs/mcp-out/" in spill_txt and len(spill_txt) < 26000, len(spill_txt)
                         assert len(list(out_dir.glob("*.txt"))) >= 1
                         print("[PASS] 6g. Output cap spills full text to logs/mcp-out/")
 
@@ -378,8 +379,28 @@ async def run_tests() -> None:
                         assert (await session.call_tool("fs_list", {"root": "pf", "path": "nonexistent/dir"})).is_error
                         assert (await session.call_tool("fs_read", {"root": "pf", "path": "../../etc/passwd"})).is_error
                         assert (await session.call_tool("run_shell", {"command": "fastboot flash abl abl.img", "root": "pf"})).is_error
-                        assert (await session.call_tool("run_shell", {"command": "git push origin privr-pm", "root": "repo"})).is_error
-                        print("[PASS] 6h. Path traversal, fastboot flash, and private-branch push guardrails")
+                        print("[PASS] 6h. Path traversal and fastboot flash guardrails")
+
+                        # HK-03: committed reads (ref=), root aliases, not-found hints, shell hints
+                        res = await session.call_tool(
+                            "fs_read", {"root": "repo", "path": "AGENTS.md", "end_line": 1, "ref": "main"}
+                        )
+                        assert not res.is_error and "AGENTS.md@main L1-1" in tool_text(res), tool_text(res)
+                        res = await session.call_tool(
+                            "fs_search", {"root": "repo", "pattern": "^# ", "path": "AGENTS.md", "ref": "main"}
+                        )
+                        assert not res.is_error and "main:AGENTS.md:1:" in tool_text(res), tool_text(res)
+                        res = await session.call_tool("fs_read", {"root": "repo", "path": "AGENTS.md", "ref": "--output=x"})
+                        assert res.is_error
+                        res = await session.call_tool("fs_read", {"root": "pf", "path": "nope/AGENTS.md"})
+                        assert res.is_error and "same name in repo" in tool_text(res), tool_text(res)
+                        res = await session.call_tool("fs_list", {"root": "no-such-root-xyz", "path": "."})
+                        assert res.is_error and "git worktrees" in tool_text(res), tool_text(res)
+                        res = await session.call_tool("run_shell", {"command": "head -n 1 AGENTS.md", "root": "repo"})
+                        assert "[hint] fs_read(" in tool_text(res), tool_text(res)
+                        res = await session.call_tool("run_shell", {"command": "head -n 1 AGENTS.md | wc -l; true", "root": "repo"})
+                        assert "[hint]" not in tool_text(res), tool_text(res)
+                        print("[PASS] 6h2. ref= reads, root/not-found hints, shell hints")
 
                         # Background job + job('status', wait_s=5) single-call wait
                         res = await session.call_tool(
@@ -413,7 +434,10 @@ async def run_tests() -> None:
                 if line.strip()
             ]
             assert any(e["tool"] == "ctx_run" and e["client_id"] == client_id and e["ok"] for e in audit_lines)
-            assert any(e["tool"] == "pa_run" and not e["ok"] for e in audit_lines)
+            assert any(e["tool"] == "pa_run" and e["ok"] for e in audit_lines)
+            assert any(e["tool"] == "run_shell" and not e["ok"] for e in audit_lines)  # the refused fastboot flash (6h)
+            assert any(e["tool"] == "run_shell" and e.get("exit") == 0 and "out_chars" in e for e in audit_lines)
+            assert any(e.get("hint") == "read" for e in audit_lines)
             print(f"[PASS] 7. Audit log recorded {len(audit_lines)} tool calls")
 
             # 8. Refresh & revoke

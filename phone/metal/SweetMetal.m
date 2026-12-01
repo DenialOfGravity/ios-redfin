@@ -865,7 +865,7 @@ ROUTED("_MTLCommandEncoder")
 {
 	_stream = stream;
 	SweetMTLTexture *t = (SweetMTLTexture *)_pass.colorAttachments[0].texture;
-	/* formats the host makes templates for (tools/mtl-templates.py PIX) */
+	/* formats the host makes templates for (tools/legacy/mtl-templates.py PIX) */
 	NSUInteger f = t.pixelFormat;
 	if (!stream || ![t isKindOfClass:[SweetMTLTexture class]] || !(f == 80 || f == 70 || f == 10 || f == 115 || f == 43 || f == 40))
 		return;
@@ -1902,7 +1902,7 @@ static NSString *sweet_fc_compact(id cv)
 	return o;
 }
 
-/* template name for a pipeline key: the first 12 hex digits of its SHA-1 (as tools/mtlkeys.py) */
+/* template name for a pipeline key: the first 12 hex digits of its SHA-1 (as tools/legacy/mtlkeys.py) */
 static NSString *sweet_key_hash(NSString *k)
 {
 	const char *s = k.UTF8String;
@@ -1984,7 +1984,7 @@ static NSString *sweet_blend_factors(MTLRenderPipelineColorAttachmentDescriptor 
 	ps.device = self;
 	ps.descriptor = [d copy];
 	ps.label = d.label;
-	/* the host's template for exactly this key (tools/mtl-templates.py), else the hand-made fixed_color */
+	/* the host's template for exactly this key (tools/legacy/mtl-templates.py), else the hand-made fixed_color */
 	ps.tmplName = sweet_key_hash(k);
 	/* attachment 1: CA's dest_index=1, or attachment 0 masked off while 1 is written (attachment_clear) */
 	BOOL dest1 = ([fv isKindOfClass:[MTLFunctionConstantValues class]] && [sweet_fc_compact(fv) containsString:@"dest_index=1"]) ||

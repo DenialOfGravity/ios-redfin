@@ -1,7 +1,7 @@
 /*
  * Show-log mode (built with -DSHIM_SHOWLOG): put the logs an earlier run left
  * at the end of userdata on the screen, page by page, for the camera that
- * films the phone (tools/watch-boot.sh), then reset into fastboot. Needs no
+ * films the phone (tools/legacy/watch-boot.sh), then reset into fastboot. Needs no
  * Linux and writes nothing to UFS.
  *
  * Pages: the shim log of the previous run, then the tail of the XNU

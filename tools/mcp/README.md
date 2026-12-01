@@ -5,12 +5,12 @@ Unified OAuth 2.1 Streamable HTTP MCP server for `iOS_Pixel5`. It exposes `redfi
 ## Quick Start
 
 ### GUI Launcher (Windows, saves settings)
-Double-click `mcp-server\Launch-Redfin-MCP.cmd` (or run `pythonw mcp-server\launcher_gui.pyw`).
+Double-click `D:\ClaudeProjects\iOS_Pixel5\Launch-Redfin-MCP.cmd` (it runs `launcher_gui.pyw` from this folder).
 Settings (mode, host/port, public URL, allowed hosts, tunnel name, passphrase, extra roots, stateless/JSON toggles) are saved automatically to `%APPDATA%\redfin-mcp\launcher_settings.json`.
 
 ### Localhost only
 ```powershell
-D:\ClaudeProjects\iOS_Pixel5\mcp-server\start.ps1
+\\wsl.localhost\Ubuntu\home\<user>\ios-redfin\tools\mcp\start.ps1
 ```
 Or inside WSL:
 ```bash
@@ -20,7 +20,7 @@ Default MCP endpoint: `http://127.0.0.1:8787/mcp`
 
 ### Public HTTPS via Cloudflare Tunnel (for Gemini web / remote clients)
 ```powershell
-D:\ClaudeProjects\iOS_Pixel5\mcp-server\start.ps1 -Cloudflare
+\\wsl.localhost\Ubuntu\home\<user>\ios-redfin\tools\mcp\start.ps1 -Cloudflare
 ```
 This launches a Cloudflare Quick Tunnel (`https://<random>.trycloudflare.com`), configures `REDFIN_MCP_ISSUER_URL` and `REDFIN_MCP_ALLOWED_HOSTS` automatically, and prints:
 - the **MCP URL** (`https://<random>.trycloudflare.com/mcp`) to paste into Gemini web
@@ -28,7 +28,7 @@ This launches a Cloudflare Quick Tunnel (`https://<random>.trycloudflare.com`), 
 
 For a permanent named Cloudflare Tunnel:
 ```powershell
-D:\ClaudeProjects\iOS_Pixel5\mcp-server\start.ps1 -Cloudflare -TunnelName my-tunnel -PublicUrl https://mcp.example.com
+\\wsl.localhost\Ubuntu\home\<user>\ios-redfin\tools\mcp\start.ps1 -Cloudflare -TunnelName my-tunnel -PublicUrl https://mcp.example.com
 ```
 
 ## OAuth & Security
@@ -65,7 +65,7 @@ D:\ClaudeProjects\iOS_Pixel5\mcp-server\start.ps1 -Cloudflare -TunnelName my-tun
   - `ctx_run(args, full=False)`
 - **Phone & Builds (`redfin-pa`)**:
   - `pa_run(args, timeout_s=60, full=False)` — short commands (`snap`, `status`, `klog`, `digest`, `oslog`, `sh`, `put`, `get`, `revert`, `lock`, `wake`, `sleep`, `tap`, `crashdump`). Rejects long actions (`build`, `cycle`, `session`, `trace`).
-  - `pa_start_job(args, label='')` — background jobs for `build`, `cycle`, `session`, `trace`.
+  - `pa_start_job(args, label='')` — background jobs for `build`, `cycle`, `session`, `trace`, `fpsbench`.
   - `pa_shot(name='mcp', full_res=False)` — captures a phone screenshot and returns viewable MCP `ImageContent` (360 px `.thumb.jpg` by default).
 - **Files (sandboxed to `pf`, `repo`, active git worktrees, plus `REDFIN_MCP_EXTRA_ROOTS`)**:
   - `fs_list(root, path, max_entries=80, glob='')`, `fs_read(root, path, start_line=1, end_line=120)`, `fs_read_image`, `fs_write`, `fs_edit`, `fs_manage(action='move'|'delete', ...)`, `fs_search` (extended regex `a|b`, single-file support)
@@ -88,7 +88,7 @@ If you already have a home server running `nginx` with TLS and a public domain (
    ```powershell
    $env:REDFIN_MCP_ISSUER_URL = "https://mcp.yourdomain.com"
    $env:REDFIN_MCP_ALLOWED_HOSTS = "mcp.yourdomain.com"
-   D:\ClaudeProjects\iOS_Pixel5\mcp-server\start.ps1
+   \\wsl.localhost\Ubuntu\home\<user>\ios-redfin\tools\mcp\start.ps1
    ```
 
 3. **Add an `nginx` virtual host** on your home server:

@@ -8,7 +8,7 @@ and show the results from the live log (udp 5140).
   tools/flame-cmd.py --wait 5 ...                listen longer for the results
 
 Results are the POKE:/SWEET CMD: lines the phone prints; all received log
-text is also appended to logs/live.txt. Don't run tools/flame-live.py at the
+text is also appended to logs/live.txt. Don't run tools/legacy/flame-live.py at the
 same time (one listener gets the datagrams).
 """
 import argparse, os, socket, sys, time

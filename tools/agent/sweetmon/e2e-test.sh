@@ -27,7 +27,7 @@ trace_wait() {	# SECS -> prints the newest finished trace's meta when no trace i
 echo "workdir $W"
 if python3 -c 'import socket; s=socket.socket(); s.settimeout(1); s.connect(("127.0.0.2",5150))' 2>/dev/null; then
 	echo "something already listens on 127.0.0.2:5150 (an old fakephone?): stop it first"; exit 99; fi
-mkdir -p "$W/tools-claude" "$W/agent" "$W/builds/xnu/ws-y-ram-aca60f47b8"
+mkdir -p "$W/agent" "$W/builds/xnu/ws-y-ram-aca60f47b8"
 # fake ssh: runs the remote command locally with /var/local/bin/sctl -> a fake sctl keeping the 1034 sysctls in files
 # ($W/sysctl/NAME); $W/sysctl/OFF makes it behave like a kernel without 1034
 mkdir -p "$W/sysctl" "$W/fakebin"
@@ -49,7 +49,6 @@ exec bash -c "\$cmd"
 EOF2
 chmod +x "$W/fakebin/sctl" "$W/fakebin/ssh"
 echo 210434 > "$W/sysctl/kern.sweet_usb_tx_frames"; echo 144198 > "$W/sysctl/kern.sweet_usb_tx_xfers"
-cp "$TOOLS"/sweet-trace.py "$TOOLS"/sweet-prof.py "$W/tools-claude/" 2>/dev/null || echo "(no analyzers in $TOOLS)"
 echo 'klog PA 0x101d0ef08  (_sweet_log_total 0xfffffe0007d0ef08)' > "$W/builds/xnu/ws-y-ram-aca60f47b8/KLOG_PA.txt"
 python3 "$H/collector.py" --root "$W" --make-key >/dev/null && [ -s "$W/agent/sweetmon.key" ] && ok "--make-key" || bad "--make-key"
 python3 "$H/fakephone.py" --key-file "$W/agent/sweetmon.key" --trace "$SRC" --speedup 5 --ctl-port $CTL --nproc 298 --link-mbps usb=4 --link-mbps wifi=60 \

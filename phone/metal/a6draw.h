@@ -1,6 +1,6 @@
 /*
  * SweetMetal's GPU side: draws on the A640 with state turnip generated for each pipeline (templates made on
- * the host: work/mesa/draw/capture.sh + tools/rdtemplate.py), through the kernel's SweetAccelerator user
+ * the host: work/mesa/draw/capture.sh + tools/legacy/rdtemplate.py), through the kernel's SweetAccelerator user
  * client (sweetgpu.c). Sysmem rendering, synchronous submission.
  */
 #import <Foundation/Foundation.h>

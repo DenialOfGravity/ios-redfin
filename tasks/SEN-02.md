@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| State | todo |
+| State | done |
 | Owner | unassigned |
 | Branch | `task/SEN-02` (worktree `~/wt/SEN-02`) |
 | Priority | tier 3 of 4 (2026-11-26 ranking) |
@@ -13,7 +13,7 @@
 | Owner needed | no |
 | Depends on | SEN-01 |
 | Overlaps (coordinate) | SEN-03 |
-| Kernel changes | commits on `task/SEN-02` in `xnu/src` (no patch numbers any more); old reserved range none (no kernel patches expected; ask the coordinator if you need one) |
+| Kernel changes | commits on `task/SEN-02` in `xnu/src` |
 
 ## Read
 - claude/redfin-settings-and-nightshift-2026-11-16.md
@@ -32,3 +32,4 @@ Yes/no with evidence: can we read colour channels (from the ADSP SEE stream or d
 Decision report.
 
 ## Result log
+- 2026-12-01 08:38 HK-tools/claude [rsys02 (E44DB69C)]: owner confirmed 2026-12-01: True Tone works on the phone (TCS3701 colour channels reach CoreBrightness). Nothing left to decide.

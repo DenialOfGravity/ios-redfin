@@ -4,7 +4,7 @@
 Works on git refs of ~/ios-redfin (no checkout needed), so it always reads the code that was really built:
   run   the commit of the kernel running on the phone (state/booted.json -> its README -> builds/xnu/REF-sha10):
         the whole repo at the running build (userland, tools, xnu/patches up to the newest patch)
-  hm    the commit of the HakiosMetal bundle in the phone-state manifest (state/manifest-ref.txt): phone/hmetal as installed
+  hm    the commit of the HakiosMetal bundle in the phone-state manifest (state/redfin.toml on main): phone/hmetal as installed
   xnu   origin/xnu-main: Apple's xnu tree with patches applied as commits (lags: newer patches only in xnu/patches)
   int   origin/redfin-int
   any other branch / sha, or --dir PATH for a plain folder (e.g. ~/redfin-build/author-xnu)
@@ -21,7 +21,7 @@ Default refs: run + hm + xnu (unresolvable ones fall back to int). --ref R (repe
   ctx sysctl [RE]                  kern.sweet_* registry: name, default, where, description (cached per commit)
   ctx patches [RE]                 kernel patch list (xnu/patches on the ref) matching RE
   ctx patch N|NAME                 one patch: header, description, files with +/- counts, functions touched
-  ctx notes [TOPIC] [--file F]     headings of NOTES.md / HANDOFF.md, or only the sections whose heading matches TOPIC
+  ctx notes [TOPIC] [--file F]     headings of docs/boot.md, build-and-test.md and the old NOTES/HANDOFF, or the matching sections
   ctx fetch                        git fetch origin (refreshes int/xnu)
 Output over CTX_MAX (60) lines is cut; the full text goes to logs/ctx-out/ (path printed). CTX_FULL=1: no cut.
 """
@@ -88,11 +88,8 @@ def run_ref():
 
 
 def manifest_files():
-    """-> [(dest path, source)] from the phone-state manifest named in PF/state/manifest-ref.txt"""
-    try:
-        spec = open(f'{PF}/state/manifest-ref.txt').read().strip()
-    except OSError:
-        spec = 'git:origin/main:state/redfin.toml'
+    """-> [(dest path, source)] from the phone-state manifest on main (STATE_MANIFEST overrides, as in state.py)"""
+    spec = os.environ.get('STATE_MANIFEST') or 'git:main:state/redfin.toml'
     if spec.startswith('git:'):
         _, ref, path = spec.split(':', 2); text = git('show', f'{ref}:{path}')
     else:
@@ -529,10 +526,15 @@ def cmd_patch(pos, opts, o):
 
 
 def cmd_notes(pos, opts, o):
-    files = [opts['file']] if opts['file'] else ['NOTES.md', 'HANDOFF.md']
+    files = [opts['file']] if opts['file'] else ['docs/boot.md', 'docs/build-and-test.md', 'docs/history/NOTES.md',
+                                                  'docs/history/HANDOFF.md']
     rx = re.compile(pos[0], re.I) if pos else None
     for f in files:
-        ref, lines = cat(f, {**opts, 'ref': opts['ref'][:1] if opts['ref'] != ['run', 'hm', 'xnu'] else ['run']})
+        o2 = {**opts, 'ref': opts['ref'][:1] if opts['ref'] != ['run', 'hm', 'xnu'] else ['run']}
+        ref, lines = cat(f, o2)
+        if lines is None and f.startswith('docs/history/'):  # a commit from before 2026-12-01 has them at the top
+            f = f[len('docs/history/'):]
+            ref, lines = cat(f, o2)
         if lines is None: o.p(f'{f}: not found'); continue
         heads = [(i, len(l) - len(l.lstrip('#')), l) for i, l in enumerate(lines) if re.match(r'^#{1,6} ', l)]
         if not rx:

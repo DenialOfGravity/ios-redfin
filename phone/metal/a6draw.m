@@ -1,5 +1,5 @@
 /*
- * SweetMetal's GPU side (a6draw.h). A template (tools/rdtemplate.py export) holds turnip's commands for one
+ * SweetMetal's GPU side (a6draw.h). A template (tools/legacy/rdtemplate.py export) holds turnip's commands for one
  * pipeline: the prologue (device + sysmem pass setup, as register writes and packets), the draw's state groups
  * and the epilogue (flushes), with named patch points for what changes: shader/global addresses (once per
  * pipeline), the render target (per pass), vertex buffers, descriptors, viewport and scissor (per draw).

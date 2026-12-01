@@ -1,5 +1,5 @@
 #!/var/local/bin/dash
-# sweetstate.sh: one machine-readable dump of the phone's managed state for tools/state.py (ws-tools-state).
+# sweetstate.sh: one machine-readable dump of the phone's managed state for tools/agent/state.py.
 # Read-only: it lists, hashes and reads; it never writes, moves, kills or restarts anything.
 #
 # Not installed on the phone: the PC sends it on each run over ssh stdin

@@ -6,38 +6,42 @@ Made by `tools/docs-gen.py redfin` from [devices/redfin/device.conf](../../devic
 |---|---|
 | title | Google Pixel 5 |
 | vendor | Google |
-| soc | sm7250 (lito, Snapdragon 765G) |
+| soc | sm7250 (lito, Snapdragon 765G, Adreno 620) |
 | ios | iOS 16.7.16 (iPhone X userland) |
-| known-good | rbb2b (kernel ws-n-bba2 @ 7100798, 2026-11-14; known-good tracking retired: state/redfin.toml + tools/agent/state.py diff) |
-| boot | boot.conf (test images RAM-booted with fastboot boot; boot slot: an older port image as the fallback, `pa flashed`) |
+| baseline | rint01 (flashed to the boot slot 2026-11-30; kernel main 429c422434; state/redfin.toml [boot]) |
+| boot | docs/boot.md (test images RAM-booted with fastboot boot; the boot slot holds the baseline) |
 | firmware | pull-firmware.sh (output fw-redfin/, git-ignored) |
 | soc-args | pull-soc.sh + tools/soc-args.py --check (SoC addresses the code hard-codes vs the phone's DT) |
-| plan | docs/redfin/port-plan.md, docs/redfin/qol-plan.md |
+| work | tasks/INDEX.md (what is being done about the partial and missing ones) |
 
 ## Subsystems
 
-15 works, 4 partial, 2 missing (of 21).
+16 works, 8 partial, 1 missing (of 25).
 
 | Subsystem | State | Notes |
 |---|---|---|
-| boot | works | RAM-only fastboot boot of the shim + XNU payload into iOS on userdata (0900); power and volume keys (vol+ PM8150L GPIO5) |
-| display | works | S6E3HC2 cmd-mode DSC panel, 1080x2340 at 90 Hz, direct scanout (0943-0998) |
-| touch | works | Samsung sec_ts touch controller (0901) |
-| gpu | works | Adreno 620; native Metal (HakiosMetal plug-in via the dispatcher in SweetMetal2.bundle) for backboardd, SweetMetal2/Turnip as the per-process fallback (0904, 0908, 1000) |
-| cpu | works | cpufreq with readback and a DVFS governor (0961-0963, 0970) |
-| thermal | works | TSENS temperature readout, tsens0/tsens1 (0960; caps 0964) |
-| storage | works | HFS+ root on userdata (journaled, 109 GiB), Files > On My iPhone and iPhone Storage (1030) |
-| backlight | works | panel brightness in nits for CoreBrightness (0906, 0973) |
-| torch | works | camera flash LED as the torch, Control Center button (0918, 0933, 1062) |
-| haptics | works | TI DRV2624 on QUP I2C SE3 (0907, 0909, 0912) |
-| audio | works | speaker (two CS35L41 amps) and microphone through the ADSP (0915-0917, 0952-0958) |
-| camera | works | Camera.app capture (0919-0934); needs fw/camera-<sensor>.tab made by tools/redfin-camtab.py from the vendor module file |
+| boot | works | RAM-only fastboot boot of the shim + XNU payload into iOS on userdata; baseline in the boot slot; power and volume keys; Slide to Power Off powers off, Restart reboots to fastboot (PWR-06) |
+| display | works | S6E3HC2 cmd-mode DSC panel, 1080x2340 at 90 Hz, direct scanout, multi-layer composition; brightness slider, Night Shift (DSPP PCC), Auto-Brightness (SEN-01), True Tone (TCS3701 colour channels to CoreBrightness; owner-confirmed 2026-12-01) |
+| touch | works | Samsung sec_ts touch controller |
+| gpu | works | Adreno 620; CoreAnimation and apps on native Metal (HakiosMetal), SweetMetal2/Turnip as the per-process fallback; hitches and the 90 Hz swap->latch gap: GPU-01 |
+| video | works | Venus H.264/HEVC hardware decode and VideoToolbox encode (venusd, vtvenc.dylib), zero-copy decode (MED-03) |
+| cpu | works | cpufreq with readback and a DVFS governor; idle wakeup gates (PWR-01) |
+| thermal | works | TSENS temperature readout and caps |
+| storage | works | HFS+ root on userdata (journaled, 109 GiB), Files > On My iPhone and iPhone Storage |
+| backlight | works | panel brightness in nits for CoreBrightness |
+| torch | works | camera flash LED as the torch, Control Center button; UI state sync: SEN-04 |
+| haptics | works | TI DRV2624 on QUP I2C SE3 |
+| audio | works | speakers (two CS35L41 amps) and microphones through the ADSP (RedwoodAudio.driver, FastRPC); sound quality: MED-06 |
 | usb | works | USB networking (CDC Ethernet) and the live kernel log |
-| wifi | works | WCN3990 via the modem DSP, wland starts it at boot; Settings > Wi-Fi scans and joins (1012 + 1013) |
-| bluetooth | works | WCN3998 HCI over UART (btd 43320fd: select()-based bridge, IBS wake ack, vayu HCI shim); scan, pairing and headphone (A2DP) audio work (1016 Skywalk privilege) |
-| battery | partial | charge level is an estimate (SDAM-seeded coulomb count + voltage, 0966); not calibrated |
-| charging | partial | charges while iOS runs, slowly on the PC's USB cable (SMB5 policy 0967/0968); full-rate charging in fastboot |
-| sensors | partial | accelerometer, gyroscope, orientation via the ADSP (fastrpcd, sensd); auto-rotate works (1031; landscape 3-5 s); proximity on demand (r5au1s) |
-| cellular | partial | CommCenter + kernel QMI router (1067-1095): native SIM PIN, registration, SMS, voice calls with two-way audio; mobile data through CommCenter + kernel IPA (1075/1076/1080) blocked by Apple's activation check (next: route N1, feed CommCenter the activation state); no home/lock-screen bars, no speakerphone button, no DTMF uplink |
-| nfc | missing | not started |
-| gps | missing | not started |
+| wifi | works | WCN3990 in the kernel; Settings > Wi-Fi scans, joins and reports RSSI; scan stall, firmware reset and 5 GHz fixed (NET-02) |
+| gps | works | GNSS in the kernel driven by locationd: 1 Hz 3D fixes, the Maps blue dot (LOC-01), XTRA auto-refresh (LOC-02) |
+| biometrics | works | Touch ID unlock and matching (fpc + sweetfpcd bridged to biometrickitd) |
+| power | partial | RPMh sleep/wake vote sets (PWR-02), OLED sleep blank, IRQ/idle backoff; no deep AP sleep yet; screen-off drain measured (PWR-03) |
+| camera | partial | back IMX363 (12 MP stills, 1080p60 video) and front IMX355 through RedwoodAudio.driver; 4K30 records at ~14 fps (MED-01), Time-lapse crash loop (MED-02); needs fw/camera-<sensor>.tab from tools/redfin-camtab.py |
+| bluetooth | partial | WCN3998 in the kernel; scan, pairing and A2DP headphone audio work; safe refusal + chip recovery during calls (TEL-06a); HFP call audio not yet (TEL-06b) |
+| cellular | partial | CommCenter + kernel QMI router and MPSS/IPA/QRTR: native SIM PIN, registration, signal bars (TEL-03), SMS, voice calls with two-way audio, LTE data, Visual Voicemail; the data activation retry storm (TEL-11); no MMS (TEL-07), 5G NR untested |
+| sensors | partial | accelerometer, barometer, proximity, ambient light, orientation and auto-rotate; gyroscope and compass waiting for the owner's rotation check (LOC-03); proximity during calls (TEL-05) |
+| battery | partial | charge level is an estimate (SDAM-seeded coulomb count + voltage); not calibrated |
+| charging | partial | charges while iOS runs, up to 900 mA on USB 3 ports; detection and fast charge: PWR-04 |
+| nfc | partial | nfcd reaches "Hardware available"; never tested with a tag; long writes limited to 8 bytes (NET-01) |
+| keychain | missing | no SEP/Titan M hardware keychain (stub keystore), no FairPlay DRM; Apple Pay out of scope |

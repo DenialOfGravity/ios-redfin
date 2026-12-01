@@ -12,8 +12,8 @@
 | Phone use | light |
 | Owner needed | no |
 | Depends on | nothing |
-| Overlaps (coordinate) | Gemini (Metal) |
-| Kernel changes | commits on `task/SYS-04` in `xnu/src` (no patch numbers any more); old reserved range none (no kernel patches expected; ask the coordinator if you need one) |
+| Overlaps (coordinate) | nothing |
+| Kernel changes | commits on `task/SYS-04` in `xnu/src` |
 
 ## Read
 - claude/redfin-later-list.md (Siri entry)
@@ -26,7 +26,7 @@ Know whether Siri works now; if not, the exact failing call and which layer owns
 
 ## Steps
 1. Hold the side button (`pa key` long press; check `pa help key`) on the current default; watch CRASH lines and SpringBoard/assistantd oslog.
-2. If a Metal/MPS method is missing or a draw is refused: collect the selector/pipeline and hand it over (NEEDS GEMINI). Don't change HakiosMetal.
+2. If a Metal/MPS method is missing or a draw is refused: collect the selector/pipeline and fix it in HakiosMetal (or record it here if it is large).
 3. If it fails elsewhere (audio input route, network, assistantd entitlements), dig one level and report.
 4. Siri needs network: check Wi-Fi is up first.
 

@@ -27,6 +27,17 @@
 #  - one CC open/close warm-up before the timed cc phase.
 #  - phases parsed from sweetmon's klog file (logs/mon/klog-<boot>.txt via now.json klog.file); the old end-of-run
 #    klog.py pull only when that file is not growing or lacks the end marker ('klog src' column: mon|pull).
+#
+# v4 (2026-12-01, GPU-01): consistency during interaction, frame by frame, not fps averages.
+#  - the kernel's per-frame pacing ring (xnu 1114/1118) is on for the run (kern.sweet_pace_trace 13: 5 s lines, ring,
+#    every frame) and dumped (kern.sweet_pace_dump 1) after every phase, so no phase overruns the 2048-frame ring;
+#    the value it had is put back at the end. PACE=0 in fpsbench.conf: off (the fps row only).
+#  - app animations by touch, as a user starts them: open (Settings killed, its home-screen icon tapped: the cold launch
+#    animation), close (the home gesture), open2 (the icon again: warm launch), then the settings scroll, close2.
+#    openapp over SSH only as the fallback when the tap did not start it ('set via' column: tap|openapp|miss).
+#  - bench-pace.py: per phase, the interaction frames only (finger down or an animation it started): on-time %, v2,
+#    hitches (3+ vsyncs), stalls (6+), worst / p95 / p99 frame interval, lost ms per s, GPU per frame, hitch causes;
+#    one row per phase in logs/bench-pace.tsv. Compare labels: pa benchsum LABEL [LABEL ...].
 set -uo pipefail
 P=/mnt/d/ClaudeProjects/iOS_Pixel5
 T=${T:-$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)}	# tools/agent in the checkout
@@ -52,7 +63,7 @@ CONF=$P/agent/tmp/fpsbench.conf
 if [ -f "$CONF" ]; then
 	while IFS='=' read -r k v; do
 		v=${v%$'\r'}
-		case $k in PROF|PROF_DEPTH|PROF_WAIT|WAKE|AUTOLOCK_NEVER|TEMP_MAX|TEMP_WAIT_S|SHOTS) [[ $v =~ ^[0-9]*$ ]] && declare "$k=$v";;
+		case $k in PROF|PROF_DEPTH|PROF_WAIT|WAKE|AUTOLOCK_NEVER|TEMP_MAX|TEMP_WAIT_S|SHOTS|PACE) [[ $v =~ ^[0-9]*$ ]] && declare "$k=$v";;
 		SETTINGS_XY) [[ $v =~ ^[0-9]+\ [0-9]+$ ]] && SETTINGS_XY=$v;; esac
 	done < "$CONF"
 fi
@@ -69,6 +80,15 @@ disp() {
 	case $l in *on) echo on;; *off) echo off;; *) echo unknown;; esac
 }
 cpus() { ph "/var/local/bin/psx $1" | awk -v n="$1" '$5 == n { print $4; exit }'; }
+# (v4) the per-frame pacing ring: on for the run, dumped after each phase (needs SSH: sctl on the phone)
+PACE=${PACE:-1}; PACE0=
+pace_on() { [ "$PACE" = 1 ] && [ $SSH = 1 ] || return 0
+	PACE0=$(ph "/var/local/bin/sctl kern.sweet_pace_trace" | awk '{print $NF}')
+	ph "/var/local/bin/sctl kern.sweet_pace_dump 1" >/dev/null	# empty the ring of what came before the run
+	ph "/var/local/bin/sctl kern.sweet_pace_trace 13" >/dev/null; }
+pdump() { [ "$PACE" = 1 ] && [ $SSH = 1 ] || return 0; ph "/var/local/bin/sctl kern.sweet_pace_dump 1" >/dev/null; s 1; }
+pace_off() { [ "$PACE" = 1 ] && [ $SSH = 1 ] && [ -n "$PACE0" ] && ph "/var/local/bin/sctl kern.sweet_pace_trace $PACE0" >/dev/null; }
+psset() { [ $SSH = 1 ] && ph "/var/local/bin/psx Preferences" | grep -q Preferences; }
 home() { c swipe 540 2335 540 1500 120; s 1.2; }
 RUN=$LABEL-$(date +%H%M%S)
 mkdir -p "$P/logs/bench"
@@ -140,49 +160,67 @@ echo "display at start: $D0"
 c "fpsbench-start $RUN"
 B0=$(cpus backboardd); S0=$(cpus SpringBoard); T0=$(date +%s.%N)
 [ -n "${PROF:-}" ] && c "p prof start backboardd ${PROF} 120 ${PROF_DEPTH:-24} ${PROF_WAIT:-0}"
+pace_on
 c "p phase unlock"
 c swipe 540 2335 540 900 200; s 1.5; home; home
 read -r PG1P _ <<<"$(page1)"
 CHKP=$(shot pages)
 echo "pages: page1 tries $PG1P, screenshot $CHKP"
+pdump	# (v4) the unlock gestures out of the ring before the measured phases
 c "p phase pages"
 for i in 1 2 3 4 5; do c swipe 900 1200 180 1200 250; s 0.8; done
 for i in 1 2 3 4 5; do c swipe 180 1200 900 1200 250; s 0.8; done
+s 0.8; pdump
 SETTINGS_XY="${SETTINGS_XY:-914 290}"  # Settings icon: home page 2, top right (seen on fb-c47)
-c "p phase launch"
+# (v4) open: cold launch by the icon (Settings killed first), the animation a user sees
 [ $SSH = 1 ] && ph "/var/local/bin/psx -k Preferences" >/dev/null
-home; home
-tapset() { page1 >/dev/null; c swipe 900 1200 180 1200 250; s 1.2; c tap $SETTINGS_XY; s 2.5; }
+s 1
+read -r PG1L _ <<<"$(page1)"
+c swipe 900 1200 180 1200 250; s 1.5	# to page 2, where the Settings icon is
 SET=unknown; SETVIA=tap	# (no SSH: cannot tell, and no openapp)
+c "p phase open"
+c tap $SETTINGS_XY; s 2.5
 if [ $SSH = 1 ]; then
-	SET=ok; SETVIA=openapp
-	ph "/var/local/bin/openapp com.apple.Preferences" >/dev/null; s 2.5
-	if ! ph "/var/local/bin/psx Preferences" | grep -q Preferences; then
-		SET=retry; SETVIA=tap; tapset; s 0.5
-		ph "/var/local/bin/psx Preferences" | grep -q Preferences || SET=miss
+	SET=ok
+	if ! psset; then
+		SET=retry; SETVIA=openapp
+		ph "/var/local/bin/openapp com.apple.Preferences" >/dev/null; s 2.5
+		psset || SET=miss
 	fi
-else
-	tapset
 fi
+pdump
+c "p phase close"
+home; s 1.5; pdump
+c "p phase open2"	# warm launch: the icon again (home page 2 after the close)
+c tap $SETTINGS_XY; s 2.5
+[ $SSH = 1 ] && ! psset && SET=miss
+pdump
 echo "settings: $SET via $SETVIA"
 CHKS=$(shot settings)
-PSOK=no; [ $SSH = 1 ] && ph "/var/local/bin/psx Preferences" | grep -q Preferences && PSOK=ok
+PSOK=no; [ $SSH = 1 ] && psset && PSOK=ok
 CHKS="ps=$PSOK,$CHKS"
 echo "settings check: $CHKS"
 c "p phase settings"
 for i in $(seq 10); do c swipe 540 1900 540 600 120; s 1.2; done
+s 0.5; pdump
+c "p phase close2"
+home; s 1.5; pdump
 c "p phase home"
 home; home
 c swipe 1000 5 1000 1100 250; s 1.5; c swipe 540 2335 540 1200 150; s 1.5	# CC warm-up open/close (not timed)
 read -r PG1C _ <<<"$(page1)"
 CHKC=$(shot cc)
 echo "cc: page1 tries $PG1C, screenshot $CHKC"
+pdump
 c "p phase cc"
 for i in 1 2 3; do c swipe 1000 5 1000 1100 250; s 1.5; c swipe 540 2335 540 1200 150; s 1.5; done
+pdump
 home
 c "p phase idle"
 s 6	# let the last 5-s stats window land
+pdump
 c "p phase end"
+pace_off
 B1=$(cpus backboardd); S1=$(cpus SpringBoard); T1=$(date +%s.%N)
 [ -n "${PROF:-}" ] && c "p prof dump"
 c "p disp"
@@ -206,4 +244,7 @@ python3 -I "$T/fps-parse.py" "$KLOG" "$RUN" "$P/logs/fpsbench2.tsv" \
 	temp0="$TEMP0" twait="$TWAIT" setvia="$SETVIA" pg1_pages="${PG1P:--}" pg1_cc="${PG1C:--}" chk_pages="$CHKP" \
 	chk_settings="$CHKS" chk_cc="$CHKC" ksrc="$KSRC"
 if [ -n "${PROF:-}" ]; then grep -a "SWEET PROF: \(done\|dump\)" "$KLOG" | tail -1; fi
+# (v4) frame consistency during interaction (bench-pace.py), one row per phase in logs/bench-pace.tsv
+[ "$PACE" = 1 ] && [ $SSH = 1 ] && python3 -I "$T/bench-pace.py" "$KLOG" "$RUN" --tsv "$P/logs/bench-pace.tsv" \
+	--hz "${HZ:-90}"
 rm -f "$SEG" /tmp/fpsbench-$$.png

@@ -13,7 +13,7 @@
 | Owner needed | Owner listening tests. |
 | Depends on | nothing |
 | Overlaps (coordinate) | TEL-04 |
-| Kernel changes | commits on `task/MED-06` in `xnu/src` (no patch numbers any more); old reserved range 1600-1609 |
+| Kernel changes | commits on `task/MED-06` in `xnu/src` |
 
 ## Read
 - claude/redfin-later-list.md (Speaker entry)

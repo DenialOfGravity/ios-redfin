@@ -13,7 +13,7 @@
 | Owner needed | Owner taps an NFC tag (needs one). |
 | Depends on | nothing |
 | Overlaps (coordinate) | none |
-| Kernel changes | commits on `task/NET-01` in `xnu/src` (no patch numbers any more); old reserved range 1550-1559 |
+| Kernel changes | commits on `task/NET-01` in `xnu/src` |
 
 ## Read
 - claude/redfin-status-2026-11-17-nfc.md

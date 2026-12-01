@@ -13,7 +13,7 @@
 | Owner needed | no |
 | Depends on | nothing |
 | Overlaps (coordinate) | none |
-| Kernel changes | commits on `task/TEL-09` in `xnu/src` (no patch numbers any more); old reserved range none (no kernel patches expected; ask the coordinator if you need one) |
+| Kernel changes | commits on `task/TEL-09` in `xnu/src` |
 
 ## Read
 - memory note: vmd stopped 2026-10-29, revisit when telephony works

@@ -2,7 +2,7 @@
  * netsvc: make a configured interface a network service iOS uses: publishes it in configd's dynamic
  * store, as IPConfiguration would for a configured interface, so IPMonitor makes it primary (default
  * route), mDNSResponder gets DNS servers and reachability says yes. Default: the USB link (ue0,
- * 192.168.7.2 via the Mac, which NATs for it: tools/mac-share.sh); wland publishes the WLAN's utun.
+ * 192.168.7.2 via the Mac, which NATs for it: tools/legacy/mac-share.sh); wland publishes the WLAN's utun.
  *   netsvc [up]                               publish ue0 (again)
  *   netsvc up IF ADDR MASK ROUTER DNS [DNS2]  publish IF (one service per interface name)
  *   netsvc down [IF]                          remove        netsvc show [IF]     dump the keys
