@@ -9,17 +9,21 @@ Why not fps: a static screen is supposed to refresh slowly, so frames per second
 number. What matters is whether, while the user interacts or an animation runs, every frame lands on the next vsync.
 
 Interaction frames ("active"), per frame in latch order (period = 1000/hz ms, gap = v * period):
-  touching   finger down at SwapBegin, or the gap began at most WIN ms after the last lift
-             (WIN: 1500 ms in the app open/close phases, whose animations outlive the tap; 700 ms elsewhere)
-  active     touching and (the previous frame was active, or v <= 8); or the previous frame was active and v <= 6
-             (a fling's deceleration after the window, as long as frames keep coming)
+  touching   finger down at SwapBegin, or the frame's gap began at most WIN ms after the last lift (WIN 1600 ms in
+             every phase: on rsys02 the smooth frames of page snaps, flings and app open/close end by 1.5 s after the
+             lift, p99; what CA draws later is the after-animation trickle -- clock, spinners, a few frames at 3-4
+             vsyncs with < 1 ms of GPU -- and counting it as stutter made most 'client' hitches, GPU-02 2026-12-01)
+  active     touching and (the previous frame was active, or v <= 8)
   start      touching, not active (the first frame after idle: its long gap is the time before the touch, not a hitch)
+  settle     active, v >= 3, a 'client' gap (no poll, no swap at the skipped ticks) and < 1 ms of GPU: the end of an
+             animation moving less than a pixel a frame, nothing new on screen; counted apart, not in the stats below
 Per phase over active frames:
   on-time %  v == 1 (the frame came one vsync after the previous one)
   v2         v == 2 (one vsync missed)
   hitch      v >= 3 (two or more missed: visible stutter)       stall  v >= 6 (>= 55 ms at 90 Hz)
   worst      the longest active frame interval (ms);  p95 / p99 of the active frame intervals (ms)
   lost/s     ms of missed vsyncs per second of active time (sum (v - 1) * period / sum v * period * 1000)
+  gpu>vs     % of active frames whose sub->gpudone exceeds one vsync (GPU-bound frames)
   gpu        sub->gpudone per active frame (the swapper's first GPU submit to the fence seen done: GPU time plus
              queueing behind earlier work), p50 / p95 / max ms
   causes     each hitch, first match (pace-k5.py's rules): ring (a tick where CA polled and the swap ring was full),
@@ -35,6 +39,7 @@ import statistics
 import sys
 
 APP_PHASES = ('open', 'close', 'open2', 'close2', 'launch')
+WIN_MS = 1600.0     # after the last lift (see the docstring)
 SETUP = ('pre', 'unlock', 'home', 'idle', 'end')    # the bench's own setup gestures: in the TSV, not in the tables
 PHASE_ORDER = ['unlock', 'pages', 'open', 'close', 'open2', 'settings', 'close2', 'launch', 'home', 'cc', 'idle']
 TS = re.compile(r'^\[\s*([\d.]+)\]')
@@ -55,7 +60,7 @@ NEED = [n for _, names in PARTS for n in names]
 DUMP = re.compile(r'SWEET PACE: dump n (\d+) lost (\d+)')
 COLS = ['run', 'label', 'phase', 'active', 'ontime_pct', 'v2', 'hitch', 'stall', 'worst_ms', 'p95_ms', 'p99_ms',
         'lost_ms_per_s', 'active_s', 'gpu_p50', 'gpu_p95', 'gpu_max', 'c_ring', 'c_thread', 'c_client', 'c_render',
-        'starts', 'frames', 'incomplete', 'ring_lost']
+        'starts', 'frames', 'incomplete', 'ring_lost', 'settle', 'gpu_over_pct']
 
 
 def pct(xs, q):
@@ -129,17 +134,14 @@ def analyse(marks, frames, hz):
         ph = phase(d['t'])
         if ph != prev_phase:
             prev_active, prev_phase = False, ph     # a phase starts from its own first touch
-        r = out.setdefault(ph, dict(frames=0, act=[], starts=0))
+        r = out.setdefault(ph, dict(frames=0, act=[], starts=0, settle=0))
         r['frames'] += 1
         v = int(d['v'])
         gap = v * period
         since_begin = d['sub'] + d['gate'] + d['gpu'] + d['dl']
         lift_at_start = d['up'] - (gap - since_begin)
-        win = 1500.0 if ph in APP_PHASES else 700.0
-        touching = d['down'] >= 1 or lift_at_start <= win
+        touching = d['down'] >= 1 or lift_at_start <= WIN_MS
         if touching and (prev_active or v <= 8):
-            active = True
-        elif prev_active and v <= 6:
             active = True
         else:
             active = False
@@ -148,7 +150,10 @@ def analyse(marks, frames, hz):
                 prev_active = True          # the chain starts here; this frame's gap is the idle before the touch
                 continue
         if active:
-            r['act'].append(d)
+            if v >= 3 and d['gpu'] < 1.0 and cause(d) == 'client':
+                r['settle'] += 1
+            else:
+                r['act'].append(d)
         prev_active = active
     res = collections.OrderedDict()
     for ph, r in out.items():
@@ -166,18 +171,19 @@ def analyse(marks, frames, hz):
             lost_ms_per_s=1000.0 * sum((v - 1) * period for v in vs) / tot if tot else 0.0, active_s=tot / 1000.0,
             gpu_p50=pct(g, 50), gpu_p95=pct(g, 95), gpu_max=max(g) if g else 0.0,
             c_ring=causes['ring'], c_thread=causes['thread'], c_client=causes['client'], c_render=causes['render'],
-            starts=r['starts'], frames=r['frames'])
+            starts=r['starts'], frames=r['frames'], settle=r['settle'],
+            gpu_over_pct=100.0 * sum(1 for x in g if x > period) / len(a) if a else 0.0)
     return res
 
 
 def fmt_row(ph, r):
     return (f"{ph:9s} {r['active']:6d} {r['ontime_pct']:6.1f}% {r['v2']:4d} {r['hitch']:5d} {r['stall']:5d} "
             f"{r['worst_ms']:7.1f} {r['p95_ms']:6.1f} {r['p99_ms']:6.1f} {r['lost_ms_per_s']:7.1f} "
-            f"{r['gpu_p50']:5.1f}/{r['gpu_p95']:5.1f}/{r['gpu_max']:5.1f}  "
+            f"{r['gpu_over_pct']:5.1f}% {r['gpu_p50']:5.1f}/{r['gpu_p95']:5.1f}/{r['gpu_max']:5.1f}  "
             f"ring {r['c_ring']} thread {r['c_thread']} client {r['c_client']} render {r['c_render']}")
 
 
-HEAD = ("phase     active on-time   v2 hitch stall worst_ms  p95ms  p99ms  lost/s  gpu p50/p95/max   "
+HEAD = ("phase     active on-time   v2 hitch stall worst_ms  p95ms  p99ms  lost/s gpu>vs  gpu p50/p95/max   "
         "hitch causes")
 
 
@@ -253,7 +259,8 @@ def summary_mode(argv):
                        gpu_p50=statistics.median(f('gpu_p50')), gpu_p95=statistics.median(f('gpu_p95')),
                        gpu_max=max(f('gpu_max')), c_ring=sum(int(r['c_ring']) for r in rs),
                        c_thread=sum(int(r['c_thread']) for r in rs), c_client=sum(int(r['c_client']) for r in rs),
-                       c_render=sum(int(r['c_render']) for r in rs))
+                       c_render=sum(int(r['c_render']) for r in rs),
+                       gpu_over_pct=sum(float(r.get('gpu_over_pct') or 0) * int(r['active']) for r in rs) / n)
             print(fmt_row(ph, agg) + f"   {100.0 * agg['hitch'] / n:5.1f}")
         print()
 
