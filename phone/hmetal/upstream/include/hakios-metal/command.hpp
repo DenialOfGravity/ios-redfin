@@ -57,6 +57,9 @@ uint64_t fillsDropped();
 // pixels (each draw's area), [2] passes resolved, [3] culled under a full-target cover, [4] under a part cover, [5] draws
 // a reader kept, [6] HM_DEADFILL=2 take-backs under a full-target cover (also in fillsDropped), [7] their pixels
 void cullStats(uint64_t out[8]);
+// (GPU-03) HM_GMEM_COVERED: passes drawn in tiles because their first draw covered the target (render.cpp)
+uint64_t coveredPasses();
+bool gmemCoveredOn();
 // (ws-hm-cull) HM_CULL: one draw of the open pass, as cullNote (render.cpp) saw it
 struct PassCullNote {
     size_t start = 0;                 // stream_ word where its words begin
@@ -607,6 +610,9 @@ private:
         // in BODIES, deduplicated among themselves from nothing (BODY_REGS) since each tile replays them after the
         // tile's own register writes, and closePass puts them in the tiles.
         bool gmem = false;
+        // (GPU-03) HM_GMEM_COVERED: the attachments the pass's first draw overwrites whole (an opaque cover of the
+        // target, render.cpp cullNote): closePass does not load them into the tiles whatever their load action
+        uint8_t coverLoad = 0;
         render::GmemPlan plan;
         pm4::Stream bodies;
         RegShadow bodyRegs;

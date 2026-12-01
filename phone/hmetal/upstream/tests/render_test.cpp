@@ -8581,6 +8581,60 @@ TEST(cull2_drops_dirty_rect_fills_under_a_scissored_whole_cover) {
     CHECK_EQ(c.delta(0), 4u);
 }
 
+// (GPU-03) HM_GMEM_COVERED=1: a pass whose first draw is an opaque cover of the whole target is drawn in tiles even with
+// GMEM off for the command buffer (HM_GMEM=0), and its target is not loaded into them (stored once a tile); the pass's
+// later blended draws are tiled too. Not for a blended first draw, a cover of part of the target, or with the switch off.
+TEST(gmem_covered_tiles_a_pass_whose_first_draw_covers_it_without_loading) {
+    struct Env {
+        explicit Env(const char* v) { setenv("HM_GMEM_COVERED", v, 1); }
+        ~Env() { unsetenv("HM_GMEM_COVERED"); }
+    };
+    auto run = [](int firstKind, uint32_t* gmemPasses, FakeGpu::Stats* st) {
+        CullRig c;
+        c.o.gmem = true;
+        Program cover = CullRig::lph("cover"), blend = CullRig::lph("layer");
+        blend.blend.enabled = true;
+        blend.blend.srcRgb = blend.blend.srcAlpha = 1;   // one, one-minus-source-alpha: CoreAnimation's source-over
+        blend.blend.dstRgb = blend.blend.dstAlpha = 5;
+        const uint64_t before = coveredPasses();
+        auto cb = c.r.queue->commandBuffer();
+        cb->setGmem(false);   // HM_GMEM=0
+        const Program& first = firstKind == 1 ? blend : cover;
+        const Bindings fb = firstKind == 2 ? c.rect(-1, -1, 0, 1) : c.rect(-1, -1, 1, 1);
+        CHECK(cb->draw(first, c.pass, wholeDraw(6), fb, Bindings{}, c.o));
+        CHECK(cb->draw(blend, c.pass, wholeDraw(6), c.rect(-0.5f, -0.5f, 0.5f, 0.5f), Bindings{}, c.o));
+        CHECK(cb->draw(blend, c.pass, wholeDraw(6), c.rect(-1, -1, 1, 1), Bindings{}, c.o));
+        cb->commit();
+        cb->waitUntilCompleted();
+        CHECK(cb->status() == CommandBuffer::kCompleted);
+        *gmemPasses = cb->counts().gmemPasses;
+        *st = c.r.fake->stats();
+        CHECK_EQ(st->faults, 0u);
+        return coveredPasses() - before;
+    };
+    uint32_t gp = 0;
+    FakeGpu::Stats st;
+    {
+        Env e("1");
+        render::reloadDrawEnvForTesting();
+        CHECK(gmemCoveredOn());
+        CHECK_EQ(run(0, &gp, &st), 1u);
+        CHECK_EQ(gp, 1u);
+        CHECK(st.tiles > 0);
+        CHECK_EQ(st.tileLoads, 0u);            // the cover's attachment is not loaded
+        CHECK_EQ(st.tileStores, st.tiles);     // and stored once a tile
+        CHECK_EQ(st.draws, 3 * st.tiles);      // every draw replayed in every tile
+        CHECK_EQ(run(1, &gp, &st), 0u);  // a blended first draw: sysmem
+        CHECK_EQ(gp, 0u);
+        CHECK_EQ(run(2, &gp, &st), 0u);  // a cover of half the target: sysmem
+        CHECK_EQ(gp, 0u);
+    }
+    render::reloadDrawEnvForTesting();
+    CHECK(!gmemCoveredOn());
+    CHECK_EQ(run(0, &gp, &st), 0u);   // the switch off: sysmem, as HM_GMEM=0 says
+    CHECK_EQ(gp, 0u);
+}
+
 // A reader between the victim and the cover that writes an attachment the cover leaves keeps the victim: tri_mrt into
 // colours 0 and 1 with a framebuffer fetch (every level), or blending into colour 1 (levels 1-2; at 3 blending reads
 // only colour 1, which the victim never wrote, so the victim goes). A fetching reader that writes only what the cover
