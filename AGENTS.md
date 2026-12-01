@@ -22,7 +22,7 @@
   Reading unknown physical addresses through /dev/pmem resets the phone: don't probe them. No automatic return to
   fastboot from the kernel (battery, thermal or anything else).
 - Device bring-up uses temporary `fastboot boot` images. The boot slot holds an older iOS image the owner flashed as a
-  fallback (`pa flashed` names it): flash a boot image only with the owner's explicit approval for that flash.
+  fallback (`pa flashed` names it; the manifest records it as `[flashed]`, the image that should run as `[boot]`): flash a boot image only with the owner's explicit approval for that flash.
   Never flash ABL, XBL, TZ, modem or other firmware
   partitions, never relock the bootloader on modified software, and keep the partition backups intact.
   Confirm each destructive step with the user before running it. Back to stock Android: `docs/boot.md`.

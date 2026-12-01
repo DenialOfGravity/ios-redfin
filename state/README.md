@@ -26,8 +26,14 @@ on the command line: a task tests its own with `git:task/<ID>:state/redfin.toml`
 
 ## Manifest sections
 
-- `[boot]` image, base, kernel_dir/branch/sha, `kernel_uuid` (= `kern.uuid` on the phone; `diff` checks it and
-  `kern.bootargs`), cmdline_file. Not applied: booting is `cycle`/`boot`.
+- `[boot]` the baseline: the image the phone should be running (it may be a RAM `fastboot boot` image). image, base,
+  kernel_dir/branch/sha, `kernel_uuid` (= `kern.uuid` on the phone; `diff` checks it and `kern.bootargs`),
+  cmdline_file. Not applied: booting is `cycle`/`boot`.
+- `[flashed]` the boot slot: what a power press or a reset boots. Same keys + `flashed` (date). Changes only when the
+  owner flashes; record it with `pa flashed NAME --manifest ~/wt/ID/state/redfin.toml`, commit, merge (`pa flashed`
+  alone shows the live record in `PF/state/flashed-boot.json` and whether main's manifest agrees). `diff` reports a
+  `[flashed]` older than `[boot]` as information (`flashed`), not drift, and names the fallback when the phone runs
+  it instead of the baseline (after a reset).
 - `[managed]` `roots` (what state.py may write), `ignore` (never listed: scratch, tmp, caches, live logs dirs,
   modem EFS), `volatile` (listed but never compared: logs, status files), `stock` (Apple's own), `firmware`
   (read-only for apply), `secret` (hash only, content never leaves the phone), `nohash` (dump speed).

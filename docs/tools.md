@@ -15,7 +15,7 @@ pa start TASK [--agent NAME] [--force]  take the phone for TASK: shown in pa sna
 pa end  release the phone        pa holder   who holds it (old name: pa lock)
 pa log [N] [--task T]  the journal: every action that changed the phone, every boot seen, notes
 pa note TEXT  journal something done by hand ("pressed power", "cellular data off")
-pa flashed [NAME]  the image flashed to the boot slot (what a power press boots; new images build on it)
+pa flashed [NAME] [--manifest FILE]
 pa approve flash-boot NAME  the OWNER, typing in a terminal: allow one pa flash-boot NAME within 30 min
 pa start ID --resume  take over a task whose session died: its checkpoints, worktree state, phone actions
 pa tasks [--all]  every task: state, owner, last activity, uncommitted files; STALE = doing but 2 h quiet
@@ -149,6 +149,7 @@ Output over CTX_MAX (60) lines is cut; the full text goes to logs/ctx-out/ (path
 | `pace-k5.py` | pace-k5.py KLOG [RUN]: xnu 1114 pacing ring (SWEET PACE: f lines from kern.sweet_pace_dump=1) per fpsbench phase. |
 | `phone-agent.sh` | phone-agent: lets Claude drive the phone from this WSL session through the shared project folder. |
 | `phonelog.py` | phonelog: what was done to the phone, by whom, and which kernel is really running. |
+| `prof/` | files: frame.py, mainpass.py, prof-an.py, prof.sh |
 | `pstk.py` | pstk.py OUT NAME... : pstack every phone process whose path contains NAME, symbolicate with ipsw + the |
 | `pwr-drain.sh` | pwr-drain.sh — PWR-03 repeatable battery drain & top-waker sampler (survives USB unplug). |
 | `quickwins-launchd.py` | Optional boot-time tweaks for the iOS root: launchd.plist jobs and one SpringBoard default. |

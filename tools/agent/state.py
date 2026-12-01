@@ -171,11 +171,12 @@ def tval(v):
     raise TypeError(type(v))
 
 
-SECTION_ORDER = ['meta', 'boot', 'managed', 'sysctl', 'sysctl_expect', 'process', 'file', 'bundle', 'link', 'flag',
+SECTION_ORDER = ['meta', 'boot', 'flashed', 'managed', 'sysctl', 'sysctl_expect', 'process', 'file', 'bundle', 'link', 'flag',
                  'retired']
 COMMENTS = {
     'meta': 'Desired state of the redfin phone. Edit in git, then `state apply` (tools/agent/state.py, state/README.md).',
     'boot': 'What runs: image/kernel/cmdline. Never applied by state.py (no reboots): `cycle` / `boot` do that; diff checks kern.uuid and kern.bootargs.',
+    'flashed': 'The boot slot: what a power press or a reset brings back. Changes only when the owner flashes (`pa flashed NAME --manifest FILE`); diff reports it apart from [boot], never as drift.',
     'managed': 'Paths state.py may write (roots) and how the dump is read. Outside roots or under firmware: apply refuses.',
     'sysctl': 'Applied at every boot: generated into /var/local/sweet-sysctl.conf (read by /var/local/bin/sweet-sysctl.sh, started from sensd-probe.sh = launchd job org.iosonpixel.sensdprobe). apply also sets the running value.',
     'sysctl_expect': 'Runtime values diff checks but that are NOT written to the conf (kernel defaults, boot-args); apply sets them with sctl.',
@@ -560,9 +561,9 @@ class Drift:
         return [i for i in self.items if i['kind'] in kinds]
 
 
-DRIFT_KINDS = ['held', 'boot', 'missing', 'hash', 'mode', 'owner', 'link', 'flag', 'secret', 'unexpected', 'sysctl',
+DRIFT_KINDS = ['held', 'boot', 'flashed', 'missing', 'hash', 'mode', 'owner', 'link', 'flag', 'secret', 'unexpected', 'sysctl',
                'process', 'retired', 'temp', 'temp-lost', 'dump']
-INFO_KINDS = {'retired', 'temp', 'dump', 'held'}  # reported, but not "drift" for the exit code
+INFO_KINDS = {'retired', 'temp', 'dump', 'held', 'flashed'}  # reported, but not "drift" for the exit code
 
 
 def manifest_paths(m):
@@ -661,9 +662,21 @@ def compute_diff(m, d):
         dr.add('dump', '', e)
     # boot
     b = m.get('boot', {})
-    if b.get('kernel_uuid') and d.h.get('kern.uuid') and b['kernel_uuid'] != d.h['kern.uuid']:
-        dr.add('boot', 'kernel', f"running kern.uuid {d.h['kern.uuid']} != manifest {b['kernel_uuid']} "
-                                 f"({b.get('kernel_dir', '?')}): boot the manifest's kernel with `cycle`, or adopt")
+    fl = m.get('flashed', {})
+    run_u = d.h.get('kern.uuid')
+    if b.get('kernel_uuid') and run_u and b['kernel_uuid'] != run_u:
+        if fl.get('kernel_uuid') == run_u:
+            dr.add('boot', 'kernel', f"running the flashed fallback {fl.get('image', '?')} (kern.uuid {run_u}), not the baseline "
+                                     f"{b.get('image', '?')} ({b['kernel_uuid']}): a reset or power press brought it back; "
+                                     f"fastboot boot {b.get('image', '?')} (`cycle`)")
+        else:
+            dr.add('boot', 'kernel', f"running kern.uuid {run_u} != manifest {b['kernel_uuid']} "
+                                     f"({b.get('image', '?')}, {b.get('kernel_dir', '?')}): boot the manifest's kernel with `cycle`, or adopt")
+    # (HK-04) the boot slot apart from the baseline: information, never drift
+    if fl.get('kernel_uuid') and b.get('kernel_uuid') and fl['kernel_uuid'] != b['kernel_uuid']:
+        dr.add('flashed', 'boot slot', f"holds {fl.get('image', '?')} ({fl.get('kernel_branch', '?')} {fl.get('kernel_sha', '')[:10]}), "
+                                       f"the baseline is {b.get('image', '?')}: a reset comes back on the older kernel until "
+                                       f"the owner flashes the baseline")
     if b.get('bootargs') and d.h.get('kern.bootargs') is not None and b['bootargs'].strip() != d.h['kern.bootargs'].strip():
         a, c = set(b['bootargs'].split()), set(d.h['kern.bootargs'].split())
         dr.add('boot', 'bootargs', f"only in manifest: {' '.join(sorted(a - c)) or '-'}; only running: {' '.join(sorted(c - a)) or '-'}")
@@ -849,7 +862,7 @@ def report(dr, d, m, as_json=False, out=sys.stdout):
         if len(its) > lim:
             print(f'  ... {len(its) - lim} more (--json for all)', file=out)
     if not real:
-        info = ', '.join(f'{k} {len(dr.of(k))}' for k in ('retired', 'temp') if dr.of(k))
+        info = ', '.join(f'{k} {len(dr.of(k))}' for k in ('retired', 'temp', 'flashed') if dr.of(k))
         print(f"state diff: no drift ({len(m.get('file', []))} files, {len(m.get('bundle', []))} bundles, "
               f"{len(m.get('flag', []))} flags, {len(m.get('sysctl', {})) + len(m.get('sysctl_expect', {}))} sysctls, "
               f"{len(m.get('process', []))} processes{'; ' + info if info else ''})", file=out)
@@ -1229,6 +1242,13 @@ def cmd_adopt(d, a, base=None):
     m = {'meta': {'schema': 1, 'device': 'redfin', 'adopted': now_utc().strftime('%Y-%m-%dT%H:%M:%SZ'),
                   'from_dump': (os.path.relpath(a.dump, PF) if a.dump and os.path.abspath(a.dump).startswith(PF + '/') else a.dump or ''), 'note': 'bootstrapped by state.py adopt; source = "unknown" entries need a decision (resolve or retire)'},
          'boot': adopt_boot(d, idx), 'managed': mg}
+    # (HK-04) the boot slot is not visible in a dump: carried over from the current manifest
+    try:
+        cur = load_manifest('')
+        if cur.get('flashed'):
+            m['flashed'] = cur['flashed']
+    except SystemExit:
+        pass
     # sysctls: the boot conf on the phone, the rest of the readable kern.sweet_* as runtime expectations
     c = d.content.get('/var/local/sweet-sysctl.conf')
     conf = parse_sysctl_conf(c[1].decode(errors='replace')) if c else {}
@@ -1653,6 +1673,11 @@ def summary(m):
     b = m.get('boot', {})
     out = [f"boot   image {b.get('image')} (base {b.get('base')}), kernel {b.get('kernel_branch')} {b.get('kernel_sha', '')[:10]} "
            f"({b.get('kernel_dir')}), cmdline {b.get('cmdline_file')}, kern.uuid {b.get('kernel_uuid')}"]
+    fl = m.get('flashed', {})
+    if fl:
+        out.append(f"flashed image {fl.get('image')} (boot slot, {fl.get('flashed', '?')}), kernel {fl.get('kernel_branch')} "
+                   f"{fl.get('kernel_sha', '')[:10]}, kern.uuid {fl.get('kernel_uuid')}"
+                   + ('' if fl.get('kernel_uuid') == b.get('kernel_uuid') else '  (older than [boot]: reflash when ready)'))
     for e in m.get('bundle', []) + [f for f in m.get('file', []) if f.get('source') not in ('unknown', 'firmware-copy')]:
         src = e.get('source', '')
         tag = f"{e.get('ref', '')} {e.get('sha', '')}".strip() or src
