@@ -3,10 +3,11 @@
 Generated from the task files by `pa tasks` tooling (track.py index) on every state change: do not edit it.
 The task file is the truth. Live view with activity and STALE flags: `pa tasks` (`--all` for done ones).
 
-## doing (1)
+## doing (2)
 
 | Task | Title | Owner | Priority | Value / complexity | Phone | Owner needed | Depends on |
 |---|---|---|---|---|---|---|---|
+| [GPU-01](GPU-01.md) | Metal performance: eliminate remaining UI/scroll hitches and 90 Hz swap->latch gap | mcp | tier 1 of 4 | 5/5 / 4/5 | heavy (A/B benchmarks, hm-trace, visual checks) | no (optional eyeball check for UBWC/GMEM visual cleanliness) | nothing |
 | [SYS-02](SYS-02.md) | Root-cause the spontaneous resets | mcp | tier 2 of 4 | 5/5 / 4/5 | light | no | SYS-01 (helps, not required) |
 
 ## blocked (1)
@@ -23,7 +24,7 @@ The task file is the truth. Live view with activity and STALE flags: `pa tasks` 
 | [MED-02](MED-02.md) | Camera: Time-lapse crash loop | unassigned | tier 3 of 4 | 2/5 / 3/5 | light | no | nothing |
 | [TEL-06b](TEL-06b.md) | Bluetooth HFP call audio | unassigned | tier 4 of 4 | 3/5 / 5/5 | heavy | Several calls with a BT headset. | TEL-06a |
 
-## todo (27)
+## todo (26)
 
 | Task | Title | Owner | Priority | Value / complexity | Phone | Owner needed | Depends on |
 |---|---|---|---|---|---|---|---|
@@ -52,7 +53,6 @@ The task file is the truth. Live view with activity and STALE flags: `pa tasks` 
 | [PWR-05](PWR-05.md) | Wireless and reverse charging research | unassigned | tier 4 of 4 | 1/5 / 4/5 | none | no | PWR-04 |
 | [TEL-09](TEL-09.md) | Visual Voicemail revisit | unassigned | tier 4 of 4 | 1/5 / 2/5 | light | no | nothing |
 | [TEL-10](TEL-10.md) | VoLTE / Wi-Fi calling research | unassigned | tier 4 of 4 | 2/5 / 5/5 | none | no | nothing |
-| [GPU-01](GPU-01.md) | Metal performance: eliminate remaining UI/scroll hitches and 90 Hz swap->latch gap | unassigned | - | ?/5 / ?/5 | none / light / heavy | no | nothing |
 | [TEL-11](TEL-11.md) | Mobile data activation retry storm (CommCenter ~290 % CPU, phone at 75-78 °C) | unassigned | - | 5 / 3 | light (read-only diagnosis first; one owner action) | yes: toggle Cellular Data off/on once (step 1); confirm the SIM's data plan still has allowance | nothing |
 
 ## done (22)

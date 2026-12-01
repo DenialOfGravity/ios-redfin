@@ -2,30 +2,56 @@
 
 | | |
 |---|---|
-| State | todo |
-| Owner | unassigned |
+| State | doing |
+| Owner | mcp |
 | Branch | `task/GPU-01` (worktree `~/wt/GPU-01`) |
-| Priority | - |
-| Value / complexity | ?/5 / ?/5 |
-| Phone use | none / light / heavy |
-| Owner needed | no |
+| Priority | tier 1 of 4 |
+| Value / complexity | 5/5 / 4/5 |
+| Phone use | heavy (A/B benchmarks, hm-trace, visual checks) |
+| Owner needed | no (optional eyeball check for UBWC/GMEM visual cleanliness) |
 | Depends on | nothing |
-| Related | - |
+| Related | `ui90-ubwc-gmem`, `ui90-memless`, `ui90-ubwcfetch`, `SYS-02` |
 | Kernel changes | commits on `task/GPU-01` in `xnu/src` |
 
 ## Problem
 
-(what is wrong or missing, with the evidence)
+On the `main` (`rint01` / `rsys02`) baseline with `HakiosMetal.bundle` (`ui90-upstream-port` `fb4583c7`) and 90 Hz direct scanout (`kern.sweet_fb_hz=90`, fixed 625 MHz GPU):
+
+- **UI frame rate plateaus around ~40 fps** (`fpsbench2.tsv` `ui90-upstream-port-p3`: 39.6 fps overall — Pages 41.1, Settings 38.3, CC 39.7). GPU is only **23.8% busy** (6.02 ms/frame), but `swap->latch` averages **15.3 ms**, missing the 11.1 ms 90 Hz vsync budget and snapping to 2-vsync pacing.
+- **10–23.4 ms `gem-new` allocation hitches** (`logs/hmt/safv-ts-1126.txt`: 186 allocs = 495.8 ms, 2.67 ms mean, up to 23.4 ms for 2.6–13.8 MB buffers; 282 hitch events). `kern.sweet_gpu_pool_v2` is currently **`0`** (`sweetui90=29` clears bit 1) even though the `io_submap` boot bug was fixed in `16c05a61`, so allocations above `HM_HEAP_MAX_KB` (1 MB) synchronously `ml_io_map` + `bzero` on `backboardd`'s render thread.
+- **Full-screen `backboardd` composites run in sysmem** (`fixed_vert_lph_spc+fixed_frag_lph_cph` = 4202.8 ms across 953 `1125x2436` passes @ 4.2–8.7 ms/pass, >90% of GPU time) because `HM_UBWC_DISPLAY=1` scanout targets are refused by `main`'s GMEM path and `HM_GMEM=auto` peak-draw heuristics keep 34-draw passes in sysmem.
+- **Unmerged/disabled optimizations:** `ui90-ubwc-gmem` (`HM_GMEM_UBWC=1`, `HM_GMEM_ATEND=1`), `ui90-ubwcfetch` (full fetch barrier on UBWC targets), `ui90-memless` (memoryless attachments), `HM_TEX_CACHE=0` (fixed in `454ed878`/`dcfc5f52`), `HM_UBWC_RT=0`, and `blit` CPU stalls (1.34 ms/call, 26% of `hm` CPU).
+- **Active fallbacks (`pa fallback`):** `Maps`, `CollectionsPoster`, and `mediaserverd` are tripped onto `SweetMetal2`.
 
 ## Goal
 
+Eliminate `gem-new` allocation spikes, move `backboardd`'s full-screen UBWC composites into GMEM cleanly, cut `swap->latch` toward/below the 11.1 ms 90 Hz budget, and clear remaining `HakiosMetal` crash trips — with zero visual artefacts (CC slider, App Library, dock, Safari, Photos).
+
 ## Steps
 
-1. 
+1. **Part 1 — Eliminate `gem-new` allocation hitches (`kern.sweet_gpu_pool_v2=1` + reuse cache):**
+   - Inspect `sweet_gpool.c` and `SweetAccelerator.cpp` (`fReuse[]` 64 MB / 16 slots, `sweet_gpu_pool_v2` runtime toggle).
+   - Enable `kern.sweet_gpu_pool_v2=1` live on the phone and A/B benchmark (`fpsbench2` + Safari/UI `hm-trace` or `kern.sweet_gpu_pool_zero` stats) to verify background zeroing eliminates `gem-new` spikes with zero instability.
+   - If `pool_v2` is clean, promote `sweet_gpu_pool_v2` default on (or update `sweetui90=31` / kernel default) and tune `fReuse[]` / `HM_RT_CACHE` if >1 MB transient buffers still miss.
+2. **Part 2 — Full-screen UBWC composites in GMEM (`ui90-ubwc-gmem` + `ui90-ubwcfetch`):**
+   - Port/cherry-pick `1f4308bf` (`HM_GMEM_UBWC`), `360f8e2a` (`HM_GMEM_ATEND`), and `c2eb4bd6` (`ubwcfetch`) onto `task/GPU-01`, build `HakiosMetal.bundle`, and A/B test on `backboardd` (GPU ms/frame, `swap->latch`, visual check of CC/App Library/dock/Safari).
+3. **Part 3 — Memoryless attachments (`ui90-memless`):**
+   - Bisect `HM_MEMLESS_OFF` bits on the phone to isolate the clean subset and merge.
+4. **Part 4 — Audit `blit` CPU stalls (1.34 ms/call), `HM_TEX_CACHE=1`, `HM_UBWC_RT=1` (with `ubwcfetch`), and `swap->latch` gap:**
+   - Profile remaining non-GPU `swap->latch` latency and push UI frame pacing past the 11.1 ms 90 Hz threshold.
+5. **Part 5 — Triage `Maps` & `CollectionsPoster` `HakiosMetal` crash trips:**
+   - Inspect crash reports, fix root causes in `HakiosMetal`, and clear fallback markers.
 
 ## Done when
 
+- `kern.sweet_gpu_pool_v2=1` verified stable and `gem-new` hitch spikes eliminated (<1 ms mean, no 10+ ms spikes).
+- `backboardd` full-screen UBWC composites running in GMEM with measurably lower GPU ms/frame and `swap->latch`, zero visual artefacts.
+- Smoke test passed (10 min, 0 panics, 0 new CRASH lines, display/touch/Wi-Fi/cellular ok) and changes merged into `main`.
+
 ## Stop and report if
 
-## Result log
+- `pool_v2=1` triggers GPU faults, visual corruption, or instability.
+- `HM_GMEM_UBWC` or `HM_UBWC_RT` introduces CC/dock/App Library visual corruption that cannot be isolated cleanly.
 
+## Result log
+- 2026-12-01 01:18 mcp [rsys02 (E44DB69C)]: Brief written and assigned to GPU-01/gemini; starting Part 1 (A/B test kern.sweet_gpu_pool_v2=1 + reuse cache / gem-new hitch elimination).
