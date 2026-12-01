@@ -3,11 +3,10 @@
 Generated from the task files by `pa tasks` tooling (track.py index) on every state change: do not edit it.
 The task file is the truth. Live view with activity and STALE flags: `pa tasks` (`--all` for done ones).
 
-## doing (3)
+## doing (2)
 
 | Task | Title | Owner | Priority | Value / complexity | Phone | Owner needed | Depends on |
 |---|---|---|---|---|---|---|---|
-| [GPU-01](GPU-01.md) | Metal performance: eliminate remaining UI/scroll hitches and 90 Hz swap->latch gap | mcp | tier 1 of 4 | 5/5 / 4/5 | heavy (A/B benchmarks, hm-trace, visual checks) | no (optional eyeball check for UBWC/GMEM visual cleanliness) | nothing |
 | [SYS-02](SYS-02.md) | Root-cause the spontaneous resets | mcp | tier 2 of 4 | 5/5 / 4/5 | light | no | SYS-01 (helps, not required) |
 | [HK-03](HK-03.md) | Agent tooling: cut shell bypass and context use (redfin-mcp fixes, Claude ctx nudges) | HK-03/claude | - | 3/5 / 2/5 | none | restart of the running MCP server after merge | nothing |
 
@@ -29,9 +28,11 @@ The task file is the truth. Live view with activity and STALE flags: `pa tasks` 
 
 | Task | Title | Owner | Priority | Value / complexity | Phone | Owner needed | Depends on |
 |---|---|---|---|---|---|---|---|
+| [GPU-03](GPU-03.md) | Static-prefix reuse and hidden-draw removal for CoreAnimation's full-screen passes (the wallpaper stack) | unassigned | tier 1 of 4 | 5/5 / 4/5 | heavy (profiles, v4 bench A/B, pixel diffs) | no | GPU-01 merged (its result is the baseline: HakiosMetal `188fa00d` + `HM_MEMLESS=1`) |
 | [NET-04](NET-04.md) | Bluetooth on the kernel bridge: validation incl. LE | unassigned | tier 1 of 4 | 3/5 / 2/5 | light | Owner pairs headphones and an LE device (watch/tracker/keyboard) if available. | nothing |
 | [RES-01](RES-01.md) | Never-tried feature sweep | unassigned | tier 1 of 4 | 3/5 / 1/5 | heavy (interactive) | Some items need the owner (USB-C audio adapter, USB stick, BT LE device). | nothing |
 | [SEN-03](SEN-03.md) | Night Shift: validate the hardware matrix path | unassigned | tier 1 of 4 | 3/5 / 2/5 | light | Owner eyeballs the colour change. | nothing |
+| [DSP-01](DSP-01.md) | Display-plane composition: CoreAnimation's multi-layer swaps on MDP pipes, and the wallpaper as its own layer | unassigned | tier 2 of 4 | 5/5 if the gates pass / 5/5 | heavy (display engine work, scanout tests, v4 bench) | no | nothing |
 | [KMV-01](KMV-01.md) | Move venusd into a kernel video driver | unassigned | tier 2 of 4 | 4/5 / 4/5 | heavy | no | nothing |
 | [MED-04a](MED-04a.md) | Camera back end M0: ICP/BPS/IPE desk work | unassigned | tier 2 of 4 | 4/5 / 4/5 | none | no | nothing |
 | [MED-05](MED-05.md) | Camera: ultra-wide, flash and anti-banding validation | unassigned | tier 2 of 4 | 3/5 / 2/5 | heavy | Owner: one bright-light anti-banding check and a flash photo in a dim room. | nothing |
@@ -53,14 +54,13 @@ The task file is the truth. Live view with activity and STALE flags: `pa tasks` 
 | [PWR-05](PWR-05.md) | Wireless and reverse charging research | unassigned | tier 4 of 4 | 1/5 / 4/5 | none | no | PWR-04 |
 | [TEL-09](TEL-09.md) | Visual Voicemail revisit | unassigned | tier 4 of 4 | 1/5 / 2/5 | light | no | nothing |
 | [TEL-10](TEL-10.md) | VoLTE / Wi-Fi calling research | unassigned | tier 4 of 4 | 2/5 / 5/5 | none | no | nothing |
-| [DSP-01](DSP-01.md) | Display-plane composition: CoreAnimation's multi-layer swaps on MDP pipes, and the wallpaper as its own layer | unassigned | - | ?/5 / ?/5 | none / light / heavy | no | nothing |
-| [GPU-03](GPU-03.md) | Static-prefix reuse and hidden-draw removal for CoreAnimation's full-screen passes (the wallpaper stack) | unassigned | - | ?/5 / ?/5 | none / light / heavy | no | nothing |
 | [TEL-11](TEL-11.md) | Mobile data activation retry storm (CommCenter ~290 % CPU, phone at 75-78 °C) | unassigned | - | 5 / 3 | light (read-only diagnosis first; one owner action) | yes: toggle Cellular Data off/on once (step 1); confirm the SIM's data plan still has allowance | nothing |
 
-## done (24)
+## done (25)
 
 | Task | Title | Owner | Priority | Value / complexity | Phone | Owner needed | Depends on |
 |---|---|---|---|---|---|---|---|
+| [GPU-01](GPU-01.md) | Metal performance: eliminate remaining UI/scroll hitches and 90 Hz swap->latch gap | mcp | tier 1 of 4 | 5/5 / 4/5 | heavy (A/B benchmarks, hm-trace, visual checks) | no (optional eyeball check for UBWC/GMEM visual cleanliness) | nothing |
 | [HK-01](HK-01.md) | Retire leftover stand-ins and temp tools | unassigned | tier 1 of 4 | 3/5 / 2/5 | light | Owner OK needed for any file deletion on the phone. | nothing |
 | [HK-02](HK-02.md) | Phone state drift cleanup | unassigned | tier 1 of 4 | 3/5 / 1/5 | light | Owner OK for deletions. | nothing |
 | [KMV-04](KMV-04.md) | boot.conf defaults into the kernel | unassigned | tier 1 of 4 | 4/5 / 2/5 | heavy (boots) | no | nothing |
@@ -83,5 +83,5 @@ The task file is the truth. Live view with activity and STALE flags: `pa tasks` 
 | [TEL-03](TEL-03.md) | Signal bars on home and lock screen | unassigned | tier 2 of 4 | 3/5 / 3/5 | light | no | TEL-02 (do after; may fix this) |
 | [SEN-02](SEN-02.md) | True Tone feasibility | unassigned | tier 3 of 4 | 2/5 / 3/5 | light | no | SEN-01 |
 | [SYS-05](SYS-05.md) | Design: booting the kernel without the PC | unassigned | tier 3 of 4 | 4/5 / 4/5 | none | Owner decision required before ANY implementation (safety rule: boot images RAM-only). | nothing |
-| [GPU-02](GPU-02.md) | Bench v4: frame consistency during interaction (per-frame pacing ring) and app open/close animations, via pa and the MCP | unassigned | - | ?/5 / ?/5 | none / light / heavy | no | nothing |
+| [GPU-02](GPU-02.md) | Bench v4: frame consistency during interaction (per-frame pacing ring) and app open/close animations, via pa and the MCP | GPU-02/claude | - | 4/5 / 2/5 | light (test runs) | no | nothing |
 | [INT-01](INT-01.md) | One integration pass onto the rtel06b baseline, kernel as a git tree, camera 1257 as private overlay | HK-tools/claude | - | 5 / 5 | heavy at the end (boot + smoke test), owner call test | yes: the call test before main moves | nothing |
