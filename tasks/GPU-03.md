@@ -56,20 +56,19 @@ heavy home-page frames under the 11.1 ms budget, and the same mechanism lowering
    whole render area takes back every draw before it in the pass (sysmem; the recorded words since the pass start), and
    the pass's colour load becomes DontCare. Host tests on the fake GPU: same pixels with and without; refusals (blend,
    discard, partial cover, MRT, a draw that writes a buffer). Phone: pixel diff + v4 bench.
-3. **Static-prefix reuse** (`HM_PREFIX_CACHE`, default off until verified). Per pass kind (target size/format, the
-   pass's ordinal in the frame), keep last frame's prefix signature: each draw's program + pipeline state, vertex and
-   constant hashes, textures + content generation, viewport/scissor. When the first K >= 4 draws match the previous
-   frame's and the first of them is opaque over the whole target (so the result does not depend on what was loaded):
-   - the first time (full scissor), record the prefix as usual, then copy the target into a cache image of the same
-     format and layout (UBWC: a UBWC copy) and go on;
-   - later frames: record one copy from the cache instead of the K draws (a partial scissor copies only its rectangle),
-     then the rest of the pass as usual;
-   - any mismatch, a texture write, a pass that does not start with the prefix: the cache is dropped and rebuilt only
-     after N matching frames. Memory: one 11 MB image per cached pass kind, counted in the pool, freed when idle.
-   Host tests: bit-identical output across frames with and without; invalidation on each input; partial scissors.
-4. **Phone checks**: pixel-identical screenshots with the cache on and off (linear display `HM_UBWC_DISPLAY=0` for
+3. **Covered passes in GMEM** (`HM_GMEM_COVERED`, default off until verified; replaces the static-prefix cache, owner
+   decision 2026-12-01). The poster wallpaper moves with device motion once the gyroscope reports (LOC-03), so a cache
+   of unchanged draws would mostly miss, and CoreAnimation's dirty rectangles already skip what does not change. Make
+   the redraw cheaper instead: a sysmem pass whose first surviving draw (after HM_CULL) is an opaque cover of its whole
+   render area does not need its old pixels, so draw it in tiles (GMEM) with no load: the blended layers above blend
+   on-chip and the target is stored once, instead of each layer's read-modify-write in DRAM. Host tests: same pixels
+   as sysmem; refusals (no cover, partial cover, MRT the cover leaves, fetch before the cover). Phone: pixel check +
+   v4 bench A/B. GPU-01 W5 (colour fills not cheaper in GMEM) says measure, not assume.
+   *Parked:* `HM_PREFIX_CACHE` (static-prefix reuse) until LOC-03 makes parallax real; then measure per-draw changes
+   with HM_PREFIX_DUMP (it may only pay with Reduce Motion on).
+4. **Phone checks**: pixel-identical screenshots with each switch on and off (linear display `HM_UBWC_DISPLAY=0` for
    readable shots: CC, App Library, dock, home pages, Safari, Photos); v4 bench 3 interleaved runs per variant
-   (`pa fpsbench`, `pa benchsum`): baseline, +HM_OCCLUDE, +HM_PREFIX_CACHE, both; profile heavy frames again
+   (`pa fpsbench`, `pa benchsum`): baseline vs +HM_GMEM_COVERED; profile heavy frames again
    (`tools/agent/prof/prof.sh`).
 5. **If time allows, the rest of GPU-01's open list**: CC's other full-screen passes and its blur chain (2.6 full-screen
    passes a frame); the warm open's one-off 1127x2438 / 1028x2052 passes of 13-33 ms (the app snapshot); why
