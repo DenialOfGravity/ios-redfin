@@ -2389,6 +2389,9 @@ SYSCTL_INT(_kern, OID_AUTO, sweet_present_nolayer, CTLFLAG_RW | CTLFLAG_LOCKED, 
 extern uint32_t sweet_present_layers;      /* 1262 */
 SYSCTL_INT(_kern, OID_AUTO, sweet_present_layers, CTLFLAG_RW | CTLFLAG_LOCKED, &sweet_present_layers, 0,
     "SWEET FB 1262: bit 0 = a swap keeps the layers it does not set and its 2-4 live layers are composited by the GPU (0 = one layer only); 1263: bit 1 (2) premultiplied blend, bit 2 (4) third panel buffer");
+extern uint32_t sweet_mdp_layers;          /* DSP-01 */
+SYSCTL_UINT(_kern, OID_AUTO, sweet_mdp_layers, CTLFLAG_RW | CTLFLAG_LOCKED, &sweet_mdp_layers, 0,
+    "SWEET FB DSP-01: bit 0 = 2-layer MDP Source Split scanout (VIG0=l0, VIG1=l1, bank-2 SMMU), bit 1 = 1-layer Source Split, bit 2 = verbose trace");
 /* 1186: display off blanks the panel (DCS 0x28 + 0x51 0), display on restores it (SweetFramebuffer.cpp) */
 extern uint32_t sweet_fb_sleep_blank;
 SYSCTL_UINT(_kern, OID_AUTO, sweet_fb_sleep_blank, CTLFLAG_RW | CTLFLAG_LOCKED, &sweet_fb_sleep_blank, 0,
