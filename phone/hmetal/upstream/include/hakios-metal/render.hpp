@@ -592,6 +592,9 @@ struct GmemPlan {
 // holds every attachment's pixels (CoreAnimation's main pass draws into two screens at once). False with *why
 // otherwise (the pass then runs in sysmem, as before).
 bool gmemPlan(const RenderPass& pass, GmemPlan* plan, std::string* why, uint32_t likely = ~0u);
+// (ui90 ubwc-gmem) HM_GMEM_UBWC=1: a compressed (UBWC) colour attachment in GMEM, its tiles loaded and stored through
+// its flags by the event blit (tu_clear_blit.cc event_blit_run with ubwc); off by default. -1: the environment again
+void setGmemUbwcForTesting(int on);
 // PLAN's bins over the render area AREA (X0 Y0 X1 Y1 inclusive, inside the window): turnip's tiling of a render area
 // (tu_tiling_config_update_tile_layout) -- the grid's corner at the area's aligned down, the bins as wide as the plan's
 // (gmemPlan picks the width; a fetch's descriptor holds it), as tall as every attachment's room holds. A pass whose draws touch a corner of the screen is drawn in the

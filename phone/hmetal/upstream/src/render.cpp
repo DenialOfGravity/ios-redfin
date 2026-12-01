@@ -2818,6 +2818,15 @@ uint32_t alignUp(uint32_t v, uint32_t a) { return (v + a - 1) / a * a; }
 uint32_t divUp(uint32_t v, uint32_t d) { return (v + d - 1) / d; }
 }  // namespace
 
+static std::atomic<int> gGmemUbwcTest{-1};
+void setGmemUbwcForTesting(int on) { gGmemUbwcTest = on; }
+static bool gmemUbwcOn() {
+    const int t = gGmemUbwcTest.load();
+    if (t >= 0) return t != 0;
+    static const bool on = [] { const char* e = getenv("HM_GMEM_UBWC"); return e != nullptr && atoi(e) != 0; }();
+    return on;
+}
+
 static bool gmemDepthOn() {
     static const bool on = [] { const char* e = getenv("HM_GMEM_DEPTH"); return e != nullptr && atoi(e) != 0; }();
     return on;
@@ -2846,7 +2855,7 @@ bool gmemPlan(const RenderPass& pass, GmemPlan* plan, std::string* why, uint32_t
             return refuse(why, which + ": GMEM takes single-sampled 4- and 8-byte float formats");
         }
         if (a.level >= t.levels()) return refuse(why, which + ": no such level");
-        if (t.compressed()) return refuse(why, which + ": compressed, which the tiles' loads and stores do not serve yet");
+        if (t.compressed() && !gmemUbwcOn()) return refuse(why, which + ": compressed (HM_GMEM_UBWC=1: its tiles loaded and stored through its flags)");
         const TextureLevel L = t.level(a.level);
         if (L.width != W || L.height != H) return refuse(why, which + ": not the window's size, " + n(W) + "x" + n(H));
         // The event blit moves whole 16 x 4 granules: past the right edge it reads and writes the row's padding, past
@@ -3086,9 +3095,20 @@ void encodeGmem(pm4::Stream& stream, const RenderPass& pass, const GmemPlan& pla
         const Texture& t = *a.texture;
         const FormatInfo& f = t.info();
         const uint64_t base = t.levelAddress(a.level) + (a.slice != 0 ? uint64_t(a.slice) * t.sliceBytes() : 0);
-        regs(stream, REG_A6XX_RB_BLIT_DST_INFO,
-             {rbBlitDstInfo(colorFmt(f), TILE6_LINEAR, f.swap), uint32_t(base), uint32_t(base >> 32), uint32_t(t.level(a.level).pitch) >> 6});
-        regs(stream, REG_A6XX_RB_BLIT_FLAG_DST, {0, 0, 0});
+        if (t.compressed()) {
+            // (ui90 ubwc-gmem) a UBWC image: its tiled layout (TILE6_3, WZYX: the CCU ignores a tiled layout's swap,
+            // fd6_pipe2swap), FLAGS, and its flag buffer as RB_MRT_FLAG_BUFFER has it (tu_clear_blit.cc event_blit_run)
+            regs(stream, REG_A6XX_RB_BLIT_DST_INFO,
+                 {rbBlitDstInfo(colorFmt(f), TILE6_3, WZYX) | A6XX_RB_BLIT_DST_INFO_FLAGS, uint32_t(base), uint32_t(base >> 32),
+                  uint32_t(t.level(a.level).pitch) >> 6});
+            regs(stream, REG_A6XX_RB_BLIT_FLAG_DST,
+                 {uint32_t(t.flagAddress()), uint32_t(t.flagAddress() >> 32),
+                  A6XX_RB_MRT_FLAG_BUFFER_PITCH_PITCH(t.flagPitch()) | A6XX_RB_MRT_FLAG_BUFFER_PITCH_ARRAY_PITCH(t.flagLayerSize() >> 2)});
+        } else {
+            regs(stream, REG_A6XX_RB_BLIT_DST_INFO,
+                 {rbBlitDstInfo(colorFmt(f), TILE6_LINEAR, f.swap), uint32_t(base), uint32_t(base >> 32), uint32_t(t.level(a.level).pitch) >> 6});
+            regs(stream, REG_A6XX_RB_BLIT_FLAG_DST, {0, 0, 0});
+        }
         reg(stream, REG_A6XX_RB_BLIT_BASE_GMEM, plan.base[i]);
         reg(stream, REG_A6XX_RB_BLIT_INFO, rbBlitInfo(type, false));
         event(stream, BLIT);

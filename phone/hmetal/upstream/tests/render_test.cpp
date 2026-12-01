@@ -6058,6 +6058,65 @@ TEST(a_pass_in_gmem_loads_and_stores_every_tile_in_place) {
     }
 }
 
+// (ui90 ubwc-gmem) HM_GMEM_UBWC: a pass into a compressed target in GMEM -- off, the plan refuses it (sysmem as before);
+// on, every tile loaded and stored by the event blit through the image's flags (TILE6_3, WZYX, FLAGS, its flag buffer:
+// the fake judges each), the draws run in the tiles with the MRT state of sysmem, and the image then samples as one
+// written in compressed form. A small target and backboardd's full screen (the rows' padding past 2436 in reach).
+TEST(a_compressed_target_in_gmem_is_loaded_and_stored_through_its_flags) {
+    NoDeadFill noDeadFill;
+    struct Back { ~Back() { render::setGmemUbwcForTesting(-1); } } back;
+    for (const auto& [w, h] : {std::pair<uint32_t, uint32_t>{64, 64}, {1125, 2436}}) {
+        Rig r;
+        auto u = ubwcTarget(r, w, h);
+        if (u == nullptr) return;
+        RenderPass a;
+        a.color0 = u.get();
+        render::GmemPlan p;
+        std::string why;
+        render::setGmemUbwcForTesting(0);
+        CHECK(!render::gmemPlan(a, &p, &why));
+        CHECK(why.find("compressed") != std::string::npos);
+        render::setGmemUbwcForTesting(1);
+        CHECK(render::gmemPlan(a, &p, &why));
+        // first written in sysmem (a Clear), so that the tiles' loads read an image written in compressed form
+        RenderPass first = a;
+        first.load = LoadAction::kClear;
+        auto cb0 = r.queue->commandBuffer();
+        CHECK(cb0->draw(flatProgram(), first, wholeDraw(3, w, h), Bindings{}, Bindings{}));
+        cb0->commit();
+        cb0->waitUntilCompleted();
+        const auto s0 = r.fake->stats();
+        render::Options o;
+        o.gmem = true;
+        auto cb = r.queue->commandBuffer();
+        CHECK(cb->draw(flatProgram(), a, wholeDraw(3, w, h), Bindings{}, Bindings{}, o));
+        CHECK(cb->draw(flatProgram(), a, wholeDraw(3, w, h), Bindings{}, Bindings{}, o));
+        cb->commit();
+        cb->waitUntilCompleted();
+        CHECK(cb->status() == CommandBuffer::kCompleted);
+        const auto s1 = r.fake->stats();
+        CHECK_EQ(s1.faults, 0u);
+        if (s1.faults != 0) std::printf("       %s\n", s1.lastFault.c_str());
+        CHECK_EQ(cb->counts().gmemPasses, 1u);
+        CHECK_EQ(s1.ubwcTileLoads - s0.ubwcTileLoads, p.tiles());
+        CHECK_EQ(s1.ubwcTileStores - s0.ubwcTileStores, p.tiles());
+        CHECK_EQ(s1.draws - s0.draws, 2 * p.tiles());
+        // sampled after: read through its flags, as an image written compressed
+        auto t = target(r);
+        RenderPass tp;
+        tp.color0 = t.get();
+        Sampler smp = nearestClamp();
+        Bindings fsb;
+        fsb.textures = {u.get()};
+        fsb.samplers = {&smp};
+        CHECK(runAll(r, [&](CommandBuffer& c) { CHECK(c.draw(texProgram(), tp, wholeDraw(6), Bindings{}, fsb)); }));
+        const auto s2 = r.fake->stats();
+        CHECK(s2.ubwcSamples - s1.ubwcSamples >= 1u);
+        CHECK_EQ(s2.faults, 0u);
+        if (s2.faults != 0) std::printf("       %s\n", s2.lastFault.c_str());
+    }
+}
+
 // the twin of the test above: the same pass without its loads (gmemLoad off) stores the 0xcd GMEM held, every pixel
 // wrong -- so the coordinates surviving above is the loads' doing, not the model leaving memory alone
 TEST(a_gmem_store_without_its_load_shows) {

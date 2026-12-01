@@ -165,6 +165,7 @@ public:
         uint32_t ubwcFetchDraws = 0, ubwcFetchFlushed = 0;
         std::string lastUbwcFetch;
         uint32_t tileLoads = 0, tileStores = 0;   // event blits, carried out between memory and the model's GMEM
+        uint32_t ubwcTileLoads = 0, ubwcTileStores = 0;   // (ui90 ubwc-gmem) those through a UBWC image's flags (bytes not modelled)
         uint32_t tileClears = 0;    // ...and clears in GMEM
         uint32_t binningPasses = 0, binnedDraws = 0, binData = 0;   // binning passes, the draws in them, tiles told their streams
         uint64_t storedPixels = 0;  // pixels the stores wrote: the whole target once, granule padding included, when the tiles tile it
