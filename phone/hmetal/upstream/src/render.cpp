@@ -4568,38 +4568,41 @@ static float halfToFloat(uint16_t h) {
     float v = e == 0 ? std::ldexp(float(m), -24) : e == 31 ? (m ? NAN : INFINITY) : std::ldexp(float(m | 0x400), int(e) - 25);
     return s ? -v : v;
 }
-bool fillAsClear(const Program& program, const RenderPass& pass, const Draw& d, const Bindings& vs, const Bindings& fs, double rgba[4]) {
-    if (pass.color0 == nullptr || pass.depth != nullptr || pass.stencil != nullptr || pass.color0->samples() != 1) return false;
-    if (d.indirect != nullptr || d.instanceCount != 1) return false;
+bool fillAsClear(const Program& program, const RenderPass& pass, const Draw& d, const Bindings& vs, const Bindings& fs, double rgba[4],
+                 const char** why) {
+    auto no = [&](const char* w) { *why = w; return false; };
+
+    if (pass.color0 == nullptr || pass.depth != nullptr || pass.stencil != nullptr || pass.color0->samples() != 1) return no("pass");
+    if (d.indirect != nullptr || d.instanceCount != 1) return no("indirect/instances");
     const Stage& F = program.fs;
-    if (F.k.numTextureSlots != 0 || F.hasKill || F.fbRead) return false;
+    if (F.k.numTextureSlots != 0 || F.hasKill || F.fbRead) return no("fs samples/kills/fetches");
     uint32_t bary = 0;
     for (uint32_t i = 0; i < F.numInputs; i++) {
         const StageInput& in = F.inputs[i];
         if (in.sysval) continue;
-        if (!in.bary || in.slot != 32 || in.compmask != 0xf) return false;
+        if (!in.bary || in.slot != 32 || in.compmask != 0xf) return no("fs input not VAR0 xyzw");
         bary++;
     }
-    if (bary != 1) return false;
+    if (bary != 1) return no("fs varyings != 1");
     const Stage& V = program.vs;
-    if (V.k.name == nullptr || strcmp(V.k.name, "fixed_vert_lph_spc") != 0) return false;
+    if (V.k.name == nullptr || strcmp(V.k.name, "fixed_vert_lph_spc") != 0) return no("vs not fixed_vert_lph_spc");
     uint8_t outReg = 0xff;
     for (uint32_t i = 0; i < V.numOutputs; i++) if (V.outputs[i].slot == 32) outReg = V.outputs[i].regid;
-    if (outReg == 0xff) return false;
+    if (outReg == 0xff) return no("vs writes no VAR0");
     int attr = -1;
     for (uint32_t i = 0; i < V.numInputs; i++) {
         const StageInput& in = V.inputs[i];
         if (!in.sysval && in.regid == outReg && in.compmask == 0xf && in.slot >= 15) attr = int(in.slot) - 15;   // VERT_ATTRIB_GENERIC0
     }
-    if (attr < 0 || attr >= int(kMaxVertexAttributes)) return false;
+    if (attr < 0 || attr >= int(kMaxVertexAttributes)) return no("VAR0 not an attribute passed through");
     const PassCullNote cn = cullNote(program, pass, d, vs, fs, 0, false);
-    if (!(cn.cover && cn.full && cn.writes == 1 && cn.over == 1)) return false;
+    if (!(cn.cover && cn.full && cn.writes == 1 && cn.over == 1)) return no("not an opaque whole-target cover of colour 0");
     const VertexAttribute& at = program.vertexDescriptor.attributes[attr];
     const uint32_t sz = at.format == VertexFormat::kHalf4 ? 8 : at.format == VertexFormat::kFloat4 ? 16 : at.format == VertexFormat::kUChar4Normalized ? 4 : 0;
-    if (sz == 0 || at.bufferIndex >= vs.buffers.size() || vs.buffers[at.bufferIndex].buffer == nullptr) return false;
+    if (sz == 0 || at.bufferIndex >= vs.buffers.size() || vs.buffers[at.bufferIndex].buffer == nullptr) return no("attribute format");
     const Binding& b = vs.buffers[at.bufferIndex];
     const VertexLayout& L = program.vertexDescriptor.layouts[at.bufferIndex];
-    if (L.step != VertexStep::kPerVertex || L.stride == 0) return false;
+    if (L.step != VertexStep::kPerVertex || L.stride == 0) return no("attribute not per-vertex");
     uint8_t first[16];
     for (uint32_t v = 0; v < d.vertexCount; v++) {
         uint64_t id = d.vertexStart + v;
@@ -4607,25 +4610,25 @@ bool fillAsClear(const Program& program, const RenderPass& pass, const Draw& d, 
             const uint64_t isz = d.indexType == 0 ? 2 : 4;
             bool c = false;
             const uint8_t* ip = render::cpuView(d.indexBuffer, d.indexOffset + v * isz, isz, &c);
-            if (ip == nullptr) return false;
+            if (ip == nullptr) return no("index read");
             uint32_t x = 0;
             memcpy(&x, ip, isz);
-            if (int64_t(x) + d.baseVertex < 0) return false;
+            if (int64_t(x) + d.baseVertex < 0) return no("negative base vertex");
             id = uint64_t(int64_t(x) + d.baseVertex);
         }
         const uint64_t off = b.offset + id * L.stride + at.offset;
-        if (off + sz > b.buffer->length()) return false;
+        if (off + sz > b.buffer->length()) return no("vertex past the buffer");
         bool c = false;
         const uint8_t* q = render::cpuView(b.buffer, off, sz, &c);
-        if (q == nullptr) return false;
+        if (q == nullptr) return no("vertex read");
         if (v == 0) memcpy(first, q, sz);
-        else if (memcmp(first, q, sz) != 0) return false;
+        else if (memcmp(first, q, sz) != 0) return no("colour differs across vertices");
     }
     for (int i = 0; i < 4; i++) {
         if (at.format == VertexFormat::kHalf4) { uint16_t h; memcpy(&h, first + 2 * i, 2); rgba[i] = halfToFloat(h); }
         else if (at.format == VertexFormat::kFloat4) { float f; memcpy(&f, first + 4 * i, 4); rgba[i] = f; }
         else rgba[i] = first[i] / 255.0;
-        if (!std::isfinite(rgba[i])) return false;
+        if (!std::isfinite(rgba[i])) return no("colour not finite");
         rgba[i] = std::min(1.0, std::max(0.0, rgba[i]));   // (a UNORM target clamps what the fragment stage writes)
     }
     return true;
@@ -5109,7 +5112,19 @@ bool CommandBuffer::draw(const Program& program, const RenderPass& passGiven, co
     // (GPU-04) HM_FILL2D: a pass that would open with CoreAnimation's whole-target plain fill opens with a Clear instead
     if (!joins && fill2dOn() && !(options.gmem && gmem_) && !gmemCoveredOn()) {
         double rgba[4];
-        if (fillAsClear(program, pass, d, *vsb, *fsb, rgba)) {
+        const char* why = nullptr;
+        const bool ok = fillAsClear(program, pass, d, *vsb, *fsb, rgba, &why);
+        {   // (prototype) the first conversions and refusals said, for the phone check
+            static std::atomic<int> said{0};
+            if (said.fetch_add(1, std::memory_order_relaxed) < 60) {
+                const auto [W, H] = render::windowOf(pass);
+                char line[200];
+                snprintf(line, sizeof line, "fill2d: %ux%u %s %s rgba %.4f %.4f %.4f %.4f", W, H, program.name ? program.name : "?",
+                         ok ? "-> clear" : why, ok ? rgba[0] : 0.0, ok ? rgba[1] : 0.0, ok ? rgba[2] : 0.0, ok ? rgba[3] : 0.0);
+                render::notify(line);
+            }
+        }
+        if (ok) {
             RenderPass cleared = pass;
             cleared.load = LoadAction::kClear;
             for (int i = 0; i < 4; i++) cleared.clearColor[i] = rgba[i];
