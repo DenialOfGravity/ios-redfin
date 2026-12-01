@@ -2,30 +2,68 @@
 
 | | |
 |---|---|
-| State | todo |
-| Owner | unassigned |
+| State | doing |
+| Owner | GPU-04/claude |
 | Branch | `task/GPU-04` (worktree `~/wt/GPU-04`) |
-| Priority | - |
-| Value / complexity | ?/5 / ?/5 |
-| Phone use | none / light / heavy |
+| Priority | tier 1 of 4 (the GPU work after GPU-03's cull fix) |
+| Value / complexity | 4/5 / 3/5 |
+| Phone use | heavy (hmbench, profiles, v4 bench) |
 | Owner needed | no |
-| Depends on | nothing |
-| Related | - |
-| Kernel changes | commits on `task/GPU-04` in `xnu/src` |
+| Depends on | GPU-03's HM_CULL fix merged (HakiosMetal ffac7d0edc: the baseline) |
+| Related | GPU-01 (profile; closed), GPU-03 (wallpaper stack; GMEM verdict), GPU-02 (bench v4), LOC-03 (gyro: parallax) |
+| Kernel changes | none expected (HakiosMetal core + plug-in: `phone/hmetal`) |
 
 ## Problem
 
-(what is wrong or missing, with the evidence)
+GPU-01 is closed; its open list and one of its numbers need a home, corrected:
+
+- **Untextured colour fills are slow everywhere.** `hmbench` re-run on rdsp01b (GPU-03, 2026-12-01, HakiosMetal
+  46f411aa, 1080x2340 BGRA8 target, 30 frames, GPU ms per frame of a cleared pass + 4 full-screen quads):
+
+  | workload | sysmem | GMEM (HM_GMEM=2) |
+  |---|---|---|
+  | W2 clear only | 1.1 | 1.0 |
+  | W5 4 vertex-colour quads, opaque | 9.1-9.5 | 11.0 |
+  | W6 the same, alpha-blended | 9.1 | 9.5-10.9 |
+  | W7 4 textured quads, alpha-blended | 7.7-7.9 | 3.5-4.1 |
+
+  A full-screen colour fill costs ~2.2 ms in sysmem *and* in tiles, while a textured blended layer costs ~1.7 ms in
+  sysmem and ~0.6 ms in tiles. A fill should be the cheapest draw there is; in tiles it should be nearly free. So it is
+  bound by something other than memory (fragment shader codegen, output precision, varyings, raster), and CoreAnimation
+  draws such fills everywhere (backgrounds, panels, the dirty-rect fills HM_CULL does not catch).
+  *Correction to GPU-01:* its "W7 3.7 ms" was measured in tiles; in sysmem W7 is ~7.7 ms (~1.7 ms a layer).
+- **Control Center's blur chain**: ~2.6 full-screen passes a frame (GPU-01 profile, `logs/hmt/gpu01-prof-1201-1500`).
+- **The warm app open's one-off 1127x2438 / 1028x2052 passes of 13-33 ms** (the app snapshot).
+- Ruled out already (do not retry without new evidence): GMEM for CA's full-screen passes, even covered with no load
+  (GPU-03 HM_GMEM_COVERED: every one of ~40 draws replayed in ~38 tiles; Settings gpu p50 4.4 -> 15.4 ms); the
+  static-prefix cache (parked until LOC-03 makes parallax real).
 
 ## Goal
 
+Lower the GPU time of the draws CoreAnimation makes most, for every screen: fills first, then the CC blur chain, then
+the app-open snapshot passes. Pixels identical.
+
 ## Steps
 
-1. 
+1. **Fills**: compare the ir3 code and the state hm emits for `tri_color_fs` (W5) and `tri_tex_fs` (W7), and for CA's
+   `fixed_frag_lph_cph` fill variants; candidate causes: full- vs half-precision colour output, varying count and
+   interpolation mode, per-sample or other raster state, register footprint / wave occupancy. Quick hmbench A/B per
+   candidate (a switch each).
+2. **CC blur chain**: profile CC's passes (`tools/agent/prof`), what each pass is (downsample, blur, composite), its
+   size and cost; candidate cheaper encodings. Quick checks only.
+3. **App-open snapshot passes**: what draws them and why 13-33 ms. Quick checks only.
+4. Only for candidates with a clear win in quick checks: full v4 bench A/B(/C), 3 interleaved runs each, pixel check,
+   smoke test, default on, merge.
 
 ## Done when
 
+- Each of the three areas has a verdict with evidence (fixed, or why not); the fixes that win are default on, merged,
+  with v4 bench numbers and zero pixel differences.
+
 ## Stop and report if
+
+- A fix needs a change to Apple's binaries or CoreAnimation behaviour (not allowed): report instead.
+- Any pixel difference that cannot be explained, or a GPU fault.
 
 ## Result log
 
