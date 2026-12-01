@@ -25,7 +25,7 @@ The task file is the truth. Live view with activity and STALE flags: `pa tasks` 
 | [MED-02](MED-02.md) | Camera: Time-lapse crash loop | unassigned | tier 3 of 4 | 2/5 / 3/5 | light | no | nothing |
 | [TEL-06b](TEL-06b.md) | Bluetooth HFP call audio | unassigned | tier 4 of 4 | 3/5 / 5/5 | heavy | Several calls with a BT headset. | TEL-06a |
 
-## todo (26)
+## todo (25)
 
 | Task | Title | Owner | Priority | Value / complexity | Phone | Owner needed | Depends on |
 |---|---|---|---|---|---|---|---|
@@ -53,10 +53,9 @@ The task file is the truth. Live view with activity and STALE flags: `pa tasks` 
 | [PWR-05](PWR-05.md) | Wireless and reverse charging research | unassigned | tier 4 of 4 | 1/5 / 4/5 | none | no | PWR-04 |
 | [TEL-09](TEL-09.md) | Visual Voicemail revisit | unassigned | tier 4 of 4 | 1/5 / 2/5 | light | no | nothing |
 | [TEL-10](TEL-10.md) | VoLTE / Wi-Fi calling research | unassigned | tier 4 of 4 | 2/5 / 5/5 | none | no | nothing |
-| [HK-04](HK-04.md) | Manifest: [boot] (baseline) and [flashed] (boot slot) as separate sections | unassigned | - | ?/5 / ?/5 | none / light / heavy | no | nothing |
 | [TEL-11](TEL-11.md) | Mobile data activation retry storm (CommCenter ~290 % CPU, phone at 75-78 °C) | unassigned | - | 5 / 3 | light (read-only diagnosis first; one owner action) | yes: toggle Cellular Data off/on once (step 1); confirm the SIM's data plan still has allowance | nothing |
 
-## done (26)
+## done (27)
 
 | Task | Title | Owner | Priority | Value / complexity | Phone | Owner needed | Depends on |
 |---|---|---|---|---|---|---|---|
@@ -72,6 +71,7 @@ The task file is the truth. Live view with activity and STALE flags: `pa tasks` 
 | [TEL-04](TEL-04.md) | Call audio polish and validation | unassigned | tier 1 of 4 | 4/5 / 2/5 | heavy (calls) | Owner places/answers test calls and reports what they hear. | nothing |
 | [TEL-06a](TEL-06a.md) | Bluetooth during calls: safe refusal + chip recovery | unassigned | tier 1 of 4 | 4/5 / 2/5 | heavy | One call with BT headphones connected. | nothing |
 | [DSP-01](DSP-01.md) | Display-plane composition: CoreAnimation's 2-layer swaps on MDP pipes (Source Split + MDP SMMU) | DSP-01/gemini | tier 2 of 4 | 4/5 (zero-copy Photos/Camera/Video 2-layer scanout + MDP SMMU) / 4/5 | heavy (display engine work, SMMU bank 2, scanout tests, visual diff) | no | nothing |
+| [HK-04](HK-04.md) | Manifest: [boot] (baseline) and [flashed] (boot slot) as separate sections | HK-04/claude | tier 2 of 4 | 3/5 / 2/5 | light (state diff reads) | no | nothing |
 | [LOC-01](LOC-01.md) | GNSS: first fix and the Maps blue dot | unassigned | tier 2 of 4 | 4/5 / 4/5 | light | One unplugged run at the window (~10 min) and possibly an outdoor run. | TEL-01 (for airplane A/B; optional) |
 | [MED-03](MED-03.md) | Video: decode plug-in update, zero-copy decode, HEVC/CBR properties | unassigned | tier 2 of 4 | 3/5 / 3/5 | light | no | nothing |
 | [NET-02](NET-02.md) | Wi-Fi robustness on the kernel driver (scan stall, firmware reset, 5 GHz) | unassigned | tier 2 of 4 | 4/5 / 3/5 | heavy | no | nothing |
