@@ -8703,45 +8703,6 @@ TEST(gmem_is_shared_among_the_attachments_a_passs_like_touched) {
         cb->setGmemMinDraws(1);
         cb->setGmemOff(gmemOff);
         for (const Program* p : draws) CHECK(cb->draw(*p, a, wholeDraw(3, 1125, 2436), Bindings{}, Bindings{}));
-// (redfin memless) HM_MEMLESS: a memoryless attachment in a GMEM pass. CoreAnimation's composite draws into the screen
-// and a memoryless second target; the plug-in gives the first draw the descriptor's load (DontCare) and the later draws
-// a Load, and an Unknown store action is a Store. HM_MEMLESS=0: the memoryless one is stored like any other (its
-// memory written every tile); 1: once its encoder has ended, it is neither loaded nor stored -- the screen alone is.
-namespace {
-struct MemlessEnv {
-    explicit MemlessEnv(const char* v) {
-        if (v != nullptr) setenv("HM_MEMLESS", v, 1); else unsetenv("HM_MEMLESS");
-        render::reloadMemlessForTesting();
-    }
-    ~MemlessEnv() {
-        unsetenv("HM_MEMLESS");
-        render::reloadMemlessForTesting();
-    }
-};
-}  // namespace
-
-TEST(memless_a_memoryless_attachment_lives_in_the_tiles_alone) {
-    const Program mrt{kernels::tri_flat_vs_air, kernels::tri_mrt_fs_air, Linkage{}, "tri_mrt"};
-    for (int mode = 0; mode < 2; mode++) {
-        MemlessEnv env(mode ? "1" : "0");
-        Rig r;
-        auto t = target(r, 1125, 2436, kTextureUsageRenderTarget | kTextureUsageRead, PixelFormat::kBGRA8Unorm);
-        auto u = target(r, 1125, 2436, kTextureUsageRenderTarget | kTextureUsageRead, PixelFormat::kBGRA8Unorm);
-        u->setMemoryless(true);
-        fillCoords(*t);
-        fillCoords(*u, 0x80000000u);
-        RenderPass a;
-        a.color0 = t.get();
-        a.more[0].texture = u.get();
-        a.more[0].load = LoadAction::kDontCare;
-        a.more[0].store = StoreAction::kStore;
-        render::GmemPlan p;
-        CHECK(render::gmemPlan(a, &p, nullptr));
-        auto cb = r.queue->commandBuffer();
-        CHECK(cb->draw(mrt, a, wholeDraw(3, 1125, 2436), Bindings{}, Bindings{}));
-        a.more[0].load = LoadAction::kLoad;   // (the plug-in's: the later draws load what the first left)
-        CHECK(cb->draw(mrt, a, wholeDraw(3, 1125, 2436), Bindings{}, Bindings{}));
-        cb->encoderEnd();
         cb->commit();
         cb->waitUntilCompleted();
         CHECK(cb->status() == CommandBuffer::kCompleted);
@@ -8831,6 +8792,52 @@ TEST(a_gmem_pass_of_more_draw_words_than_one_ib2_counts_runs_every_draw) {
     CHECK_EQ(s.faults, 0u);
     CHECK(cb->counts().gmemPasses == 1 && s.tiles == 1);
     CHECK_EQ(s.draws - before, kDraws);
+}
+
+// (redfin memless) HM_MEMLESS: a memoryless attachment in a GMEM pass. CoreAnimation's composite draws into the screen
+// and a memoryless second target; the plug-in gives the first draw the descriptor's load (DontCare) and the later draws
+// a Load, and an Unknown store action is a Store. HM_MEMLESS=0: the memoryless one is stored like any other (its
+// memory written every tile); 1: once its encoder has ended, it is neither loaded nor stored -- the screen alone is.
+namespace {
+struct MemlessEnv {
+    explicit MemlessEnv(const char* v) {
+        if (v != nullptr) setenv("HM_MEMLESS", v, 1); else unsetenv("HM_MEMLESS");
+        render::reloadMemlessForTesting();
+    }
+    ~MemlessEnv() {
+        unsetenv("HM_MEMLESS");
+        render::reloadMemlessForTesting();
+    }
+};
+}  // namespace
+
+TEST(memless_a_memoryless_attachment_lives_in_the_tiles_alone) {
+    const Program mrt{kernels::tri_flat_vs_air, kernels::tri_mrt_fs_air, Linkage{}, "tri_mrt"};
+    for (int mode = 0; mode < 2; mode++) {
+        MemlessEnv env(mode ? "1" : "0");
+        Rig r;
+        auto t = target(r, 1125, 2436, kTextureUsageRenderTarget | kTextureUsageRead, PixelFormat::kBGRA8Unorm);
+        auto u = target(r, 1125, 2436, kTextureUsageRenderTarget | kTextureUsageRead, PixelFormat::kBGRA8Unorm);
+        u->setMemoryless(true);
+        fillCoords(*t);
+        fillCoords(*u, 0x80000000u);
+        RenderPass a;
+        a.color0 = t.get();
+        a.more[0].texture = u.get();
+        a.more[0].load = LoadAction::kDontCare;
+        a.more[0].store = StoreAction::kStore;
+        render::GmemPlan p;
+        CHECK(render::gmemPlan(a, &p, nullptr));
+        auto cb = r.queue->commandBuffer();
+        CHECK(cb->draw(mrt, a, wholeDraw(3, 1125, 2436), Bindings{}, Bindings{}));
+        a.more[0].load = LoadAction::kLoad;   // (the plug-in's: the later draws load what the first left)
+        CHECK(cb->draw(mrt, a, wholeDraw(3, 1125, 2436), Bindings{}, Bindings{}));
+        cb->encoderEnd();
+        cb->commit();
+        cb->waitUntilCompleted();
+        CHECK(cb->status() == CommandBuffer::kCompleted);
+        const auto s = r.fake->stats();
+        CHECK_EQ(s.faults, 0u);
         CHECK_EQ(cb->counts().gmemPasses, 1u);
         CHECK_EQ(s.tiles, p.tiles());
         CHECK_EQ(s.tileLoads, p.tiles());                     // the screen alone, in either mode (the first draw's DontCare)
@@ -8915,7 +8922,7 @@ TEST(memless_an_untouched_memoryless_attachment_takes_no_bins) {
     a.more[0].load = LoadAction::kDontCare;
     render::GmemPlan full, lean;
     CHECK(render::gmemPlan(a, &full, nullptr));
-    CHECK(render::gmemPlan(a, &lean, nullptr, 2));
+    CHECK(render::gmemPlan(a, &lean, nullptr, ~0u, 2));
     CHECK(lean.skip == 2 && lean.bpp[1] == 0 && lean.tiles() < full.tiles());
     uint32_t tiles = 0;
     for (int frame = 0; frame < 3; frame++) {
