@@ -1017,15 +1017,15 @@ note = "AirFair moved aside (FairPlay off; KNOWN-GOOD rk3a notes)"
 
 [[bundle]]
 path = "/var/local/hmetal/lib/HakiosMetal.bundle"
-source = "builds/hmetal-mesa/ui90-upstream-port-fb4583c72a/bench/HakiosMetal.bundle"
+source = "builds/hmetal-mesa/task_GPU-01-188fa00d18/bench/HakiosMetal.bundle"
 target = "hmetal-mesa"
-ref = "ui90-upstream-port"
-sha = "fb4583c72a"
-note = "2026-11-27 (owner default): ui90-upstream-port fb4583c72a = ui90 + upstream Metal port (Phase 1+2 + Points 1 & 2: IB2 stream splitting, CommandQueue lifetime, CB lock deadlock, cache fstat hardening, last-4 wrapped IOSurface cache, bounds/quarantine/slice-level-link fixes, GMEM partial-screen/DontCare/light-fetch-barrier, 512-word PM4 pre-reserve, HM_COMPILE_TLS, 64KB setBytes arena, 3x spec queues, placement heaps, HM_SPEC_CTRL_ONLY, AIR fuzz hardening). Verified 39.6 fps / 6.02 ms GPU / 0 dropped. Previous: 2b527810a3."
+ref = "task/GPU-01"
+sha = "188fa00d18"
+note = "2026-12-01 (GPU-01 result): task/GPU-01 188fa00d18 = fb4583c72a (the previous default, ui90-upstream-port) + deferred blits (a3532ff1: cb_copy/fill/blit/mipmaps no longer syncAll under HM_DEFER) + the UBWC full fetch barrier (b3863fcc) + HM_GMEM_UBWC / HM_GMEM_ATEND (off by default) + ui90-memless (memoryless attachments, HM_MEMLESS, on in the env) + a notice when a VSC overflow turns binning off. Judged by the v4 bench (gpu01-v4-A..E, gpu01-final-C): neutral to slightly better than fb4583c72a (pages on-time 67 -> ~70%, Settings 96.6 -> ~97.5%). Previous: ui90-upstream-port fb4583c72a."
 restart = "backboardd"
 CFBundleIdentifier = "org.redfin.hakios-metal-bench"
 CFBundleVersion = "1"
-files = { HakiosMetal = "5ec5c99f667196e590b40dc943d3c61f26c4e5a600108c9a2af6a29d86897670", "Info.plist" = "4e5e31dbeee1dddbe8cee3b74cbe495dd24ffeb0849aeca21fc9b0405417aebe", "_CodeSignature/CodeResources" = "81b334af56b32501a6755a0408266301e0fd3c4651b0ac91b1118673070ca5b4" }
+files = { HakiosMetal = "d333dc64814bb9c4aaed616233d84e9892287057e82413ab33a14205cfcad0b9", "Info.plist" = "4e5e31dbeee1dddbe8cee3b74cbe495dd24ffeb0849aeca21fc9b0405417aebe", "_CodeSignature/CodeResources" = "3a228381df309854abb198893dce344f23944157d842dc5c6fada9cad36cfa47" }
 
 [[bundle]]
 path = "/var/local/hmetal/lib/SweetMetal2.bundle"
@@ -1384,6 +1384,8 @@ HM_DEFER=1
 *:HM_FETCH_ORDER=1
 HM_GMEM=auto
 HM_GATE_FLAG=1
+# 2026-12-01 (GPU-01): memoryless attachments (MTLStorageModeMemoryless) kept in the tiles, never stored or made anew; pixel-identical (CC, App Library), v4 bench neutral to slightly better
+HM_MEMLESS=1
 *:HM_SCRATCH_FOLD=1
 
 # 2026-11-26: Safari / WebKit.GPU smoothness (safari-nob3a8: bbd GPU 13.99->12.65 ms, mean interval 19.7->16.1 ms, swipe 4+v 15->10, 56-67 fps).
