@@ -24,6 +24,18 @@
  *   (GPU-04) W9 W8 alpha-blended; W10 W7 opaque (blending off): which of shader and blend state decides a layer's cost
  *   (GPU-04) W11 W7 sampled with a bias from a constant (tri_texb_fs: samb in the shader, as CoreAnimation's image
  *   layers; bias 0, so W7's pixels); W12 the same opaque (W10's twin)
+ * (GPU-05) what the textured workloads (W3 W7 W10 W11 W12) sample and where every workload draws:
+ *   --size WxH   the target's size (default 1080x2340; CoreAnimation's display pass is 1125x2436)
+ *   --src KIND[:WxH]   the source texture (WxH default: the target's size, so sampled 1:1):
+ *       t256   the 256x256 RGBA8 pattern stretched (default; shared + ShaderRead alone, so the plug-in makes it UBWC)
+ *       ubwc   BGRA8, shared, ShaderRead alone: compressed by the plug-in (hm_compress; CA's g3 / u1 layers)
+ *       lin    BGRA8 over an IOSurface of its own: linear rows (CA's g1 layers, e.g. 1326x1160)
+ *       buf    BGRA8 over an MTLBuffer's rows (64-byte pitch): linear (CA's g2)
+ *       astc   ASTC_4x4_LDR, shared, -replaceRegion: in whole blocks (CA's wallpaper: 1125x2436 ASTC); valid single-partition
+ *              CEM-12 blocks, 2-bit 4x4 weights, endpoints from the pattern
+ *     the BGRA8 pattern: smooth gradients with +-12 noise (a photo compresses about as badly), alpha 96..255
+ *   --rt surf|priv   the target: an IOSurface (default, linear, checksummed) or a private BGRA8 render target
+ *       (compressed under HM_UBWC_RT=1 in the environment, as CA's private targets would be; linear under 0; no checksum)
  * Per workload, after the warm-up: CPU encode us/frame (command buffer through -endEncoding) and us/draw, the commit
  * call's cost, commit->completed ms (completion handler), the GPU's own span (GPUStartTime/GPUEndTime where the
  * device gives both), frames/s with one frame in flight (commit, wait) and with three (a semaphore of 3), and the
@@ -49,8 +61,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
-#define W 1080
-#define H 2340
+static int W = 1080, H = 2340;   /* (GPU-05) --size */
 #define TEX 256
 
 /* what Metal.framework sends a plug-in's device class (MTLRegisterDevices) */
@@ -149,6 +160,57 @@ static void dcivac(const void *p, size_t n)
 #endif
 }
 
+/* (GPU-05) the full-size source pattern: smooth gradients plus +-12 of noise per channel, alpha 96..255 (BGRA order) */
+static uint32_t hash32(uint32_t x)
+{
+	x ^= x >> 16;
+	x *= 0x7feb352dU;
+	x ^= x >> 15;
+	x *= 0x846ca68bU;
+	x ^= x >> 16;
+	return x;
+}
+static uint8_t clamp8(int v) { return (uint8_t)(v < 0 ? 0 : v > 255 ? 255 : v); }
+static void pattern_bgra(uint8_t *dst, size_t pitch, int w, int h)
+{
+	for (int y = 0; y < h; y++) {
+		uint8_t *r = dst + (size_t)y * pitch;
+		for (int x = 0; x < w; x++) {
+			uint32_t n = hash32((uint32_t)(y * 4099 + x));
+			int nb = (int)(n & 31) - 16, ng = (int)((n >> 5) & 31) - 16, nr = (int)((n >> 10) & 31) - 16;
+			r[x * 4 + 0] = clamp8(40 + (190 * x) / (w > 1 ? w - 1 : 1) + (nb * 3) / 4);
+			r[x * 4 + 1] = clamp8(30 + (200 * y) / (h > 1 ? h - 1 : 1) + (ng * 3) / 4);
+			r[x * 4 + 2] = clamp8(128 + (((x >> 6) ^ (y >> 6)) & 1 ? 60 : -60) + (nr * 3) / 4);
+			r[x * 4 + 3] = (uint8_t)(96 + ((x + y) * 159) / (w + h > 2 ? w + h - 2 : 1));
+		}
+	}
+}
+static void setbits(uint8_t *b, int at, int n, uint32_t v)
+{
+	for (int i = 0; i < n; i++) {
+		int k = at + i;
+		if ((v >> i) & 1)
+			b[k >> 3] |= (uint8_t)(1u << (k & 7));
+		else
+			b[k >> 3] &= (uint8_t)~(1u << (k & 7));
+	}
+}
+/* one ASTC 4x4 block: block mode 0x042 (4x4 weight grid, 2-bit weights, one plane), one partition, CEM 12 (LDR RGBA
+ * direct; 8 endpoint values in 64 of the 79 free bits: range 0..255), endpoints (r0 r1 g0 g1 b0 b1 a0 a1) from the pattern
+ * at the block's corners, the 32 weight bits from the top of the block down */
+static void astc_block(uint8_t *b, const uint8_t lo[4], const uint8_t hi[4], uint32_t weights)
+{
+	memset(b, 0, 16);
+	setbits(b, 0, 11, 0x042);
+	setbits(b, 11, 2, 0);
+	setbits(b, 13, 4, 12);
+	const uint8_t v[8] = { lo[2], hi[2], lo[1], hi[1], lo[0], hi[0], lo[3], hi[3] };   /* BGRA in -> R G B A pairs */
+	for (int i = 0; i < 8; i++)
+		setbits(b, 17 + 8 * i, 8, v[i]);
+	for (int k = 0; k < 32; k++)
+		setbits(b, 127 - k, 1, (weights >> k) & 1);
+}
+
 /* (GPU-04) whether the comma-separated LIST names NAME exactly */
 static int listHas(const char *list, const char *name)
 {
@@ -168,6 +230,7 @@ int main(int argc, char **argv)
 	@autoreleasepool {
 		const char *which = NULL, *only = NULL, *dump = NULL, *logpath = NULL;
 		const char *libpath = "/var/local/hmetal/hmbench.metallib", *reg = NULL;
+		const char *srcSpec = "t256", *rtSpec = "surf";   /* (GPU-05) */
 		int frames = 300, warm = 30;
 		for (int i = 1; i < argc; i++) {
 			if (!strcmp(argv[i], "--device") && i + 1 < argc) which = argv[++i];
@@ -178,7 +241,12 @@ int main(int argc, char **argv)
 			else if (!strcmp(argv[i], "--log") && i + 1 < argc) logpath = argv[++i];
 			else if (!strcmp(argv[i], "--lib") && i + 1 < argc) libpath = argv[++i];
 			else if (!strcmp(argv[i], "--register") && i + 1 < argc) reg = argv[++i];
-			else { fprintf(stderr, "usage: hmbench --device m2v|hm [--frames N] [--warm N] [--only W1,..] [--dump DIR] [--log FILE] [--lib F]\n"); return 2; }
+			else if (!strcmp(argv[i], "--size") && i + 1 < argc) {   /* (GPU-05) */
+				if (sscanf(argv[++i], "%dx%d", &W, &H) != 2 || W < 64 || H < 64 || W > 4096 || H > 4096) { fprintf(stderr, "--size WxH\n"); return 2; }
+			}
+			else if (!strcmp(argv[i], "--src") && i + 1 < argc) srcSpec = argv[++i];   /* (GPU-05) */
+			else if (!strcmp(argv[i], "--rt") && i + 1 < argc) rtSpec = argv[++i];   /* (GPU-05) */
+			else { fprintf(stderr, "usage: hmbench --device m2v|hm [--frames N] [--warm N] [--only W1,..] [--dump DIR] [--log FILE] [--lib F] [--size WxH] [--src t256|ubwc|lin|buf|astc[:WxH]] [--rt surf|priv]\n"); return 2; }
 		}
 		if (!which || (strcmp(which, "m2v") && strcmp(which, "hm"))) {
 			fprintf(stderr, "hmbench: --device m2v|hm\n");
@@ -274,7 +342,7 @@ int main(int argc, char **argv)
 		if (!q) { say("hmbench: no command queue\n"); return 1; }
 
 		/* the render target: an IOSurface as CoreAnimation's framebuffer is one, rows 64-byte aligned */
-		NSDictionary *sp = @{ (__bridge NSString *)kIOSurfaceWidth: @W, (__bridge NSString *)kIOSurfaceHeight: @H,
+		NSDictionary *sp = @{ (__bridge NSString *)kIOSurfaceWidth: @(W), (__bridge NSString *)kIOSurfaceHeight: @(H),
 				      (__bridge NSString *)kIOSurfaceBytesPerElement: @4,
 				      (__bridge NSString *)kIOSurfaceBytesPerRow: @((W * 4 + 255) & ~255),
 				      (__bridge NSString *)kIOSurfacePixelFormat: @((uint32_t)'BGRA') };
@@ -363,24 +431,98 @@ int main(int argc, char **argv)
 			}
 		}
 
-		/* the source texture: 256x256 RGBA8, a pattern with alpha from 96 to 255 */
-		MTLTextureDescriptor *sd = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
-											   width:TEX height:TEX mipmapped:NO];
-		sd.usage = MTLTextureUsageShaderRead;
-		sd.storageMode = MTLStorageModeShared;
-		id<MTLTexture> src = [dev newTextureWithDescriptor:sd];
+		/* the source texture: 256x256 RGBA8, a pattern with alpha from 96 to 255 (default); (GPU-05) --src: full size */
+		id<MTLTexture> src = nil;
+		char srcKind[16] = "t256";
+		int sw = W, sh = H;
 		{
-			static uint8_t px[TEX * TEX * 4];
-			for (int y = 0; y < TEX; y++)
-				for (int x = 0; x < TEX; x++) {
-					uint8_t *p = px + (y * TEX + x) * 4;
-					p[0] = (uint8_t)x;
-					p[1] = (uint8_t)y;
-					p[2] = (uint8_t)(((x >> 5) ^ (y >> 5)) & 1 ? 230 : 40);
-					p[3] = (uint8_t)(96 + ((x + y) * 159) / (2 * (TEX - 1)));
-				}
-			[src replaceRegion:MTLRegionMake2D(0, 0, TEX, TEX) mipmapLevel:0 withBytes:px bytesPerRow:TEX * 4];
+			const char *c = strchr(srcSpec, ':');
+			size_t kl = c ? (size_t)(c - srcSpec) : strlen(srcSpec);
+			if (kl >= sizeof(srcKind)) kl = sizeof(srcKind) - 1;
+			memcpy(srcKind, srcSpec, kl);
+			srcKind[kl] = 0;
+			if (c && (sscanf(c + 1, "%dx%d", &sw, &sh) != 2 || sw < 16 || sh < 16 || sw > 4096 || sh > 4096)) {
+				say("hmbench: --src KIND:WxH\n");
+				return 2;
+			}
 		}
+		if (!strcmp(srcKind, "t256")) {
+			MTLTextureDescriptor *sd = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
+												   width:TEX height:TEX mipmapped:NO];
+			sd.usage = MTLTextureUsageShaderRead;
+			sd.storageMode = MTLStorageModeShared;
+			src = [dev newTextureWithDescriptor:sd];
+			{
+				static uint8_t px[TEX * TEX * 4];
+				for (int y = 0; y < TEX; y++)
+					for (int x = 0; x < TEX; x++) {
+						uint8_t *p = px + (y * TEX + x) * 4;
+						p[0] = (uint8_t)x;
+						p[1] = (uint8_t)y;
+						p[2] = (uint8_t)(((x >> 5) ^ (y >> 5)) & 1 ? 230 : 40);
+						p[3] = (uint8_t)(96 + ((x + y) * 159) / (2 * (TEX - 1)));
+					}
+				[src replaceRegion:MTLRegionMake2D(0, 0, TEX, TEX) mipmapLevel:0 withBytes:px bytesPerRow:TEX * 4];
+			}
+		} else {
+			size_t pitch = ((size_t)sw * 4 + 63) & ~(size_t)63;
+			uint8_t *px = calloc(pitch, (size_t)sh);
+			pattern_bgra(px, pitch, sw, sh);
+			MTLTextureDescriptor *fd = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
+											   width:sw height:sh mipmapped:NO];
+			fd.usage = MTLTextureUsageShaderRead;
+			fd.storageMode = MTLStorageModeShared;
+			if (!strcmp(srcKind, "ubwc")) {   /* shared + ShaderRead alone, RGBA8/BGRA8, >= 65536 px: hm_compress */
+				src = [dev newTextureWithDescriptor:fd];
+				[src replaceRegion:MTLRegionMake2D(0, 0, sw, sh) mipmapLevel:0 withBytes:px bytesPerRow:pitch];
+			} else if (!strcmp(srcKind, "lin")) {   /* an IOSurface of its own: linear rows */
+				NSDictionary *ssp = @{ (__bridge NSString *)kIOSurfaceWidth: @(sw), (__bridge NSString *)kIOSurfaceHeight: @(sh),
+						       (__bridge NSString *)kIOSurfaceBytesPerElement: @4,
+						       (__bridge NSString *)kIOSurfaceBytesPerRow: @((sw * 4 + 255) & ~255),
+						       (__bridge NSString *)kIOSurfacePixelFormat: @((uint32_t)'BGRA') };
+				IOSurfaceRef ss = IOSurfaceCreate((__bridge CFDictionaryRef)ssp);
+				if (ss) {
+					IOSurfaceLock(ss, 0, NULL);
+					uint8_t *b = IOSurfaceGetBaseAddress(ss);
+					size_t rb = IOSurfaceGetBytesPerRow(ss);
+					for (int y = 0; y < sh; y++)
+						memcpy(b + (size_t)y * rb, px + (size_t)y * pitch, (size_t)sw * 4);
+					dcivac(b, rb * sh);
+					IOSurfaceUnlock(ss, 0, NULL);
+					src = [dev newTextureWithDescriptor:fd iosurface:ss plane:0];
+				}
+			} else if (!strcmp(srcKind, "buf")) {   /* rows over an MTLBuffer */
+				id<MTLBuffer> sb = [dev newBufferWithBytes:px length:pitch * sh options:MTLResourceStorageModeShared];
+				src = [sb newTextureWithDescriptor:fd offset:0 bytesPerRow:pitch];
+			} else if (!strcmp(srcKind, "astc")) {   /* ASTC_4x4_LDR, shared, filled by -replaceRegion: in whole blocks (as ImageIO
+								     * stages an asset catalogue's image; hm refuses ASTC over a buffer) */
+				int bw = (sw + 3) / 4, bh = (sh + 3) / 4;
+				size_t apitch = (size_t)bw * 16;
+				uint8_t *a = calloc(apitch, (size_t)bh);
+				for (int by = 0; by < bh; by++)
+					for (int bx = 0; bx < bw; bx++) {
+						int x0 = bx * 4, y0 = by * 4, x1 = x0 + 3 < sw ? x0 + 3 : sw - 1, y1 = y0 + 3 < sh ? y0 + 3 : sh - 1;
+						astc_block(a + (size_t)by * apitch + (size_t)bx * 16, px + (size_t)y0 * pitch + (size_t)x0 * 4,
+							   px + (size_t)y1 * pitch + (size_t)x1 * 4, hash32((uint32_t)(by * 977 + bx)));
+					}
+				MTLTextureDescriptor *ad = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatASTC_4x4_LDR
+												   width:sw height:sh mipmapped:NO];
+				ad.usage = MTLTextureUsageShaderRead;
+				ad.storageMode = MTLStorageModeShared;
+				src = [dev newTextureWithDescriptor:ad];
+				[src replaceRegion:MTLRegionMake2D(0, 0, sw, sh) mipmapLevel:0 withBytes:a bytesPerRow:apitch];
+				free(a);
+			} else {
+				say("hmbench: --src t256|ubwc|lin|buf|astc[:WxH]\n");
+				return 2;
+			}
+			free(px);
+			if (!src) {
+				say("hmbench: no %s %dx%d source texture (see the plug-in's log)\n", srcKind, sw, sh);
+				return 1;
+			}
+		}
+		say("hmbench: source %s %dx%d (%s)\n", srcKind, (int)src.width, (int)src.height, object_getClassName(src));
 		MTLSamplerDescriptor *smd = [MTLSamplerDescriptor new];
 		smd.minFilter = MTLSamplerMinMagFilterLinear;
 		smd.magFilter = MTLSamplerMinMagFilterLinear;
@@ -421,6 +563,21 @@ int main(int argc, char **argv)
 		}
 
 		MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor];
+		/* (GPU-05) --rt priv: a private BGRA8 render target (UBWC under HM_UBWC_RT=1) instead of the IOSurface */
+		int rtPriv = !strcmp(rtSpec, "priv");
+		if (rtPriv) {
+			MTLTextureDescriptor *pd = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
+											   width:W height:H mipmapped:NO];
+			pd.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
+			pd.storageMode = MTLStorageModePrivate;
+			id<MTLTexture> pt = [dev newTextureWithDescriptor:pd];
+			if (!pt) { say("hmbench: no private render target\n"); return 1; }
+			rt = pt;
+		} else if (strcmp(rtSpec, "surf")) {
+			say("hmbench: --rt surf|priv\n");
+			return 2;
+		}
+		say("hmbench: target %s %dx%d (HM_UBWC_RT=%s)\n", rtPriv ? "private" : "IOSurface", W, H, getenv("HM_UBWC_RT") ? getenv("HM_UBWC_RT") : "unset");
 		rp.colorAttachments[0].texture = rt;
 		rp.colorAttachments[0].loadAction = MTLLoadActionClear;
 		rp.colorAttachments[0].storeAction = MTLStoreActionStore;
@@ -570,7 +727,7 @@ int main(int argc, char **argv)
 
 			/* the final frame's picture: rows of the surface, padding excluded */
 			char sum[160] = "-";
-			if (wl >= 1) {
+			if (wl >= 1 && !rtPriv) {   /* (GPU-05: a private target has no rows to read) */
 				IOSurfaceLock(surf, kIOSurfaceLockReadOnly, NULL);
 				const uint8_t *base = IOSurfaceGetBaseAddress(surf);
 				dcivac(base, rowBytes * H);

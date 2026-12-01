@@ -580,6 +580,31 @@ hm_ubwc_rt(MTLTextureDescriptor *descriptor, MTLTextureUsage usage)
 	        * target it keeps linear is made linear here (the reason in HM_UBWC_LOG's line), never refused */
 	       hakios_metal_ubwc_rt_ok((unsigned)[descriptor width], (unsigned)[descriptor height], (unsigned)usage);
 }
+
+/* (GPU-05) HM_UBWC_MEMLESS=1: a memoryless colour attachment compressed (UBWC). This GPU draws a pass into memory
+ * (sysmem), so a texture Metal asks for with memoryless storage -- one CoreAnimation draws into and reads back by
+ * framebuffer fetch within one pass (its home-screen pass: 1125x2436 BGRA8, cleared, drawn into, fetched) -- is a full-size
+ * buffer the pass writes and reads. Compressed, it moves fewer bytes, as HM_UBWC_RT's targets do; nothing reads it past
+ * its pass (memoryless), so no linear reader meets its layout. The same rules as HM_UBWC_RT's otherwise (2D, one level,
+ * one sample, RGBA8/BGRA8 or sRGB, drawn into and at most sampled, the core's size rules). 0 (default): linear, as before */
+static BOOL
+hm_ubwc_memless(MTLTextureDescriptor *descriptor, MTLTextureUsage usage)
+{
+	static int on = -1;
+
+	if (on < 0) {
+		const char *e = getenv("HM_UBWC_MEMLESS");
+		on = e != NULL && e[0] == '1';
+		hm_print("HM_UBWC_MEMLESS=%s: memoryless colour attachments %s\n", e != NULL ? e : "unset", on ? "compressed (UBWC) where served" : "linear");
+	}
+	return on && [descriptor storageMode] == MTLStorageModeMemoryless && [descriptor textureType] == MTLTextureType2D &&
+	       [descriptor mipmapLevelCount] == 1 && [descriptor sampleCount] == 1 &&
+	       ([descriptor pixelFormat] == MTLPixelFormatRGBA8Unorm || [descriptor pixelFormat] == MTLPixelFormatBGRA8Unorm ||
+		[descriptor pixelFormat] == MTLPixelFormatRGBA8Unorm_sRGB || [descriptor pixelFormat] == MTLPixelFormatBGRA8Unorm_sRGB) &&
+	       (usage & MTLTextureUsageRenderTarget) != 0 && (usage & MTLTextureUsageShaderWrite) == 0 &&
+	       (usage & ~(MTLTextureUsage)(MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead)) == 0 &&
+	       hakios_metal_ubwc_rt_ok((unsigned)[descriptor width], (unsigned)[descriptor height], (unsigned)usage);
+}
 '''
 
 HMV3_HELPERS = r'''
@@ -1514,7 +1539,7 @@ EDITS = [
      '\thm_prof_note(cb, gpu, present);   /* (redfin hmv2) HM_PROF=2 */\n\tif (present) {\n\t\thm_fps.presents++;\n\t} else {\n'),
     # (hmv2) HM_UBWC_RT: CoreAnimation's private render targets made compressed
     ('\t} else if (hm_compress(descriptor, usage)) {\n',
-     '\t} else if (hm_compress(descriptor, usage) || hm_ubwc_rt(descriptor, usage)) {   /* (redfin hmv2) HM_UBWC_RT */\n'),
+     '\t} else if (hm_compress(descriptor, usage) || hm_ubwc_rt(descriptor, usage) || hm_ubwc_memless(descriptor, usage)) {   /* (redfin hmv2) HM_UBWC_RT; (GPU-05) HM_UBWC_MEMLESS */\n'),
     # (hmv4) HM_TRACE, HM_PREWARM: helpers after hmv3's
     ('/* The module to compile for FUNCTION (of the pipeline labelled PIPELINE',
      HMV4_HELPERS + '/* The module to compile for FUNCTION (of the pipeline labelled PIPELINE'),
