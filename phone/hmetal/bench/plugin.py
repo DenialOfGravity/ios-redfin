@@ -602,29 +602,6 @@ HMV3_HELPERS = r'''
  * draw replayed in each tile it reaches), 62-66 % of the GPU's time; a full-screen sysmem pass of ~18 draws took 1.7 ms,
  * so ~91 draws in sysmem come to ~8-9 ms, and m2v (Turnip, sysmem) draws the same frames in 8.9 ms. */
 #define HM_GMEM_AUTO 1000   /* (redfin ws-hm-ubwc) HM_GMEM=auto */
-/* (GPU-01) HM_GMEM_BINNING=1 (default 0; or upstream's boot-arg metal_gmem_binning=1): a GMEM pass over the whole
- * screen is binned by the hardware first (the VSC's visibility streams), and each tile then draws only the draws that
- * reach it (USE_VISIBILITY) instead of replaying every draw of the pass. Upstream's redwood default. Without it, a
- * full-screen 1125x2436 pass is 24-52 tiles of the A620's 512 KB GMEM and every one replays the whole pass. The core
- * turns binning off for the rest of the queue's life after a visibility-stream overflow (CommandQueue::checkVsc). */
-static int
-hm_gmem_binning(void)
-{
-	static int on = -1;
-
-	if (on < 0) {
-		const char *e = getenv("HM_GMEM_BINNING");
-		char args[1024] = {0};
-		size_t size = sizeof(args) - 1;
-		const int bootarg = sysctlbyname("kern.bootargs", args, &size, NULL, 0) == 0 &&
-				    strstr(args, "metal_gmem_binning=1") != NULL;
-
-		on = e != NULL && e[0] != '\0' ? atoi(e) != 0 : bootarg;
-		hm_print("HM_GMEM_BINNING=%s: %s\n", e != NULL ? e : (bootarg ? "unset (boot-arg metal_gmem_binning=1)" : "unset (default 0)"),
-			 on ? "full-screen GMEM passes binned by the hardware" : "no hardware binning");
-	}
-	return on;
-}
 static int
 hm_gmem_mode(unsigned *tiles)
 {
@@ -1513,7 +1490,6 @@ EDITS = [
      '\t\t\thakios_metal_cb_set_gmem_min_draws(_cb, mode == 1 ? hm_gmem_draws() : mode >= 2 && mode != HM_GMEM_AUTO ? (unsigned)mode : 0);\n'
      '\t\t\thakios_metal_cb_set_gmem_max_tiles(_cb, tiles);\n'
      '\t\t\thakios_metal_cb_set_gmem_auto(_cb, mode == HM_GMEM_AUTO);   /* (redfin ws-hm-ubwc) */\n'
-     '\t\t\thakios_metal_cb_set_gmem_binning(_cb, hm_gmem_binning());   /* (GPU-01) HM_GMEM_BINNING */\n'
      '\t\t}\n'),
     # (hmv3) a frame: the command buffer that drew the display's IOSurface (the window server presents no drawable)
     ('\tNSMutableArray *_turned;                 /* HakiosMetalTexture: turned framebuffers drawn here, copied into their surfaces at commit */\n',
@@ -5695,6 +5671,8 @@ PHASE2_EDITS = [
      '\t\t});\n'
      '\t\t[self retain];\n'
      '\t\tdispatch_async(compiling[__atomic_fetch_add(&turn, 1, __ATOMIC_RELAXED) % HM_SPEC_QUEUES], ^{'),
+]
+
 # (redfin memless) HM_MEMLESS / HM_MEMLESS_LOG (the core's render.hpp): a texture asked for with MTLStorageModeMemoryless
 # is said to the core as one (hakios_metal_texture_set_memoryless), and the render encoder's end is said to the core in
 # order with its draws (hakios_metal_cb_encoder_end): what a memoryless attachment holds is dead past it. HM_MEMLESS_LOG=1:
