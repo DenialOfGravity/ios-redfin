@@ -9,7 +9,7 @@ logs/hmetal/*), worktrees (~/wt/*, ~/redfin-work/*), scratch (~/*scratch* and si
 
 Kept, whatever its age:
   - anything named in the keep sources: agent/cycle-base.txt, agent/last-boot.txt, the last 150 lines of the retired KNOWN-GOOD.txt (attic/trackers-2026-11-30),
-    the state manifest (state/manifest-ref.txt), state/temp-overrides.json, tools/agent/tidy-keep.txt (one name or
+    the state manifest (state/redfin.toml on main), state/temp-overrides.json, tools/agent/tidy-keep.txt (one name or
     glob per line; the owner's list), and the README.txt of every kept image (its base image and kernel dir);
   - anything modified in the last --days (default 7) days;
   - the --keep-recent (default 10 images, 5 builds per target) newest of each kind;
@@ -77,7 +77,7 @@ def git(*a, cwd=REPO):
 def keep_sources():
     blob = [read(f'{PF}/agent/cycle-base.txt'), read(f'{PF}/agent/last-boot.txt'), read(f'{PF}/state/booted.json'), read(f'{PF}/state/flashed-boot.json'), read(f'{PF}/attic/trackers-2026-11-30/KNOWN-GOOD.txt', 150),
             read(f'{PF}/state/temp-overrides.json')]
-    ref = read(f'{PF}/state/manifest-ref.txt').strip()
+    ref = os.environ.get('STATE_MANIFEST') or 'git:main:state/redfin.toml'
     if ref.startswith('git:'):
         r, p = ref[4:].split(':', 1)
         blob.append(git('show', f'{r}:{p}'))

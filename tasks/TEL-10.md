@@ -13,7 +13,7 @@
 | Owner needed | no |
 | Depends on | nothing |
 | Overlaps (coordinate) | none |
-| Kernel changes | commits on `task/TEL-10` in `xnu/src` (no patch numbers any more); old reserved range none (no kernel patches expected; ask the coordinator if you need one) |
+| Kernel changes | commits on `task/TEL-10` in `xnu/src` |
 
 ## Read
 - claude/redfin-modem-plan-2026-11-13.md

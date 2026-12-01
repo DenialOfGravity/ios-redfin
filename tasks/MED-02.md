@@ -13,7 +13,7 @@
 | Owner needed | no |
 | Depends on | nothing |
 | Overlaps (coordinate) | MED-05 |
-| Kernel changes | commits on `task/MED-02` in `xnu/src` (no patch numbers any more); old reserved range none (no kernel patches expected; ask the coordinator if you need one) |
+| Kernel changes | commits on `task/MED-02` in `xnu/src` |
 
 ## Read
 - claude/redfin-status-2026-11-21-venus-baseline.md (Open issue 2)
@@ -27,7 +27,7 @@ Time-lapse records and plays.
 ## Steps
 1. Reproduce once; get the crashing thread backtrace (crash report in /var/mobile/Library/Logs/CrashReporter).
 2. Find which capability our camera device advertises wrongly for the time-lapse graph (formats, still-image settings) and fix the plug-in.
-3. If the crash is in Metal code: NEEDS GEMINI.
+3. If the crash is in Metal code (HakiosMetal / SweetMetal2), fix it there.
 
 ## Done when
 A 30 s time-lapse plays in Photos.

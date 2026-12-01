@@ -5,7 +5,12 @@
 - Work is tracked in `tasks/` only (`tasks/README.md`): one file per task, `pa tasks`, `pa checkpoint` for milestones
   (exact results and what is still open; observations apart from guesses). `HANDOFF.md` is no longer updated.
 - Kernel changes: commits in `xnu/src` on your `task/<ID>` branch (`xnu/src/REDFIN.md`); `pa build xnu <branch>`.
-  `xnu/patches/` is frozen history.
+  `xnu/patches/` is frozen history. Switches: a `kern.sweet_*` sysctl only for risky behaviour or an A/B test, and
+  it defaults on once verified, in the same merge. Everything else just is the new behaviour.
+- Merging into main: the task's own agent merges `task/<ID>` into main once (1) its image booted `verified`, (2) a short
+  smoke test passed (no panic or new CRASH lines for 10 min; display/touch, Wi-Fi, cellular and whatever the task
+  touched still work), and (3) the owner's test passed where the task needs one (calls, headset, NFC tag). Record the
+  evidence with `pa checkpoint <ID> "merged: ..." --state done`. Pushing main to GitHub stays the owner's call.
 - Owner's working rules: alpha build on a spare phone, so fix forward (no simulated runs, no rollback rehearsals, stability
   checks of minutes, not 30-minute soaks). Never patch iOS apps or Apple binaries around a port bug: make the kernel and
   drivers behave like Apple's hardware. Keep alternative paths alive; prefer simpler, more flexible designs. Trigger
@@ -42,8 +47,7 @@
 ## Tools live in this repo (since 2026-11-30)
 
 - `pa`, `ctx`, `state`, the phone agent and sweetmon: `tools/agent/`. The MCP server: `tools/mcp/`. Change them
-  here, on a task branch, like any other code. The old copies in `D:\ClaudeProjects\iOS_Pixel5\tools-claude` and
-  `mcp-server` are retired: do not edit them.
+  here, on a task branch, like any other code. These are the only copies.
 - `~/ios-redfin` always stays on `main`; `~/bin/pa`, `~/bin/ctx` and the MCP server run from it. Do task work in a
   worktree: `git worktree add ~/wt/<ID> -b task/<ID> main`.
 - `D:\ClaudeProjects\iOS_Pixel5` (`$P`/`PF`) holds data only: builds, logs, the state cache.
@@ -52,9 +56,9 @@
 
 - The phone's configuration lives in git: `state/redfin.toml` (files + build provenance + sha256, flag/env file
   contents, boot sysctls, expected processes, retired paths). See `state/README.md`.
-- To change the phone: edit the manifest in your worktree branch, push, then the phone agent request
-  `state apply --manifest git:origin/BRANCH:state/redfin.toml` (dry run first with `--dry-run`). It installs only
-  what drifted, restarts only the processes named, re-dumps and verifies. It never reboots or flashes.
+- To change the phone: edit the manifest in your worktree, then `state apply --manifest ~/wt/<ID>/state/redfin.toml`
+  (dry run first with `--dry-run`; no push, no GitHub). It installs only what drifted, restarts only the processes
+  named, re-dumps and verifies. It never reboots or flashes. The default manifest is the local `main`'s.
 - Never write a file on the phone in place, least of all a Mach-O, dylib, bundle file, plist or `_CodeSignature`
   file, and also not for rollbacks: put it as `NAME.st-new` in the same directory and `mv` it over the target (a new
   vnode). Writing over a mapped binary keeps the vnode's cached code-signature blob of the OLD file, new pages fail
@@ -65,20 +69,6 @@
   `/var/local/scratch/` (ignored by `state diff`, wiped at boot).
 - Experiments flip values with `state set KEY VALUE --temp` (recorded in `PF/state/temp-overrides.json`), then
   `state revert KEY` or `state promote KEY --manifest FILE` + commit.
-- Every status doc starts with the output line of `state diff` or `state snapshot` (expected: `no drift`) instead
-  of hand-written hashes; `KNOWN-GOOD.txt` is no longer written by hand (`state summary` / snapshots replace it).
+- A task's result quotes the `state diff` or `state snapshot` line (expected: `no drift`) instead of hand-written hashes.
 - Never put a SIM PIN/PUK, ICCID, IMSI, IMEI, Wi-Fi password or `abp-policy.conf` content into the manifest,
   a status doc or a log in git. The dump replaces such values with `@PHONE@` on the phone.
-
-## iOSOnAnd tracker
-
-- This port is tracked at https://hackios.appaiproxy.com/device/pixel-5 (`DenialOfGravity/ios-redfin`, device slug
-  `pixel-5`).
-- Keep auth in `TRACKER_TOKEN` or `node cli.mjs login` (`~/.config/iosonand/tokens.json`), never in tracked files.
-- Before recording updates, read the current state first with `node cli.mjs status-get` (and `node cli.mjs areas` if
-  needed).
-- When a change makes an area work or breaks it, record it in the same session with
-  `node cli.mjs status-set pixel-5 <area> <state> --detail "<what the build, log or test showed>" --source "<commit or log link>"`
-  (plus `--os ios --version "iOS 16.7.16"`, and `feature-add` / `gpu-set` / `fork-sync` when notable features, GPU,
-  or best result change). Attach verified screenshots/clips with `--photo <file>` or `media-upload` when provided.
-- Only record what the build, log, or test directly showed; unproven stays `unknown`.

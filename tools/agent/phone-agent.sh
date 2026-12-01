@@ -75,7 +75,7 @@
 #                              print what cycle-status prints. One call instead of several polls.
 #   cycle-stop                 stop at the next stage boundary (never inside fastboot boot); cycle-kill: at once
 #
-# Phone state (ws-tools-state: tools/state.py + state/redfin.toml in git; copy in tools/agent/state.py):
+# Phone state (tools/agent/state.py + state/redfin.toml in git):
 #   state diff [--json]        the phone vs the manifest: drift report (expected last line "state diff: no drift ...")
 #   state apply [--dry-run] [--retire]   install exactly the drifted files/flags, set sysctls, restart only the named
 #                              processes, re-dump and verify; never reboots or flashes (refused while a cycle runs)
@@ -85,7 +85,7 @@
 #   state put LOCAL REMOTE [MODE] --temp   experiment file install (atomic; old -> REMOTE.st-prev); revert file:REMOTE
 #   state promote KEY --manifest FILE      write a temp override into a manifest file (then commit it)
 #   state summary | state index | state adopt --out PATH
-#                              (manifest: state/manifest-ref.txt, e.g. git:origin/main:state/redfin.toml; --manifest X)
+#                              (manifest: git:main:state/redfin.toml; --manifest X)
 #
 # sweetmon (live monitor; tools/agent/sweetmon/README.md; dashboard http://localhost:8765/):
 #   mon-start / mon-stop / mon-status   the collector (tools/agent/sweetmon/collector.py, log logs/mon/collector.log;
@@ -164,7 +164,7 @@ mon_start() {
 # kernel NETLOG receiver (UDP 6666, tools/agent/netlog-rx.py): lowest-latency kernel log capture (50 ms + polled)
 NETLOGPIDF=/tmp/phone-agent-netlog.pid NETLOG=$T/netlog-rx.py
 netlog_running() {
-	([ -f $NETLOGPIDF ] && kill -0 "$(cat $NETLOGPIDF)" 2>/dev/null) || pgrep -f '^python3.*(tools-claude|tools/agent)/netlog-rx\.py' >/dev/null 2>&1
+	([ -f $NETLOGPIDF ] && kill -0 "$(cat $NETLOGPIDF)" 2>/dev/null) || pgrep -f '^python3.*tools/agent/netlog-rx\.py' >/dev/null 2>&1
 }
 netlog_start() {
 	netlog_running && return 0
@@ -724,11 +724,11 @@ run_action() {	# one request line
 	netlog-stop)
 		if [ -f $NETLOGPIDF ] && kill -0 "$(cat $NETLOGPIDF)" 2>/dev/null; then
 			kill "$(cat $NETLOGPIDF)" && rm -f $NETLOGPIDF && echo stopped
-		elif pkill -f '^python3.*(tools-claude|tools/agent)/netlog-rx\.py' 2>/dev/null; then
+		elif pkill -f '^python3.*tools/agent/netlog-rx\.py' 2>/dev/null; then
 			echo stopped
 		else echo "not running"; fi;;
 	netlog-status)
-		netlog_running && echo "netlog-rx running ($(pgrep -f '^python3.*(tools-claude|tools/agent)/netlog-rx\.py' | tr '\n' ' '))" || echo "netlog-rx not running"
+		netlog_running && echo "netlog-rx running ($(pgrep -f '^python3.*tools/agent/netlog-rx\.py' | tr '\n' ' '))" || echo "netlog-rx not running"
 		[ -f "$P/logs/.netlog-state.json" ] && cat "$P/logs/.netlog-state.json" && echo
 		tail -n 5 "$P/logs/netlog-rx.out" 2>/dev/null;;
 	crashdump)

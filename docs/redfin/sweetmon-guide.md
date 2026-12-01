@@ -2,7 +2,7 @@
 
 For a new Claude chat or subagent. What sweetmon is, where everything is, how to use it from the phone agent and from
 files, and what it found on day one. Design and wire protocol: `docs/redfin/sweetmon.md` (branch ws-z-mon). Code
-README: `tools-claude/sweetmon/README.md`. This guide wins where they disagree about current behaviour.
+README: `tools/agent/sweetmon/README.md`. This guide wins where they disagree about current behaviour.
 
 ## 1. What it is and where things are
 
@@ -14,11 +14,11 @@ a dashboard. It replaces `klog PA` pulls, hand-run sweettrace and repeated `phon
 |---|---|---|
 | daemon | phone `/var/local/bin/sweetmon` (src `phone/tools/sweetmon.c`, built from ws-z-mon 645854a, hello version `645854a7`) | TCP **5150**, all interfaces, nice 10, writes nothing to flash |
 | daemon key | phone `/var/local/sweetmon.key` (600); PC copy `agent/sweetmon.key` | **never print it, never commit it** |
-| collector | WSL `tools-claude/sweetmon/collector.py` (python3 stdlib) | started by the phone agent (at agent start and whenever USB comes up) |
-| dashboard | `tools-claude/sweetmon/dashboard.html`, served at **http://localhost:8765/** | Windows browser, also works in the Claude desktop app's browser pane |
-| Claude's hook | `tools-claude/phone-agent.sh` actions `mon-start`, `mon-stop`, `mon-status`, `mon ...` | calls `collector.py ctl ...` -> the collector's HTTP API |
+| collector | WSL `tools/agent/sweetmon/collector.py` (python3 stdlib) | started by the phone agent (at agent start and whenever USB comes up) |
+| dashboard | `tools/agent/sweetmon/dashboard.html`, served at **http://localhost:8765/** | Windows browser, also works in the Claude desktop app's browser pane |
+| Claude's hook | `tools/agent/phone-agent.sh` actions `mon-start`, `mon-stop`, `mon-status`, `mon ...` | calls `collector.py ctl ...` -> the collector's HTTP API |
 | data | `logs/mon/`, `logs/traces/` in the project folder | readable directly over device_bash, no agent round trip |
-| tests | `tools-claude/sweetmon/fakephone.py`, `e2e-test.sh` | fake daemon + end-to-end test, no phone needed |
+| tests | `tools/agent/sweetmon/fakephone.py`, `e2e-test.sh` | fake daemon + end-to-end test, no phone needed |
 | test client | `tools/sweetmon-client.py` | raw protocol client. Don't use it while the collector runs (single client slot, see 7) |
 
 Daemon flags (`sweetmon.c` usage): `sweetmon [-D] [-p PORT] [-k TOKEN | -K] [-l LOGFILE] [-v]`, `sweetmon -Z IN OUT`

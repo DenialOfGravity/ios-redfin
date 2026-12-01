@@ -27,14 +27,15 @@ The one place that says what is being worked on, what is done and what is next. 
   the branch: a session can stop at any moment, and the next one continues from the log.
 - Waiting on the owner (test call, tag, unplugged run): finish everything else, then
   `pa checkpoint <ID> "OWNER ACTION: exactly what to do, how long, what to watch" --state blocked`.
+- Switches: a `kern.sweet_*` sysctl only for risky behaviour or an A/B test; it defaults on once verified.
 - Finish: the last checkpoint is the result. It says what changed (branch, commits, `kern.sweet_*` switches and
   defaults, phone files), how it was verified (commands and the numbers they gave), what is left on the phone (temp
-  overrides, files, or "none") and what is still open. Then `--state done`; the branch merges into main after its check.
+  overrides, files, or "none") and what is still open. Then merge `task/<ID>` into main once the check in AGENTS.md
+  ("Merging into main") passed, and `pa checkpoint <ID> "merged: evidence" --state done`.
 
 ## Old briefs (migrated 2026-11-30)
 
-The briefs written on 2026-11-26 were moved here unchanged except for the header. Some of their text is out of date:
-"Gemini owns CPU/GPU/Metal" and `NEEDS GEMINI` (there are no domain owners any more: ownership is per task),
-`pa lock` (now `pa start`/`pa end`), reserved patch ranges (gone), "boot images RAM-only" (the boot slot may be
-flashed with the owner's approval), and `claude/*.md` doc references (claude.ai Project docs, moving to `docs/`).
-AGENTS.md wins where they disagree.
+The briefs written on 2026-11-26 were moved here on 2026-11-30, and the open ones were brought up to the current
+rules (no domain owners, no patch ranges, switches on once verified). Their `claude/*.md` references are claude.ai
+Project docs that are moving to `docs/`. Reports in the result logs are history: they use the old names (`wq/<ID>`
+branches, `NEEDS GEMINI`, patch numbers). AGENTS.md wins where anything disagrees.

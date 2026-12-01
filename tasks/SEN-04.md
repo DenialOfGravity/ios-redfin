@@ -13,7 +13,7 @@
 | Owner needed | no |
 | Depends on | nothing |
 | Overlaps (coordinate) | none |
-| Kernel changes | commits on `task/SEN-04` in `xnu/src` (no patch numbers any more); old reserved range 1540-1549 |
+| Kernel changes | commits on `task/SEN-04` in `xnu/src` |
 
 ## Read
 - claude/redfin-later-list.md (Torch entries)

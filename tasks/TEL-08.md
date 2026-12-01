@@ -13,7 +13,7 @@
 | Owner needed | Owner connects a second device to the hotspot. |
 | Depends on | NET-02 (helps) |
 | Overlaps (coordinate) | TEL-07, NET-03 |
-| Kernel changes | commits on `task/TEL-08` in `xnu/src` (no patch numbers any more); old reserved range 1490-1499 |
+| Kernel changes | commits on `task/TEL-08` in `xnu/src` |
 
 ## Read
 - claude/redfin-status-2026-11-17-celldata-WORKING.md

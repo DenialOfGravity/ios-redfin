@@ -13,7 +13,7 @@
 | Owner needed | no |
 | Depends on | nothing |
 | Overlaps (coordinate) | MED-01, MED-03 |
-| Kernel changes | commits on `task/KMV-01` in `xnu/src` (no patch numbers any more); old reserved range 1650-1659 |
+| Kernel changes | commits on `task/KMV-01` in `xnu/src` |
 
 ## Read
 - claude/redfin-status-2026-11-21-venus-baseline.md
@@ -28,7 +28,7 @@ A kernel Venus driver (IOKit service + user client) owns firmware, HFI queues, s
 ## Steps
 1. Map venusd's responsibilities (ctx outline on venusd sources at its `ctx running` ref): firmware load, HFI cmd/msg queues, session table, buffer registration with /dev/vmmu, power collapse timer, error recovery.
 2. Design the user-client API close to what the plug-ins already send (keep the plug-ins' change small). Write it in the result before coding.
-3. Move in stages behind kern.sweet_venus_kernel: firmware + sys init, then encode sessions, then decode, then power collapse.
+3. Move in stages behind kern.sweet_venus_kernel (risky); default it on once verified: firmware + sys init, then encode sessions, then decode, then power collapse.
 4. Check: vtenc_test 1080p H.264 90/90 frames at bitrate, Camera 1080p30 recording, decode test clip, power collapse 1.5 s after last session.
 
 ## Done when

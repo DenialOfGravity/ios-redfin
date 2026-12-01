@@ -13,7 +13,7 @@
 | Owner needed | Owner sends an MMS to the port and receives one (SFR data cap: tiny images). |
 | Depends on | nothing |
 | Overlaps (coordinate) | TEL-08 (second PDP context) |
-| Kernel changes | commits on `task/TEL-07` in `xnu/src` (no patch numbers any more); old reserved range none (no kernel patches expected; ask the coordinator if you need one) |
+| Kernel changes | commits on `task/TEL-07` in `xnu/src` |
 
 ## Read
 - claude/redfin-status-2026-11-17-celldata-WORKING.md

@@ -13,7 +13,7 @@
 | Owner needed | no |
 | Depends on | nothing |
 | Overlaps (coordinate) | MED-04a/b, MED-05, KMV-05 |
-| Kernel changes | commits on `task/KMV-06` in `xnu/src` (no patch numbers any more); old reserved range 1690-1699 |
+| Kernel changes | commits on `task/KMV-06` in `xnu/src` |
 
 ## Read
 - claude/redfin-status-2026-11-19-camera.md

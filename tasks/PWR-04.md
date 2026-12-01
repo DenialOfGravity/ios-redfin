@@ -13,7 +13,7 @@
 | Owner needed | Owner plugs a wall charger (and USB-PD charger if available). |
 | Depends on | nothing |
 | Overlaps (coordinate) | PWR-03 |
-| Kernel changes | commits on `task/PWR-04` in `xnu/src` (no patch numbers any more); old reserved range 1630-1639 |
+| Kernel changes | commits on `task/PWR-04` in `xnu/src` |
 
 ## Read
 - claude/redfin-later-list.md (Charging entry)

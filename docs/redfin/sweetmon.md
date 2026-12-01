@@ -10,9 +10,9 @@ start/stop traces from a dashboard button or from Claude (phone agent); no more 
 | Piece | Where | What |
 |---|---|---|
 | `sweetmon` | phone, /var/local/bin/sweetmon (source phone/tools/sweetmon.c) | one small daemon: samples, tails the kernel log ring, records traces in RAM, serves one TCP client |
-| collector | PC/WSL, tools-claude/sweetmon/collector.py (python3 stdlib only) | connects to the phone (USB or Wi-Fi), keeps everything on disk, serves the dashboard + JSON API |
-| dashboard | tools-claude/sweetmon/dashboard.html, served at http://localhost:8765/ | live charts, process table, klog tail, trace buttons |
-| agent actions | tools-claude/phone-agent.sh `mon ...` | Claude's hook: start/stop traces, snapshots, link choice, install |
+| collector | PC/WSL, tools/agent/sweetmon/collector.py (python3 stdlib only) | connects to the phone (USB or Wi-Fi), keeps everything on disk, serves the dashboard + JSON API |
+| dashboard | tools/agent/sweetmon/dashboard.html, served at http://localhost:8765/ | live charts, process table, klog tail, trace buttons |
+| agent actions | tools/agent/phone-agent.sh `mon ...` | Claude's hook: start/stop traces, snapshots, link choice, install |
 
 Data that already exists and is reused (no kernel change needed for v1):
 - kernel 5 s tick lines in the log ring: `SWEET THERMAL: silver .. gold .. prime .. cpuss .. gpu .. ddr .. cam .. npu .. aoss .. C`,
@@ -23,7 +23,7 @@ Data that already exists and is reused (no kernel change needed for v1):
 - kernel log ring: u64 total at KLOG_PA, then a 4 MiB ring (byte i at KLOG_PA+8+(i % 4 MiB)); readable by root via
   /dev/pmem (pread at offset = PA). r63a kernel: KLOG_PA = 0x101d0ef08. Every build folder has KLOG_PA.txt.
 - kdebug frame events (0994, class DBG_DRIVERS subclass 0xF5) and the .swtr trace format of sweettrace (ws-u-lab version
-  with -f/-z) read by tools-claude/sweet-trace.py.
+  with -f/-z) read by tools/agent/sweet-trace.py.
 - CPU layout: cpu0-5 silver (A55), cpu6 gold (A76), cpu7 prime (A76).
 
 ## Load on the phone (design rules)

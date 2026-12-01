@@ -366,7 +366,7 @@ B1 **(M)** `phone/bt/btd` stage 1a, userland only over `/dev/pmem` as wland: RPM
 B2 **(S)** 0980 bluetoothd/BlueTool probe: log every kernel-control `CTLIOCGINFO` name, every `open()` ENOENT under
    `/dev/bt*`, `/dev/*bluetooth*`, `/dev/uart*`, and IOKit matching dictionaries from those PIDs; `sweetbtlog=1`. Plus the
    spike script for the WSL root (strings/entitlements/LaunchDaemon plist/kext list/ADT `uart*`+`bluetooth` nodes) in
-   `tools-claude/bt-spike.sh` — run by the user in WSL.
+   `tools/agent/bt-spike.sh` — run by the user in WSL.
 B3 **(M)** 0981 `sweet_geniuart.c`: `/dev/btuart` with the SPI 606 interrupt (0911) at 3.2 Mbaud, so btd stops polling.
 B4 (decide after B2) 0982 stand-in transport (kctl `com.apple.uart.bluetooth`, `/dev/btwake` & co.) bridged to btd, with
    btd faking the Broadcom init/vendor commands; or the honest fallback (BLE for a test app/CLI only). Stage 3 is not
@@ -383,7 +383,7 @@ Backend `/dev/btuart` (0981, `btuart=1`) if present, else SE5 polled over `/dev/
 no advertisement. `--raw`: `ssh -L 2225:127.0.0.1:2225 phone`, then on Linux
 `socat PTY,link=/tmp/btpty,raw,echo=0 TCP:127.0.0.1:2225 & btattach -P h4 -B /tmp/btpty` (or any H4 client).
 0980 `sweetbtlog=1` (grep `SWEET BTLOG` and `IOK bluetoothd|IOK BlueTool|IOK wirelessproxd`), 0981 `btuart=1`
-(`SWEET BTUART`, poke `b 0|1|2`). `tools-claude/bt-spike.sh ROOT [--adt DT] [--kc KC]` in WSL: launchd jobs,
+(`SWEET BTUART`, poke `b 0|1|2`). `tools/agent/bt-spike.sh ROOT [--adt DT] [--kc KC]` in WSL: launchd jobs,
 binaries + linked libraries + entitlements, strings by topic in the daemons and the shared cache, firmware dirs,
 ADT uart/bluetooth nodes, kernelcache kexts; report in `bt-spike-report.txt`.
 
@@ -403,7 +403,7 @@ Phase 2 (Fable, phone, in this order — each a RAM-only image, previous image s
    `redfin-automation-and-status.md`.
 
 User actions needed (physical): get the phone from Android into fastboot when phase 2 starts; a wall charger (DCP or
-Type-C 1.5 A+) for r21d; taps/rotations for sensor and audio tests; running `tools-claude/bt-spike.sh` in WSL.
+Type-C 1.5 A+) for r21d; taps/rotations for sensor and audio tests; running `tools/agent/bt-spike.sh` in WSL.
 
 ## 6. Results log
 

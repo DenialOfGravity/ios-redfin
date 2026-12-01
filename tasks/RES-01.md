@@ -13,7 +13,7 @@
 | Owner needed | Some items need the owner (USB-C audio adapter, USB stick, BT LE device). |
 | Depends on | nothing |
 | Overlaps (coordinate) | many: report, don't fix |
-| Kernel changes | commits on `task/RES-01` in `xnu/src` (no patch numbers any more); old reserved range none (no kernel patches expected; ask the coordinator if you need one) |
+| Kernel changes | commits on `task/RES-01` in `xnu/src` |
 
 ## Read
 - claude/redfin-inventory-2026-11-16.md
@@ -22,7 +22,7 @@
 Never tried (11-16 inventory): 5 GHz Wi-Fi, hotspot, AirDrop, Bluetooth LE devices, MMS, VoLTE, Wi-Fi calling, eSIM, USB host, USB-C audio, shutdown/reboot from the UI, multi-hour uptime, memory-pressure behaviour, OIS/HDR/portrait/QR in Camera.
 
 ## Goal
-A one-line verdict per item (works / fails how / can't test) with the evidence, so the coordinator can size the follow-ups. No fixing.
+A one-line verdict per item (works / fails how / can't test) with the evidence, so the owner can size the follow-ups (each one a new task: pa newtask). No fixing.
 
 ## Steps
 1. Do each in a few minutes: open the Settings pane / feature, try it, watch klog/oslog for the 30 s around it.

@@ -13,7 +13,7 @@
 | Owner needed | no |
 | Depends on | nothing |
 | Overlaps (coordinate) | SYS-03 (wifip2pd loop) |
-| Kernel changes | commits on `task/NET-05` in `xnu/src` (no patch numbers any more); old reserved range none (no kernel patches expected; ask the coordinator if you need one) |
+| Kernel changes | commits on `task/NET-05` in `xnu/src` |
 
 ## Read
 - claude/redfin-inventory-2026-11-16.md

@@ -135,7 +135,7 @@ pa_help() {
 }
 
 queue() {	# ACTION ARGS through the running agent
-	pgrep -f '(tools-claude|tools/agent)/phone-agent.sh' >/dev/null || { echo "pa: the phone agent isn't running (needed for: $1). Start it in WSL."; return 69; }
+	pgrep -f 'tools/agent/phone-agent.sh' >/dev/null || { echo "pa: the phone agent isn't running (needed for: $1). Start it in WSL."; return 69; }
 	local n="pa-$(date +%s%N)-$$" i
 	echo "$*" > "$IN/$n.req"
 	for i in $(seq "${PA_QUEUE_WAIT:-600}"); do [ -f "$OUT/$n.out" ] && break; sleep 1; done

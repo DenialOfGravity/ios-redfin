@@ -13,7 +13,7 @@
 | Owner needed | no |
 | Depends on | nothing |
 | Overlaps (coordinate) | SEN-01, LOC-03, MED-06 |
-| Kernel changes | commits on `task/KMV-03` in `xnu/src` (no patch numbers any more); old reserved range none (no kernel patches expected; ask the coordinator if you need one) |
+| Kernel changes | commits on `task/KMV-03` in `xnu/src` |
 
 ## Read
 - ctx running (fastrpcd build ref)

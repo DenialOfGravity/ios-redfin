@@ -285,7 +285,7 @@ ADSP's sensor core (SSC, QMI), like audio. APPS-reachable extras: the PM8150L fl
   the host (hexagonrpcd: /vendor/etc/sensors/config, /mnt/vendor/persist/sensors/registry). Next: a minimal
   FastRPC host (channel fastrpcglink-apps-dsp, adsp_listener + apps_std) serving those files, then the speaker
   path: QUIN_TDM_RX_0 (2 ch, S32_LE, 48 kHz) to two CS35L41 at 0x40/0x41 on SE9 (mixer_paths_noextcodec_snd.xml).
-- Tooling: tools-claude/phone-agent.sh (WSL helper: boots, file server, SSH to the phone, logs); dropbear on
+- Tooling: tools/agent/phone-agent.sh (WSL helper: boots, file server, SSH to the phone, logs); dropbear on
   the phone (key ~/.ssh/redfin-claude); builds published to branches builds-xnu / builds-userland.
 
 ## Flash, cameras, sensors (2026-10-24 evening, r15a-r16)

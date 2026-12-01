@@ -1,8 +1,8 @@
 Phone state and installs (ws-tools-state, 2026-11-14) - replacement text for the install parts of README-lab.txt
 ==========================================================================================================
 
-The phone's configuration is state/redfin.toml in git (tools/state.py, state/README.md). Install through
-`state apply` (phone agent request `state apply ...` after the switch; until then `python3 tools/state.py apply
+The phone's configuration is state/redfin.toml in git (tools/agent/state.py, state/README.md). Install through
+`state apply` (phone agent request `state apply ...` after the switch; until then `python3 tools/agent/state.py apply
 --via agent ...` in WSL), not by hand.
 
 NEVER WRITE A FILE ON THE PHONE IN PLACE

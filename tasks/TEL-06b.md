@@ -13,7 +13,7 @@
 | Owner needed | Several calls with a BT headset. |
 | Depends on | TEL-06a |
 | Overlaps (coordinate) | TEL-04 |
-| Kernel changes | commits on `task/TEL-06b` in `xnu/src` (no patch numbers any more); old reserved range 1480-1489 |
+| Kernel changes | commits on `task/TEL-06b` in `xnu/src` |
 
 ## Read
 - claude/redfin-handover-2026-11-14.md
@@ -28,7 +28,7 @@ Call audio through a BT headset, selectable from the iOS call audio route menu.
 ## Steps
 1. Research (1 day, report before coding): Yofuness ios-flame sunfish branch HFP implementation; how the chip is told to route SCO over HCI (vendor command) vs PCM; which side does mSBC/CVSD.
 2. Pick: (a) SCO over HCI into the kernel, then into the 'Baseband Voice' proxy pipeline, or (b) PCM path through the ADSP (AFE port for BT SCO + CVP device change).
-3. Implement behind kern.sweet_bt_sco; iOS must see the headset route as call-capable only when this is on.
+3. Implement behind kern.sweet_bt_sco (risky: SCO jams the chip); iOS must see the headset route as call-capable only when it is on. Default it on once the owner's headset calls pass.
 
 ## Done when
 Owner call over a BT headset both ways.

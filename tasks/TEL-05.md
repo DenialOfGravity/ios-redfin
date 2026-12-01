@@ -13,7 +13,7 @@
 | Owner needed | One test call. |
 | Depends on | nothing |
 | Overlaps (coordinate) | TEL-04, SEN-01 (same ADSP sensor bridge) |
-| Kernel changes | commits on `task/TEL-05` in `xnu/src` (no patch numbers any more); old reserved range 1460-1469 |
+| Kernel changes | commits on `task/TEL-05` in `xnu/src` |
 
 ## Read
 - claude/redfin-inventory-2026-11-16.md (Proximity)

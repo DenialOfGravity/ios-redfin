@@ -13,7 +13,7 @@
 | Owner needed | Owner: one bright-light anti-banding check and a flash photo in a dim room. |
 | Depends on | nothing |
 | Overlaps (coordinate) | MED-02 |
-| Kernel changes | commits on `task/MED-05` in `xnu/src` (no patch numbers any more); old reserved range none (no kernel patches expected; ask the coordinator if you need one) |
+| Kernel changes | commits on `task/MED-05` in `xnu/src` |
 
 ## Read
 - claude/redfin-status-2026-11-19-camera.md

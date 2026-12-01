@@ -13,7 +13,7 @@
 | Owner needed | Re-enrol a finger at the end if the template store has to move. |
 | Depends on | nothing |
 | Overlaps (coordinate) | Touch ID baseline (must not regress) |
-| Kernel changes | commits on `task/KMV-02` in `xnu/src` (no patch numbers any more); old reserved range 1660-1669 |
+| Kernel changes | commits on `task/KMV-02` in `xnu/src` |
 
 ## Read
 - claude/redfin-status-2026-11-18-touchid-baseline.md

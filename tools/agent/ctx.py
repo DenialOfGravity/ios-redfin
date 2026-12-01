@@ -4,7 +4,7 @@
 Works on git refs of ~/ios-redfin (no checkout needed), so it always reads the code that was really built:
   run   the commit of the kernel running on the phone (state/booted.json -> its README -> builds/xnu/REF-sha10):
         the whole repo at the running build (userland, tools, xnu/patches up to the newest patch)
-  hm    the commit of the HakiosMetal bundle in the phone-state manifest (state/manifest-ref.txt): phone/hmetal as installed
+  hm    the commit of the HakiosMetal bundle in the phone-state manifest (state/redfin.toml on main): phone/hmetal as installed
   xnu   origin/xnu-main: Apple's xnu tree with patches applied as commits (lags: newer patches only in xnu/patches)
   int   origin/redfin-int
   any other branch / sha, or --dir PATH for a plain folder (e.g. ~/redfin-build/author-xnu)
@@ -88,11 +88,8 @@ def run_ref():
 
 
 def manifest_files():
-    """-> [(dest path, source)] from the phone-state manifest named in PF/state/manifest-ref.txt"""
-    try:
-        spec = open(f'{PF}/state/manifest-ref.txt').read().strip()
-    except OSError:
-        spec = 'git:origin/main:state/redfin.toml'
+    """-> [(dest path, source)] from the phone-state manifest on main (STATE_MANIFEST overrides, as in state.py)"""
+    spec = os.environ.get('STATE_MANIFEST') or 'git:main:state/redfin.toml'
     if spec.startswith('git:'):
         _, ref, path = spec.split(':', 2); text = git('show', f'{ref}:{path}')
     else:

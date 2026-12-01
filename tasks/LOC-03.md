@@ -14,7 +14,7 @@
 | Depends on | nothing |
 | Overlaps (coordinate) | TEL-05, SEN-01 (same bridge) |
 | Earlier work | in main (xnu/src): patch 1510, 1511 |
-| Kernel changes | commits on `task/LOC-03` in `xnu/src` (no patch numbers any more); old reserved range 1510-1519 |
+| Kernel changes | commits on `task/LOC-03` in `xnu/src` |
 
 ## Read
 - claude/redfin-inventory-2026-11-16.md (Sensors)

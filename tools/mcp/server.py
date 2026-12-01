@@ -46,14 +46,17 @@ logging.basicConfig(
 )
 logger = logging.getLogger("redfin-mcp")
 
-MAX_OUTPUT_CHARS = 6_000
-MAX_FULL_OUTPUT_CHARS = 48_000
-MAX_LINE_CHARS = 300
-MAX_READ_LINES = 300
-MAX_READ_BYTES = 16_000
+# Generous on purpose (2026-11-30): Gemini web runs out of tool calls per turn long before it runs out of context.
+MAX_OUTPUT_CHARS = 24_000
+MAX_FULL_OUTPUT_CHARS = 120_000
+MAX_LINE_CHARS = 600
+MAX_READ_LINES = 1_500
+MAX_READ_BYTES = 80_000
 MAX_IMAGE_BYTES = 10 * 1024 * 1024
 
 LONG_PA_ACTIONS = {"build", "cycle", "session", "trace"}
+LONG_PA_WAIT_S = 90  # pa_run waits this long for a long action, then hands back a job id
+JOB_WAIT_MAX_S = 90
 
 IMAGE_MIME_TYPES = {
     ".png": "image/png",
@@ -82,9 +85,6 @@ _FORBIDDEN_FLASH_RE = re.compile(
     r"\bfastboot\b.*\b(?:flash\s+(?:" + "|".join(FORBIDDEN_FLASH_PARTITIONS) + r")\b|flashing\s+lock\b|oem\s+lock\b)",
     re.IGNORECASE,
 )
-_GIT_PUSH_ORIGIN_RE = re.compile(r"\bgit\s+push\b.*\borigin\b", re.IGNORECASE)
-_PRIVATE_BRANCH_RE = re.compile(r"^(?:privr-|stall-det$|wake-combo$)")
-_PRIVATE_BRANCH_IN_CMD_RE = re.compile(r"\b(?:privr-[\w.-]*|stall-det|wake-combo)\b")
 
 provider = RedfinOAuthProvider(
     issuer_url=config.ISSUER_URL,
@@ -311,28 +311,7 @@ def _check_safe_shell(command: str, cwd_path: Path) -> None:
         raise ValueError("command must not be empty")
     if _FORBIDDEN_FLASH_RE.search(command):
         raise ValueError("Blocked: flashing firmware partitions or locking bootloader is forbidden.")
-    if _GIT_PUSH_ORIGIN_RE.search(command):
-        if _PRIVATE_BRANCH_IN_CMD_RE.search(command):
-            raise ValueError(
-                "Blocked: never push private local branches (privr-*, stall-det, wake-combo) to origin."
-            )
-        try:
-            res = subprocess.run(
-                ["git", "rev-parse", "--abbrev-ref", "HEAD"],
-                cwd=str(cwd_path),
-                capture_output=True,
-                text=True,
-                timeout=5,
-            )
-            branch = res.stdout.strip()
-            if res.returncode == 0 and _PRIVATE_BRANCH_RE.match(branch):
-                raise ValueError(
-                    f"Blocked: current branch '{branch}' is private and must never be pushed to origin."
-                )
-        except ValueError:
-            raise
-        except Exception:
-            pass
+    # pushes: tools/hooks/pre-push (core.hooksPath) refuses private camera content for every client alike
 
 
 def _client_ip(request: Request) -> str:
@@ -584,14 +563,15 @@ def redfin_guide() -> str:
             "Tools:",
             "  ctx_run(['running'|'find'|'show'|'outline'|'sysctl'|'patches'|'notes'...])",
             "  pa_run(['snap','--short']|['klog',...]|['digest',...]|['oslog',...]|['sh',...]|['put',...])",
-            "  pa_start_job(['build'|'cycle'|'trace'|'session',...]) -> poll with job('status', job_id, wait_s=30)",
+            "  pa_run(['build'|'cycle'|'trace'|'session',...]) waits up to 90 s, then gives a job id: job('status', job_id, wait_s=90)",
             "  pa_shot() | fs_list / fs_read / fs_read_image / fs_write / fs_edit / fs_manage / fs_search | run_shell",
             "Hints:",
             "  Userland build env: source ~/ios-redfin/tools/agent/localbuild/env.sh && export PATH=\"$LBIN:$PATH\"",
             "  Log queries: avoid recursive grep over logs/; use pa_run(['klog','--grep',...]), pa_run(['digest','klog',...]), or fs_search on one file.",
             "Safety:",
             "  Before phone work: pa_run(['start','TASK','--agent','gemini']) and pa_run(['snap','--short']); after: pa_run(['end']). pa_run(['log']) shows what happened before you.",
-            "  Never flash ABL/XBL/TZ/modem/firmware, never relock bootloader, never push privr-*/stall-det/wake-combo to origin.",
+            "  Never flash ABL/XBL/TZ/modem/firmware, never relock bootloader. Pushes are checked by tools/hooks/pre-push",
+            "  (keeps private/camera content off GitHub).",
             "  Flash only via pa_run(['flash-boot',NAME]) after the owner ran `pa approve flash-boot NAME`; never fastboot flash.",
         ]
     )
@@ -621,7 +601,7 @@ def redfin_doc(doc: str = "list", full: bool = False) -> str:
             text,
             flags=re.DOTALL,
         )
-    return _cap_output(text, label=f"doc-{doc}", limit=16_000, full=full)
+    return _cap_output(text, label=f"doc-{doc}", limit=MAX_READ_BYTES, full=full)
 
 
 @mcp.tool(structured_output=False)
@@ -644,7 +624,12 @@ def ctx_run(args: list[str], full: bool = False) -> str:
 @mcp.tool(structured_output=False)
 @audited
 def pa_run(args: list[str], timeout_s: int = 60, full: bool = False) -> str:
-    """Run ~/bin/pa synchronously for short commands (snap, status, klog, digest, oslog, sh, put, get)."""
+    """Run ~/bin/pa and return its output. Long actions (build, cycle, session, trace) wait up to 90 s and, if still
+    running, return a job id to poll with job('status', job_id, wait_s=90)."""
+    if args and args[0] in LONG_PA_ACTIONS:
+        _check_safe_pa_args(args, allow_long=True)
+        info = job_manager.start([config.PA_BIN, *args], cwd=str(config.PF_ROOT), shell=False, label=f"pa {' '.join(args)}")
+        return _job_report(info["job_id"], LONG_PA_WAIT_S, 80)
     _check_safe_pa_args(args, allow_long=False)
     clamped_timeout = max(5, min(timeout_s, 300))
     env_extra = {"PA_FULL": "1"} if full else None
@@ -1026,7 +1011,7 @@ def job(
     wait_s: int = 0,
     limit: int = 20,
 ) -> str:
-    """Manage background jobs: action='list' | 'status' (supports wait_s up to 45s) | 'kill'."""
+    """Manage background jobs: action='list' | 'status' (supports wait_s up to 90s) | 'kill'."""
     if action == "list":
         jobs = job_manager.list_jobs(limit=limit)
         if not jobs:
@@ -1043,7 +1028,11 @@ def job(
         j = job_manager.kill(job_id)
         return f"{j['job_id']} [{j['status']} rc={j['returncode']} {j['elapsed_s']}s] log={j['log_path']}"
 
-    wait_clamped = max(0, min(wait_s, 45))
+    return _job_report(job_id, wait_s, tail_lines)
+
+
+def _job_report(job_id: str, wait_s: int, tail_lines: int) -> str:
+    wait_clamped = max(0, min(wait_s, JOB_WAIT_MAX_S))
     deadline = time.monotonic() + wait_clamped
     info = job_manager.status(job_id, tail_lines=0)
     while wait_clamped > 0 and info["status"] == "running" and time.monotonic() < deadline:
@@ -1051,10 +1040,15 @@ def job(
         info = job_manager.status(job_id, tail_lines=0)
 
     info = job_manager.status(job_id, tail_lines=tail_lines)
+    if tail_lines and not info.get("log_tail"):
+        time.sleep(0.3)  # a job that ended within a second: let its log land
+        info = job_manager.status(job_id, tail_lines=tail_lines)
     header = (
         f"{info['job_id']} [{info['status']} rc={info['returncode']} {info['elapsed_s']}s] "
         f"log={info['log_path']}"
     )
+    if info["status"] == "running":
+        header += f"\nstill running: job('status', '{info['job_id']}', wait_s=90)"
     tail = (info.get("log_tail") or "").rstrip("\n")
     if not tail:
         return header
