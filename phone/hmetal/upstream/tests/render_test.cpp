@@ -6791,6 +6791,33 @@ TEST(a_binned_gmem_pass_bins_its_draws_then_tells_each_tile_its_streams) {
     }
 }
 
+// (GPU-01) HM_GMEM_BINNING on CoreAnimation's screen: a whole 1125x2436 BGRA8 pass (dozens of tiles of the A620's
+// 512 KB) is binned once and every tile draws through its streams; the target comes back exact
+TEST(gpu01_a_full_screen_pass_is_binned_over_all_its_tiles) {
+    Rig r;
+    auto t = target(r, 1125, 2436, kTextureUsageRenderTarget | kTextureUsageRead, PixelFormat::kBGRA8Unorm);
+    fillCoords(*t);
+    RenderPass a;
+    a.color0 = t.get();
+    render::GmemPlan p;
+    CHECK(render::gmemPlan(a, &p, nullptr));
+    CHECK(p.tiles() > 16);
+    render::Options o;
+    o.gmemBinning = true;
+    auto cb = r.queue->commandBuffer();
+    for (int i = 0; i < 20; i++) CHECK(cb->draw(flatProgram(), a, wholeDraw(3, 1125, 2436), Bindings{}, Bindings{}, o));
+    cb->commit();
+    cb->waitUntilCompleted();
+    CHECK(cb->status() == CommandBuffer::kCompleted);
+    const auto s = r.fake->stats();
+    CHECK_EQ(s.faults, 0u);
+    if (s.faults) std::printf("       %s\n", s.lastFault.c_str());
+    CHECK(s.binningPasses == 1 && s.binnedDraws == 20 && s.binData == p.tiles() && s.tiles == p.tiles());
+    CHECK_EQ(cb->counts().binnedPasses, 1u);
+    CHECK(r.queue->binningOk());
+    CHECK_EQ(coordsWrong(*t), 0u);
+}
+
 // A pass whose streams overran their pitch turns the binning off for the queue: the command processor's compare marks
 // the word (render::kVscOverflowAt), the queue reads it when the buffer completes, and the next pass draws every draw
 TEST(a_visibility_stream_overflow_turns_the_binning_off) {
@@ -8959,4 +8986,43 @@ TEST(memless_a_memoryless_texture_read_as_a_texture_is_kept_in_memory) {
     cb->commit();
     cb->waitUntilCompleted();
     CHECK(!u->memoryless());
+}
+
+// (GPU-01) binning with HM_MEMLESS's lean bins: the untouched memoryless attachment takes no bin, the pass is binned
+// over the lean plan's tiles, and a draw that writes it after all splits the pass into a binned lean part and a binned
+// full part
+TEST(gpu01_a_binned_pass_keeps_the_lean_memoryless_bins) {
+    const Program mrt{kernels::tri_flat_vs_air, kernels::tri_mrt_fs_air, Linkage{}, "tri_mrt"};
+    MemlessEnv env("1");
+    Rig r;
+    auto t = target(r, 1125, 2436, kTextureUsageRenderTarget | kTextureUsageRead, PixelFormat::kBGRA8Unorm);
+    auto u = target(r, 1125, 2436, kTextureUsageRenderTarget | kTextureUsageRead, PixelFormat::kBGRA8Unorm);
+    u->setMemoryless(true);
+    fillCoords(*t);
+    RenderPass a;
+    a.color0 = t.get();
+    a.more[0].texture = u.get();
+    a.more[0].load = LoadAction::kDontCare;
+    render::GmemPlan full, lean;
+    CHECK(render::gmemPlan(a, &full, nullptr));
+    CHECK(render::gmemPlan(a, &lean, nullptr, ~0u, 2));
+    render::Options o;
+    o.gmemBinning = true;
+    for (int frame = 0; frame < 2; frame++) {
+        const auto before = r.fake->stats();
+        auto cb = r.queue->commandBuffer();
+        for (int i = 0; i < 4; i++) CHECK(cb->draw(flatProgram(), a, wholeDraw(3, 1125, 2436), Bindings{}, Bindings{}, o));
+        if (frame == 1) CHECK(cb->draw(mrt, a, wholeDraw(3, 1125, 2436), Bindings{}, Bindings{}, o));
+        cb->encoderEnd();
+        cb->commit();
+        cb->waitUntilCompleted();
+        CHECK(cb->status() == CommandBuffer::kCompleted);
+        const auto s = r.fake->stats();
+        CHECK_EQ(s.faults, 0u);
+        if (s.faults) std::printf("       %s\n", s.lastFault.c_str());
+        const uint32_t tiles = s.tiles - before.tiles, bins = s.binData - before.binData;
+        if (frame == 0) CHECK(cb->counts().binnedPasses == 1 && tiles == lean.tiles() && bins == lean.tiles());
+        if (frame == 1) CHECK(cb->counts().binnedPasses == 2 && tiles == lean.tiles() + full.tiles() && bins == tiles);
+    }
+    CHECK_EQ(coordsWrong(*t), 0u);
 }
