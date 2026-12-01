@@ -5116,8 +5116,8 @@ bool CommandBuffer::draw(const Program& program, const RenderPass& passGiven, co
         const bool ok = fillAsClear(program, pass, d, *vsb, *fsb, rgba, &why);
         {   // (prototype) the first conversions and refusals said, for the phone check
             static std::atomic<int> said{0};
-            if (said.fetch_add(1, std::memory_order_relaxed) < 60) {
-                const auto [W, H] = render::windowOf(pass);
+            const auto [W, H] = render::windowOf(pass);
+            if (W >= 1000 && H >= 2000 && said.fetch_add(1, std::memory_order_relaxed) < 60) {
                 char line[200];
                 snprintf(line, sizeof line, "fill2d: %ux%u %s %s rgba %.4f %.4f %.4f %.4f", W, H, program.name ? program.name : "?",
                          ok ? "-> clear" : why, ok ? rgba[0] : 0.0, ok ? rgba[1] : 0.0, ok ? rgba[2] : 0.0, ok ? rgba[3] : 0.0);
