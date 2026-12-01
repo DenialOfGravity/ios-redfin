@@ -8906,8 +8906,9 @@ TEST(memless_attachments_are_the_single_sampled_2d_ones_said_memoryless) {
 }
 
 // HM_MEMLESS's bins: a memoryless attachment the pass at that place did not touch last time is left out of them (half
-// the bytes a pixel for CoreAnimation's two screens: fewer, taller bins); the first time (nothing known) it is in them.
-// A draw that writes it after all ends the lean pass, and the part after has it in its bins.
+// the bytes a pixel for CoreAnimation's two screens: fewer, taller bins). The first time (nothing known) the core's
+// own rule leaves it out as well (upstream 0461aebe1: an attachment the pass's draws do not touch has no bin), so every
+// frame is lean until a draw writes it; that draw ends the lean pass, and the part after has it in its bins.
 TEST(memless_an_untouched_memoryless_attachment_takes_no_bins) {
     const Program mrt{kernels::tri_flat_vs_air, kernels::tri_mrt_fs_air, Linkage{}, "tri_mrt"};
     MemlessEnv env("1");
@@ -8939,7 +8940,7 @@ TEST(memless_an_untouched_memoryless_attachment_takes_no_bins) {
         CHECK_EQ(r.fake->stats().faults, 0u);
         const uint32_t now = r.fake->stats().tiles - tiles;
         tiles = r.fake->stats().tiles;
-        if (frame == 0) CHECK(cb->counts().gmemPasses == 1 && now == full.tiles());
+        if (frame == 0) CHECK(cb->counts().gmemPasses == 1 && now == lean.tiles());
         if (frame == 1) CHECK(cb->counts().gmemPasses == 1 && now == lean.tiles());
         if (frame == 2) CHECK(cb->counts().gmemPasses == 2 && now == lean.tiles() + full.tiles());
     }
