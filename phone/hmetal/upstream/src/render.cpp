@@ -25,6 +25,7 @@
 #include <thread>
 #include <optional>
 #include <tuple>
+#include <unistd.h>
 
 #include "hakios-metal/a6xx.hpp"
 #include "hakios-metal/command.hpp"
@@ -4208,11 +4209,11 @@ uint64_t fillsDropped() { return gFillsDropped.load(std::memory_order_relaxed); 
 //   are opposite corners), the transform an axis-aligned 2D map (w 1, z into [0, 1]), and an opaque writer: every
 //   attachment it writes with blending off and the full mask, no discard, no sample mask written, no framebuffer
 //   fetch or [[color(n)]] read, no device-buffer or image write, no visibility, no stencil. Its pixels written for
-//   certain: the rectangle through the transform and the viewport, rounded inward, within its draw area (viewport and
-//   scissor).
+//   certain: the rectangle through the transform and the viewport, rounded inward (pixel centres, kRasterSlack), within
+//   its draw area (viewport and scissor).
 //   A draw that may be culled (a victim): writes some attachment, no device-buffer or image write, no visibility, no
 //   stencil, not indirect, its draw area known (render::drawArea; for fixed_vert_lph_spc also its vertices' box, rounded
-//   outward with a pixel to spare), its draw packets found in the stream.
+//   outward by the pixel-centre rule with kRasterSlack), its draw packets found in the stream.
 //   It is culled by a later cover that is not culled itself when it writes no attachment the cover does not overwrite,
 //   its area lies inside the cover's pixels, and no surviving draw in between that may read what it drew writes an
 //   attachment the cover leaves (where that draw's area meets the victim's: levels 2-3). A reader: a framebuffer fetch,
@@ -4287,18 +4288,22 @@ struct GeoSrc {
 
 // CoreAnimation's fixed_vert_lph_spc geometry in pixels: the box of its vertices (X0 Y0 X1 Y1, not rounded), and
 // whether they are exactly one rectangle drawn once (RECT). False when not known.
-bool caGeometry(const Program& p, const Draw& d, const Bindings& vs, double box[4], bool* rect) {
+bool caGeometry(const Program& p, const Draw& d, const Bindings& vs, double box[4], bool* rect, const char** failWhy = nullptr) {
+    auto nope = [&](const char* w) {
+        if (failWhy != nullptr) *failWhy = w;
+        return false;
+    };
     *rect = false;
-    if (p.vs.k.name == nullptr || strcmp(p.vs.k.name, "fixed_vert_lph_spc") != 0) return false;
-    if (d.indirect != nullptr || d.instanceCount != 1) return false;
+    if (p.vs.k.name == nullptr || strcmp(p.vs.k.name, "fixed_vert_lph_spc") != 0) return nope("vs_name");
+    if (d.indirect != nullptr || d.instanceCount != 1) return nope("inst_or_indirect");
     const bool tri = d.primitive == Primitive::kTriangle, strip = d.primitive == Primitive::kTriangleStrip;
-    if (!(tri ? d.vertexCount >= 3 && d.vertexCount <= 64 && d.vertexCount % 3 == 0 : strip && d.vertexCount == 4)) return false;
+    if (!(tri ? d.vertexCount >= 3 && d.vertexCount <= 64 && d.vertexCount % 3 == 0 : strip && d.vertexCount == 4)) return nope("prim_vcnt");
     const VertexAttribute& a = p.vertexDescriptor.attributes[0];
-    if ((a.format != VertexFormat::kFloat4 && a.format != VertexFormat::kFloat2) || a.bufferIndex >= vs.buffers.size()) return false;
+    if ((a.format != VertexFormat::kFloat4 && a.format != VertexFormat::kFloat2) || a.bufferIndex >= vs.buffers.size()) return nope("attr0");
     const VertexLayout& layout = p.vertexDescriptor.layouts[a.bufferIndex];
-    if (layout.step != VertexStep::kPerVertex || layout.stride == 0) return false;
+    if (layout.step != VertexStep::kPerVertex || layout.stride == 0) return nope("layout");
     GeoSrc src;   // (ws-hm-int12) HM_NOUC: was the mapped bytes, loaded in place
-    if (!src.open(vs.buffers[a.bufferIndex])) return false;
+    if (!src.open(vs.buffers[a.bufferIndex])) return nope("src_open");
     const uint64_t len = src.len;
     // the transform: the first vertex binding other than the position's, 16 floats (as SweetMetal2's dfTransform)
     const float* m = nullptr;
@@ -4306,23 +4311,23 @@ bool caGeometry(const Program& p, const Draw& d, const Bindings& vs, double box[
     for (uint32_t k = 0; k < 8 && k < vs.buffers.size(); k++) {
         if (k == a.bufferIndex || vs.buffers[k].buffer == nullptr) continue;
         GeoSrc mb;   // (ws-hm-int12) HM_NOUC: one copy of the 64 bytes (or the shadow's)
-        if (!mb.open(vs.buffers[k]) || mb.len < 64 || (vs.buffers[k].offset & 3) != 0) return false;
+        if (!mb.open(vs.buffers[k]) || mb.len < 64 || (vs.buffers[k].offset & 3) != 0) return nope("mat_open");
         mb.prefetch(0, 64);
         mb.get(0, mat, sizeof mat);
         m = mat;
         break;
     }
-    if (m == nullptr) return false;
+    if (m == nullptr) return nope("no_mat");
     for (int i = 0; i < 16; i++) {
-        if (!std::isfinite(m[i])) return false;
+        if (!std::isfinite(m[i])) return nope("mat_nan");
     }
     if (m[0] == 0 || m[5] == 0 || m[1] != 0 || m[2] != 0 || m[3] != 0 || m[4] != 0 || m[6] != 0 || m[7] != 0 || m[8] != 0 || m[9] != 0 ||
         m[11] != 0 || m[15] != 1) {
-        return false;
+        return nope("mat_rot_persp");
     }
     const Viewport& vp = d.viewport;
     if (!std::isfinite(vp.x) || !std::isfinite(vp.y) || !std::isfinite(vp.width) || !std::isfinite(vp.height) || !(vp.width > 0) || !(vp.height > 0)) {
-        return false;
+        return nope("vp");
     }
     GeoSrc ixs;   // (ws-hm-int12) HM_NOUC: the indices copied once, then the vertices they name (prefetch below)
     const bool indexed = d.indexBuffer != nullptr;
@@ -4457,6 +4462,11 @@ bool cullPassOk(const RenderPass& pass) {
 
 }  // namespace
 
+// (GPU-03) how far (in pixels) a vertex may land from where caGeometry computes it: the A6xx snaps vertices to 1/256
+// pixel (8 subpixel bits), plus float rounding of the transform at ~2500 pixels (~3e-4). 1/64 is ample, and still far
+// from any half-pixel boundary CoreAnimation draws on.
+constexpr double kRasterSlack = 1.0 / 64.0;
+
 // (ws-hm-cull) one draw's note (before its words are appended at stream word START)
 PassCullNote cullNote(const Program& program, const RenderPass& pass, const Draw& d, const Bindings& vs, const Bindings& fs, size_t start,
                           bool dd) {
@@ -4492,9 +4502,14 @@ PassCullNote cullNote(const Program& program, const RenderPass& pass, const Draw
     bool rect = false;
     const bool geo = caGeometry(program, d, vs, box, &rect);
     if (geo && areaOk) {
-        // the vertices' box rounded outward, a pixel to spare, within the area
-        n.r[0] = std::max(n.r[0], int32_t(std::floor(box[0])) - 1), n.r[1] = std::max(n.r[1], int32_t(std::floor(box[1])) - 1);
-        n.r[2] = std::min(n.r[2], int32_t(std::ceil(box[2])) + 1), n.r[3] = std::min(n.r[3], int32_t(std::ceil(box[3])) + 1);
+        // the vertices' box rounded outward, within the area: (GPU-03) the pixels whose centres may lie inside it (single
+        // sample: a pixel is drawn only when its centre is inside a triangle), with kRasterSlack for the GPU's snapping
+        // of vertices to 1/256 pixel and float error. Was floor-1 / ceil+1, a pixel to spare each side: CoreAnimation's
+        // dirty-rectangle fills on whole pixels then reached one pixel past the cover drawn over them and were never culled.
+        n.r[0] = std::max(n.r[0], int32_t(std::ceil(box[0] - 0.5 - kRasterSlack)));
+        n.r[1] = std::max(n.r[1], int32_t(std::ceil(box[1] - 0.5 - kRasterSlack)));
+        n.r[2] = std::min(n.r[2], int32_t(std::floor(box[2] - 0.5 + kRasterSlack)) + 1);
+        n.r[3] = std::min(n.r[3], int32_t(std::floor(box[3] - 0.5 + kRasterSlack)) + 1);
         if (n.r[0] >= n.r[2] || n.r[1] >= n.r[3]) n.r[0] = n.r[1] = n.r[2] = n.r[3] = 0;   // (nothing drawn)
     }
     const bool fx = sideEffects(program, d);
@@ -4506,10 +4521,12 @@ PassCullNote cullNote(const Program& program, const RenderPass& pass, const Draw
             // (and within the viewport rounded inward: drawArea's is rounded outward, and the rectangle is clipped at the
             // viewport's own edges)
             const Viewport& vp = d.viewport;
-            const int32_t c0 = std::max({int32_t(area[0]), int32_t(std::ceil(box[0])), int32_t(std::ceil(vp.x))});
-            const int32_t c1 = std::max({int32_t(area[1]), int32_t(std::ceil(box[1])), int32_t(std::ceil(vp.y))});
-            const int32_t c2 = std::min({int32_t(area[2]) + 1, int32_t(std::floor(box[2])), int32_t(std::floor(vp.x + vp.width))});
-            const int32_t c3 = std::min({int32_t(area[3]) + 1, int32_t(std::floor(box[3])), int32_t(std::floor(vp.y + vp.height))});
+            // (GPU-03: the box by the pixel-centre rule with kRasterSlack inward, as the outward one above; was ceil/floor,
+            // which lost a whole pixel to a box edge a float error past a pixel boundary)
+            const int32_t c0 = std::max({int32_t(area[0]), int32_t(std::ceil(box[0] - 0.5 + kRasterSlack)), int32_t(std::ceil(vp.x))});
+            const int32_t c1 = std::max({int32_t(area[1]), int32_t(std::ceil(box[1] - 0.5 + kRasterSlack)), int32_t(std::ceil(vp.y))});
+            const int32_t c2 = std::min({int32_t(area[2]) + 1, int32_t(std::floor(box[2] - 0.5 - kRasterSlack)) + 1, int32_t(std::floor(vp.x + vp.width))});
+            const int32_t c3 = std::min({int32_t(area[3]) + 1, int32_t(std::floor(box[3] - 0.5 - kRasterSlack)) + 1, int32_t(std::floor(vp.y + vp.height))});
             if (c0 < c2 && c1 < c3) {
                 n.cover = true;
                 n.over = uint8_t(over);
@@ -4521,6 +4538,126 @@ PassCullNote cullNote(const Program& program, const RenderPass& pass, const Draw
     if (dd) n.name = program.name != nullptr ? program.name : "?";
     return n;
 }
+
+// (GPU-03 Step 1) HM_PREFIX_DUMP=<path>: log per-draw hashes, geometry, blend, and textures of full-screen passes
+// to a file (never truncated by klog). Zero cost when unset.
+namespace {
+const char* prefixDumpPath() {
+    static const char* p = [] {
+        const char* e = getenv("HM_PREFIX_DUMP");
+        return (e != nullptr && e[0] != 0) ? e : nullptr;
+    }();
+    return p;
+}
+uint64_t fnv1a64(uint64_t h, const void* data, size_t n) {
+    const auto* b = static_cast<const uint8_t*>(data);
+    for (size_t i = 0; i < n; i++) {
+        h ^= b[i];
+        h *= 0x100000001b3ULL;
+    }
+    return h;
+}
+uint64_t hashBindingsBufs(const Bindings& bs, const Draw* dForIdx) {
+    uint64_t h = 0xcbf29ce484222325ULL;
+    for (size_t i = 0; i < bs.buffers.size(); i++) {
+        const Binding& b = bs.buffers[i];
+        if (b.buffer == nullptr) continue;
+        const uint32_t slot = uint32_t(i);
+        h = fnv1a64(h, &slot, sizeof slot);
+        const uint64_t len = b.buffer->length() > b.offset ? b.buffer->length() - b.offset : 0;
+        const uint64_t n = std::min<uint64_t>(len, 4096);
+        h = fnv1a64(h, &n, sizeof n);
+        if (n != 0 && b.buffer->contents() != nullptr) {
+            bool cached = false;
+            const uint8_t* p = render::cpuView(b.buffer, b.offset, n, &cached);
+            if (p != nullptr) h = fnv1a64(h, p, size_t(n));
+        } else {
+            const uint64_t ga = b.buffer->gpuAddress() + b.offset;
+            h = fnv1a64(h, &ga, sizeof ga);
+        }
+    }
+    if (dForIdx != nullptr && dForIdx->indexBuffer != nullptr) {
+        const uint64_t isz = dForIdx->indexType == 0 ? 2 : 4;
+        const uint64_t need = uint64_t(dForIdx->vertexCount) * isz;
+        const uint64_t avail = dForIdx->indexBuffer->length() > dForIdx->indexOffset ? dForIdx->indexBuffer->length() - dForIdx->indexOffset : 0;
+        const uint64_t n = std::min<uint64_t>({need, avail, 4096});
+        if (n != 0 && dForIdx->indexBuffer->contents() != nullptr) {
+            bool cached = false;
+            const uint8_t* p = render::cpuView(dForIdx->indexBuffer, dForIdx->indexOffset, n, &cached);
+            if (p != nullptr) h = fnv1a64(h, p, size_t(n));
+        }
+    }
+    return h;
+}
+void prefixDumpDraw(const Program& program, const RenderPass& pass, const Draw& d, const Bindings& vs, const Bindings& fs,
+                    uint32_t drawIdx, bool newPass, bool gmem, bool dual, bool cullOk) {
+    const char* path = prefixDumpPath();
+    if (path == nullptr || pass.color0 == nullptr) return;
+    const auto [W, H] = render::windowOf(pass);
+    if (W < 1000 || H < 2000) return;
+#ifdef __APPLE__
+    const char* proc = getprogname();
+    if (proc == nullptr || strcmp(proc, "backboardd") != 0) return;
+#else
+    const char* proc = "host";
+#endif
+    static std::mutex mu;
+    static FILE* fp = nullptr;
+    static uint32_t passSeq = 0;
+    static bool passActive = false;
+    std::lock_guard<std::mutex> g(mu);
+    if (newPass) {
+        passActive = (access("/var/local/hmetal/trace/prefix-go", F_OK) == 0);
+        if (passActive) passSeq++;
+    }
+    if (!passActive || passSeq > 200 || drawIdx >= 50) return;
+    if (fp == nullptr) {
+        fp = fopen(path, "a");
+        if (fp == nullptr) return;
+    }
+    if (newPass) {
+        uint32_t moreN = 0;
+        for (const ColorAttachment& a : pass.more) if (a.texture != nullptr) moreN++;
+        fprintf(fp, "PASS %u pid=%d proc=%s %ux%u fmt=%s ubwc=%d load=%u store=%u depth=%d sten=%d more=%u tex=%llu surf=%u gmem=%d dual=%d cullOk=%d\n",
+                passSeq, int(getpid()), proc, W, H, pass.color0->info().name, pass.color0->compressed() ? 1 : 0, unsigned(pass.load), unsigned(pass.store),
+                pass.depth != nullptr ? 1 : 0, pass.stencil != nullptr ? 1 : 0, moreN,
+                (unsigned long long)pass.color0->resourceId(), pass.color0->surface(), gmem ? 1 : 0, dual ? 1 : 0, cullOk ? 1 : 0);
+    }
+    double box[4] = {};
+    bool rect = false;
+    const char* why = nullptr;
+    const bool geo = caGeometry(program, d, vs, box, &rect, &why);
+    const PassCullNote cn = cullNote(program, pass, d, vs, fs, 0, false);
+    const uint64_t vsh = hashBindingsBufs(vs, &d);
+    const uint64_t fsh = hashBindingsBufs(fs, nullptr);
+    fprintf(fp, "  D %2u prog=%s vs=%s fs=%s fsw=%u prim=%u v=%u+%u idx=%d cull=%u blend=%d:%u,%u,%u/%u,%u,%u mask=0x%x kill=%d fbr=%d "
+                "vp=%.0f,%.0f,%.0f,%.0f sc=%u,%u,%u,%u geo=%d rect=%d box=%.1f,%.1f,%.1f,%.1f why=%s "
+                "cn[v=%d cov=%d full=%d w=0x%x ov=0x%x r=%d,%d,%d,%d c=%d,%d,%d,%d] vsh=%016llx fsh=%016llx texs=",
+            drawIdx, program.name ? program.name : "?", program.vs.k.name ? program.vs.k.name : "?",
+            program.fs.k.name ? program.fs.k.name : "?", program.fs.k.numWords, unsigned(d.primitive),
+            d.vertexStart, d.vertexCount, d.indexBuffer != nullptr ? 1 : 0, d.cullMode,
+            program.blend.enabled ? 1 : 0, program.blend.srcRgb, program.blend.dstRgb, program.blend.rgbOp,
+            program.blend.srcAlpha, program.blend.dstAlpha, program.blend.alphaOp, program.blend.writeMask,
+            program.fs.hasKill ? 1 : 0, program.fs.fbRead ? 1 : 0,
+            d.viewport.x, d.viewport.y, d.viewport.width, d.viewport.height,
+            d.scissor.x, d.scissor.y, d.scissor.width, d.scissor.height,
+            geo ? 1 : 0, rect ? 1 : 0, box[0], box[1], box[2], box[3], why ? why : "-",
+            cn.victim ? 1 : 0, cn.cover ? 1 : 0, cn.full ? 1 : 0, cn.writes, cn.over,
+            cn.r[0], cn.r[1], cn.r[2], cn.r[3], cn.c[0], cn.c[1], cn.c[2], cn.c[3],
+            (unsigned long long)vsh, (unsigned long long)fsh);
+    for (size_t i = 0; i < fs.textures.size(); i++) {
+        const Texture* t = fs.textures[i];
+        if (t == nullptr || ((fs.nullMask >> i) & 1)) continue;
+        const uint64_t wg = t->buffer() != nullptr ? t->buffer()->writeGen() : 0;
+        const uint32_t sw0 = (i < fs.samplers.size() && fs.samplers[i] != nullptr) ? fs.samplers[i]->words[0] : 0;
+        fprintf(fp, "%zu:%llu(%ux%u/%s/s%u/u%d/g%llu/sm%x),", i, (unsigned long long)t->resourceId(),
+                t->width(), t->height(), t->info().name, t->surface(), t->compressed() ? 1 : 0,
+                (unsigned long long)wg, sw0);
+    }
+    fprintf(fp, "\n");
+    if (drawIdx == 0 || drawIdx == 15 || drawIdx == 29) fflush(fp);
+}
+}  // namespace
 
 // (ws-hm-cull) the draw packets among stream words FROM..end (a draw's words just appended); false when a header does
 // not read back
@@ -5299,6 +5436,9 @@ bool CommandBuffer::draw(const Program& program, const RenderPass& passGiven, co
     open_->lastFetched = program.fs.fbRead != 0;
     if (program.fs.fbRead != 0) open_->fetches++;
     open_->draws++;
+    if (__builtin_expect(prefixDumpPath() != nullptr, 0)) {
+        prefixDumpDraw(program, pass, d, *vsb, *fsb, open_->draws - 1, !joins, open_->gmem, open_->dual, open_->cullOk);
+    }
     pm4::Stream& into = open_->gmem ? open_->bodies : stream_;
     const bool timed = profileDraws_ && !open_->gmem && drawsProfiled_.size() < kMaxProfiledDraws;
     if (timed) {

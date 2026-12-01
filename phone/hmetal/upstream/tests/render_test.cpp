@@ -8552,12 +8552,33 @@ TEST(cull2_drops_a_draw_inside_a_part_cover_and_no_other) {
     CHECK_EQ(c.delta(0), 0u);
     CHECK_EQ(c.run({{&flat, {}, wholeDraw(3)}, {&cover, c.rect(-1, -1, 0, 1), wholeDraw(6)}}), 2u);
     CHECK_EQ(c.delta(0), 0u);
-    // a small rectangle (pixels 8..15 x 8..15, a pixel to spare each side) inside the cover: culled
+    // a small rectangle (pixels 8..15 x 8..15) inside the cover: culled
     CHECK_EQ(c.run({{&small, c.rect(-0.75f, -0.75f, -0.5f, -0.5f), wholeDraw(6)}, {&cover, c.rect(-1, -1, 0, 1), wholeDraw(6)}}), 1u);
     CHECK_EQ(c.delta(0), 1u);
-    // one whose spare pixel crosses the cover's edge (pixels 24..32): drawn
-    CHECK_EQ(c.run({{&small, c.rect(-0.25f, -0.75f, 0.0f, -0.5f), wholeDraw(6)}, {&cover, c.rect(-1, -1, 0, 1), wholeDraw(6)}}), 2u);
+    // (GPU-03) one that ends exactly on the cover's edge (pixels 24..31): culled (was kept: a pixel to spare each side)
+    CHECK_EQ(c.run({{&small, c.rect(-0.25f, -0.75f, 0.0f, -0.5f), wholeDraw(6)}, {&cover, c.rect(-1, -1, 0, 1), wholeDraw(6)}}), 1u);
+    CHECK_EQ(c.delta(0), 1u);
+    // one whose edge is past the cover's by a sliver that reaches pixel 32's centre (x 0 + 17/32 pixel): drawn
+    CHECK_EQ(c.run({{&small, c.rect(-0.25f, -0.75f, 17.0f / 32.0f / 32.0f, -0.5f), wholeDraw(6)}, {&cover, c.rect(-1, -1, 0, 1), wholeDraw(6)}}), 2u);
     CHECK_EQ(c.delta(0), 0u);
+    // one past it by less than half a pixel (no pixel centre beyond the cover's edge): culled
+    CHECK_EQ(c.run({{&small, c.rect(-0.25f, -0.75f, 0.25f / 32.0f, -0.5f), wholeDraw(6)}, {&cover, c.rect(-1, -1, 0, 1), wholeDraw(6)}}), 1u);
+    CHECK_EQ(c.delta(0), 1u);
+}
+
+// (GPU-03) CoreAnimation's dirty-rectangle pass on the home screen (gpu03-prefix-live.log): four opaque fills of the
+// dirty rectangle, then the wallpaper's first fill, a rectangle far larger than the target, scissored to that same
+// rectangle. The wallpaper fill covers all four (exact pixel edges): three culled by the fourth fill, the fourth by it.
+TEST(cull2_drops_dirty_rect_fills_under_a_scissored_whole_cover) {
+    CullRig c;
+    CullEnv e("2");
+    const Program fill = CullRig::lph("fill"), wall = CullRig::lph("wallpaper");
+    // the dirty rectangle: pixels 16..39 x 24..39 (x -0.5..0.25, y -0.25..0.25 in clip space: the same rows flipped or not)
+    std::vector<CullRig::D> v;
+    for (int i = 0; i < 4; i++) v.push_back({&fill, c.rect(-0.5f, -0.25f, 0.25f, 0.25f, 0xff000000u + uint32_t(i)), wholeDraw(6)});
+    v.push_back({&wall, c.rect(-1.3f, -1.3f, 1.3f, 1.3f), scissored(16, 24, 24, 16, 6)});
+    CHECK_EQ(c.run(v), 1u);
+    CHECK_EQ(c.delta(0), 4u);
 }
 
 // A reader between the victim and the cover that writes an attachment the cover leaves keeps the victim: tri_mrt into

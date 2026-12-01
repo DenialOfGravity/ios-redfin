@@ -103,6 +103,9 @@ public:
     void setShadowAt(uint64_t offset, const void* bytes, uint64_t n);
     const uint8_t* shadow() const { return shadow_.empty() ? nullptr : shadow_.data(); }
     uint64_t shadowLength() const { return shadow_.size(); }
+    // (GPU-03) monotonic write generation: bumped on every GPU write (CommandBuffer::use(b, true)) and Texture::replace
+    uint64_t writeGen() const { return writeGen_.load(std::memory_order_relaxed); }
+    void bumpWriteGen() const { writeGen_.fetch_add(1, std::memory_order_relaxed); }
 
 private:
     friend std::shared_ptr<Buffer> newBuffer(Gpu&, uint64_t, std::string*, PoolKind, bool);
@@ -114,6 +117,7 @@ private:
     bool reused_ = false;
     std::vector<uint8_t> shadow_;   // (ws-hm-int12) HM_NOUC
     Gpu::HeapBlock heap_{};         // (redfin ui90) HM_HEAP
+    mutable std::atomic<uint64_t> writeGen_{1};   // (GPU-03)
 };
 
 // RECYCLABLE (ws-hm-pool): memory whose old contents nobody may read (a render target's, undefined when made, as
@@ -446,7 +450,10 @@ private:
                      const uint32_t* immediates, const compute::Options& options);
     // the end of it, however it ends: the status, the handlers (which see that status), and only then the waiters
     void finish(Status s, bool recycle = true);
-    void use(const Buffer& b, bool write) { uses_.push_back(BoUse{&b.bo(), write}); }
+    void use(const Buffer& b, bool write) {
+        if (write) b.bumpWriteGen();
+        uses_.push_back(BoUse{&b.bo(), write});
+    }
 public:
     // What each register written in a pass holds, for appendDeduped: a draw writes some 500 of them and almost all
     // hold their value already, so each is looked up once, in an open-addressed table of its own (std::unordered_map's
