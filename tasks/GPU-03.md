@@ -70,10 +70,9 @@ heavy home-page frames under the 11.1 ms budget, and the same mechanism lowering
    readable shots: CC, App Library, dock, home pages, Safari, Photos); v4 bench 3 interleaved runs per variant
    (`pa fpsbench`, `pa benchsum`): baseline vs +HM_GMEM_COVERED; profile heavy frames again
    (`tools/agent/prof/prof.sh`).
-5. **If time allows, the rest of GPU-01's open list**: CC's other full-screen passes and its blur chain (2.6 full-screen
-   passes a frame); the warm open's one-off 1127x2438 / 1028x2052 passes of 13-33 ms (the app snapshot); why
-   untextured colour fills are not faster in GMEM (`hmbench` W5 vs W7); the pool_v2 ceiling (862/920 MB, 27 refusals
-   under Safari, GPU-01 Part 1) before pool_v2 is made the default.
+5. **The rest of GPU-01's open list moved to GPU-04** (slow colour fills, CC blur chain, app-open snapshot passes).
+   Still here: the pool_v2 ceiling (862/920 MB, 27 refusals under Safari, GPU-01 Part 1) before pool_v2 is made the
+   default.
 
 ## Done when
 
