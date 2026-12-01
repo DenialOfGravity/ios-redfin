@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| State | doing |
+| State | done |
 | Owner | GPU-04/claude |
 | Branch | `task/GPU-04` (worktree `~/wt/GPU-04`) |
 | Priority | tier 1 of 4 (the GPU work after GPU-03's cull fix) |
@@ -64,6 +64,32 @@ the app-open snapshot passes. Pixels identical.
 
 - A fix needs a change to Apple's binaries or CoreAnimation behaviour (not allowed): report instead.
 - Any pixel difference that cannot be explained, or a GPU fault.
+
+## Conclusion (2026-12-01, stopped by the owner after the quick checks)
+
+No change merged as a default: every candidate was measured and either lost or proved moot. What GPU-04 leaves:
+
+| Area | Verdict | Evidence |
+|---|---|---|
+| CA's plain colour fills | Real but mostly gone already: HM_CULL (GPU-03) culls 431 of 457 opaque fills (584 Mpx in 200 passes); 26 full-screen ones survive. Colour = vertex attribute a3 (Half4), passed through by fixed_vert_lph_spc, constant per draw, alpha 1. | `logs/gpu04/prefix-colours.log`, stage disassembly (`~/wt/gpu04-tools/stagedis`) |
+| `HM_FILL2D` (fill -> 2D Clear) | Rejected, kept off: fires and pixels are identical, but slower (pages on-time 74.3 -> 69.8%, gpu p50 8.0 -> 9.5 ms; 1 run each): the converted black base fill is usually culled anyway, and a Clear adds a pass and CCU flushes. | `gpu04-f2d0/1` in `logs/bench-pace.tsv` |
+| Image layers via texture prefetch | Rejected: an in-shader `samb` with a bias from a constant costs the same as a prefetch (hmbench W11/W12 vs W7/W10), so a bias-0 variant buys nothing. | hmbench on rdsp01b, task/GPU-04 f3d89e89 |
+| CC blur chain (item 2) | Not worth it: blur shaders are 0-2% of draw GPU time in every scene (CC 1.2%). | GPU-01 profile, `prof-an.py` |
+| App-open snapshot pass (item 3) | Mostly fixed by GPU-03: the 1127x2438 pass draws the stack twice; 21 of its 35 draws are now culled. Left: one stack copy + 2 `attachment_clear` quads. Not re-timed. | `logs/gpu04/snap.log` |
+
+Corrections to earlier notes: GPU-01's "W7 3.7 ms" was GMEM (sysmem ~7.7 ms); the 32-word fragment class (44-60% of
+GPU-01's draw time) is not only plain fills: CA's small image shaders (samb) are 32 words too, and they are the
+expensive full-screen layers (2-3 ms each).
+
+Open, moved to **GPU-05**: why CA's full-screen image layers cost 2-3 ms when hmbench's textured layers cost ~1.6 ms
+(blended) / ~0.9 ms (opaque); why colour-from-varying/constant shaders (W5/W8) are 1.5-2.4x slower than texture
+samplers (W10/W12), memory and wave size ruled out (SP counters: busy without ALU work or RB stalls).
+
+Left in the code (all default off, host tests 403 x 2 green): `HM_FILL2D` (with its first-60 decision notes),
+`HM_PREFIX_DUMP` extensions (vertex attribute bytes of untextured draws; small textured stages' words and pushed
+constants), hmbench W8-W12 (`tri_cflat_fs`, `tri_texb_fs`). Scratch tools outside the repo: `~/wt/gpu04-tools/`
+(stagedis: disassembles the phone's `.stage` cache entries with the local Mesa build; perfrun.sh: GPU counters per
+hmbench workload).
 
 ## Result log
 - 2026-12-01 22:07 GPU-04/claude [rdsp01a (0944DF45)]: Item 1 (fills) quick findings, rdsp01b, hmbench W5-W10 on task/GPU-04 (bd8d48c8; W8 constant colour tri_cflat_fs, W9 its blend, W10 textured opaque). Per full-screen layer (minus the 1.1 ms clear), sysmem / GMEM: textured-prefetch opaque 0.9 / 0.6 ms, textured blended 1.6 / 0.6, constant colour 1.5-1.7 / 1.5-1.7, interpolated colour (CA's fill shape) 2.1 / 2.3. Clock verified 625 MHz (RBBM_ALWAYS_COUNT). CA's plain fill shader (from the phone's stage cache, 32 words): (rpt3)bary.f of a float4 colour + (rpt3)cov.f32f16 + end; it runs at 128-wide waves already. Counters: the prefetch-texture layer is RB/CCU-write bound (SP_STALL_RB, RB_STALL_CCU_COLOR_WRITE high, SP mostly emitting); the colour layers keep the SP busy 1.6-2.3x longer with ALU working ~9% and no RB stall: SP-side per-wave cost, not memory, not wave size. GPU-01 profile (pre cull fix): 32-word fragment shaders = 44-60% of stamped draw GPU time in every scene; blur shaders 0-2% (item 2 is small). Candidates: (a) opaque constant-colour rect fills as 2D solid fills (CP_BLIT, as Clear: W2 1.1 ms incl. pass overhead) when the colour is constant across the vertices; (b) a constant-colour shader variant (no bary: saves ~0.6 ms/layer of 2.1). Not yet measured on CA's real draws: whether their colours are constant per draw.
