@@ -87,9 +87,8 @@ samplers (W10/W12), memory and wave size ruled out (SP counters: busy without AL
 
 Left in the code (all default off, host tests 403 x 2 green): `HM_FILL2D` (with its first-60 decision notes),
 `HM_PREFIX_DUMP` extensions (vertex attribute bytes of untextured draws; small textured stages' words and pushed
-constants), hmbench W8-W12 (`tri_cflat_fs`, `tri_texb_fs`). Scratch tools outside the repo: `~/wt/gpu04-tools/`
-(stagedis: disassembles the phone's `.stage` cache entries with the local Mesa build; perfrun.sh: GPU counters per
-hmbench workload).
+constants), hmbench W8-W12 (`tri_cflat_fs`, `tri_texb_fs`). Tools: `tools/agent/prof/stagedis.cpp` (disassembles the phone's `.stage`
+cache entries with the local Mesa build) and `tools/agent/prof/perfrun.sh` (GPU counters per hmbench workload).
 
 ## Result log
 - 2026-12-01 22:07 GPU-04/claude [rdsp01a (0944DF45)]: Item 1 (fills) quick findings, rdsp01b, hmbench W5-W10 on task/GPU-04 (bd8d48c8; W8 constant colour tri_cflat_fs, W9 its blend, W10 textured opaque). Per full-screen layer (minus the 1.1 ms clear), sysmem / GMEM: textured-prefetch opaque 0.9 / 0.6 ms, textured blended 1.6 / 0.6, constant colour 1.5-1.7 / 1.5-1.7, interpolated colour (CA's fill shape) 2.1 / 2.3. Clock verified 625 MHz (RBBM_ALWAYS_COUNT). CA's plain fill shader (from the phone's stage cache, 32 words): (rpt3)bary.f of a float4 colour + (rpt3)cov.f32f16 + end; it runs at 128-wide waves already. Counters: the prefetch-texture layer is RB/CCU-write bound (SP_STALL_RB, RB_STALL_CCU_COLOR_WRITE high, SP mostly emitting); the colour layers keep the SP busy 1.6-2.3x longer with ALU working ~9% and no RB stall: SP-side per-wave cost, not memory, not wave size. GPU-01 profile (pre cull fix): 32-word fragment shaders = 44-60% of stamped draw GPU time in every scene; blur shaders 0-2% (item 2 is small). Candidates: (a) opaque constant-colour rect fills as 2D solid fills (CP_BLIT, as Clear: W2 1.1 ms incl. pass overhead) when the colour is constant across the vertices; (b) a constant-colour shader variant (no bary: saves ~0.6 ms/layer of 2.1). Not yet measured on CA's real draws: whether their colours are constant per draw.
