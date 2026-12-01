@@ -1268,6 +1268,14 @@ void hakios_metal_cb_free(hakios_metal_cb* cb) {
 
 int hakios_metal_cb_copy(hakios_metal_cb* cb, hakios_metal_buffer* from, uint64_t fromOffset, hakios_metal_buffer* to,
                          uint64_t toOffset, uint64_t length) {
+    if (deferring(cb) && from != nullptr && to != nullptr) {
+        std::shared_ptr<Buffer> f = from->buffer, t = to->buffer;
+        cb->deferrer->post(cb->pending, [cb, f = std::move(f), fromOffset, t = std::move(t), toOffset, length] {
+            hakios_metal_buffer fh{f}, th{t};
+            refusedThere(cb, hakios_metal_cb_copy(cb, &fh, fromOffset, &th, toOffset, length));
+        });
+        return 0;
+    }
     syncAll(cb);
     if (!cb->cb->copy(*from->buffer, fromOffset, *to->buffer, toOffset, length)) {
         failed(cb->cb->error().empty() ? cb->cb->lastSkipped() : cb->cb->error());
@@ -1280,6 +1288,14 @@ int hakios_metal_cb_copy(hakios_metal_cb* cb, hakios_metal_buffer* from, uint64_
 }
 
 int hakios_metal_cb_fill(hakios_metal_cb* cb, hakios_metal_buffer* b, uint64_t offset, uint64_t length, uint8_t value) {
+    if (deferring(cb) && b != nullptr) {
+        std::shared_ptr<Buffer> buf = b->buffer;
+        cb->deferrer->post(cb->pending, [cb, buf = std::move(buf), offset, length, value] {
+            hakios_metal_buffer bh{buf};
+            refusedThere(cb, hakios_metal_cb_fill(cb, &bh, offset, length, value));
+        });
+        return 0;
+    }
     syncAll(cb);
     if (!cb->cb->fill(*b->buffer, offset, length, value)) {
         failed(cb->cb->error().empty() ? cb->cb->lastSkipped() : cb->cb->error());
@@ -1291,6 +1307,14 @@ int hakios_metal_cb_fill(hakios_metal_cb* cb, hakios_metal_buffer* b, uint64_t o
 
 int hakios_metal_cb_blit(hakios_metal_cb* cb, hakios_metal_texture* from, unsigned fromLevel, unsigned sx, unsigned sy, unsigned sw, unsigned sh,
                          hakios_metal_texture* to, unsigned toLevel, unsigned dx, unsigned dy, unsigned dw, unsigned dh, int linear) {
+    if (deferring(cb) && from != nullptr && to != nullptr) {
+        std::shared_ptr<Texture> f = from->texture, t = to->texture;
+        cb->deferrer->post(cb->pending, [cb, f = std::move(f), fromLevel, sx, sy, sw, sh, t = std::move(t), toLevel, dx, dy, dw, dh, linear] {
+            hakios_metal_texture fh{f}, th{t};
+            refusedThere(cb, hakios_metal_cb_blit(cb, &fh, fromLevel, sx, sy, sw, sh, &th, toLevel, dx, dy, dw, dh, linear));
+        });
+        return 0;
+    }
     syncAll(cb);
     if (!cb->cb->blit(*from->texture, fromLevel, render::BlitRect{sx, sy, sw, sh}, *to->texture, toLevel, render::BlitRect{dx, dy, dw, dh}, linear != 0)) {
         failed(cb->cb->error().empty() ? cb->cb->lastSkipped() : cb->cb->error());
@@ -1302,6 +1326,14 @@ int hakios_metal_cb_blit(hakios_metal_cb* cb, hakios_metal_texture* from, unsign
 }
 
 int hakios_metal_cb_blit_rotated(hakios_metal_cb* cb, hakios_metal_texture* from, hakios_metal_texture* to, unsigned rotation) {
+    if (deferring(cb) && from != nullptr && to != nullptr) {
+        std::shared_ptr<Texture> f = from->texture, t = to->texture;
+        cb->deferrer->post(cb->pending, [cb, f = std::move(f), t = std::move(t), rotation] {
+            hakios_metal_texture fh{f}, th{t};
+            refusedThere(cb, hakios_metal_cb_blit_rotated(cb, &fh, &th, rotation));
+        });
+        return 0;
+    }
     syncAll(cb);
     render::Options o;
     o.rotate2d = uint8_t(rotation > 5 ? 6 : rotation);   // (a value past 5 still refused by encodeBlit, not wrapped into range)
@@ -1502,6 +1534,14 @@ unsigned hakios_metal_cb_skipped(hakios_metal_cb* cb, const char** last) {
 }
 
 int hakios_metal_cb_generate_mipmaps(hakios_metal_cb* cb, hakios_metal_texture* t) {
+    if (deferring(cb) && t != nullptr) {
+        std::shared_ptr<Texture> tex = t->texture;
+        cb->deferrer->post(cb->pending, [cb, tex = std::move(tex)] {
+            hakios_metal_texture th{tex};
+            refusedThere(cb, hakios_metal_cb_generate_mipmaps(cb, &th));
+        });
+        return 0;
+    }
     syncAll(cb);
     if (!cb->cb->generateMipmaps(*t->texture)) {
         failed(cb->cb->error().empty() ? cb->cb->lastSkipped() : cb->cb->error());
