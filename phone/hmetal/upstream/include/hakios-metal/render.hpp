@@ -326,6 +326,8 @@ void setLinkMemoForTesting(int on);
 // (redfin hmv2) where the encoder's one-time notices go (a constant buffer padded, HM_CB_PAD): FN with the text, or
 // stderr when none is set
 void setNotice(void (*fn)(const char*));
+// (GPU-01) one line to setNotice's function (stderr without one)
+void notice(const std::string& text);
 // (redfin hmv6) one line to the same sink (the hang reports and the reset recovery's steps)
 void notify(const std::string& text);
 

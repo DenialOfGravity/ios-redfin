@@ -639,7 +639,10 @@ void CommandQueue::checkVsc() {
     std::lock_guard<std::mutex> g(lock_);
     if (vsc_ == nullptr || vsc_->contents() == nullptr) return;
     const uint32_t word = *reinterpret_cast<const volatile uint32_t*>(static_cast<const uint8_t*>(vsc_->contents()) + 32ull * render::kVscDrawPitch + render::kVscOverflowAt);
-    if (word != 0) vscOverflowed_ = true;
+    // (GPU-01) said once: from here on this queue's GMEM passes replay every draw in every tile
+    if (word != 0 && !vscOverflowed_.exchange(true))
+        render::notice("binning: a visibility stream overran its pitch (word " + std::to_string(word) +
+                       "): hardware binning is off for this queue from now on");
 }
 
 bool CommandQueue::preferGmem(uint64_t key) {

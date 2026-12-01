@@ -3544,6 +3544,9 @@ void encodeBytes(pm4::Stream& stream, uint64_t from, uint64_t to, uint64_t lengt
 }
 
 void setNotice(void (*fn)(const char*)) { gNotice = fn; }
+void notice(const std::string& text) {
+    if (gNotice != nullptr) gNotice(text.c_str()); else std::fprintf(stderr, "hakios-metal: %s\n", text.c_str());
+}
 // (redfin hmv6) a line for the plug-in's log (hang reports, reset recovery): the notice's sink, or stderr
 void notify(const std::string& text) {
     if (gNotice != nullptr) gNotice(text.c_str()); else std::fprintf(stderr, "hakios-metal: %s\n", text.c_str());
