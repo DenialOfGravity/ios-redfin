@@ -20,9 +20,9 @@ work/userland/*
 !work/userland/bin/
 phone/*/out/
 phone/metal/pipelines/
-tools/camsnap/camsnap
-tools/flamebridge/FlameBridge.app/Contents/MacOS/
-tools/flamebridge/FlameBridge.app/Contents/_CodeSignature/
+tools/legacy/camsnap/camsnap
+tools/legacy/flamebridge/FlameBridge.app/Contents/MacOS/
+tools/legacy/flamebridge/FlameBridge.app/Contents/_CodeSignature/
 *.ipa
 .DS_Store
 

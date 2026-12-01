@@ -21,7 +21,7 @@ Default refs: run + hm + xnu (unresolvable ones fall back to int). --ref R (repe
   ctx sysctl [RE]                  kern.sweet_* registry: name, default, where, description (cached per commit)
   ctx patches [RE]                 kernel patch list (xnu/patches on the ref) matching RE
   ctx patch N|NAME                 one patch: header, description, files with +/- counts, functions touched
-  ctx notes [TOPIC] [--file F]     headings of NOTES.md / HANDOFF.md, or only the sections whose heading matches TOPIC
+  ctx notes [TOPIC] [--file F]     headings of docs/boot.md, build-and-test.md and the old NOTES/HANDOFF, or the matching sections
   ctx fetch                        git fetch origin (refreshes int/xnu)
 Output over CTX_MAX (60) lines is cut; the full text goes to logs/ctx-out/ (path printed). CTX_FULL=1: no cut.
 """
@@ -526,10 +526,15 @@ def cmd_patch(pos, opts, o):
 
 
 def cmd_notes(pos, opts, o):
-    files = [opts['file']] if opts['file'] else ['NOTES.md', 'HANDOFF.md']
+    files = [opts['file']] if opts['file'] else ['docs/boot.md', 'docs/build-and-test.md', 'docs/history/NOTES.md',
+                                                  'docs/history/HANDOFF.md']
     rx = re.compile(pos[0], re.I) if pos else None
     for f in files:
-        ref, lines = cat(f, {**opts, 'ref': opts['ref'][:1] if opts['ref'] != ['run', 'hm', 'xnu'] else ['run']})
+        o2 = {**opts, 'ref': opts['ref'][:1] if opts['ref'] != ['run', 'hm', 'xnu'] else ['run']}
+        ref, lines = cat(f, o2)
+        if lines is None and f.startswith('docs/history/'):  # a commit from before 2026-12-01 has them at the top
+            f = f[len('docs/history/'):]
+            ref, lines = cat(f, o2)
         if lines is None: o.p(f'{f}: not found'); continue
         heads = [(i, len(l) - len(l.lstrip('#')), l) for i, l in enumerate(lines) if re.match(r'^#{1,6} ', l)]
         if not rx:

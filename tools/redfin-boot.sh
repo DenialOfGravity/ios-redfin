@@ -51,7 +51,7 @@ if [ -n "${GPUFREQ:-}" ]; then
 	base=$(printf '%s\n' $base | grep -v -e '^sweetgpufreq=' | tr '\n' ' ')
 	base="$base sweetgpufreq=$GPUFREQ"
 fi
-# Real time: PM8150 RTC + offset (tools/flame-rtc.py LOG calibrates it once).
+# Real time: PM8150 RTC + offset (tools/legacy/flame-rtc.py LOG calibrates it once).
 [ -f work/rtc-offset ] && base="$base sweetrtcoff=$(cat work/rtc-offset)"
 # Extra args replace defaults with the same key (XNU would take the first).
 for a in "$@"; do

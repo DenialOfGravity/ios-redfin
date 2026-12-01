@@ -3,7 +3,7 @@ name: userland
 # iOS 16 arm64 userland for SSH into the phone: dropbear (root-only, pubkey
 # only) and dash. Built with the runner's Xcode iOS SDK, ad hoc signed.
 # Also wland (phone/wifi, sunfish constants), fastrpcd (phone/fastrpc, GPL-3.0+) and phone/tools. Install with
-# tools/sunfish-install-ssh.sh over the kernel file server.
+# tools/legacy/sunfish-install-ssh.sh over the kernel file server.
 
 on:
   workflow_dispatch:

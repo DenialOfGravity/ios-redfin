@@ -3987,7 +3987,7 @@ name = "sweetfpcd"
 [[process]]
 name = "biometrickitd"
 
-# 2026-11-19 camera wrap-up (redfin-int c8d9295): phone tools and camera plug-in flags (NOTES.md "Camera ..." lines).
+# 2026-11-19 camera wrap-up (redfin-int c8d9295): phone tools and camera plug-in flags (docs/history/NOTES.md "Camera ..." lines).
 # camera-ife / camera-ife-still only act with a kernel that has the IFE sysctls (private camera kernel); otherwise the plug-in falls back to RAW10.
 [[file]]
 path = "/var/local/bin/pvm"

@@ -2,7 +2,7 @@
 # Build the on-phone tools into out/ with work/userland/bin/ios-cc, signed ad hoc (with NAME-ents.plist when
 # there is one). Install one: python3 tools/flame-files.py put phone/tools/out/NAME /var/local/bin/NAME 755
 # (usage is at the top of each source):
-#   psx      processes without /proc; psx -k NAME kills     pstack   PID: thread backtraces (tools/flame-profile.py)
+#   psx      processes without /proc; psx -k NAME kills     pstack   PID: thread backtraces (tools/legacy/flame-profile.py)
 #   pvm      PID [TOP]: footprint, compressed, regions by VM tag (resident/dirty/compressed) and the largest regions
 #   openapp  BUNDLE_ID [URL]: launch an app                   lsreg    LaunchServices registration (no uicache)
 #   netsvc   SystemConfiguration network service for an IF    nettest  DNS, TCP, then HTTPS

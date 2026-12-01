@@ -19,7 +19,7 @@
 #                                        (default: the newest agent/stage/modem-rfc-manifest-*.txt)
 #   add --dry-run to print the agent requests without sending them
 # The modem reads the RFC only when it boots. After installing, reboot the phone (`wland shutdown; wland up` is
-# untested, HANDOFF.md:41), then check the wland log: `grep modem_pr /var/local/wland.log` must show no "not found".
+# untested, docs/history/HANDOFF.md:41), then check the wland log: `grep modem_pr /var/local/wland.log` must show no "not found".
 #
 # Phone access is only through the phone agent: `files put` (tools/flame-files.py over sweet_files TCP 2223) to copy,
 # `phone CMD` (SSH) for listing, sha256 (/var/local/tools/bin/sha256sum) and, in --remove, rm.

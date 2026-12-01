@@ -2,7 +2,7 @@ name: metal2
 
 # SweetMetal2.bundle for iOS 16 arm64: Turnip (Mesa 85fda3b3 + UniXNU's mesa patches at the commit flame used +
 # phone/turnip/patches) and the metal2vulkan bridge (steelbrain/metal2vulkan 720ef1ce + phone/metal2/bridge/patches),
-# linked by phone/metal2/build.sh. Install with tools/flame-metal2-install.sh; boot with sweetmtl=2.
+# linked by phone/metal2/build.sh. Install with tools/legacy/flame-metal2-install.sh; boot with sweetmtl=2.
 
 on:
   workflow_dispatch:

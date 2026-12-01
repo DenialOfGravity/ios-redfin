@@ -1,9 +1,13 @@
 # Working on ios-redfin (Pixel 5; forked from ios-flame, the Pixel 4 port)
 
-- Read `README.md`, then `NOTES.md` (hardware facts, ABL boot image rules, test loop) and the top of
-  `HANDOFF.md` ("Start here": the newest state, newest first). ios-sweet's history is in `docs/ios-sweet/`.
-- Work is tracked in `tasks/` only (`tasks/README.md`): one file per task, `pa tasks`, `pa checkpoint` for milestones
-  (exact results and what is still open; observations apart from guesses). `HANDOFF.md` is no longer updated.
+- Read in this order: `README.md` (where everything is), `docs/devices/redfin.md` (what works), `docs/boot.md` and
+  `docs/build-and-test.md` (how to boot, build, install and check), `docs/tools.md` (every tool, generated). Old logs
+  and plans are in `docs/history/`: background only, never current truth.
+- Work is tracked in `tasks/` only (`tasks/README.md`): one file per task, `pa tasks`, `pa newtask`, `pa checkpoint` for
+  milestones (exact results and what is still open; observations apart from guesses).
+- Docs: change a doc in the same merge as the behaviour it describes. A subsystem's status changes in
+  `devices/redfin/device.conf` (then `python3 -I tools/docs-gen.py redfin`); a tool's description in its own help or
+  header (then `python3 -I tools/agent/tools-doc.py`). No new status, handoff or notes files: results go in the task file.
 - Kernel changes: commits in `xnu/src` on your `task/<ID>` branch (`xnu/src/REDFIN.md`); `pa build xnu <branch>`.
   `xnu/patches/` is frozen history. Switches: a `kern.sweet_*` sysctl only for risky behaviour or an A/B test, and
   it defaults on once verified, in the same merge. Everything else just is the new behaviour.
@@ -21,7 +25,7 @@
   fallback (`pa flashed` names it): flash a boot image only with the owner's explicit approval for that flash.
   Never flash ABL, XBL, TZ, modem or other firmware
   partitions, never relock the bootloader on modified software, and keep the partition backups intact.
-  Confirm each destructive step with the user before running it. `RECOVERY.md` restores stock Android.
+  Confirm each destructive step with the user before running it. Back to stock Android: `docs/boot.md`.
 - Keep out of git: partition dumps, device trees and logs from a phone (serials, IMEI, network names),
   Apple's files (IPSW parts, the root image, shared cache, kernelcache, anything translated from Apple's
   shaders), Google and Qualcomm images and firmware, and Wi-Fi credentials (`/var/local/wlan.conf` lives on

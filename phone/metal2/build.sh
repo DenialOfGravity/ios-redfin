@@ -1,7 +1,7 @@
 #!/bin/sh
 # Build SweetMetal2.bundle (metal2vulkan + Turnip) for iOS 16 arm64 into phone/metal2/out, signed ad hoc.
 #   phone/metal2/build.sh        (first: tools/build-turnip-ios.sh, tools/build-m2v-bridge.sh)
-# Also m2vtest (the bridge's self-test). Install: tools/flame-metal2-install.sh
+# Also m2vtest (the bridge's self-test). Install: tools/legacy/flame-metal2-install.sh
 set -e
 cd "$(dirname "$0")"
 ROOT=$(cd ../.. && pwd)

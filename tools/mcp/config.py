@@ -135,6 +135,10 @@ DOCS_MAP: dict[str, Path] = {
     "ctx": AGENT_DIR / "README-ctx.md",
     "common": REPO_ROOT / "tasks" / "README.md",
     "agents": REPO_ROOT / "AGENTS.md",
+    "tools": REPO_ROOT / "docs" / "tools.md",
+    "boot": REPO_ROOT / "docs" / "boot.md",
+    "build": REPO_ROOT / "docs" / "build-and-test.md",
+    "status": REPO_ROOT / "docs" / "devices" / "redfin.md",
 }
 
 

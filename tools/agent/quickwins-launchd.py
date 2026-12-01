@@ -10,7 +10,7 @@ launchd.plist.before-quickwins (never overwritten, so it stays the original); --
 
   --ca-timer         backboardd gets EnvironmentVariables CA_FORCE_TIMER=1. QuartzCore's CADeviceUseVBL() is true
                      only for that env var or a list of A7-A10 chip ids; ours is 0x8015, so Core Animation never
-                     subscribed to the display's vsync (sunfish docs/workday.md "CA vsync", 7058eca: swaps ==
+                     subscribed to the display's vsync (docs/history/sunfish/workday-sunfish.md "CA vsync", 7058eca: swaps ==
                      panel updates, no dropped swaps). Needs an IOMFB that delivers vsync notifications (type 5).
                      Not applied by default: check the kernel's vsync first (sunfish pacing result is not
                      proven on redfin).
@@ -22,7 +22,7 @@ launchd.plist.before-quickwins (never overwritten, so it stays the original); --
   --no-fairplayd     removes the com.apple.fairplayd.H2 job. It exits right after a container lookup and launchd
                      relaunches it every 10 s; MIG requests to com.apple.fairplayd.versioned then queue forever,
                      and locationd's CLMescalSigner (FairPlay SAPInit) deadlocks its main thread, hanging every
-                     app that makes a synchronous CoreLocation call (flame HANDOFF.md l.238). TRADE-OFF: without
+                     app that makes a synchronous CoreLocation call (flame docs/history/HANDOFF.md l.238). TRADE-OFF: without
                      the job nothing answers FairPlay requests at all, so DRM'd apps (App Store purchases,
                      Apple Music/TV downloads) cannot work. They did not work with the dead daemon either, but
                      this needs the user's approval before use.

@@ -767,7 +767,7 @@ run_action() {	# one request line
 			[ -n "$d" ] || { echo "no builds/userland/*/sweetmon"; return 1; }
 			bin=${d%/}/sweetmon; echo "sweetmon from ${bin#$P/}"
 			[ -f "$P/agent/sweetmon.key" ] || python3 -I "$MON" --root "$P" --make-key
-			# never over the live file (cs_invalid_page, README-state.txt): new name, then mv; the old one -> .pre-mon
+			# never over the live file (cs_invalid_page, state/README.md): new name, then mv; the old one -> .pre-mon
 			(cd "$REPO" && timeout 300 python3 -I tools/flame-files.py put "$bin" /var/local/bin/sweetmon.st-new 755) || return 1
 			timeout 30 "${PSSH[@]}" 'T=/var/local/bin/toybox; cd /var/local/bin && { [ -e sweetmon ] && $T cp -p sweetmon sweetmon.pre-mon; $T mv -f sweetmon.st-new sweetmon && $T ls -l sweetmon; }' || return 1
 			timeout 30 "${PSSH[@]}" 'umask 077; cat > /var/local/sweetmon.key; chmod 600 /var/local/sweetmon.key' < "$P/agent/sweetmon.key" || return 1

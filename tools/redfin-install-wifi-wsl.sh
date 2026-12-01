@@ -1,7 +1,7 @@
 #!/bin/bash
 # Add Wi-Fi to the iOS root image in WSL (the Pixel 5 has no USB/SSH path from Windows yet, so
 # this edits ~/redfin-work/iosroot.img; then `redfin-install-root-wsl.sh delta` writes the changed
-# GiBs to the phone). Same files and launchd job as tools/sunfish-install-wifi.sh:
+# GiBs to the phone). Same files and launchd job as tools/legacy/sunfish-install-wifi.sh:
 #   /var/local/bin/{wland,netsvc}           from the CI ios-userland artifact
 #   /var/local/fw/modem/                    modem.mdt/.bNN, modemr.jsn (modem partition),
 #                                           wlanmdsp.mbn, modemuw.jsn, bdwlan*-redfin.bin (vendor)

@@ -472,7 +472,7 @@ async def oauth_login(request: Request) -> Response:
 @mcp.resource(
     "redfin://docs/{doc}",
     name="redfin-docs",
-    description="Project documentation: 'pa', 'ctx', 'common', or 'agents'.",
+    description="Project documentation: 'agents', 'common', 'tools', 'boot', 'build', 'status', 'pa' or 'ctx'.",
     mime_type="text/markdown",
 )
 def read_redfin_doc_resource(doc: str) -> str:
@@ -581,7 +581,7 @@ def redfin_guide() -> str:
 @mcp.tool(structured_output=False)
 @audited
 def redfin_doc(doc: str = "list", full: bool = False) -> str:
-    """Read core project docs ('list', 'pa', 'ctx', 'common', 'agents')."""
+    """Read core project docs ('list', 'agents', 'common', 'tools', 'boot', 'build', 'status', 'pa', 'ctx')."""
     if doc == "list":
         rows = [
             f"{name}: redfin://docs/{name} ({path})"
