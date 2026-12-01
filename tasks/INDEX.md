@@ -24,7 +24,7 @@ The task file is the truth. Live view with activity and STALE flags: `pa tasks` 
 | [MED-02](MED-02.md) | Camera: Time-lapse crash loop | unassigned | tier 3 of 4 | 2/5 / 3/5 | light | no | nothing |
 | [TEL-06b](TEL-06b.md) | Bluetooth HFP call audio | unassigned | tier 4 of 4 | 3/5 / 5/5 | heavy | Several calls with a BT headset. | TEL-06a |
 
-## todo (27)
+## todo (26)
 
 | Task | Title | Owner | Priority | Value / complexity | Phone | Owner needed | Depends on |
 |---|---|---|---|---|---|---|---|
@@ -32,7 +32,6 @@ The task file is the truth. Live view with activity and STALE flags: `pa tasks` 
 | [NET-04](NET-04.md) | Bluetooth on the kernel bridge: validation incl. LE | unassigned | tier 1 of 4 | 3/5 / 2/5 | light | Owner pairs headphones and an LE device (watch/tracker/keyboard) if available. | nothing |
 | [RES-01](RES-01.md) | Never-tried feature sweep | unassigned | tier 1 of 4 | 3/5 / 1/5 | heavy (interactive) | Some items need the owner (USB-C audio adapter, USB stick, BT LE device). | nothing |
 | [SEN-03](SEN-03.md) | Night Shift: validate the hardware matrix path | unassigned | tier 1 of 4 | 3/5 / 2/5 | light | Owner eyeballs the colour change. | nothing |
-| [DSP-01](DSP-01.md) | Display-plane composition: CoreAnimation's multi-layer swaps on MDP pipes, and the wallpaper as its own layer | unassigned | tier 2 of 4 | 5/5 if the gates pass / 5/5 | heavy (display engine work, scanout tests, v4 bench) | no | nothing |
 | [KMV-01](KMV-01.md) | Move venusd into a kernel video driver | unassigned | tier 2 of 4 | 4/5 / 4/5 | heavy | no | nothing |
 | [MED-04a](MED-04a.md) | Camera back end M0: ICP/BPS/IPE desk work | unassigned | tier 2 of 4 | 4/5 / 4/5 | none | no | nothing |
 | [MED-05](MED-05.md) | Camera: ultra-wide, flash and anti-banding validation | unassigned | tier 2 of 4 | 3/5 / 2/5 | heavy | Owner: one bright-light anti-banding check and a flash photo in a dim room. | nothing |
@@ -56,7 +55,7 @@ The task file is the truth. Live view with activity and STALE flags: `pa tasks` 
 | [TEL-10](TEL-10.md) | VoLTE / Wi-Fi calling research | unassigned | tier 4 of 4 | 2/5 / 5/5 | none | no | nothing |
 | [TEL-11](TEL-11.md) | Mobile data activation retry storm (CommCenter ~290 % CPU, phone at 75-78 °C) | unassigned | - | 5 / 3 | light (read-only diagnosis first; one owner action) | yes: toggle Cellular Data off/on once (step 1); confirm the SIM's data plan still has allowance | nothing |
 
-## done (25)
+## done (26)
 
 | Task | Title | Owner | Priority | Value / complexity | Phone | Owner needed | Depends on |
 |---|---|---|---|---|---|---|---|
@@ -71,6 +70,7 @@ The task file is the truth. Live view with activity and STALE flags: `pa tasks` 
 | [SYS-03](SYS-03.md) | Triage looping / crashing system daemons | unassigned | tier 1 of 4 | 3/5 / 2/5 | light | no | nothing |
 | [TEL-04](TEL-04.md) | Call audio polish and validation | unassigned | tier 1 of 4 | 4/5 / 2/5 | heavy (calls) | Owner places/answers test calls and reports what they hear. | nothing |
 | [TEL-06a](TEL-06a.md) | Bluetooth during calls: safe refusal + chip recovery | unassigned | tier 1 of 4 | 4/5 / 2/5 | heavy | One call with BT headphones connected. | nothing |
+| [DSP-01](DSP-01.md) | Display-plane composition: CoreAnimation's 2-layer swaps on MDP pipes (Source Split + MDP SMMU) | DSP-01/gemini | tier 2 of 4 | 4/5 (zero-copy Photos/Camera/Video 2-layer scanout + MDP SMMU) / 4/5 | heavy (display engine work, SMMU bank 2, scanout tests, visual diff) | no | nothing |
 | [LOC-01](LOC-01.md) | GNSS: first fix and the Maps blue dot | unassigned | tier 2 of 4 | 4/5 / 4/5 | light | One unplugged run at the window (~10 min) and possibly an outdoor run. | TEL-01 (for airplane A/B; optional) |
 | [MED-03](MED-03.md) | Video: decode plug-in update, zero-copy decode, HEVC/CBR properties | unassigned | tier 2 of 4 | 3/5 / 3/5 | light | no | nothing |
 | [NET-02](NET-02.md) | Wi-Fi robustness on the kernel driver (scan stall, firmware reset, 5 GHz) | unassigned | tier 2 of 4 | 4/5 / 3/5 | heavy | no | nothing |

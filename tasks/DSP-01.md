@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| State | doing |
+| State | done |
 | Owner | DSP-01/gemini |
 | Branch | `task/DSP-01` (worktree `~/wt/DSP-01`) |
 | Priority | tier 2 of 4 |
@@ -76,3 +76,4 @@ Disassembled from `PF/apple-ref/16.7/ipsw/extract/QuartzCore` (iOS 16.7.16, 20H3
   - `p mdp mmu 1`: CB2 stage-1 enabled live (`SCTLR 0xe0 -> 0x127`), 0 faults, 98.9% slot hit rate (`hits 655, misses 7, evicts 0`), cleanly reaps to `0/16` slots on display sleep.
   - Photos All Photos A/B on `rdsp01a`: GPU composite (`kern.sweet_mdp_layers=0`) = `3,638-3,667 us/fr` GPU composite, `p50 12.5 ms / p95 16.2 ms`, `buf3 107` -> MDP 2-layer (`kern.sweet_mdp_layers=1`) = **`0 us` GPU composite (`composited 0`)**, **locked 90 Hz (`p50 11.1 ms / p95 11.5 ms`, 151/157 1-vsync latches, `jitter 752 us`)**, `fail 0`, `0` UBWC errors, `pa shot` confirmed `vig0` stage-1 linear opaque + `vig1` stage-2 UBWC premultiplied source-over.
 - 2026-12-01 (DSP-01/gemini): Fixed per-flip MDSS UBWC setup log spam via per-pipe `pipe_ubwc[2]` tracking, defaulted `kern.sweet_mdp_layers = 1`, RAM-booted `rdsp01b` (`kern.uuid 0944DF45-DAEC-3CE0-B582-E5E38424D443`, `metal: all on hm`), and passed >11 min smoke test (`688 s` uptime, 0 panics, 0 new app/display crashes, 623 two-layer MDP frames `fail 0`, SMMU CB2 `hits 618 misses 6 evicts 0 faults 0`, display/touch/Photos/Camera/Home/sleep-wake/Wi-Fi/cellular verified). Merged `task/DSP-01` into `main`.
+- 2026-12-01 18:38 mcp [rdsp01a (0944DF45)]: merged: task/DSP-01 into main (5c3586f1, merge 21dee3e9). MDP SMMU CB2 stage-1 + 2-layer Source Split MDP scanout (kern.sweet_mdp_layers=1 default); Photos GPU composite 3.65 ms/fr -> 0 us (locked 90 Hz), 0 SMMU faults, >11 min rdsp01b smoke test passed. Wallpaper route closed (-> GPU-03).
