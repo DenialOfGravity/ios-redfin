@@ -1422,7 +1422,10 @@ void decodePvrtc(const uint8_t* data, uint32_t w, uint32_t h, uint32_t bpp, uint
 bool Texture::replace(uint32_t level, uint32_t x, uint32_t y, uint32_t w, uint32_t h, const void* bytes, uint64_t bytesPerRow, std::string* why) {
     if (staging_ != nullptr) {
         const bool ok = staging_->replace(level, x, y, w, h, bytes, bytesPerRow, why);
-        if (ok) stale_ = true;
+        if (ok) {
+            stale_ = true;
+            if (buffer_ != nullptr) buffer_->bumpWriteGen();
+        }
         return ok;
     }
     if (ubwc_) return refuse(why, "a compressed render target: its pixels are the GPU's alone, in a layout this processor does not write");
@@ -1442,6 +1445,7 @@ bool Texture::replace(uint32_t level, uint32_t x, uint32_t y, uint32_t w, uint32
         auto* dst = static_cast<uint8_t*>(contents()) + L.offset;
         for (uint32_t r = 0; r < h; r++) memcpy(dst + uint64_t(r) * L.pitch, rgba.data() + uint64_t(r) * w * 4, uint64_t(w) * 4);
         (void)bytesPerRow;
+        if (buffer_ != nullptr) buffer_->bumpWriteGen();
         return true;
     }
     if (desc_.samples != 1) {
@@ -1468,6 +1472,7 @@ bool Texture::replace(uint32_t level, uint32_t x, uint32_t y, uint32_t w, uint32
     for (uint32_t r = 0; r < blocksDown(*info_, h); r++) {
         memcpy(dst + uint64_t(r) * L.pitch, src + uint64_t(r) * bytesPerRow, row);
     }
+    if (buffer_ != nullptr) buffer_->bumpWriteGen();
     return true;
 }
 
