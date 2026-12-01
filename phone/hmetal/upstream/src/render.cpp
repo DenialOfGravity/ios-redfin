@@ -4209,11 +4209,11 @@ uint64_t fillsDropped() { return gFillsDropped.load(std::memory_order_relaxed); 
 //   are opposite corners), the transform an axis-aligned 2D map (w 1, z into [0, 1]), and an opaque writer: every
 //   attachment it writes with blending off and the full mask, no discard, no sample mask written, no framebuffer
 //   fetch or [[color(n)]] read, no device-buffer or image write, no visibility, no stencil. Its pixels written for
-//   certain: the rectangle through the transform and the viewport, rounded inward, within its draw area (viewport and
-//   scissor).
+//   certain: the rectangle through the transform and the viewport, rounded inward (pixel centres, kRasterSlack), within
+//   its draw area (viewport and scissor).
 //   A draw that may be culled (a victim): writes some attachment, no device-buffer or image write, no visibility, no
 //   stencil, not indirect, its draw area known (render::drawArea; for fixed_vert_lph_spc also its vertices' box, rounded
-//   outward with a pixel to spare), its draw packets found in the stream.
+//   outward by the pixel-centre rule with kRasterSlack), its draw packets found in the stream.
 //   It is culled by a later cover that is not culled itself when it writes no attachment the cover does not overwrite,
 //   its area lies inside the cover's pixels, and no surviving draw in between that may read what it drew writes an
 //   attachment the cover leaves (where that draw's area meets the victim's: levels 2-3). A reader: a framebuffer fetch,
@@ -4462,6 +4462,11 @@ bool cullPassOk(const RenderPass& pass) {
 
 }  // namespace
 
+// (GPU-03) how far (in pixels) a vertex may land from where caGeometry computes it: the A6xx snaps vertices to 1/256
+// pixel (8 subpixel bits), plus float rounding of the transform at ~2500 pixels (~3e-4). 1/64 is ample, and still far
+// from any half-pixel boundary CoreAnimation draws on.
+constexpr double kRasterSlack = 1.0 / 64.0;
+
 // (ws-hm-cull) one draw's note (before its words are appended at stream word START)
 PassCullNote cullNote(const Program& program, const RenderPass& pass, const Draw& d, const Bindings& vs, const Bindings& fs, size_t start,
                           bool dd) {
@@ -4497,9 +4502,14 @@ PassCullNote cullNote(const Program& program, const RenderPass& pass, const Draw
     bool rect = false;
     const bool geo = caGeometry(program, d, vs, box, &rect);
     if (geo && areaOk) {
-        // the vertices' box rounded outward, a pixel to spare, within the area
-        n.r[0] = std::max(n.r[0], int32_t(std::floor(box[0])) - 1), n.r[1] = std::max(n.r[1], int32_t(std::floor(box[1])) - 1);
-        n.r[2] = std::min(n.r[2], int32_t(std::ceil(box[2])) + 1), n.r[3] = std::min(n.r[3], int32_t(std::ceil(box[3])) + 1);
+        // the vertices' box rounded outward, within the area: (GPU-03) the pixels whose centres may lie inside it (single
+        // sample: a pixel is drawn only when its centre is inside a triangle), with kRasterSlack for the GPU's snapping
+        // of vertices to 1/256 pixel and float error. Was floor-1 / ceil+1, a pixel to spare each side: CoreAnimation's
+        // dirty-rectangle fills on whole pixels then reached one pixel past the cover drawn over them and were never culled.
+        n.r[0] = std::max(n.r[0], int32_t(std::ceil(box[0] - 0.5 - kRasterSlack)));
+        n.r[1] = std::max(n.r[1], int32_t(std::ceil(box[1] - 0.5 - kRasterSlack)));
+        n.r[2] = std::min(n.r[2], int32_t(std::floor(box[2] - 0.5 + kRasterSlack)) + 1);
+        n.r[3] = std::min(n.r[3], int32_t(std::floor(box[3] - 0.5 + kRasterSlack)) + 1);
         if (n.r[0] >= n.r[2] || n.r[1] >= n.r[3]) n.r[0] = n.r[1] = n.r[2] = n.r[3] = 0;   // (nothing drawn)
     }
     const bool fx = sideEffects(program, d);
@@ -4511,10 +4521,12 @@ PassCullNote cullNote(const Program& program, const RenderPass& pass, const Draw
             // (and within the viewport rounded inward: drawArea's is rounded outward, and the rectangle is clipped at the
             // viewport's own edges)
             const Viewport& vp = d.viewport;
-            const int32_t c0 = std::max({int32_t(area[0]), int32_t(std::ceil(box[0])), int32_t(std::ceil(vp.x))});
-            const int32_t c1 = std::max({int32_t(area[1]), int32_t(std::ceil(box[1])), int32_t(std::ceil(vp.y))});
-            const int32_t c2 = std::min({int32_t(area[2]) + 1, int32_t(std::floor(box[2])), int32_t(std::floor(vp.x + vp.width))});
-            const int32_t c3 = std::min({int32_t(area[3]) + 1, int32_t(std::floor(box[3])), int32_t(std::floor(vp.y + vp.height))});
+            // (GPU-03: the box by the pixel-centre rule with kRasterSlack inward, as the outward one above; was ceil/floor,
+            // which lost a whole pixel to a box edge a float error past a pixel boundary)
+            const int32_t c0 = std::max({int32_t(area[0]), int32_t(std::ceil(box[0] - 0.5 + kRasterSlack)), int32_t(std::ceil(vp.x))});
+            const int32_t c1 = std::max({int32_t(area[1]), int32_t(std::ceil(box[1] - 0.5 + kRasterSlack)), int32_t(std::ceil(vp.y))});
+            const int32_t c2 = std::min({int32_t(area[2]) + 1, int32_t(std::floor(box[2] - 0.5 - kRasterSlack)) + 1, int32_t(std::floor(vp.x + vp.width))});
+            const int32_t c3 = std::min({int32_t(area[3]) + 1, int32_t(std::floor(box[3] - 0.5 - kRasterSlack)) + 1, int32_t(std::floor(vp.y + vp.height))});
             if (c0 < c2 && c1 < c3) {
                 n.cover = true;
                 n.over = uint8_t(over);
