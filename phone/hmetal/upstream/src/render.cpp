@@ -2828,6 +2828,13 @@ uint32_t divUp(uint32_t v, uint32_t d) { return (v + d - 1) / d; }
 
 static std::atomic<int> gGmemUbwcTest{-1};
 void setGmemUbwcForTesting(int on) { gGmemUbwcTest = on; }
+// (GPU-03) HM_GMEM_COVERED=1 (default 0 until verified): a pass whose first draw is an opaque cover of its whole target
+// (cullNote: CoreAnimation's full-screen fill or the wallpaper's first layer) is drawn in GMEM whatever HM_GMEM says, and
+// the attachments that draw overwrites are not loaded into the tiles (their old pixels can not show). In sysmem every
+// layer above it is a read-modify-write of DRAM (~1.7 ms a full-screen textured layer on the A620); in tiles ~0.6 ms,
+// and the target is stored once (hmbench W7, GPU-03). Untextured colour fills are no cheaper in tiles (W5/W6): the
+// pass's draws are not judged by kind, only by the cover. UBWC targets need HM_GMEM_UBWC=1 as well (gmemPlan).
+// (gmemCoveredOn is defined with the other draw switches: cachedEnv, below)
 static bool gmemUbwcOn() {
     const int t = gGmemUbwcTest.load();
     if (t >= 0) return t != 0;
@@ -4066,6 +4073,7 @@ std::atomic<uint64_t> gFillsDropped{0};
 namespace {
 constexpr int kEnvUnread = INT_MIN;
 std::atomic<int> gEnvDeadFill{kEnvUnread}, gEnvCull{kEnvUnread}, gEnvDd{kEnvUnread}, gEnvSkipCull{kEnvUnread};
+std::atomic<int> gEnvGmemCovered{kEnvUnread};   // (GPU-03) HM_GMEM_COVERED
 bool envCacheOn() {
     static const bool on = [] {
         const char* e = getenv("HM_ENV_CACHE");
@@ -4099,10 +4107,11 @@ int cachedEnv(std::atomic<int>& slot, int (*parse)()) {
     }
     return v;
 }
+int parseGmemCovered() { const char* e = getenv("HM_GMEM_COVERED"); return e != nullptr && atoi(e) != 0 ? 1 : 0; }
 }  // namespace
 namespace render {
 void reloadDrawEnvForTesting() {
-    for (std::atomic<int>* s : {&gEnvDeadFill, &gEnvCull, &gEnvDd, &gEnvSkipCull}) s->store(kEnvUnread);
+    for (std::atomic<int>* s : {&gEnvDeadFill, &gEnvCull, &gEnvDd, &gEnvSkipCull, &gEnvGmemCovered}) s->store(kEnvUnread);
 }
 }  // namespace render
 // (redfin memless) HM_MEMLESS, HM_MEMLESS_LOG (render.hpp)
@@ -4226,8 +4235,11 @@ uint64_t fillsDropped() { return gFillsDropped.load(std::memory_order_relaxed); 
 // Passes that may cull: sysmem only (never GMEM or recorded both ways), no depth or stencil attachment, colour 0 of
 // one sample. The level is read as a pass opens; nothing is reordered.
 std::atomic<uint64_t> gCull[8];
+std::atomic<uint64_t> gCoveredPasses{0};   // (GPU-03) HM_GMEM_COVERED: passes drawn in tiles for their first draw's cover
+uint64_t coveredPasses() { return gCoveredPasses.load(std::memory_order_relaxed); }
 std::atomic<uint64_t> gSkipCullFixes{0};   // (ws-hm-int11) HLSQ_INVALIDATE_CMD writes zeroed by HM_SKIP_CULL=inv
 int cullLevelEnv() { return cachedEnv(gEnvCull, parseCull); }
+bool gmemCoveredOn() { return cachedEnv(gEnvGmemCovered, parseGmemCovered) != 0; }   // (GPU-03) HM_GMEM_COVERED
 int deadFillMode() { return cachedEnv(gEnvDeadFill, parseDeadFill); }
 bool cullDdOn() { return cachedEnv(gEnvDd, parseDd) != 0; }
 // HM_DD's line for a culled draw: the first 400, then at most 40 every 5 s
@@ -4988,7 +5000,9 @@ bool CommandBuffer::draw(const Program& program, const RenderPass& passGiven, co
     // GMEM is decided as a pass opens, before its first draw is encoded (a draw in a tile is encoded for the tile:
     // encodeInPass). A draw a tile cannot replay ends a GMEM pass and opens a sysmem one of its own.
     std::string gmemWhy;
-    const bool tileable = options.gmem && gmem_ && render::gmemDrawOk(program, pass, d, *vsb, *fsb, &gmemWhy);
+    // (GPU-03) HM_GMEM_COVERED: GMEM for covered passes even with HM_GMEM=0 (every draw of such a pass judged as usual)
+    const bool gmemAllowed = gmem_ || (gmemCoveredOn() && (!joins || (open_ != nullptr && open_->coverLoad != 0)));
+    const bool tileable = options.gmem && gmemAllowed && render::gmemDrawOk(program, pass, d, *vsb, *fsb, &gmemWhy);
     const uint32_t needs = render::gmemNeeds(program, pass);
     const bool missed = tileable && joins && open_->gmem && (needs & open_->plan.unplanned) != 0;
     if (missed) {
@@ -5035,10 +5049,20 @@ bool CommandBuffer::draw(const Program& program, const RenderPass& passGiven, co
     bool gmem = false, dual = false;
     uint64_t tuneKey = 0, kind = 0, memlessKey = 0;
     uint32_t ordinal = 0;
+    uint8_t coverLoad = 0;   // (GPU-03) HM_GMEM_COVERED
+    if (!joins && tileable && gmemCoveredOn() && pass.depth == nullptr && pass.stencil == nullptr) {
+        const PassCullNote cn = cullNote(program, pass, d, *vsb, *fsb, 0, false);
+        if (cn.cover && cn.full && cn.writes != 0 && (cn.writes & ~cn.over) == 0) coverLoad = cn.over;
+    }
     if (joins) {
         gmem = open_->gmem;
         dual = open_->dual;
         plan = open_->plan;
+    } else if (coverLoad != 0) {
+        // (GPU-03) HM_GMEM_COVERED: in tiles, no draw-count heuristics, never recorded both ways
+        gmem = render::gmemPlan(pass, &plan, &gmemWhy_, ~0u, 0);
+        if (!gmem) coverLoad = 0;
+        else gCoveredPasses.fetch_add(1, std::memory_order_relaxed);
     } else if (options.gmem && gmem_) {
         // (redfin memless) HM_MEMLESS: the memoryless attachments the pass at this place did not touch last time (nor
         // this first draw, nor a Clear) are left out of the bins, and a pass that keeps one in them is let past
@@ -5398,6 +5422,7 @@ bool CommandBuffer::draw(const Program& program, const RenderPass& passGiven, co
         }
         open_->dual = dual;
         open_->gmem = gmem;
+        open_->coverLoad = gmem ? coverLoad : 0;   // (GPU-03) HM_GMEM_COVERED
         open_->cullLevel = cullLevelEnv();   // (ws-hm-cull) HM_CULL, for the whole pass
         open_->cullOk = open_->cullLevel != 0 && !gmem && !dual && cullPassOk(pass);
         open_->plan = plan;
@@ -6588,7 +6613,9 @@ void CommandBuffer::closePass(bool lazy) {
             const bool cleared = (open_->clears >> i) & 1;   // (cleared in the tiles: stored though no draw wrote it)
             if (t == nullptr || (!every && !cleared && (((open_->written | open_->read) >> i) & 1) == 0)) continue;
             if ((plan.skip >> i) & 1) continue;   // (redfin memless: no bin)
-            const LoadAction la = i == 0 ? open_->pass.load : open_->pass.more[i - 1].load;
+            // (GPU-03) HM_GMEM_COVERED: an attachment the first draw overwrote whole is not loaded
+            const LoadAction la = ((open_->coverLoad >> i) & 1) ? LoadAction::kDontCare
+                                  : i == 0 ? open_->pass.load : open_->pass.more[i - 1].load;
             const StoreAction sa = i == 0 ? open_->pass.store : open_->pass.more[i - 1].store;
             if ((memless >> i) & 1) {
                 const bool undefined = la != LoadAction::kLoad ||
