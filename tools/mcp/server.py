@@ -6,7 +6,10 @@ import asyncio
 import os as _os
 _os.environ.setdefault("PA_ACTOR_DEFAULT", "mcp")  # the journal names MCP callers (tools/agent/phonelog.py)
 import base64
+import contextvars
+import difflib
 import fnmatch
+import io
 import functools
 import html
 import json
@@ -16,6 +19,7 @@ import re
 import secrets
 import shutil
 import subprocess
+import threading
 import time
 from pathlib import Path
 from typing import Any, Literal
@@ -57,6 +61,25 @@ MAX_IMAGE_BYTES = 10 * 1024 * 1024
 LONG_PA_ACTIONS = {"build", "cycle", "session", "trace"}
 LONG_PA_WAIT_S = 90  # pa_run waits this long for a long action, then hands back a job id
 JOB_WAIT_MAX_S = 90
+
+# fs_search over a whole root: skip the bulky data folders of the workspace (zips, images, firmware, builds).
+# Before 2026-12-01 a search of pf:'.' read all of them and timed out after 30 s (15 timeouts in 3 days),
+# after which agents fell back to grep in run_shell.
+SEARCH_EXCLUDE_DIRS = (".git", "__pycache__", "node_modules")
+# Only for root 'pf' (D: through WSL's drive mount: every file costs a round trip). logs/ alone is ~48 GB and
+# agent/outbox-archive ~17k files. Searching inside one of these still works: give it as path=.
+PF_SEARCH_EXCLUDE_DIRS = (
+    "logs", "builds", "Stock", "apple-ref", "attic", "Bundles", "phone", "backup-*", "*.tmp", "twrp*",
+    "outbox*", "lock-released", "stage", "tmp", "hm-cache-pull", "snapshots", "r[0-9]*-*", "r5*",
+)
+SEARCH_EXCLUDE_FILES = (
+    "*.zip", "*.img", "*.tgz", "*.tar", "*.tar.*", "*.xz", "*.zst", "*.gz", "*.png", "*.jpg", "*.raw", "*.ipsw",
+    "*.db", "*.bundle", "*.bin", "*.dmg", "*.adt", "*.ips", "*.gputrace", "*.trace", "*.o", "*.a", "*.dylib",
+)
+SEARCH_TIMEOUT_S = 45
+
+# Exit code and output size of the current tool call, for the audit log (set by _run_subprocess).
+_CALL_META: contextvars.ContextVar[dict[str, Any] | None] = contextvars.ContextVar("_CALL_META", default=None)
 
 IMAGE_MIME_TYPES = {
     ".png": "image/png",
@@ -141,6 +164,7 @@ def _write_audit_entry(
     ok: bool,
     duration_ms: float,
     error: str | None = None,
+    extra: dict[str, Any] | None = None,
 ) -> None:
     try:
         tok = get_access_token()
@@ -156,6 +180,8 @@ def _write_audit_entry(
         "ok": ok,
         "duration_ms": round(duration_ms, 1),
     }
+    if extra:
+        record.update(extra)
     if error:
         record["error"] = error[:400]
     try:
@@ -172,13 +198,21 @@ def audited(fn):
     @functools.wraps(fn)
     def wrapper(*args: Any, **kwargs: Any) -> Any:
         t0 = time.monotonic()
+        meta: dict[str, Any] = {}
+        meta_token = _CALL_META.set(meta)
         try:
             res = fn(*args, **kwargs)
+            # out_chars: what the client had to take in; exit: the command's exit code where one ran
+            if isinstance(res, str):
+                meta["out_chars"] = len(res)
+            elif isinstance(res, list):
+                meta["out_chars"] = sum(len(getattr(c, "text", "") or "") for c in res)
             _write_audit_entry(
                 tool=fn.__name__,
                 args=kwargs,
                 ok=True,
                 duration_ms=(time.monotonic() - t0) * 1000.0,
+                extra=meta,
             )
             return res
         except ToolError as exc:
@@ -217,6 +251,8 @@ def audited(fn):
                 error=str(exc),
             )
             raise
+        finally:
+            _CALL_META.reset(meta_token)
 
     return wrapper
 
@@ -280,11 +316,91 @@ def _fmt_size(num: int) -> str:
     return f"{num / (1024 * 1024):.1f}M"
 
 
-def _resolve_safe_path(root: str, rel_path: str) -> Path:
+def _resolve_root(root: str) -> tuple[str, Path]:
+    """Root name -> (name, path). Also accepts a worktree's branch (task/TEL-11, TEL-11) or 'wt-' + its name."""
     roots = config.get_roots()
-    if root not in roots:
-        raise ValueError(f"Unknown root '{root}'. Available roots: {list(roots)}")
-    base = roots[root]
+    if root in roots:
+        return root, roots[root]
+    want = root.strip().lower()
+    lowered = {k.lower(): k for k in roots}
+    aliases = config.get_root_aliases()
+    for cand in (want, want.removeprefix("wt-").removeprefix("wt/"), want.removeprefix("task/")):
+        if cand in lowered:
+            return lowered[cand], roots[lowered[cand]]
+        if cand in aliases and aliases[cand] in roots:
+            return aliases[cand], roots[aliases[cand]]
+    close = difflib.get_close_matches(want, list(lowered) + list(aliases), n=5, cutoff=0.5)
+    names = list(dict.fromkeys(lowered.get(c) or aliases.get(c) for c in close))
+    hint = f" Closest: {names}." if names else ""
+    raise ValueError(
+        f"Unknown root '{root}'.{hint} Roots: pf, repo, and {len(roots) - 2} git worktrees by directory name "
+        "or branch (e.g. root='GPU-01' or 'task/GPU-01')."
+    )
+
+
+def _git_out(args: list[str], cwd: Path, timeout: float = 5) -> str | None:
+    try:
+        res = subprocess.run(["git", *args], cwd=str(cwd), capture_output=True, text=True, encoding="utf-8",
+                             errors="replace", timeout=timeout)
+    except (subprocess.TimeoutExpired, OSError):
+        return None
+    return res.stdout if res.returncode == 0 else None
+
+
+def _not_found_hint(root: str, rel_path: str) -> str:
+    """Where a missing path might be instead: another root, a git branch, or a file with the same name."""
+    rel = (rel_path or "").strip().strip("/")
+    if not rel or rel == ".":
+        return ""
+    hints: list[str] = []
+    for name in ("pf", "repo"):
+        if name != root and (config.ROOTS[name] / rel).exists():
+            hints.append(f"it exists in root '{name}'")
+    repo = config.REPO_ROOT
+    if root != "pf":
+        log = _git_out(["log", "--all", "-1", "--format=%h %D", "--", rel], repo, timeout=4)
+        if log and log.strip():
+            hints.append(f"in git history ({log.strip()[:80]}): fs_read(root='repo', path='{rel}', ref='<branch>')")
+    base = Path(rel).name
+    if base and not hints:
+        found = _git_out(["ls-files", "--", base, f"*/{base}"], repo, timeout=4)
+        files = [f for f in (found or "").splitlines() if f][:5]
+        if files:
+            hints.append(f"same name in repo: {files}")
+        elif root == "pf" and "/" in rel:
+            parent = rel.rsplit("/", 1)[0]
+            if not (config.PF_ROOT / parent).exists():
+                hints.append(f"folder '{parent}' does not exist either; docs and tasks live in root 'repo' "
+                             "(docs/, tasks/), the workspace 'pf' holds data only")
+    return (" Hint: " + "; ".join(hints) + ".") if hints else ""
+
+
+def _git_rel(root: str, target: Path) -> tuple[Path, str]:
+    """(git checkout dir, path relative to it) for a target under a git root ('repo' or a worktree)."""
+    name, base = _resolve_root(root)
+    if name == "pf":
+        raise ValueError("ref= works on root 'repo' or a worktree, not 'pf' (the workspace is not a git checkout).")
+    rel = target.relative_to(base).as_posix() if target != base else ""
+    return base, rel
+
+
+def _check_ref(ref: str) -> None:
+    if not re.fullmatch(r"[A-Za-z0-9._/@^~{}+-]{1,120}", ref) or ref.startswith("-"):
+        raise ValueError(f"Bad ref '{ref}'.")
+
+
+def _git_show(root: str, target: Path, ref: str) -> str:
+    _check_ref(ref)
+    base, rel = _git_rel(root, target)
+    res = subprocess.run(["git", "show", f"{ref}:{rel}"], cwd=str(base), capture_output=True, text=True,
+                         encoding="utf-8", errors="replace", timeout=20)
+    if res.returncode != 0:
+        raise FileNotFoundError(f"Not on {ref}: {rel} ({res.stderr.strip()[:160]})")
+    return res.stdout
+
+
+def _resolve_safe_path(root: str, rel_path: str) -> Path:
+    root, base = _resolve_root(root)
     rel = (rel_path or ".").strip()
     if rel.startswith("/") or rel.startswith("\\") or (len(rel) >= 2 and rel[1] == ":"):
         raise ValueError("Absolute paths are not allowed; provide a path relative to the root.")
@@ -510,6 +626,9 @@ def _run_subprocess(
             timeout=timeout_s,
             env=proc_env,
         )
+        meta = _CALL_META.get()
+        if meta is not None:
+            meta["exit"] = res.returncode
         parts: list[str] = []
         if res.returncode != 0:
             parts.append(f"[exit {res.returncode}]")
@@ -520,6 +639,9 @@ def _run_subprocess(
         combined = "\n".join(parts) if parts else "(ok, exit 0)"
         return _cap_output(combined, label=label, full=full)
     except subprocess.TimeoutExpired as exc:
+        meta = _CALL_META.get()
+        if meta is not None:
+            meta["exit"] = "timeout"
         out_raw = exc.stdout.decode("utf-8", errors="replace") if isinstance(exc.stdout, bytes) else (exc.stdout or "")
         err_raw = exc.stderr.decode("utf-8", errors="replace") if isinstance(exc.stderr, bytes) else (exc.stderr or "")
         combined = f"[timed out after {timeout_s}s]\n{out_raw.rstrip()}"
@@ -556,7 +678,7 @@ def redfin_guide() -> str:
     lines = ["Roots:"]
     for name, path in config.ROOTS.items():
         lines.append(f"  {name}: {path}")
-    lines.append("  + each git worktree, by its directory name (e.g. root='TEL-11'); fs_list('repo', '.') to look")
+    lines.append(f"  + {wt_count} git worktrees, by directory name or branch (root='TEL-11' or 'task/TEL-11')")
     lines.extend(
         [
             f"Docs: {', '.join(config.DOCS_MAP)} (via redfin_doc or redfin://docs/{{doc}})",
@@ -565,6 +687,7 @@ def redfin_guide() -> str:
             "  pa_run(['snap','--short']|['klog',...]|['digest',...]|['oslog',...]|['sh',...]|['put',...])",
             "  pa_run(['build'|'cycle'|'trace'|'session',...]) waits up to 90 s, then gives a job id: job('status', job_id, wait_s=90)",
             "  pa_shot() | fs_list / fs_read / fs_read_image / fs_write / fs_edit / fs_manage / fs_search | run_shell",
+            "  fs_read / fs_search with ref='main' (any branch or sha) read committed files: state/redfin.toml, tasks/, docs/",
             "Hints:",
             "  Userland build env: source ~/ios-redfin/tools/agent/localbuild/env.sh && export PATH=\"$LBIN:$PATH\"",
             "  Log queries: avoid recursive grep over logs/; use pa_run(['klog','--grep',...]), pa_run(['digest','klog',...]), or fs_search on one file.",
@@ -720,7 +843,7 @@ def fs_list(
     """List directory entries under a root ('pf', 'repo', or worktree dirname), with optional glob filter."""
     target = _resolve_safe_path(root, path)
     if not target.exists():
-        raise FileNotFoundError(f"Path does not exist: {path}")
+        raise FileNotFoundError(f"Path does not exist: {path}.{_not_found_hint(root, path)}")
     if not target.is_dir():
         raise NotADirectoryError(f"Path is not a directory: {path}")
 
@@ -757,13 +880,20 @@ def fs_read(
     path: str = "",
     start_line: int = 1,
     end_line: int = 120,
+    ref: str = "",
 ) -> str:
-    """Read a bounded line range from a text file under a configured root."""
+    """Read a bounded line range from a text file under a configured root. ref='main' (or any branch/sha) reads
+    the file as committed on that git ref instead of the checkout (roots 'repo' and worktrees)."""
     if not path:
         raise ValueError("path is required")
     target = _resolve_safe_path(root, path)
-    if not target.is_file():
-        raise FileNotFoundError(f"File not found: {path}")
+    if ref:
+        text = _git_show(root, target, ref)
+        source: Any = io.StringIO(text)
+    else:
+        if not target.is_file():
+            raise FileNotFoundError(f"File not found: {path}.{_not_found_hint(root, path)}")
+        source = open(target, "r", encoding="utf-8", errors="replace")
 
     start = max(1, start_line)
     requested_end = max(start, end_line)
@@ -774,7 +904,7 @@ def fs_read(
     total_lines = 0
     byte_limited = False
 
-    with open(target, "r", encoding="utf-8", errors="replace") as f:
+    with source as f:
         for idx, line in enumerate(f, start=1):
             total_lines = idx
             if idx < start or idx > effective_end:
@@ -788,7 +918,8 @@ def fs_read(
             byte_count += encoded_len
 
     end_ret = start + len(lines_out) - 1 if lines_out else start - 1
-    header = f"[{root}:{path} L{start}-{end_ret}/{total_lines}]"
+    where = f"{root}:{path}" + (f"@{ref}" if ref else "")
+    header = f"[{where} L{start}-{end_ret}/{total_lines}]"
     if not lines_out:
         return header + "\n(empty range)"
     body = "".join(lines_out).rstrip("\n")
@@ -921,50 +1052,70 @@ def fs_search(
     path: str = ".",
     max_hits: int = 50,
     case_insensitive: bool = False,
+    ref: str = "",
 ) -> str:
-    """Search with extended regex in a file or directory under a configured root."""
+    """Search with extended regex in a file or directory under a configured root. Directory searches skip bulky
+    data (builds, Stock, archives, images); a slow search returns the hits found so far. ref='main' (or any
+    branch/sha) searches that git ref instead of the checkout (roots 'repo' and worktrees)."""
     if not pattern:
         raise ValueError("pattern is required")
     target = _resolve_safe_path(root, path)
-    if not target.exists():
-        raise FileNotFoundError(f"Path does not exist: {path}")
-
     limit = max(1, min(max_hits, 200))
-    flags = "-nHEI" + ("i" if case_insensitive else "")
-    if target.is_file():
-        cmd = ["grep", flags, "-m", str(limit), "--", pattern, target.name]
-        cwd = str(target.parent)
+    if ref:
+        _check_ref(ref)
+        base, rel = _git_rel(root, target)
+        cmd = ["git", "grep", "-nIE" + ("i" if case_insensitive else ""), "-e", pattern, ref, "--", rel or "."]
+        cwd = str(base)
     else:
-        cmd = [
-            "grep",
-            f"-r{flags[1:]}",
-            "--exclude-dir=.git",
-            "--exclude-dir=__pycache__",
-            "--exclude-dir=node_modules",
-            "-m",
-            str(limit),
-            "--",
-            pattern,
-            ".",
-        ]
-        cwd = str(target)
+        if not target.exists():
+            raise FileNotFoundError(f"Path does not exist: {path}.{_not_found_hint(root, path)}")
+        flags = "-nHEI" + ("i" if case_insensitive else "")
+        if target.is_file():
+            cmd = ["grep", flags, "-m", str(limit), "--", pattern, target.name]
+            cwd = str(target.parent)
+        else:
+            cmd = ["grep", f"-r{flags[1:]}", "-m", str(limit)]
+            excl = SEARCH_EXCLUDE_DIRS + (PF_SEARCH_EXCLUDE_DIRS if _resolve_root(root)[0] == "pf" else ())
+            cmd += [f"--exclude-dir={d}" for d in excl]
+            cmd += [f"--exclude={g}" for g in SEARCH_EXCLUDE_FILES]
+            cmd += ["--", pattern, "."]
+            cwd = str(target)
 
-    res = subprocess.run(
-        cmd,
-        cwd=cwd,
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        timeout=30,
-    )
-    lines = res.stdout.splitlines()
-    hits = lines[:limit]
-    header = f"[{root}:{path} pattern={pattern!r} hits={len(hits)}]"
+    # Stream the output: stop at `limit` hits, and on timeout keep what was found instead of failing.
+    proc = subprocess.Popen(cmd, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True,
+                            encoding="utf-8", errors="replace")
+    timed_out = False
+
+    def _kill() -> None:
+        nonlocal timed_out
+        timed_out = True
+        proc.kill()
+
+    timer = threading.Timer(SEARCH_TIMEOUT_S, _kill)
+    timer.start()
+    hits: list[str] = []
+    try:
+        assert proc.stdout is not None
+        for line in proc.stdout:
+            hits.append(line.rstrip("\n"))
+            if len(hits) >= limit:
+                break
+    finally:
+        timer.cancel()
+        if proc.poll() is None:
+            proc.kill()
+        proc.wait()
+
+    where = f"{root}:{path}" + (f"@{ref}" if ref else "")
+    header = f"[{where} pattern={pattern!r} hits={len(hits)}"
+    if len(hits) >= limit:
+        header += f" (stopped at max_hits={limit})"
+    if timed_out:
+        header += f" (partial: stopped after {SEARCH_TIMEOUT_S}s; narrow path= to search the rest)"
+    header += "]"
     if not hits:
         return header
-    body = "\n".join(hits)
-    return _cap_output(f"{header}\n{body}", label="fs_search")
+    return _cap_output(header + "\n" + "\n".join(hits), label="fs_search")
 
 
 @mcp.tool(structured_output=False)
@@ -993,13 +1144,52 @@ def run_shell(
         return f"job_id={info['job_id']} pid={info['pid']} status={info['status']}\nlog={info['log_path']}"
 
     clamped_timeout = max(5, min(timeout_s, 300))
-    return _run_subprocess(
+    out = _run_subprocess(
         command,
         cwd=str(cwd_path),
         timeout_s=clamped_timeout,
         shell=True,
         label=label or "shell",
     )
+    hint = _shell_hint(command)
+    if hint:
+        meta = _CALL_META.get()
+        if meta is not None:
+            meta["hint"] = hint[0]
+        out += f"\n[hint] {hint[1]}"
+    return out
+
+
+# Simple one-step shell commands that a dedicated tool does with less output and fewer follow-ups.
+# A hint, never a refusal: a refused call costs a whole tool call, and Gemini web is limited by calls per turn.
+_SHELL_HINTS: tuple[tuple[str, re.Pattern[str], str], ...] = (
+    ("pa", re.compile(r"^(~/bin/pa|\S*/bin/pa|pa)\s"),
+     "pa_run([...]) runs pa directly; long actions come back as a job id."),
+    ("sleep", re.compile(r"^sleep\s+\d+\s*$"),
+     "to wait for a job use job('status', job_id, wait_s=90): it waits and reports in one call."),
+    ("git-show", re.compile(r"^git\s+(-C\s+\S+\s+)?show\s+[^\s:]+:\S+(\s*\|\s*(head|tail|sed -n)\b.*)?$"),
+     "fs_read(root='repo', path=..., ref='BRANCH') reads a file as committed on a branch."),
+    ("read", re.compile(r"^(cat|head|tail|nl|sed\s+-n)\b[^|;&]*$"),
+     "fs_read(root, path, start_line, end_line), or ctx_run(['show', 'FILE:SYMBOL']) for one function."),
+    ("search", re.compile(r"^(grep|egrep|git\s+(-C\s+\S+\s+)?grep)\b[^;&]*$"),
+     "fs_search (skips bulky data, returns partial hits instead of timing out) or ctx_run(['grep'|'refs'|'find', ...])."),
+    ("list", re.compile(r"^(ls|find)\b[^;&]*$"),
+     "fs_list(root, path, glob=...) or ctx_run(['map', PATH])."),
+)
+
+
+def _shell_hint(command: str) -> tuple[str, str] | None:
+    """(kind, hint) when the whole command is one plain read/search/list/pa/sleep step."""
+    cmd = command.strip()
+    cmd = re.sub(r"^(cd\s+\S+\s*(&&|;)\s*)", "", cmd)
+    if "\n" in cmd or "<<" in cmd or "$(" in cmd:
+        return None
+    for kind, pattern, hint in _SHELL_HINTS:
+        if pattern.search(cmd):
+            if kind == "pa" and re.search(r"[;&|]", cmd):
+                return None  # pa chained with other steps: one shell call is the cheaper way
+            return kind, hint
+    return None
 
 
 @mcp.tool(structured_output=False)
