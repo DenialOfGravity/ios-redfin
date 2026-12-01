@@ -1017,15 +1017,15 @@ note = "AirFair moved aside (FairPlay off; KNOWN-GOOD rk3a notes)"
 
 [[bundle]]
 path = "/var/local/hmetal/lib/HakiosMetal.bundle"
-source = "builds/hmetal-mesa/task_GPU-01-188fa00d18/bench/HakiosMetal.bundle"
+source = "builds/hmetal-mesa/task_GPU-03-ffac7d0edc/bench/HakiosMetal.bundle"
 target = "hmetal-mesa"
-ref = "task/GPU-01"
-sha = "188fa00d18"
-note = "2026-12-01 (GPU-01 result): task/GPU-01 188fa00d18 = fb4583c72a (the previous default, ui90-upstream-port) + deferred blits (a3532ff1: cb_copy/fill/blit/mipmaps no longer syncAll under HM_DEFER) + the UBWC full fetch barrier (b3863fcc) + HM_GMEM_UBWC / HM_GMEM_ATEND (off by default) + ui90-memless (memoryless attachments, HM_MEMLESS, on in the env) + a notice when a VSC overflow turns binning off. Judged by the v4 bench (gpu01-v4-A..E, gpu01-final-C): neutral to slightly better than fb4583c72a (pages on-time 67 -> ~70%, Settings 96.6 -> ~97.5%). Previous: ui90-upstream-port fb4583c72a."
+ref = "task/GPU-03"
+sha = "ffac7d0edc"
+note = "2026-12-01 (GPU-03 cull fix): task/GPU-03 ffac7d0edc = GPU-01 188fa00d18 + HM_CULL pixel-centre rounding (CA dirty-rect fills culled under the wallpaper cover) + HM_PREFIX_DUMP (off). v4 bench gpu03-base vs gpu03-cullfix (3 runs each): pages on-time 66.7 -> 75.3%, CC 54.7 -> 76.0%, open 73.5 -> 80.6%. Previous: GPU-01 188fa00d18. 2026-12-01 (GPU-01 result): task/GPU-01 188fa00d18 = fb4583c72a (the previous default, ui90-upstream-port) + deferred blits (a3532ff1: cb_copy/fill/blit/mipmaps no longer syncAll under HM_DEFER) + the UBWC full fetch barrier (b3863fcc) + HM_GMEM_UBWC / HM_GMEM_ATEND (off by default) + ui90-memless (memoryless attachments, HM_MEMLESS, on in the env) + a notice when a VSC overflow turns binning off. Judged by the v4 bench (gpu01-v4-A..E, gpu01-final-C): neutral to slightly better than fb4583c72a (pages on-time 67 -> ~70%, Settings 96.6 -> ~97.5%). Previous: ui90-upstream-port fb4583c72a."
 restart = "backboardd"
 CFBundleIdentifier = "org.redfin.hakios-metal-bench"
 CFBundleVersion = "1"
-files = { HakiosMetal = "d333dc64814bb9c4aaed616233d84e9892287057e82413ab33a14205cfcad0b9", "Info.plist" = "4e5e31dbeee1dddbe8cee3b74cbe495dd24ffeb0849aeca21fc9b0405417aebe", "_CodeSignature/CodeResources" = "3a228381df309854abb198893dce344f23944157d842dc5c6fada9cad36cfa47" }
+files = { HakiosMetal = "ed576db763d988886e39fd90dc221bb4747c740d8946b34098d0f03b6d33c38c", "Info.plist" = "4e5e31dbeee1dddbe8cee3b74cbe495dd24ffeb0849aeca21fc9b0405417aebe", "_CodeSignature/CodeResources" = "7e5a7c431fb6065aab9f5172a36f52746734adb91bdfd0125fb11ca232a90b4e" }
 
 [[bundle]]
 path = "/var/local/hmetal/lib/SweetMetal2.bundle"
