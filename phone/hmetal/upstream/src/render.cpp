@@ -4666,6 +4666,48 @@ void prefixDumpDraw(const Program& program, const RenderPass& pass, const Draw& 
                 t->width(), t->height(), t->info().name, t->surface(), t->compressed() ? 1 : 0,
                 (unsigned long long)wg, sw0);
     }
+    // (GPU-04) an untextured draw: each described vertex attribute's bytes at each of its first 6 vertices (whether the
+    // colour CoreAnimation interpolates is the same at every vertex: a 2D solid fill could stand in for the draw)
+    bool untextured = true;
+    for (size_t i = 0; i < fs.textures.size(); i++) {
+        if (fs.textures[i] != nullptr && !((fs.nullMask >> i) & 1)) untextured = false;
+    }
+    if (untextured && d.indirect == nullptr) {
+        uint32_t ids[6];
+        const uint32_t nv = std::min<uint32_t>(d.vertexCount, 6);
+        bool idsOk = true;
+        for (uint32_t v = 0; v < nv; v++) {
+            if (d.indexBuffer != nullptr) {
+                const uint64_t isz = d.indexType == 0 ? 2 : 4;
+                bool c = false;
+                const uint8_t* ip = render::cpuView(d.indexBuffer, d.indexOffset + v * isz, isz, &c);
+                if (ip == nullptr) { idsOk = false; break; }
+                uint32_t x = 0;
+                memcpy(&x, ip, isz);
+                ids[v] = x + d.baseVertex;
+            } else {
+                ids[v] = d.vertexStart + v;
+            }
+        }
+        fprintf(fp, " attrs=");
+        for (uint32_t a = 0; idsOk && a < kMaxVertexAttributes; a++) {
+            const VertexAttribute& at = program.vertexDescriptor.attributes[a];
+            if (at.format == VertexFormat::kInvalid || at.bufferIndex >= vs.buffers.size()) continue;
+            const Binding& b = vs.buffers[at.bufferIndex];
+            const VertexLayout& L = program.vertexDescriptor.layouts[at.bufferIndex];
+            if (b.buffer == nullptr) continue;
+            fprintf(fp, "a%u(f%u,b%u,o%u,s%u):", a, unsigned(at.format), at.bufferIndex, at.offset, L.stride);
+            for (uint32_t v = 0; v < nv; v++) {
+                const uint64_t off = b.offset + uint64_t(L.step == VertexStep::kPerVertex ? ids[v] : 0) * L.stride + at.offset;
+                bool c = false;
+                const uint8_t* q = off + 16 <= b.buffer->length() ? render::cpuView(b.buffer, off, 16, &c) : nullptr;
+                if (q == nullptr) { fprintf(fp, "?|"); continue; }
+                for (int k = 0; k < 16; k++) fprintf(fp, "%02x", q[k]);
+                fprintf(fp, "|");
+            }
+            fprintf(fp, ";");
+        }
+    }
     fprintf(fp, "\n");
     if (drawIdx == 0 || drawIdx == 15 || drawIdx == 29) fflush(fp);
 }
