@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| State | todo |
+| State | paused |
 | Owner | unassigned |
 | Branch | `task/GPU-03` (worktree `~/wt/GPU-03`) |
 | Priority | tier 1 of 4 (the next GPU task after GPU-01) |
@@ -91,4 +91,4 @@ heavy home-page frames under the 11.1 ms budget, and the same mechanism lowering
 - Any pixel difference that cannot be explained and removed, or a GPU fault.
 
 ## Result log
-
+- 2026-12-01 19:18 mcp [rdsp01a (0944DF45)]: Step 1 complete (logs/gpu03-prefix-live.log, 200 backboardd passes): root-caused HM_CULL miss on dirty-rect fills D0..D3 (~6.6ms Home / ~5.9ms CC) to floor-1/ceil+1 rounding in cullNote; verified D4..D18 wallpaper stack (~6.4ms Home / ~4.1ms CC) is 100% static with zero motion parallax and zero texture writeGen changes. Branch task/GPU-03 at 28e18127, phone clean & released. Ready for Step 2 (HM_OCCLUDE) and Step 3 (HM_PREFIX_CACHE).
