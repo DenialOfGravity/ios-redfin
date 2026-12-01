@@ -17,7 +17,9 @@ Every agent, session and the owner share three files in the workspace (PF):
   phonelog.py approve ACTION NAME                           the owner, in a terminal: allow ACTION (flash-boot) for NAME
                                                             once, within 30 min. use-approval ACTION NAME consumes it
   phonelog.py note TEXT...                                  a manual action (by the owner when typed in a terminal)
-  phonelog.py flashed [NAME] [--name]                      show / set the image flashed to the boot slot (the baseline
+  phonelog.py flashed [NAME] [--name] [--manifest FILE]    show / set the image flashed to the boot slot; with --manifest
+                                                            also writes the manifest's [flashed] section (HK-04; commit it)
+                                                            (the baseline
                                                             new images build on); --name: just the name
   phonelog.py boot-request IMAGE --rc N                     pa boot: what was asked and fastboot's exit code
   phonelog.py observe [--wait S] [--source S] [--uuid U --boottime HEX]
@@ -320,14 +322,72 @@ def cmd_note(a):
     print('noted')
 
 
+REPO = os.environ.get('REPO') or os.path.expanduser('~/ios-redfin')
+
+
+def manifest_flashed(ref='main'):
+    """(HK-04) the [flashed] section of state/redfin.toml at REF in the local repo ({} when none or unreadable)."""
+    try:
+        import tomllib
+        data = subprocess.run(['git', '-C', REPO, 'show', f'{ref}:state/redfin.toml'], capture_output=True, timeout=20).stdout
+        return tomllib.loads(data.decode()).get('flashed', {})
+    except Exception:
+        return {}
+
+
+def image_kernel_info(name):
+    """kernel_dir, branch, sha10 and cmdline file of image NAME, from its README.txt ('' where not found)."""
+    try:
+        rd = open(os.path.join(PF, name, 'README.txt'), errors='replace').read()
+    except OSError:
+        return '', '', '', ''
+    k = re.search(r'^kernel\s+(builds/\S+?)/kernel', rd, re.M)
+    r = re.search(r'^\s+ref\s+(\S+)', rd, re.M)
+    sh = re.search(r'^build\s+source\s+([0-9a-f]{10})', rd, re.M)
+    c = re.search(r'^cmdline\s+(\S+)', rd, re.M)
+    return (k.group(1) if k else '', r.group(1) if r else '', sh.group(1) if sh else '',
+            f'{name}/{c.group(1)}' if c else '')
+
+
+def write_flashed_section(path, sec):
+    """Replace (or add after [boot]) the [flashed] section of the manifest file PATH, comments elsewhere kept."""
+    text = open(path).read()
+    q = lambda v: '"' + str(v).replace('\\', '\\\\').replace('"', '\\"') + '"'
+    block = ('[flashed]\n# The boot slot (what a power press or a reset boots): set with `pa flashed NAME --manifest FILE` after the\n'
+             '# owner flashes an image; [boot] above is the baseline that should be running. state diff reports them apart.\n'
+             + ''.join(f'{k} = {q(v)}\n' for k, v in sec.items()) + '\n')
+    def section_end(start):
+        """end of the section whose body starts at START: before the next header and the comments that introduce it"""
+        nxt = re.search(r'^\[', text[start:], re.M)
+        lines = text[start:start + nxt.start() if nxt else len(text)].split('\n')
+        while lines and (lines[-1].strip() == '' or lines[-1].lstrip().startswith('#')):
+            lines.pop()
+        return start + len('\n'.join(lines)) + (1 if lines else 0)
+    f = re.search(r'^\[flashed\]\n', text, re.M)
+    if f:
+        text = text[:f.start()] + block.rstrip('\n') + '\n' + text[section_end(f.end()):]
+    else:
+        bm = re.search(r'^\[boot\]\n', text, re.M)
+        if not bm:
+            sys.exit(f'{path}: no [boot] section to put [flashed] after')
+        end = section_end(bm.end())
+        text = text[:end] + '\n' + block.rstrip('\n') + '\n' + text[end:]
+    open(path, 'w').write(text)
+
+
 def cmd_flashed(a):
     if a.just_name:
-        print(load(FLASHED).get('image') or '')
+        print(load(FLASHED).get('image') or manifest_flashed().get('image') or '')
         return
     if not a.name:
-        f = load(FLASHED)
+        f, mf = load(FLASHED), manifest_flashed()
         print(f"boot slot fallback: {f.get('image') or 'not recorded'}"
               + (f" (kern.uuid {f.get('uuid')}, set {hm(f.get('set'))})" if f.get('image') else ' (pa flashed NAME)'))
+        if mf.get('image') and (mf.get('image') != f.get('image') or mf.get('kernel_uuid') != f.get('uuid')):
+            print(f"  main's manifest [flashed] says {mf.get('image')} ({mf.get('kernel_uuid')}): they differ; record the real "
+                  f"one with pa flashed NAME --manifest ~/wt/ID/state/redfin.toml and merge")
+        elif not mf.get('image'):
+            print("  main's manifest has no [flashed] section yet")
         return
     u = image_uuid(a.name)
     if not u:
@@ -335,6 +395,13 @@ def cmd_flashed(a):
     save(FLASHED, {'image': a.name, 'uuid': u, 'set': now()})
     journal('flashed-set', detail=f'boot slot fallback recorded as {a.name} ({u})')
     print(f'recorded: the boot slot holds {a.name} (kern.uuid {u})')
+    if a.manifest:
+        kd, br, sha, cl = image_kernel_info(a.name)
+        write_flashed_section(a.manifest, {'image': a.name, 'kernel_dir': kd, 'kernel_branch': br, 'kernel_sha': sha,
+                                           'kernel_uuid': u, 'cmdline_file': cl, 'flashed': time.strftime('%Y-%m-%d')})
+        print(f'  [flashed] written to {a.manifest}: commit it on your task branch and merge it')
+    else:
+        print('  also record it in git: pa flashed NAME --manifest ~/wt/ID/state/redfin.toml (the [flashed] section), then merge')
 
 
 def seed():
@@ -529,6 +596,7 @@ def main():
     p = sp.add_parser('use-approval'); p.add_argument('action'); p.add_argument('name'); p.set_defaults(f=cmd_use_approval)
     p = sp.add_parser('note'); p.add_argument('text', nargs='+'); p.set_defaults(f=cmd_note)
     p = sp.add_parser('flashed'); p.add_argument('name', nargs='?'); p.add_argument('--name', dest='just_name', action='store_true')
+    p.add_argument('--manifest', help='(HK-04) also write the [flashed] section of this manifest file')
     p.set_defaults(f=cmd_flashed)
     p = sp.add_parser('boot-request'); p.add_argument('image'); p.add_argument('--rc', type=int, required=True)
     p.add_argument('--via', default='fastboot boot')

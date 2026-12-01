@@ -20,17 +20,28 @@ note_1116 = "Re-baselined from claude/redfin-handover-2026-11-16.md sections 1 a
 
 # What runs: image/kernel/cmdline. Never applied by state.py (no reboots): `cycle` / `boot` do that; diff checks kern.uuid and kern.bootargs.
 [boot]
-# The baseline every task starts from (= main). 2026-11-30 (INT-01): image rint01 (base rtel06b), the integrated
-# kernel from main (xnu/src, built with the private camera overlay on the owner's PC), flashed to boot_a and verified.
-# Earlier defaults: git log -p -- state/redfin.toml. A task testing another kernel records it in its task file.
+# The baseline every task starts from (= main): what the phone should be running. It may be a RAM (`fastboot boot`)
+# image; the boot slot is [flashed] below. 2026-12-01 (HK-04): rdsp01b, DSP-01's kernel on rint01's base (MDP SMMU
+# + 2-layer Source Split scanout), verified 12-01 18:28. Earlier: rint01 (INT-01). History: git log -p -- state/redfin.toml.
+image = "rdsp01b"
+base = "rint01"
+kernel_dir = "builds/xnu/task_DSP-01-3d424edd40"
+kernel_branch = "task/DSP-01"
+kernel_sha = "3d424edd40"
+kernel_uuid = "0944DF45-DAEC-3CE0-B582-E5E38424D443"
+cmdline_file = "rdsp01b/rdsp01b.cmdline"
+bootargs = "debug=0xc serial=3 cpus=8 rd=ufsroot0 ufsrw=1 rootrw=1 unentitled_ios_sim_launch=1 ignition_level=1 launchd_unsecure_cache=1 wdt=-1 sweetfb_noconsole=1 sweetfb_hz=90 sweetusb=2 sweetgpufreq=4 sweetbattery=1 sweetgpu=1 sweetmtl=2 sectouch=1 sweethaptic=2 sweetbl=1 sweetnull=backboardd sweettorch=2 sweetcam=2 sweetcamdev=1 flamecpufreq=2 sweetbig=2 adsp=2 adsp_sleep=1 sndgpio=1 sound=4 mic=1 micgain=51 sweetbtnub=7 btbridge=1 sweetfbx=263 sectouchx=0xd sweetfbflip=1 sweetgov=4060 sweetrtcoff=1792779327 xram=15 sweetabp=15 sweetbb=31 sweetufs=15 sweetubwc=2 sweettouchid=1 sweetui90=29"
+
+[flashed]
+# The boot slot (what a power press or a reset boots): set with `pa flashed NAME --manifest FILE` after the
+# owner flashes an image; [boot] above is the baseline that should be running. state diff reports them apart.
 image = "rint01"
-base = "rtel06b"
 kernel_dir = "builds/xnu/task_INT-01-e1ad86a2f2"
 kernel_branch = "main"
 kernel_sha = "429c422434"
 kernel_uuid = "11CF56F3-4EF2-332F-9B43-1FB118109FF2"
 cmdline_file = "rint01/rint01.cmdline"
-bootargs = "debug=0xc serial=3 cpus=8 rd=ufsroot0 ufsrw=1 rootrw=1 unentitled_ios_sim_launch=1 ignition_level=1 launchd_unsecure_cache=1 wdt=-1 sweetfb_noconsole=1 sweetfb_hz=90 sweetusb=2 sweetgpufreq=4 sweetbattery=1 sweetgpu=1 sweetmtl=2 sectouch=1 sweethaptic=2 sweetbl=1 sweetnull=backboardd sweettorch=2 sweetcam=2 sweetcamdev=1 flamecpufreq=2 sweetbig=2 adsp=2 adsp_sleep=1 sndgpio=1 sound=4 mic=1 micgain=51 sweetbtnub=7 btbridge=1 sweetfbx=263 sectouchx=0xd sweetfbflip=1 sweetgov=4060 sweetrtcoff=1792779327 xram=15 sweetabp=15 sweetbb=31 sweetufs=15 sweetubwc=2 sweettouchid=1 sweetui90=29"
+flashed = "2026-11-30"
 
 # Paths state.py may write (roots) and how the dump is read. Outside roots or under firmware: apply refuses.
 [managed]

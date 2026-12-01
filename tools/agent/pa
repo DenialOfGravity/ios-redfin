@@ -19,7 +19,9 @@
 #   pa end                    release the phone        pa holder   who holds it (old name: pa lock)
 #   pa log [N] [--task T]     the journal: every action that changed the phone, every boot seen, notes
 #   pa note TEXT              journal something done by hand ("pressed power", "cellular data off")
-#   pa flashed [NAME]         the image flashed to the boot slot (what a power press boots; new images build on it)
+#   pa flashed [NAME] [--manifest FILE]
+#                             the image flashed to the boot slot (what a power press boots; new images build on it);
+#                             --manifest also writes that manifest's [flashed] section (commit + merge it)
 #   pa approve flash-boot NAME   the OWNER, typing in a terminal: allow one pa flash-boot NAME within 30 min
 #   pa start ID --resume      take over a task whose session died: its checkpoints, worktree state, phone actions
 #   pa tasks [--all]          every task: state, owner, last activity, uncommitted files; STALE = doing but 2 h quiet
