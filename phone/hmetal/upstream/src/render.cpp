@@ -4551,6 +4551,86 @@ PassCullNote cullNote(const Program& program, const RenderPass& pass, const Draw
     return n;
 }
 
+// (GPU-04) HM_FILL2D=1 (default 0, a prototype): CoreAnimation's plain colour fill drawn over a whole target as the
+// first draw of a pass becomes that pass's Clear -- the 2D engine's solid fill, ~1 ms a 1125x2436 target, where the
+// draw costs ~2.1 ms (hmbench W5: the fragment stage interpolates a float4 per pixel). When: an opaque cover of the
+// whole target writing colour 0 alone (cullNote), a single-sample target without depth or stencil, a fragment stage
+// that samples nothing, kills nothing and reads one varying (VAR0, four components), a vertex stage named
+// fixed_vert_lph_spc that outputs VAR0 from the very register an attribute arrived in (passed through: the colour is
+// the attribute's), and that attribute (Half4, Float4 or UChar4Normalized) the same at every vertex the draw names.
+std::atomic<uint64_t> gFills2d{0};
+bool fill2dOn() {
+    static const bool on = [] { const char* e = getenv("HM_FILL2D"); return e != nullptr && atoi(e) != 0; }();
+    return on;
+}
+static float halfToFloat(uint16_t h) {
+    const uint32_t s = (h >> 15) & 1, e = (h >> 10) & 0x1f, m = h & 0x3ff;
+    float v = e == 0 ? std::ldexp(float(m), -24) : e == 31 ? (m ? NAN : INFINITY) : std::ldexp(float(m | 0x400), int(e) - 25);
+    return s ? -v : v;
+}
+bool fillAsClear(const Program& program, const RenderPass& pass, const Draw& d, const Bindings& vs, const Bindings& fs, double rgba[4]) {
+    if (pass.color0 == nullptr || pass.depth != nullptr || pass.stencil != nullptr || pass.color0->samples() != 1) return false;
+    if (d.indirect != nullptr || d.instanceCount != 1) return false;
+    const Stage& F = program.fs;
+    if (F.k.numTextureSlots != 0 || F.hasKill || F.fbRead) return false;
+    uint32_t bary = 0;
+    for (uint32_t i = 0; i < F.numInputs; i++) {
+        const StageInput& in = F.inputs[i];
+        if (in.sysval) continue;
+        if (!in.bary || in.slot != 32 || in.compmask != 0xf) return false;
+        bary++;
+    }
+    if (bary != 1) return false;
+    const Stage& V = program.vs;
+    if (V.k.name == nullptr || strcmp(V.k.name, "fixed_vert_lph_spc") != 0) return false;
+    uint8_t outReg = 0xff;
+    for (uint32_t i = 0; i < V.numOutputs; i++) if (V.outputs[i].slot == 32) outReg = V.outputs[i].regid;
+    if (outReg == 0xff) return false;
+    int attr = -1;
+    for (uint32_t i = 0; i < V.numInputs; i++) {
+        const StageInput& in = V.inputs[i];
+        if (!in.sysval && in.regid == outReg && in.compmask == 0xf && in.slot >= 15) attr = int(in.slot) - 15;   // VERT_ATTRIB_GENERIC0
+    }
+    if (attr < 0 || attr >= int(kMaxVertexAttributes)) return false;
+    const PassCullNote cn = cullNote(program, pass, d, vs, fs, 0, false);
+    if (!(cn.cover && cn.full && cn.writes == 1 && cn.over == 1)) return false;
+    const VertexAttribute& at = program.vertexDescriptor.attributes[attr];
+    const uint32_t sz = at.format == VertexFormat::kHalf4 ? 8 : at.format == VertexFormat::kFloat4 ? 16 : at.format == VertexFormat::kUChar4Normalized ? 4 : 0;
+    if (sz == 0 || at.bufferIndex >= vs.buffers.size() || vs.buffers[at.bufferIndex].buffer == nullptr) return false;
+    const Binding& b = vs.buffers[at.bufferIndex];
+    const VertexLayout& L = program.vertexDescriptor.layouts[at.bufferIndex];
+    if (L.step != VertexStep::kPerVertex || L.stride == 0) return false;
+    uint8_t first[16];
+    for (uint32_t v = 0; v < d.vertexCount; v++) {
+        uint64_t id = d.vertexStart + v;
+        if (d.indexBuffer != nullptr) {
+            const uint64_t isz = d.indexType == 0 ? 2 : 4;
+            bool c = false;
+            const uint8_t* ip = render::cpuView(d.indexBuffer, d.indexOffset + v * isz, isz, &c);
+            if (ip == nullptr) return false;
+            uint32_t x = 0;
+            memcpy(&x, ip, isz);
+            if (int64_t(x) + d.baseVertex < 0) return false;
+            id = uint64_t(int64_t(x) + d.baseVertex);
+        }
+        const uint64_t off = b.offset + id * L.stride + at.offset;
+        if (off + sz > b.buffer->length()) return false;
+        bool c = false;
+        const uint8_t* q = render::cpuView(b.buffer, off, sz, &c);
+        if (q == nullptr) return false;
+        if (v == 0) memcpy(first, q, sz);
+        else if (memcmp(first, q, sz) != 0) return false;
+    }
+    for (int i = 0; i < 4; i++) {
+        if (at.format == VertexFormat::kHalf4) { uint16_t h; memcpy(&h, first + 2 * i, 2); rgba[i] = halfToFloat(h); }
+        else if (at.format == VertexFormat::kFloat4) { float f; memcpy(&f, first + 4 * i, 4); rgba[i] = f; }
+        else rgba[i] = first[i] / 255.0;
+        if (!std::isfinite(rgba[i])) return false;
+        rgba[i] = std::min(1.0, std::max(0.0, rgba[i]));   // (a UNORM target clamps what the fragment stage writes)
+    }
+    return true;
+}
+
 // (GPU-03 Step 1) HM_PREFIX_DUMP=<path>: log per-draw hashes, geometry, blend, and textures of full-screen passes
 // to a file (never truncated by klog). Zero cost when unset.
 namespace {
@@ -5025,6 +5105,18 @@ bool CommandBuffer::draw(const Program& program, const RenderPass& passGiven, co
         const ColorAttachment &a = pass.more[i], &b = open_->pass.more[i];
         joins = a.texture == b.texture && a.level == b.level && a.slice == b.slice && (merge || a.store == b.store) &&
                 (a.texture == nullptr || a.load != LoadAction::kClear);
+    }
+    // (GPU-04) HM_FILL2D: a pass that would open with CoreAnimation's whole-target plain fill opens with a Clear instead
+    if (!joins && fill2dOn() && !(options.gmem && gmem_) && !gmemCoveredOn()) {
+        double rgba[4];
+        if (fillAsClear(program, pass, d, *vsb, *fsb, rgba)) {
+            RenderPass cleared = pass;
+            cleared.load = LoadAction::kClear;
+            for (int i = 0; i < 4; i++) cleared.clearColor[i] = rgba[i];
+            for (ColorAttachment& m : cleared.more) m.texture = nullptr;
+            gFills2d.fetch_add(1, std::memory_order_relaxed);
+            return clear(cleared, options);
+        }
     }
     if (joins && merge) {
         bool differed = false;
