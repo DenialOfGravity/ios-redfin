@@ -219,6 +219,11 @@ def run_mode(argv):
     if tsv:
         import os
         new = not os.path.exists(tsv)
+        if not new:     # columns are only ever appended: an older header gets the new names, its rows stay short
+            lines = open(tsv).read().split('\n')
+            if lines and lines[0] != '\t'.join(COLS):
+                lines[0] = '\t'.join(COLS)
+                open(tsv, 'w').write('\n'.join(lines))
         with open(tsv, 'a') as f:
             if new:
                 f.write('\t'.join(COLS) + '\n')
