@@ -95,6 +95,13 @@
 #                             prints one line per layer (+ NAME-*.layers.txt); PA_SHOT_V1=1: VIG0 only (old)
 #   pa tap X Y | pa swipe X1 Y1 X2 Y2 [MS] | pa key N [MS]
 #                             injected touch / buttons (panel pixels 1080x2340; key 0 power, 1 vol+, 2 vol-, 3 home)
+#   pa fpsbench LABEL         the UI bench (redfin-fpsbench.sh v4, ~4-5 min, takes the phone): home pages, app open /
+#                             close by touch (cold and warm), the Settings scroll, Control Center. Per phase, the
+#                             interaction frames' consistency (bench-pace.py: on-time %, hitches, worst / p95 frame,
+#                             GPU per frame, hitch causes) -> logs/bench-pace.tsv; the old fps row -> logs/fpsbench2.tsv.
+#                             Judge by the pace table, not fps; 3+ runs per variant. MCP: pa_run(["fpsbench", L]) (a job)
+#   pa benchsum LABEL [LABEL ...]
+#                             the bench-pace rows of each LABEL pooled over its runs, side by side (no phone needed)
 #   pa perf on|off [--restart] | status
 #                             GPU profiling: sweetmon counters (`mon gpuperf overview`) + HM_PERF=0xf as a temp
 #                             override of /var/local/hmetal/env (--restart: restart the render server so it applies)
@@ -801,6 +808,8 @@ case $act in
 	tap) [ $# -eq 2 ] || { echo "pa tap X Y   (panel pixels 1080x2340)"; exit 2; }; pk "tap $1 $2";;
 	swipe) [ $# -ge 4 ] || { echo "pa swipe X1 Y1 X2 Y2 [MS]"; exit 2; }; pk "swipe $1 $2 $3 $4 ${5:-250}";;
 	key) pk "key ${1:?pa key N (0 power, 1 vol+, 2 vol-, 3 home)} ${2:-100}";;
+	benchsum) [ $# -gt 0 ] || { echo "pa benchsum LABEL [LABEL ...]"; exit 2; }
+		python3 -I "$T/bench-pace.py" --summary "$P/logs/bench-pace.tsv" "$@";;
 	perf) pa_perf "$@";;
 	trace) pa_trace "$@";;
 	session) exec bash "$T/pa-session.sh" "$@";;

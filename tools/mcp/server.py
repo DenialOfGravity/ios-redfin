@@ -58,7 +58,7 @@ MAX_READ_LINES = 1_500
 MAX_READ_BYTES = 80_000
 MAX_IMAGE_BYTES = 10 * 1024 * 1024
 
-LONG_PA_ACTIONS = {"build", "cycle", "session", "trace"}
+LONG_PA_ACTIONS = {"build", "cycle", "session", "trace", "fpsbench"}   # fpsbench v4: ~4-5 min
 LONG_PA_WAIT_S = 90  # pa_run waits this long for a long action, then hands back a job id
 JOB_WAIT_MAX_S = 90
 
@@ -685,7 +685,7 @@ def redfin_guide() -> str:
             "Tools:",
             "  ctx_run(['running'|'find'|'show'|'outline'|'sysctl'|'patches'|'notes'...])",
             "  pa_run(['snap','--short']|['klog',...]|['digest',...]|['oslog',...]|['sh',...]|['put',...])",
-            "  pa_run(['build'|'cycle'|'trace'|'session',...]) waits up to 90 s, then gives a job id: job('status', job_id, wait_s=90)",
+            "  pa_run(['build'|'cycle'|'trace'|'session'|'fpsbench',...]) waits up to 90 s, then gives a job id: job('status', job_id, wait_s=90)",
             "  pa_shot() | fs_list / fs_read / fs_read_image / fs_write / fs_edit / fs_manage / fs_search | run_shell",
             "  fs_read / fs_search with ref='main' (any branch or sha) read committed files: state/redfin.toml, tasks/, docs/",
             "Hints:",
@@ -747,7 +747,7 @@ def ctx_run(args: list[str], full: bool = False) -> str:
 @mcp.tool(structured_output=False)
 @audited
 def pa_run(args: list[str], timeout_s: int = 60, full: bool = False) -> str:
-    """Run ~/bin/pa and return its output. Long actions (build, cycle, session, trace) wait up to 90 s and, if still
+    """Run ~/bin/pa and return its output. Long actions (build, cycle, session, trace, fpsbench) wait up to 90 s and, if still
     running, return a job id to poll with job('status', job_id, wait_s=90)."""
     if args and args[0] in LONG_PA_ACTIONS:
         _check_safe_pa_args(args, allow_long=True)
@@ -769,7 +769,7 @@ def pa_run(args: list[str], timeout_s: int = 60, full: bool = False) -> str:
 @mcp.tool(structured_output=False)
 @audited
 def pa_start_job(args: list[str], label: str = "") -> str:
-    """Start ~/bin/pa in background for long tasks (build, cycle, trace, session)."""
+    """Start ~/bin/pa in background for long tasks (build, cycle, trace, session, fpsbench)."""
     _check_safe_pa_args(args, allow_long=True)
     info = job_manager.start(
         [config.PA_BIN, *args],

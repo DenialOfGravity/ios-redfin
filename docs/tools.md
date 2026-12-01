@@ -40,6 +40,8 @@ pa wake  iOS awake and the UI usable: power key only when iOS is asleep (its las
 pa sleep  iOS's own sleep (power key, only when it is awake), then p disp off
 pa shot [NAME]  screenshot -> logs/shots/NAME-MMDD-HHMMSS.png + .thumb.jpg (360 px, cheap to look at);
 pa tap X Y | pa swipe X1 Y1 X2 Y2 [MS] | pa key N [MS]
+pa fpsbench LABEL  the UI bench (redfin-fpsbench.sh v4, ~4-5 min, takes the phone): home pages, app open /
+pa benchsum LABEL [LABEL ...]
 pa perf on|off [--restart] | status
 pa trace NAME SECS [--swipe pages|cc|none] [--procs LIST] [--app NAME]
 pa session NAME [SECS] [--chunk S] [--shots S] [--pull auto|live|end] [--no-analyse] [--no-lock] [--no-rotate]
@@ -91,16 +93,16 @@ Output over CTX_MAX (60) lines is cut; the full text goes to logs/ctx-out/ (path
 | `redfin_guide` | Return compact project orientation, roots, hints, and safety rules. |
 | `redfin_doc` | Read core project docs ('list', 'agents', 'common', 'tools', 'boot', 'build', 'status', 'pa', 'ctx'). |
 | `ctx_run` | Run ~/bin/ctx (running, map, outline, find, refs, grep, show, sysctl, patches, notes). |
-| `pa_run` | Run ~/bin/pa and return its output. Long actions (build, cycle, session, trace) wait up to 90 s and, if still running, return a job id to poll with job('status', job_id, wait_s=90). |
-| `pa_start_job` | Start ~/bin/pa in background for long tasks (build, cycle, trace, session). |
+| `pa_run` | Run ~/bin/pa and return its output. Long actions (build, cycle, session, trace, fpsbench) wait up to 90 s and, if still running, return a job id to poll with job('status', job_id, wait_s=90). |
+| `pa_start_job` | Start ~/bin/pa in background for long tasks (build, cycle, trace, session, fpsbench). |
 | `pa_shot` | Capture a phone screenshot via 'pa shot' and return viewable MCP ImageContent. |
 | `fs_list` | List directory entries under a root ('pf', 'repo', or worktree dirname), with optional glob filter. |
-| `fs_read` | Read a bounded line range from a text file under a configured root. |
+| `fs_read` | Read a bounded line range from a text file under a configured root. ref='main' (or any branch/sha) reads the file as committed on that git ref instead of the checkout (roots 'repo' and worktrees). |
 | `fs_read_image` | Read a .png/.jpg/.webp image file under a configured root as viewable ImageContent. |
 | `fs_write` | Create or overwrite a file under a configured root. |
 | `fs_edit` | Replace exact text in a file under a configured root. |
 | `fs_manage` | Move or delete a file or directory within a configured root. |
-| `fs_search` | Search with extended regex in a file or directory under a configured root. |
+| `fs_search` | Search with extended regex in a file or directory under a configured root. Directory searches skip bulky data (builds, Stock, archives, images); a slow search returns the hits found so far. ref='main' (or any branch/sha) searches that git ref instead of the checkout (roots 'repo' and worktrees). |
 | `run_shell` | Run a bash command in root/subpath synchronously or as a background job. |
 | `job` | Manage background jobs: action='list' / 'status' (supports wait_s up to 90s) / 'kill'. |
 
@@ -110,6 +112,7 @@ Output over CTX_MAX (60) lines is cut; the full text goes to logs/ctx-out/ (path
 |---|---|
 | `anim-settle.py` | anim-settle.py PERFETTO.json (a pa trace folder's perfetto.json): SpringBoard settle window (700 ms after each swipe's last TOUCH) split by phase: |
 | `bench/` | files: g10-test.sh, g9-diff.py, g9-shots.sh, p4-census.sh, p4-shot.sh, p4-sum.py, p5-agg.py, p5-trace.sh |
+| `bench-pace.py` | bench-pace.py: frame consistency during interaction, from the kernel's per-frame pacing ring (xnu 1114/1118, |
 | `bt-launchd.py` | Bluetooth jobs in the iOS root's launchd.plist (redfin, kernel 1010 + 1015, phone/bt btd + bluetool). |
 | `bt-spike.sh` | bt-spike.sh: what does iOS 16.7's Bluetooth stack (bluetoothd, BlueTool, wirelessproxd, ...) expect from the |
 | `crashdump.py` | crashdump.py: save, list, and inspect crash dumps when the phone drops to fastboot. |

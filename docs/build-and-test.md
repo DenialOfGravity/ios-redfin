@@ -39,7 +39,20 @@ the private camera overlay when `private/camera/kernel/series/` exists (only on 
 - **Live monitoring:** sweetmon (CPU, GPU, thermal, kernel log, traces; dashboard at http://localhost:8765/):
   [docs/redfin/sweetmon-guide.md](redfin/sweetmon-guide.md).
 - **Performance:** `pa trace NAME SECS`, `pa session NAME [SECS]` (free use with a slow-moment report),
-  `pa fpsbench LABEL`, A/B experiments with `pa exp PLAN` (tools/agent/exp-run.py).
+  `pa fpsbench LABEL` (compare labels with `pa benchsum A B`), A/B experiments with `pa exp PLAN`
+  (tools/agent/exp-run.py).
+
+## Judging UI smoothness: consistency, not fps
+
+A static screen is meant to refresh slowly, so frames per second over a phase mixes idle time into the number and
+moves by +-3 fps between identical runs. Judge a change by `pa fpsbench`'s pace table instead (tools/agent/bench-pace.py,
+from the kernel's per-frame pacing ring, dumped after each phase): per phase (home pages, app open cold / close /
+open warm, the Settings scroll, close, Control Center), only the frames of an interaction (finger down, or an
+animation it started) and, for those, on-time % (one vsync), hitches (3+ vsyncs), stalls (6+), worst / p95 / p99
+frame interval, ms lost per s, GPU time per frame and each hitch's cause (ring / thread / client / render). Run each
+variant 3+ times, back to back with the other, then `pa benchsum A B` (counts pooled over the runs). A slowdown is
+acceptable only under a genuine heavy load (a compute-heavy app), not in these everyday gestures. After a backboardd
+restart run `pa wake` and `pa key 3` first: the bench's own unlock swipe did not get past the lock screen then.
 
 ## Before you quote a benchmark number
 
