@@ -21,6 +21,7 @@
  *   W6 the same 4 quads alpha-blended (alpha 0.5, source-over): each reads and writes every pixel
  *   W7 4 full-screen textured quads, alpha-blended (the 256x256 texture stretched over the target)
  *   (GPU-04) W8 W5's 4 quads, opaque, their colour a constant (tri_cflat_fs: no varying interpolated per pixel)
+ *   (GPU-04) W9 W8 alpha-blended; W10 W7 opaque (blending off): which of shader and blend state decides a layer's cost
  * Per workload, after the warm-up: CPU encode us/frame (command buffer through -endEncoding) and us/draw, the commit
  * call's cost, commit->completed ms (completion handler), the GPU's own span (GPUStartTime/GPUEndTime where the
  * device gives both), frames/s with one frame in flight (commit, wait) and with three (a semaphore of 3), and the
@@ -144,6 +145,20 @@ static void dcivac(const void *p, size_t n)
 	(void)p;
 	(void)n;
 #endif
+}
+
+/* (GPU-04) whether the comma-separated LIST names NAME exactly */
+static int listHas(const char *list, const char *name)
+{
+	size_t n = strlen(name);
+	for (const char *p = list; p && *p; ) {
+		const char *c = strchr(p, ',');
+		size_t l = c ? (size_t)(c - p) : strlen(p);
+		if (l == n && !strncmp(p, name, n))
+			return 1;
+		p = c ? c + 1 : NULL;
+	}
+	return 0;
 }
 
 int main(int argc, char **argv)
@@ -294,7 +309,7 @@ int main(int argc, char **argv)
 		vd.layouts[0].stride = sizeof(struct vtx);
 		vd.layouts[0].stepFunction = MTLVertexStepFunctionPerVertex;
 
-		id<MTLRenderPipelineState> pTex = nil, pCol = nil, pColB = nil, pFlat = nil;
+		id<MTLRenderPipelineState> pTex = nil, pCol = nil, pColB = nil, pFlat = nil, pFlatB = nil, pTexO = nil;
 		{
 			MTLRenderPipelineDescriptor *d = [MTLRenderPipelineDescriptor new];
 			d.vertexFunction = vs;
@@ -328,6 +343,13 @@ int main(int argc, char **argv)
 				d.label = @"hmbench.flat";
 				pFlat = [dev newRenderPipelineStateWithDescriptor:d error:&err];
 				say("hmbench: pipeline tri_attr_vs+tri_cflat_fs: %s\n", pFlat ? "ok" : err.description.UTF8String);
+				d.colorAttachments[0].blendingEnabled = YES;   /* W9 */
+				pFlatB = [dev newRenderPipelineStateWithDescriptor:d error:&err];
+			}
+			{   /* (GPU-04) W10: tri_tex_fs, blending off */
+				d.fragmentFunction = fsTex;
+				d.colorAttachments[0].blendingEnabled = NO;
+				pTexO = [dev newRenderPipelineStateWithDescriptor:d error:&err];
 			}
 		}
 
@@ -397,17 +419,17 @@ int main(int argc, char **argv)
 		say("hmbench: setup done; workloads follow\n");
 		say("RESULT  dev  wl  draws  enc_us(mean/p50/p90)  us/draw  commit_us  done_ms(mean/p50/p90)  gpu_ms(mean/p50)  fps1  fps3  checksum\n");
 
-		const char *names[8] = { "W1", "W2", "W3", "W4", "W5", "W6", "W7", "W8" };
-		for (int wl = 0; wl < 8; wl++) {
-			if (only && !strstr(only, names[wl]))
+		const char *names[10] = { "W1", "W2", "W3", "W4", "W5", "W6", "W7", "W8", "W9", "W10" };
+		for (int wl = 0; wl < 10; wl++) {
+			if (only && !listHas(only, names[wl]))   /* (GPU-04: by whole name: W1 is not W10) */
 				continue;
 			int draws = wl == 2 ? N3 : wl == 3 ? N4 : wl >= 4 ? N5 : 0;
-			id<MTLRenderPipelineState> pso = wl == 2 ? pTex : wl == 3 ? pCol : wl == 4 ? pCol : wl == 5 ? pColB : wl == 6 ? pTex : wl == 7 ? pFlat : nil;
+			id<MTLRenderPipelineState> pso = wl == 2 ? pTex : wl == 3 ? pCol : wl == 4 ? pCol : wl == 5 ? pColB : wl == 6 ? pTex : wl == 7 ? pFlat : wl == 8 ? pFlatB : wl == 9 ? pTexO : nil;
 			if (wl >= 2 && !pso) {
 				say("RESULT  %s  %s  skipped: no pipeline\n", which, names[wl]);
 				continue;
 			}
-			id<MTLBuffer> vb = wl == 2 ? vb3 : wl == 3 ? vb4 : wl == 6 ? vb7 : vb5;
+			id<MTLBuffer> vb = wl == 2 ? vb3 : wl == 3 ? vb4 : wl == 6 || wl == 9 ? vb7 : vb5;
 			double *enc = calloc(frames, sizeof(double)), *com = calloc(frames, sizeof(double)),
 			       *done = calloc(frames, sizeof(double)), *gpu = calloc(frames, sizeof(double));
 			/* (ws-hm-perf) each 1-in-flight frame's encode and commit by the core it ran on, start to end on one kind:
@@ -429,11 +451,11 @@ int main(int argc, char **argv)
 					if (pso) {
 						[e setRenderPipelineState:pso];
 						[e setVertexBuffer:vb offset:0 atIndex:0];
-						if (wl == 7) {   /* (GPU-04) W8: the constant colour */
+						if (wl == 7 || wl == 8) {   /* (GPU-04) W8, W9: the constant colour */
 							const float flat[4] = { 0.3f, 0.6f, 0.9f, 1.0f };
 							[e setFragmentBytes:flat length:sizeof(flat) atIndex:0];
 						}
-						if (wl == 2 || wl == 6) {
+						if (wl == 2 || wl == 6 || wl == 9) {
 							[e setFragmentTexture:src atIndex:0];
 							[e setFragmentSamplerState:smp atIndex:0];
 						}
@@ -505,11 +527,11 @@ int main(int argc, char **argv)
 					if (pso) {
 						[e setRenderPipelineState:pso];
 						[e setVertexBuffer:vb offset:0 atIndex:0];
-						if (wl == 7) {   /* (GPU-04) W8: the constant colour */
+						if (wl == 7 || wl == 8) {   /* (GPU-04) W8, W9: the constant colour */
 							const float flat[4] = { 0.3f, 0.6f, 0.9f, 1.0f };
 							[e setFragmentBytes:flat length:sizeof(flat) atIndex:0];
 						}
-						if (wl == 2 || wl == 6) {
+						if (wl == 2 || wl == 6 || wl == 9) {
 							[e setFragmentTexture:src atIndex:0];
 							[e setFragmentSamplerState:smp atIndex:0];
 						}
