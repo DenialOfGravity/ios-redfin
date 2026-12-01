@@ -5110,7 +5110,7 @@ bool CommandBuffer::draw(const Program& program, const RenderPass& passGiven, co
                 (a.texture == nullptr || a.load != LoadAction::kClear);
     }
     // (GPU-04) HM_FILL2D: a pass that would open with CoreAnimation's whole-target plain fill opens with a Clear instead
-    if (!joins && fill2dOn() && !(options.gmem && gmem_) && !gmemCoveredOn()) {
+    if (!joins && fill2dOn() && !gmemCoveredOn()) {   // (a Clear pass is right whatever the next part picks: GMEM loads what it filled)
         double rgba[4];
         const char* why = nullptr;
         const bool ok = fillAsClear(program, pass, d, *vsb, *fsb, rgba, &why);
