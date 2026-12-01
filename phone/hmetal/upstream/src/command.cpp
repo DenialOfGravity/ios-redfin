@@ -639,7 +639,10 @@ void CommandQueue::checkVsc() {
     std::lock_guard<std::mutex> g(lock_);
     if (vsc_ == nullptr || vsc_->contents() == nullptr) return;
     const uint32_t word = *reinterpret_cast<const volatile uint32_t*>(static_cast<const uint8_t*>(vsc_->contents()) + 32ull * render::kVscDrawPitch + render::kVscOverflowAt);
-    if (word != 0) vscOverflowed_ = true;
+    // (GPU-01) said once: from here on this queue's GMEM passes replay every draw in every tile
+    if (word != 0 && !vscOverflowed_.exchange(true))
+        render::notice("binning: a visibility stream overran its pitch (word " + std::to_string(word) +
+                       "): hardware binning is off for this queue from now on");
 }
 
 bool CommandQueue::preferGmem(uint64_t key) {
@@ -674,6 +677,18 @@ void CommandQueue::noteDraws(uint64_t kind, uint32_t ordinal, uint32_t draws) {
     if (draws >= p.draws || ++p.below >= 16) p.draws = draws, p.below = 0;
     p.same = draws == p.last ? p.same + 1 : 0;
     p.last = draws;
+}
+
+uint32_t CommandQueue::memlessTouched(uint64_t key) {   // (redfin memless)
+    std::lock_guard<std::mutex> g(lock_);
+    auto it = memlessTouched_.find(key);
+    return it == memlessTouched_.end() ? ~0u : it->second;
+}
+
+void CommandQueue::noteMemlessTouched(uint64_t key, uint32_t touched) {
+    std::lock_guard<std::mutex> g(lock_);
+    if (memlessTouched_.size() > 4096) memlessTouched_.clear();   // (a bound: places come and go with the screens drawn)
+    memlessTouched_[key] = touched;
 }
 
 bool CommandQueue::stableDraws(uint64_t kind, uint32_t ordinal, uint32_t* draws) {

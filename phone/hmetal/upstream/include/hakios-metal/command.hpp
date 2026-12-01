@@ -211,6 +211,10 @@ public:
     // a pass with no draw whose load action is Clear (render::encodeClear): the target filled with the clear colour, a
     // complete pass of its own. What an encoder that recorded no draw needs at its end; anything else is refused.
     bool clear(const RenderPass& pass, const render::Options& options = render::Options{});
+    // (redfin memless) the Metal render encoder whose draws the open pass holds has ended (-endEncoding): what its
+    // memoryless attachments hold is dead from here on (HM_MEMLESS, closePass). A later draw that joins the pass
+    // belongs to another encoder and takes the mark back.
+    void encoderEnd();
     // (redfin hmv4) PASS with its extended-range attachments drawn through their companions (render.cpp); false with *why
     bool xrRedirect(const RenderPass& given, RenderPass* out, const RenderPass** use, std::string* why);
     // -copyFromTexture:...toTexture:... and the scaled copies under it: rectangle S of SRC's mip level SL into rectangle D
@@ -410,6 +414,10 @@ private:
     uint32_t gmemClears_ = 0, gmemClearWords_[kMaxColorOutputs][4] = {};   // (draw's, for the pass it opens)
     std::string gmemWhy_;
     std::unordered_map<uint64_t, uint32_t> ordinals_;   // passes opened so far into each kind of target
+    // (redfin memless) memoryless textures a pass split inside its encoder left as undefined as its encoder found them
+    // (nothing drew into them yet): the part after need not load them
+    std::vector<const Texture*> memlessUndefined_;
+    std::unordered_map<uint64_t, uint32_t> memlessOrdinals_;   // (redfin memless) the same, for passes with a memoryless attachment
     std::vector<PassTime> profiled_;   // as recorded; us filled in by passTimes from the stamps
     std::shared_ptr<Buffer> profileStamps_;
     // the counter into stamp slot SLOT (two a pass: start, end), when profiling and there is room
@@ -601,6 +609,10 @@ private:
         uint32_t written = 0, read = 0;
         // (upstream b42a20267) closed for a draw tiles cannot replay and continuing in sysmem: store what tiles wrote even if DontCare
         bool goesOn = false;
+        // (redfin memless) the encoder that drew last has ended (encoderEnd), and the passes' first draw's load actions
+        // (CoreAnimation's plug-in makes the later draws' Loads)
+        bool encoderEnded = false;
+        uint64_t memlessKey = 0;   // (redfin memless) its place for CommandQueue::memlessTouched (0: no memoryless attachment)
         // Both ways at once (setGmemMinDraws): the draws gathered for tiles in BODIES and, beside them, as a sysmem pass in
         // SYS_STREAM (its head included, deduplicated through REGS), the GMEM head held in HEAD_GMEM; closePass takes the
         // one the pass's draws call for, now that they are known
@@ -646,6 +658,7 @@ private:
     std::unique_ptr<OpenPass> takePass();
     void retirePass();
     std::unique_ptr<OpenPass> sparePass_;
+    void memlessLog(const OpenPass& p, uint32_t load, uint32_t store);   // (redfin memless) HM_MEMLESS_LOG
     void useAttachments(const RenderPass& pass);
     // (ws-hm-perf2) memory a lazily ended pass drew into and left in the CCU (dirty_: colour or depth), and memory a tail
     // flushed whose texture caches were not dropped since (flushed_): GPU address ranges, so that two textures over
@@ -909,6 +922,10 @@ public:
     static constexpr uint32_t kLikelyTimes = 16;
     uint32_t likelyTouched(uint64_t kind, uint32_t ordinal);
     void noteTouched(uint64_t kind, uint32_t ordinal, uint32_t touched);
+    // (redfin memless) HM_MEMLESS: the memoryless attachments the pass at that place (KEY: its kind and ordinal) wrote or
+    // fetched the last time, as a mask; ~0 when not seen yet (every one taken as touched)
+    uint32_t memlessTouched(uint64_t key);
+    void noteMemlessTouched(uint64_t key, uint32_t touched);
     // (redfin hmv8) until the GPU has run everything any client put on the ring before now (one ring, in order: an
     // empty submission's fence covers it), or TIMEOUT_NS: 0, ETIMEDOUT or an errno. HM_XR_SYNC's barrier.
     int ringBarrier(int64_t timeoutNs);
@@ -958,6 +975,7 @@ private:
     struct Tune { double us[2] = {0, 0}; uint32_t runs[2] = {0, 0}; uint32_t passes = 0; };
     std::unordered_map<uint64_t, Tune> tune_;   // (under lock_) preferGmem's, by target
     std::unordered_map<uint64_t, uint32_t> lastDraws_;   // (under lock_) noteDraws', by kind and ordinal
+    std::unordered_map<uint64_t, uint32_t> memlessTouched_;   // (under lock_) (redfin memless) noteMemlessTouched'
     struct Peak { uint32_t draws = 0, below = 0, last = ~0u, same = 0; };   // (redfin: last, same -- stableDraws')
     std::unordered_map<uint64_t, Peak> peakDraws_;        // (under lock_) noteDraws' too: peakDraws'
     struct Touched { uint32_t times = 0; uint32_t at[kMaxColorOutputs] = {}; };

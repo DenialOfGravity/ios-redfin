@@ -1401,6 +1401,39 @@ bool FakeGpu::eventBlit() {
     const uint64_t dst = reg64(REG_A6XX_RB_BLIT_DST), pitch = uint64_t(reg(REG_A6XX_RB_BLIT_DST_PITCH) & 0xffff) << 6;
     const uint32_t gbase = reg(REG_A6XX_RB_BLIT_BASE_GMEM);
     const uint32_t stl = reg(REG_A6XX_RB_BLIT_SCISSOR_TL), sbr = reg(REG_A6XX_RB_BLIT_SCISSOR_BR);
+    if ((dstInfo & A6XX_RB_BLIT_DST_INFO_FLAGS) != 0) {
+        // (ui90 ubwc-gmem) a tile's load or store through a UBWC image's flags (event_blit_run with ubwc): judged as the
+        // 2D engine's UBWC copies are -- TILE6_3, WZYX, a flag buffer and a flag pitch in reach, the image's rows counted
+        // to 16 in reach -- its bytes not modelled. A store counts the image as written in compressed form with these
+        // flags (what a sample then requires); a load reads one written so with the same flags, or one nothing wrote
+        // (its flags clear: undefined contents, as Metal's Load of an unwritten target), and leaves GMEM as it was
+        const uint64_t flags = reg64(REG_A6XX_RB_BLIT_FLAG_DST);
+        const uint32_t fpitch = reg(REG_A6XX_RB_BLIT_FLAG_DST + 2);
+        const uint32_t y2u = std::min(win[3], sbr >> 16 & 0x3fff);
+        const uint64_t rows = (uint64_t(y2u) + 1 + 15) / 16 * 16;
+        auto f = ubwcFlags_.find(dst);
+        if (bpp == 0 || (dstInfo & A6XX_RB_BLIT_DST_INFO_TILE_MODE__MASK) != TILE6_3 ||
+            fieldOf(dstInfo, A6XX_RB_BLIT_DST_INFO_COLOR_SWAP__MASK, A6XX_RB_BLIT_DST_INFO_COLOR_SWAP__SHIFT) != WZYX ||
+            reg(REG_A6XX_RB_BLIT_GMEM_MSAA_CNTL) != 0 || flags == 0 || at(flags, 64) == nullptr || (fpitch & 0x7ffu) == 0 ||
+            at(dst, rows * pitch) == nullptr || (f != ubwcFlags_.end() && f->second != flags) ||
+            uint64_t(gbase) + uint64_t(binW) * binH * bpp > gmem_.size()) {
+            fault(text("a UBWC event blit at %#llx ", dst) + text("(info %#llx, flags %#llx): TILE6_3, WZYX, its own flag buffer and pitch, image and GMEM in reach", dstInfo, flags));
+            return false;
+        }
+        if (type == BLIT_EVENT_LOAD) {
+            stats_.tileLoads++;
+            stats_.ubwcTileLoads++;
+        } else {
+            ubwcWritten_.insert(dst);
+            ubwcFlags_[dst] = flags;
+            stats_.tileStores++;
+            stats_.ubwcTileStores++;
+            const uint32_t x1 = std::max(win[0], stl & 0x3fff), y1 = std::max(win[1], stl >> 16 & 0x3fff);
+            const uint32_t x2 = std::min(win[2], sbr & 0x3fff);
+            if (x1 <= x2 && y1 <= y2u) stats_.storedPixels += uint64_t(x2 - x1 + 1) * (y2u - y1 + 1);
+        }
+        return true;
+    }
     if (ubwcWritten_.count(dst) != 0) {
         // (redfin ws-hm-ubwc) GMEM's loads and stores of a UBWC image as linear rows: its compressed blocks read as
         // pixels, or pixels written over them under flags that still say compressed
@@ -1628,13 +1661,16 @@ bool FakeGpu::execDraw(const uint32_t* p, uint32_t count) {
         const uint64_t mrtFlags = reg64(regRbMrtFlagBuffer(REG_A6XX_RB_MRT_FLAG_BUFFER_ADDR, t));
         const uint32_t mrtFlagPitch = reg(regRbMrtFlagBuffer(REG_A6XX_RB_MRT_FLAG_BUFFER_ADDR, t) + 2);
         const bool ubwcTarget = tile == TILE6_3 && flagged && !inTile_;
-        if (ubwcTarget && (format != FMT6_8_8_8_8_UNORM || fieldOf(bufInfo, A6XX_RB_MRT_BUF_INFO_COLOR_SWAP__MASK, A6XX_RB_MRT_BUF_INFO_COLOR_SWAP__SHIFT) != WZYX ||
+        // (ui90 ubwc-gmem) the same target in a GMEM tile: its MRT state as in sysmem (turnip's tu6_emit_mrt and
+        // FLAG_MRTS either way), the RB writing GMEM; the event blit's store is what writes the image through its flags
+        const bool ubwcInTile = tile == TILE6_3 && flagged && inTile_;
+        if ((ubwcTarget || ubwcInTile) && (format != FMT6_8_8_8_8_UNORM || fieldOf(bufInfo, A6XX_RB_MRT_BUF_INFO_COLOR_SWAP__MASK, A6XX_RB_MRT_BUF_INFO_COLOR_SWAP__SHIFT) != WZYX ||
                            mrtFlags == 0 || (mrtFlagPitch & 0x7ffu) == 0 || at(mrtFlags, 64) == nullptr)) {
             fault("RB_MRT[" + which + "]: " + text("a UBWC target of format %llu", format) + text(", swap %llu, flags at ", fieldOf(bufInfo, A6XX_RB_MRT_BUF_INFO_COLOR_SWAP__MASK, A6XX_RB_MRT_BUF_INFO_COLOR_SWAP__SHIFT)) +
                   text("%#llx", mrtFlags) + text(" pitch word %#llx: RGBA8-sized, WZYX, a flag buffer and its pitch in reach", mrtFlagPitch));
             return false;
         }
-        if (tile != TILE6_LINEAR && !ubwcTarget) {
+        if (tile != TILE6_LINEAR && !ubwcTarget && !ubwcInTile) {
             fault("RB_MRT_BUF_INFO[" + which + "]: " + text("tile mode %llu", tile) + (flagged ? "" : " without its FLAG_MRTS bit") +
                   ": linear targets, or a UBWC one in sysmem, are what this GPU model runs");
             return false;
@@ -1656,7 +1692,7 @@ bool FakeGpu::execDraw(const uint32_t* p, uint32_t count) {
             ubwcWritten_.insert(base);
             ubwcFlags_[base] = mrtFlags;
             stats_.ubwcDraws++;
-        } else if (ubwcWritten_.count(base) != 0) {
+        } else if (!ubwcInTile && ubwcWritten_.count(base) != 0) {
             fault("RB_MRT[" + which + "]: " + text("a linear target over the UBWC image at %#llx: pixels under flags that still say compressed", base));
             return false;
         }

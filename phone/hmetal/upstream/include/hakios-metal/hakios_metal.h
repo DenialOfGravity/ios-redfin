@@ -278,6 +278,10 @@ int hakios_metal_texture_plan_bytes(unsigned type, unsigned pixel_format, unsign
 /* the bytes of memory TEXTURE's layout takes (MTLResource.allocatedSize); a view answers with its parent's memory */
 uint64_t hakios_metal_texture_allocated_bytes(hakios_metal_texture *texture);
 unsigned hakios_metal_texture_iosurface(hakios_metal_texture *texture);   /* its IOSurface's ID, 0 for a texture of its own */
+/* (redfin memless) TEXTURE was asked for with MTLStorageModeMemoryless (ON 1): its contents live only while a pass draws
+ * into it (HM_MEMLESS, HM_MEMLESS_LOG) */
+void hakios_metal_texture_set_memoryless(hakios_metal_texture *texture, int on);
+int hakios_metal_texture_memoryless(hakios_metal_texture *texture);
 /* what an argument buffer holds for TEXTURE or SAMPLER (MTLTexture/MTLSamplerState.gpuResourceID): never 0, and found
  * again by a draw or dispatch reading the argument buffer while the object lives. A buffer's is its GPU address. */
 uint64_t hakios_metal_texture_resource_id(hakios_metal_texture *texture);
@@ -583,6 +587,9 @@ void hakios_metal_cb_set_vertex_textures(hakios_metal_cb *cb, hakios_metal_textu
  * must be 2), and the attachment is filled with its clear colour. -1 with the reason otherwise. With draws, each
  * hakios_metal_cb_draw is a whole pass of its own: the caller passes the Clear to the first and Load to the rest. */
 int hakios_metal_cb_clear(hakios_metal_cb *cb, const struct hakios_metal_render_pass *pass);
+/* (redfin memless) the render encoder whose draws CB holds has ended (-endEncoding): its memoryless attachments' contents
+ * are dead from here on (HM_MEMLESS). In order with the draws (deferred with them). */
+void hakios_metal_cb_encoder_end(hakios_metal_cb *cb);
 
 hakios_metal_queue *hakios_metal_queue_new(hakios_metal_device *device);
 void hakios_metal_queue_free(hakios_metal_queue *queue);

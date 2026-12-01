@@ -23,7 +23,7 @@ Made by `tools/docs-gen.py redfin` from [devices/redfin/device.conf](../../devic
 | boot | works | RAM-only fastboot boot of the shim + XNU payload into iOS on userdata; baseline in the boot slot; power and volume keys; Slide to Power Off powers off, Restart reboots to fastboot (PWR-06) |
 | display | works | S6E3HC2 cmd-mode DSC panel, 1080x2340 at 90 Hz, direct scanout, multi-layer composition; brightness slider, Night Shift (DSPP PCC), Auto-Brightness (SEN-01), True Tone (TCS3701 colour channels to CoreBrightness; owner-confirmed 2026-12-01) |
 | touch | works | Samsung sec_ts touch controller |
-| gpu | works | Adreno 620; CoreAnimation and apps on native Metal (HakiosMetal), SweetMetal2/Turnip as the per-process fallback; hitches and the 90 Hz swap->latch gap: GPU-01 |
+| gpu | works | Adreno 620; CoreAnimation and apps on native Metal (HakiosMetal), SweetMetal2/Turnip as the per-process fallback; interaction is GPU-bound on heavy (full-screen) frames: the wallpaper stack costs 9-11.5 ms of a frame (GPU-01); next: GPU-03 (driver-side reuse), DSP-01 (display planes) |
 | video | works | Venus H.264/HEVC hardware decode and VideoToolbox encode (venusd, vtvenc.dylib), zero-copy decode (MED-03) |
 | cpu | works | cpufreq with readback and a DVFS governor; idle wakeup gates (PWR-01) |
 | thermal | works | TSENS temperature readout and caps |

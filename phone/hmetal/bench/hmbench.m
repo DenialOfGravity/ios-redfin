@@ -8,7 +8,7 @@
  * system is changed: backboardd keeps its own device; this is one more v2 client of the kernel's GPU service.
  *   m2v  /System/Library/Extensions/SweetMetal2.bundle, SweetMTL2Device (metal2vulkan + Turnip; read-only use, the
  *        process has to be listed in /var/local/mtl2-clients)
- *   hm   /var/local/hmetal/HakiosMetal.bundle, HakiosMetalDevice (hakios-metal on NativeAdreno; bench/build.sh)
+ *   hm   /var/local/hmetal/lib/HakiosMetal.bundle (HMB_BUNDLE=PATH: another), HakiosMetalDevice (hakios-metal on NativeAdreno; bench/build.sh)
  * Both plug-ins register Objective-C classes of their own, so one process loads one of them.
  *
  * Workloads, all into an offscreen BGRA8 1080x2340 IOSurface-backed render target (a CoreAnimation framebuffer's shape):
@@ -16,6 +16,10 @@
  *   W2 one render pass that clears the target and draws nothing
  *   W3 a cleared pass with 40 textured, alpha-blended quads (one draw each; 256x256 RGBA8 texture, linear sampler)
  *   W4 a cleared pass with 200 small vertex-coloured quads (one draw each): the CPU cost of a draw
+ *   (GPU-01) full-screen layers, the home screen's shape (CoreAnimation draws 4+ of them a frame there):
+ *   W5 a cleared pass with 4 full-screen vertex-coloured quads, opaque (no blending)
+ *   W6 the same 4 quads alpha-blended (alpha 0.5, source-over): each reads and writes every pixel
+ *   W7 4 full-screen textured quads, alpha-blended (the 256x256 texture stretched over the target)
  * Per workload, after the warm-up: CPU encode us/frame (command buffer through -endEncoding) and us/draw, the commit
  * call's cost, commit->completed ms (completion handler), the GPU's own span (GPUStartTime/GPUEndTime where the
  * device gives both), frames/s with one frame in flight (commit, wait) and with three (a semaphore of 3), and the
@@ -175,10 +179,10 @@ int main(int argc, char **argv)
 
 		const char *bundlePath, *className;
 		if (!strcmp(which, "m2v")) {
-			bundlePath = "/System/Library/Extensions/SweetMetal2.bundle";
+			bundlePath = getenv("HMB_M2V_BUNDLE") ? getenv("HMB_M2V_BUNDLE") : "/System/Library/Extensions/SweetMetal2.bundle";   /* (GPU-01) the system one is the dispatcher shim since ws-hm-fallback: /var/local/hmetal/lib/SweetMetal2.bundle is metal2vulkan itself */
 			className = "SweetMTL2Device";
 		} else {
-			bundlePath = "/var/local/hmetal/HakiosMetal.bundle";
+			bundlePath = getenv("HMB_BUNDLE") ? getenv("HMB_BUNDLE") : "/var/local/hmetal/lib/HakiosMetal.bundle";   /* (GPU-01) where state/redfin.toml installs it */
 			className = "HakiosMetalDevice";
 			setenv("HAKIOS_METAL_ALL", "1", 1);     /* bench/plugin.py: the device for this process too, not backboardd alone */
 			if (!getenv("HAKIOS_METAL_CACHE")) {
@@ -289,7 +293,7 @@ int main(int argc, char **argv)
 		vd.layouts[0].stride = sizeof(struct vtx);
 		vd.layouts[0].stepFunction = MTLVertexStepFunctionPerVertex;
 
-		id<MTLRenderPipelineState> pTex = nil, pCol = nil;
+		id<MTLRenderPipelineState> pTex = nil, pCol = nil, pColB = nil;
 		{
 			MTLRenderPipelineDescriptor *d = [MTLRenderPipelineDescriptor new];
 			d.vertexFunction = vs;
@@ -313,6 +317,10 @@ int main(int argc, char **argv)
 			pCol = [dev newRenderPipelineStateWithDescriptor:d error:&err];
 			say("hmbench: pipeline tri_attr_vs+tri_color_fs: %s (%.1f ms)\n",
 			    pCol ? "ok" : err.description.UTF8String, (now_us() - t0) / 1000);
+			d.colorAttachments[0].blendingEnabled = YES;   /* (GPU-01) W6 */
+			d.label = @"hmbench.color.blend";
+			pColB = [dev newRenderPipelineStateWithDescriptor:d error:&err];
+			say("hmbench: pipeline tri_attr_vs+tri_color_fs (blend): %s\n", pColB ? "ok" : err.description.UTF8String);
 		}
 
 		/* the source texture: 256x256 RGBA8, a pattern with alpha from 96 to 255 */
@@ -341,9 +349,20 @@ int main(int argc, char **argv)
 		id<MTLSamplerState> smp = [dev newSamplerStateWithDescriptor:smd];
 
 		/* geometry: W3 40 quads (5 x 8, overlapping), W4 200 small quads (10 x 20) */
-		enum { N3 = 40, N4 = 200 };
+		enum { N3 = 40, N4 = 200, N5 = 4 };
 		id<MTLBuffer> vb3 = [dev newBufferWithLength:sizeof(struct vtx) * 6 * N3 options:MTLResourceStorageModeShared];
 		id<MTLBuffer> vb4 = [dev newBufferWithLength:sizeof(struct vtx) * 6 * N4 options:MTLResourceStorageModeShared];
+		id<MTLBuffer> vb5 = [dev newBufferWithLength:sizeof(struct vtx) * 6 * N5 options:MTLResourceStorageModeShared];
+		id<MTLBuffer> vb7 = [dev newBufferWithLength:sizeof(struct vtx) * 6 * N5 options:MTLResourceStorageModeShared];
+		{   /* (GPU-01) W5-W7: 4 full-screen quads; colours with alpha 0.5 (W5's pipeline does not blend) */
+			struct vtx *v = vb5.contents, *t = vb7.contents;
+			static const float z[4] = { 0 };
+			for (int i = 0; i < N5; i++) {
+				float c0[4] = { 0.2f * i, 0.5f, 1 - 0.2f * i, 0.5f }, c1[4] = { 0.9f, 0.1f * i, 0.3f, 0.5f };
+				quad(v + 6 * i, -1, -1, 1, 1, c0, c1, 0);
+				quad(t + 6 * i, -1, -1, 1, 1, z, z, 1);
+			}
+		}
 		{
 			struct vtx *v = vb3.contents;
 			static const float z[4] = { 0 };
@@ -370,17 +389,17 @@ int main(int argc, char **argv)
 		say("hmbench: setup done; workloads follow\n");
 		say("RESULT  dev  wl  draws  enc_us(mean/p50/p90)  us/draw  commit_us  done_ms(mean/p50/p90)  gpu_ms(mean/p50)  fps1  fps3  checksum\n");
 
-		const char *names[4] = { "W1", "W2", "W3", "W4" };
-		for (int wl = 0; wl < 4; wl++) {
+		const char *names[7] = { "W1", "W2", "W3", "W4", "W5", "W6", "W7" };
+		for (int wl = 0; wl < 7; wl++) {
 			if (only && !strstr(only, names[wl]))
 				continue;
-			int draws = wl == 2 ? N3 : wl == 3 ? N4 : 0;
-			id<MTLRenderPipelineState> pso = wl == 2 ? pTex : wl == 3 ? pCol : nil;
+			int draws = wl == 2 ? N3 : wl == 3 ? N4 : wl >= 4 ? N5 : 0;
+			id<MTLRenderPipelineState> pso = wl == 2 ? pTex : wl == 3 ? pCol : wl == 4 ? pCol : wl == 5 ? pColB : wl == 6 ? pTex : nil;
 			if (wl >= 2 && !pso) {
 				say("RESULT  %s  %s  skipped: no pipeline\n", which, names[wl]);
 				continue;
 			}
-			id<MTLBuffer> vb = wl == 2 ? vb3 : vb4;
+			id<MTLBuffer> vb = wl == 2 ? vb3 : wl == 3 ? vb4 : wl == 6 ? vb7 : vb5;
 			double *enc = calloc(frames, sizeof(double)), *com = calloc(frames, sizeof(double)),
 			       *done = calloc(frames, sizeof(double)), *gpu = calloc(frames, sizeof(double));
 			/* (ws-hm-perf) each 1-in-flight frame's encode and commit by the core it ran on, start to end on one kind:
@@ -402,7 +421,7 @@ int main(int argc, char **argv)
 					if (pso) {
 						[e setRenderPipelineState:pso];
 						[e setVertexBuffer:vb offset:0 atIndex:0];
-						if (wl == 2) {
+						if (wl == 2 || wl == 6) {
 							[e setFragmentTexture:src atIndex:0];
 							[e setFragmentSamplerState:smp atIndex:0];
 						}
@@ -474,7 +493,7 @@ int main(int argc, char **argv)
 					if (pso) {
 						[e setRenderPipelineState:pso];
 						[e setVertexBuffer:vb offset:0 atIndex:0];
-						if (wl == 2) {
+						if (wl == 2 || wl == 6) {
 							[e setFragmentTexture:src atIndex:0];
 							[e setFragmentSamplerState:smp atIndex:0];
 						}

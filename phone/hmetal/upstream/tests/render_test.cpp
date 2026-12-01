@@ -6058,6 +6058,65 @@ TEST(a_pass_in_gmem_loads_and_stores_every_tile_in_place) {
     }
 }
 
+// (ui90 ubwc-gmem) HM_GMEM_UBWC: a pass into a compressed target in GMEM -- off, the plan refuses it (sysmem as before);
+// on, every tile loaded and stored by the event blit through the image's flags (TILE6_3, WZYX, FLAGS, its flag buffer:
+// the fake judges each), the draws run in the tiles with the MRT state of sysmem, and the image then samples as one
+// written in compressed form. A small target and backboardd's full screen (the rows' padding past 2436 in reach).
+TEST(a_compressed_target_in_gmem_is_loaded_and_stored_through_its_flags) {
+    NoDeadFill noDeadFill;
+    struct Back { ~Back() { render::setGmemUbwcForTesting(-1); } } back;
+    for (const auto& [w, h] : {std::pair<uint32_t, uint32_t>{64, 64}, {1125, 2436}}) {
+        Rig r;
+        auto u = ubwcTarget(r, w, h);
+        if (u == nullptr) return;
+        RenderPass a;
+        a.color0 = u.get();
+        render::GmemPlan p;
+        std::string why;
+        render::setGmemUbwcForTesting(0);
+        CHECK(!render::gmemPlan(a, &p, &why));
+        CHECK(why.find("compressed") != std::string::npos);
+        render::setGmemUbwcForTesting(1);
+        CHECK(render::gmemPlan(a, &p, &why));
+        // first written in sysmem (a Clear), so that the tiles' loads read an image written in compressed form
+        RenderPass first = a;
+        first.load = LoadAction::kClear;
+        auto cb0 = r.queue->commandBuffer();
+        CHECK(cb0->draw(flatProgram(), first, wholeDraw(3, w, h), Bindings{}, Bindings{}));
+        cb0->commit();
+        cb0->waitUntilCompleted();
+        const auto s0 = r.fake->stats();
+        render::Options o;
+        o.gmem = true;
+        auto cb = r.queue->commandBuffer();
+        CHECK(cb->draw(flatProgram(), a, wholeDraw(3, w, h), Bindings{}, Bindings{}, o));
+        CHECK(cb->draw(flatProgram(), a, wholeDraw(3, w, h), Bindings{}, Bindings{}, o));
+        cb->commit();
+        cb->waitUntilCompleted();
+        CHECK(cb->status() == CommandBuffer::kCompleted);
+        const auto s1 = r.fake->stats();
+        CHECK_EQ(s1.faults, 0u);
+        if (s1.faults != 0) std::printf("       %s\n", s1.lastFault.c_str());
+        CHECK_EQ(cb->counts().gmemPasses, 1u);
+        CHECK_EQ(s1.ubwcTileLoads - s0.ubwcTileLoads, p.tiles());
+        CHECK_EQ(s1.ubwcTileStores - s0.ubwcTileStores, p.tiles());
+        CHECK_EQ(s1.draws - s0.draws, 2 * p.tiles());
+        // sampled after: read through its flags, as an image written compressed
+        auto t = target(r);
+        RenderPass tp;
+        tp.color0 = t.get();
+        Sampler smp = nearestClamp();
+        Bindings fsb;
+        fsb.textures = {u.get()};
+        fsb.samplers = {&smp};
+        CHECK(runAll(r, [&](CommandBuffer& c) { CHECK(c.draw(texProgram(), tp, wholeDraw(6), Bindings{}, fsb)); }));
+        const auto s2 = r.fake->stats();
+        CHECK(s2.ubwcSamples - s1.ubwcSamples >= 1u);
+        CHECK_EQ(s2.faults, 0u);
+        if (s2.faults != 0) std::printf("       %s\n", s2.lastFault.c_str());
+    }
+}
+
 // the twin of the test above: the same pass without its loads (gmemLoad off) stores the 0xcd GMEM held, every pixel
 // wrong -- so the coordinates surviving above is the loads' doing, not the model leaving memory alone
 TEST(a_gmem_store_without_its_load_shows) {
@@ -6730,6 +6789,33 @@ TEST(a_binned_gmem_pass_bins_its_draws_then_tells_each_tile_its_streams) {
         c2->waitUntilCompleted();
         CHECK(r.fake->stats().faults > s.faults);
     }
+}
+
+// (GPU-01) HM_GMEM_BINNING on CoreAnimation's screen: a whole 1125x2436 BGRA8 pass (dozens of tiles of the A620's
+// 512 KB) is binned once and every tile draws through its streams; the target comes back exact
+TEST(gpu01_a_full_screen_pass_is_binned_over_all_its_tiles) {
+    Rig r;
+    auto t = target(r, 1125, 2436, kTextureUsageRenderTarget | kTextureUsageRead, PixelFormat::kBGRA8Unorm);
+    fillCoords(*t);
+    RenderPass a;
+    a.color0 = t.get();
+    render::GmemPlan p;
+    CHECK(render::gmemPlan(a, &p, nullptr));
+    CHECK(p.tiles() > 16);
+    render::Options o;
+    o.gmemBinning = true;
+    auto cb = r.queue->commandBuffer();
+    for (int i = 0; i < 20; i++) CHECK(cb->draw(flatProgram(), a, wholeDraw(3, 1125, 2436), Bindings{}, Bindings{}, o));
+    cb->commit();
+    cb->waitUntilCompleted();
+    CHECK(cb->status() == CommandBuffer::kCompleted);
+    const auto s = r.fake->stats();
+    CHECK_EQ(s.faults, 0u);
+    if (s.faults) std::printf("       %s\n", s.lastFault.c_str());
+    CHECK(s.binningPasses == 1 && s.binnedDraws == 20 && s.binData == p.tiles() && s.tiles == p.tiles());
+    CHECK_EQ(cb->counts().binnedPasses, 1u);
+    CHECK(r.queue->binningOk());
+    CHECK_EQ(coordsWrong(*t), 0u);
 }
 
 // A pass whose streams overran their pitch turns the binning off for the queue: the command processor's compare marks
@@ -8733,4 +8819,210 @@ TEST(a_gmem_pass_of_more_draw_words_than_one_ib2_counts_runs_every_draw) {
     CHECK_EQ(s.faults, 0u);
     CHECK(cb->counts().gmemPasses == 1 && s.tiles == 1);
     CHECK_EQ(s.draws - before, kDraws);
+}
+
+// (redfin memless) HM_MEMLESS: a memoryless attachment in a GMEM pass. CoreAnimation's composite draws into the screen
+// and a memoryless second target; the plug-in gives the first draw the descriptor's load (DontCare) and the later draws
+// a Load, and an Unknown store action is a Store. HM_MEMLESS=0: the memoryless one is stored like any other (its
+// memory written every tile); 1: once its encoder has ended, it is neither loaded nor stored -- the screen alone is.
+namespace {
+struct MemlessEnv {
+    explicit MemlessEnv(const char* v) {
+        if (v != nullptr) setenv("HM_MEMLESS", v, 1); else unsetenv("HM_MEMLESS");
+        render::reloadMemlessForTesting();
+    }
+    ~MemlessEnv() {
+        unsetenv("HM_MEMLESS");
+        render::reloadMemlessForTesting();
+    }
+};
+}  // namespace
+
+TEST(memless_a_memoryless_attachment_lives_in_the_tiles_alone) {
+    const Program mrt{kernels::tri_flat_vs_air, kernels::tri_mrt_fs_air, Linkage{}, "tri_mrt"};
+    for (int mode = 0; mode < 2; mode++) {
+        MemlessEnv env(mode ? "1" : "0");
+        Rig r;
+        auto t = target(r, 1125, 2436, kTextureUsageRenderTarget | kTextureUsageRead, PixelFormat::kBGRA8Unorm);
+        auto u = target(r, 1125, 2436, kTextureUsageRenderTarget | kTextureUsageRead, PixelFormat::kBGRA8Unorm);
+        u->setMemoryless(true);
+        fillCoords(*t);
+        fillCoords(*u, 0x80000000u);
+        RenderPass a;
+        a.color0 = t.get();
+        a.more[0].texture = u.get();
+        a.more[0].load = LoadAction::kDontCare;
+        a.more[0].store = StoreAction::kStore;
+        render::GmemPlan p;
+        CHECK(render::gmemPlan(a, &p, nullptr));
+        auto cb = r.queue->commandBuffer();
+        CHECK(cb->draw(mrt, a, wholeDraw(3, 1125, 2436), Bindings{}, Bindings{}));
+        a.more[0].load = LoadAction::kLoad;   // (the plug-in's: the later draws load what the first left)
+        CHECK(cb->draw(mrt, a, wholeDraw(3, 1125, 2436), Bindings{}, Bindings{}));
+        cb->encoderEnd();
+        cb->commit();
+        cb->waitUntilCompleted();
+        CHECK(cb->status() == CommandBuffer::kCompleted);
+        const auto s = r.fake->stats();
+        CHECK_EQ(s.faults, 0u);
+        CHECK_EQ(cb->counts().gmemPasses, 1u);
+        CHECK_EQ(s.tiles, p.tiles());
+        CHECK_EQ(s.tileLoads, p.tiles());                     // the screen alone, in either mode (the first draw's DontCare)
+        CHECK_EQ(s.tileStores, (mode ? 1u : 2u) * p.tiles());  // the memoryless one's stores gone with HM_MEMLESS=1
+        CHECK_EQ(coordsWrong(*t), 0u);
+        if (mode) CHECK_EQ(coordsWrong(*u, 0x80000000u), 0u);   // (its memory untouched)
+    }
+}
+
+// A pass split inside its encoder (here a copy between its draws closes the GMEM pass) keeps what the memoryless
+// attachment holds for the draws after the split: the first part stores it, the second loads it back (the plug-in's
+// Load), and only the end of the encoder lets it go. Without the encoder's end (a pass closed by the commit of a buffer
+// whose encoder never said so) it is stored as before.
+TEST(memless_a_pass_split_inside_its_encoder_keeps_the_memoryless_attachment) {
+    const Program mrt{kernels::tri_flat_vs_air, kernels::tri_mrt_fs_air, Linkage{}, "tri_mrt"};
+    MemlessEnv env("1");
+    for (int ended = 0; ended < 2; ended++) {
+        Rig r;
+        auto t = target(r, 1125, 2436, kTextureUsageRenderTarget | kTextureUsageRead, PixelFormat::kBGRA8Unorm);
+        auto u = target(r, 1125, 2436, kTextureUsageRenderTarget | kTextureUsageRead, PixelFormat::kBGRA8Unorm);
+        auto x = target(r, 64, 64, kTextureUsageRenderTarget | kTextureUsageRead, PixelFormat::kBGRA8Unorm);
+        auto y = target(r, 64, 64, kTextureUsageRenderTarget | kTextureUsageRead, PixelFormat::kBGRA8Unorm);
+        u->setMemoryless(true);
+        fillCoords(*t);
+        RenderPass a;
+        a.color0 = t.get();
+        a.more[0].texture = u.get();
+        a.more[0].load = LoadAction::kDontCare;
+        a.more[0].store = StoreAction::kDontCare;
+        render::GmemPlan p;
+        CHECK(render::gmemPlan(a, &p, nullptr));
+        auto cb = r.queue->commandBuffer();
+        CHECK(cb->draw(mrt, a, wholeDraw(3, 1125, 2436), Bindings{}, Bindings{}));
+        CHECK(cb->blit(*x, 0, render::BlitRect{0, 0, 16, 16}, *y, 0, render::BlitRect{0, 0, 16, 16}, false));   // (the split)
+        a.more[0].load = LoadAction::kLoad;
+        CHECK(cb->draw(mrt, a, wholeDraw(3, 1125, 2436), Bindings{}, Bindings{}));
+        if (ended) cb->encoderEnd();
+        cb->commit();
+        cb->waitUntilCompleted();
+        CHECK(cb->status() == CommandBuffer::kCompleted);
+        const auto s = r.fake->stats();
+        CHECK_EQ(s.faults, 0u);
+        CHECK_EQ(cb->counts().gmemPasses, 2u);
+        CHECK_EQ(s.tiles, 2 * p.tiles());
+        // part 1: the screen loaded, both stored (the split); part 2: both loaded, the screen stored, and the memoryless
+        // one too unless the encoder ended
+        CHECK_EQ(s.tileLoads, 3 * p.tiles());
+        CHECK_EQ(s.tileStores, (ended ? 3u : 4u) * p.tiles());
+        CHECK_EQ(coordsWrong(*t), 0u);
+    }
+}
+
+// HM_MEMLESS's mask: memoryless single-sampled one-level 2D colour attachments alone
+TEST(memless_attachments_are_the_single_sampled_2d_ones_said_memoryless) {
+    Rig r;
+    auto t = target(r, 64, 64);
+    auto u = target(r, 64, 64);
+    RenderPass a;
+    a.color0 = t.get();
+    a.more[2].texture = u.get();
+    CHECK_EQ(render::memlessAttachments(a), 0u);
+    u->setMemoryless(true);
+    CHECK_EQ(render::memlessAttachments(a), 8u);
+    t->setMemoryless(true);
+    CHECK_EQ(render::memlessAttachments(a), 9u);
+}
+
+// HM_MEMLESS's bins: a memoryless attachment the pass at that place did not touch last time is left out of them (half
+// the bytes a pixel for CoreAnimation's two screens: fewer, taller bins). The first time (nothing known) the core's
+// own rule leaves it out as well (upstream 0461aebe1: an attachment the pass's draws do not touch has no bin), so every
+// frame is lean until a draw writes it; that draw ends the lean pass, and the part after has it in its bins.
+TEST(memless_an_untouched_memoryless_attachment_takes_no_bins) {
+    const Program mrt{kernels::tri_flat_vs_air, kernels::tri_mrt_fs_air, Linkage{}, "tri_mrt"};
+    MemlessEnv env("1");
+    Rig r;
+    auto t = target(r, 1125, 2436, kTextureUsageRenderTarget | kTextureUsageRead, PixelFormat::kBGRA8Unorm);
+    auto u = target(r, 1125, 2436, kTextureUsageRenderTarget | kTextureUsageRead, PixelFormat::kBGRA8Unorm);
+    u->setMemoryless(true);
+    fillCoords(*t);
+    RenderPass a;
+    a.color0 = t.get();
+    a.more[0].texture = u.get();
+    a.more[0].load = LoadAction::kDontCare;
+    render::GmemPlan full, lean;
+    CHECK(render::gmemPlan(a, &full, nullptr));
+    CHECK(render::gmemPlan(a, &lean, nullptr, ~0u, 2));
+    CHECK(lean.skip == 2 && lean.bpp[1] == 0 && lean.tiles() < full.tiles());
+    uint32_t tiles = 0;
+    for (int frame = 0; frame < 3; frame++) {
+        auto cb = r.queue->commandBuffer();
+        RenderPass b = a;
+        CHECK(cb->draw(flatProgram(), b, wholeDraw(3, 1125, 2436), Bindings{}, Bindings{}));
+        b.more[0].load = LoadAction::kLoad;
+        CHECK(cb->draw(flatProgram(), b, wholeDraw(3, 1125, 2436), Bindings{}, Bindings{}));
+        if (frame == 2) CHECK(cb->draw(mrt, b, wholeDraw(3, 1125, 2436), Bindings{}, Bindings{}));   // (writes it after all)
+        cb->encoderEnd();
+        cb->commit();
+        cb->waitUntilCompleted();
+        CHECK(cb->status() == CommandBuffer::kCompleted);
+        CHECK_EQ(r.fake->stats().faults, 0u);
+        const uint32_t now = r.fake->stats().tiles - tiles;
+        tiles = r.fake->stats().tiles;
+        if (frame == 0) CHECK(cb->counts().gmemPasses == 1 && now == lean.tiles());
+        if (frame == 1) CHECK(cb->counts().gmemPasses == 1 && now == lean.tiles());
+        if (frame == 2) CHECK(cb->counts().gmemPasses == 2 && now == lean.tiles() + full.tiles());
+    }
+    CHECK_EQ(coordsWrong(*t), 0u);
+}
+
+// A memoryless texture read as one (here a copy's source) is memory from then on: its passes store it again
+TEST(memless_a_memoryless_texture_read_as_a_texture_is_kept_in_memory) {
+    MemlessEnv env("1");
+    Rig r;
+    auto u = target(r, 64, 64);
+    auto v = target(r, 64, 64);
+    u->setMemoryless(true);
+    auto cb = r.queue->commandBuffer();
+    CHECK(cb->blit(*u, 0, render::BlitRect{0, 0, 16, 16}, *v, 0, render::BlitRect{0, 0, 16, 16}, false));
+    cb->commit();
+    cb->waitUntilCompleted();
+    CHECK(!u->memoryless());
+}
+
+// (GPU-01) binning with HM_MEMLESS's lean bins: the untouched memoryless attachment takes no bin, the pass is binned
+// over the lean plan's tiles, and a draw that writes it after all splits the pass into a binned lean part and a binned
+// full part
+TEST(gpu01_a_binned_pass_keeps_the_lean_memoryless_bins) {
+    const Program mrt{kernels::tri_flat_vs_air, kernels::tri_mrt_fs_air, Linkage{}, "tri_mrt"};
+    MemlessEnv env("1");
+    Rig r;
+    auto t = target(r, 1125, 2436, kTextureUsageRenderTarget | kTextureUsageRead, PixelFormat::kBGRA8Unorm);
+    auto u = target(r, 1125, 2436, kTextureUsageRenderTarget | kTextureUsageRead, PixelFormat::kBGRA8Unorm);
+    u->setMemoryless(true);
+    fillCoords(*t);
+    RenderPass a;
+    a.color0 = t.get();
+    a.more[0].texture = u.get();
+    a.more[0].load = LoadAction::kDontCare;
+    render::GmemPlan full, lean;
+    CHECK(render::gmemPlan(a, &full, nullptr));
+    CHECK(render::gmemPlan(a, &lean, nullptr, ~0u, 2));
+    render::Options o;
+    o.gmemBinning = true;
+    for (int frame = 0; frame < 2; frame++) {
+        const auto before = r.fake->stats();
+        auto cb = r.queue->commandBuffer();
+        for (int i = 0; i < 4; i++) CHECK(cb->draw(flatProgram(), a, wholeDraw(3, 1125, 2436), Bindings{}, Bindings{}, o));
+        if (frame == 1) CHECK(cb->draw(mrt, a, wholeDraw(3, 1125, 2436), Bindings{}, Bindings{}, o));
+        cb->encoderEnd();
+        cb->commit();
+        cb->waitUntilCompleted();
+        CHECK(cb->status() == CommandBuffer::kCompleted);
+        const auto s = r.fake->stats();
+        CHECK_EQ(s.faults, 0u);
+        if (s.faults) std::printf("       %s\n", s.lastFault.c_str());
+        const uint32_t tiles = s.tiles - before.tiles, bins = s.binData - before.binData;
+        if (frame == 0) CHECK(cb->counts().binnedPasses == 1 && tiles == lean.tiles() && bins == lean.tiles());
+        if (frame == 1) CHECK(cb->counts().binnedPasses == 2 && tiles == lean.tiles() + full.tiles() && bins == tiles);
+    }
+    CHECK_EQ(coordsWrong(*t), 0u);
 }

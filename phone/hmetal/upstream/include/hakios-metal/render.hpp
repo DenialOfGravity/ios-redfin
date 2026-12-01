@@ -326,6 +326,8 @@ void setLinkMemoForTesting(int on);
 // (redfin hmv2) where the encoder's one-time notices go (a constant buffer padded, HM_CB_PAD): FN with the text, or
 // stderr when none is set
 void setNotice(void (*fn)(const char*));
+// (GPU-01) one line to setNotice's function (stderr without one)
+void notice(const std::string& text);
 // (redfin hmv6) one line to the same sink (the hang reports and the reset recovery's steps)
 void notify(const std::string& text);
 
@@ -586,12 +588,18 @@ struct GmemPlan {
     uint32_t binW = 0, binH = 0, cols = 0, rows = 0;
     uint32_t unplanned = 0;   // (upstream c9fee7b0e) attached colour slots excluded from GMEM by likely mask
     uint32_t tiles() const { return cols * rows; }
+    // (redfin memless) attachments the bins leave out (gmemPlan's SKIP): memoryless ones no draw of the pass is to touch.
+    // No room, never loaded, stored or cleared in the tiles; a draw that writes or fetches one is not drawn in them.
+    uint32_t skip = 0;
 };
 // whether PASS can be drawn in GMEM and how: its colour attachments the window's size, linear, single-sampled, 4 or 8
 // bytes a pixel, their rows with room for the event blit's 16 x 4 granules past the edges; no depth or stencil. A bin
 // holds every attachment's pixels (CoreAnimation's main pass draws into two screens at once). False with *why
 // otherwise (the pass then runs in sysmem, as before).
-bool gmemPlan(const RenderPass& pass, GmemPlan* plan, std::string* why, uint32_t likely = ~0u);
+bool gmemPlan(const RenderPass& pass, GmemPlan* plan, std::string* why, uint32_t likely = ~0u, uint32_t skip = 0);
+// (ui90 ubwc-gmem) HM_GMEM_UBWC=1: a compressed (UBWC) colour attachment in GMEM, its tiles loaded and stored through
+// its flags by the event blit (tu_clear_blit.cc event_blit_run with ubwc); off by default. -1: the environment again
+void setGmemUbwcForTesting(int on);
 // PLAN's bins over the render area AREA (X0 Y0 X1 Y1 inclusive, inside the window): turnip's tiling of a render area
 // (tu_tiling_config_update_tile_layout) -- the grid's corner at the area's aligned down, the bins as wide as the plan's
 // (gmemPlan picks the width; a fetch's descriptor holds it), as tall as every attachment's room holds. A pass whose draws touch a corner of the screen is drawn in the
@@ -780,6 +788,16 @@ uint32_t drawSkip();
 void reloadDrawSkipForTesting();   // (and reloadDrawEnvForTesting's)
 // (redfin hm-perf) HM_ENV_CACHE: HM_DEADFILL, HM_CULL, HM_DD and HM_SKIP_CULL read once; this reads them again at their next use
 void reloadDrawEnvForTesting();
+// (redfin memless) HM_MEMLESS=0 (default: a memoryless texture is memory like any other) | 1: a memoryless colour
+// attachment (Texture::memoryless, single-sampled) is never loaded into a GMEM pass's tiles nor stored from them once its
+// encoder has ended (CommandBuffer::encoderEnd; a pass split inside one encoder keeps it in memory for the next part),
+// and a pass with one prefers GMEM (memlessPrefersGmem). HM_MEMLESS_LOG=1: each class of render pass, as it closes,
+// said once and counted (attachments, storage, load/store, written/read by the draws, GMEM, end or split).
+int memlessMode();
+bool memlessLogOn();
+void reloadMemlessForTesting();
+// (redfin memless) the attachments of PASS that are memoryless (a mask over colour 0..7), HM_MEMLESS or not
+uint32_t memlessAttachments(const RenderPass& pass);
 
 // (ws-hm-int12) HM_NOUC=1 (default 0: today's reads): no CPU read of a buffer's write-combined mapping (on the phone
 // MAIR 0x44, normal non-cacheable: every load ~100+ ns) on a draw's path as scattered loads. What a draw inspects on the
