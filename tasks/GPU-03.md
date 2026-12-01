@@ -5,27 +5,90 @@
 | State | todo |
 | Owner | unassigned |
 | Branch | `task/GPU-03` (worktree `~/wt/GPU-03`) |
-| Priority | - |
-| Value / complexity | ?/5 / ?/5 |
-| Phone use | none / light / heavy |
+| Priority | tier 1 of 4 (the next GPU task after GPU-01) |
+| Value / complexity | 5/5 / 4/5 |
+| Phone use | heavy (profiles, v4 bench A/B, pixel diffs) |
 | Owner needed | no |
-| Depends on | nothing |
-| Related | - |
-| Kernel changes | commits on `task/GPU-03` in `xnu/src` |
+| Depends on | GPU-01 merged (its result is the baseline: HakiosMetal `188fa00d` + `HM_MEMLESS=1`) |
+| Related | GPU-01 (profile and verdicts), GPU-02 (bench v4), DSP-01 (the display-side alternative) |
+| Kernel changes | none expected (HakiosMetal core + plug-in: `phone/hmetal`) |
 
 ## Problem
 
-(what is wrong or missing, with the evidence)
+GPU-01 (2026-12-01, rsys02, HakiosMetal `188fa00d` + `HM_MEMLESS=1`, 90 Hz, GPU fixed at 625 MHz) found that UI
+smoothness is limited by GPU time per frame, and pinned down where it goes (`tasks/GPU-01.md`, Report "Per-pass
+profile"; `logs/hmt/gpu01-prof-1201-1500`; tools in `tools/agent/prof/` on `task/GPU-01`):
+
+- Interaction frames whose GPU time (`sub->gpudone`) exceeds one vsync: home pages ~40%, Control Center ~67%, a warm
+  app open ~75-85%; Settings scroll 0% (97-98% on time). v4 bench on the GPU-01 result: pages ~70% on time, CC ~55%,
+  warm open ~40%.
+- Frames are bimodal. Light ones redraw CA's dirty rectangle (~1 ms). Heavy ones redraw the whole screen, and in them
+  backboardd's main 1125x2436 pass starts with the **CollectionsPoster wallpaper stack**: 4 untextured, opaque
+  full-screen fills (`com.apple.coreanimation.draw.PBGRAXm_A2Xhf`), then the poster's image layers (`Head.HEIC`,
+  `Body.HEIC`, ~1100x1200) each followed by a 48-vertex shadow/mask draw (`...TmuaA2Xhf_Isrc_Isqr`). These first ~14
+  draws cost **11.5 of 13.8 ms** (pages), **8.9 of 10.6** (warm open), **9.0 of 10.9** (CC) of the heavy pass, and are
+  identical in order and pipelines frame to frame (`HM_DD` dump; vertex data not yet compared in full: the kernel log
+  cuts the dump line).
+- Every full-screen layer costs ~1.6-2 ms in sysmem on the A620 (`hmbench` W5-W7, the same on Turnip: a hardware
+  floor). Forcing these passes into GMEM is slower (CA loads the 11 MB UBWC display surface: per-tile load + store;
+  colour fills do not get cheaper in GMEM, W5). `HM_DEADFILL` fires, but not on these fills (it needs the same geometry
+  drawn twice).
+
+An Apple GPU (tile-based deferred, hidden-surface removal) pays almost nothing for opaque layers stacked under others,
+and Android on this same phone composites the wallpaper on a display plane. HakiosMetal has neither, so it pays for the
+whole stack on every heavy frame.
 
 ## Goal
 
+Stop paying for what does not change or cannot be seen, inside the driver (CoreAnimation untouched, pixels identical):
+heavy home-page frames under the 11.1 ms budget, and the same mechanism lowering CC and the warm app open.
+
 ## Steps
 
-1. 
+1. **Measure exactly what the stack is.** Extend `HM_DD` (or `HM_TRACE=2`) to print, per draw, a hash of the vertex
+   bytes and constant bytes, the bounding box of its vertices in target pixels, the blend state, and each bound
+   texture's content generation. Capture page swipes, CC, a warm open; with the motion parallax setting as shipped and
+   with Reduce Motion on (the poster may move with device motion: the accelerometer reports to iOS, the gyroscope waits on LOC-03). Answer: does
+   each of the 4 fills cover the whole target; is the first one opaque over everything; which draws of the prefix change
+   between frames, and why.
+2. **Hidden-draw removal** (`HM_OCCLUDE`, default off until verified). Generalise `HM_DEADFILL`: an opaque draw (no
+   blending, all channels, no discard, no framebuffer read, no depth/stencil) whose rasterised area covers the pass's
+   whole render area takes back every draw before it in the pass (sysmem; the recorded words since the pass start), and
+   the pass's colour load becomes DontCare. Host tests on the fake GPU: same pixels with and without; refusals (blend,
+   discard, partial cover, MRT, a draw that writes a buffer). Phone: pixel diff + v4 bench.
+3. **Static-prefix reuse** (`HM_PREFIX_CACHE`, default off until verified). Per pass kind (target size/format, the
+   pass's ordinal in the frame), keep last frame's prefix signature: each draw's program + pipeline state, vertex and
+   constant hashes, textures + content generation, viewport/scissor. When the first K >= 4 draws match the previous
+   frame's and the first of them is opaque over the whole target (so the result does not depend on what was loaded):
+   - the first time (full scissor), record the prefix as usual, then copy the target into a cache image of the same
+     format and layout (UBWC: a UBWC copy) and go on;
+   - later frames: record one copy from the cache instead of the K draws (a partial scissor copies only its rectangle),
+     then the rest of the pass as usual;
+   - any mismatch, a texture write, a pass that does not start with the prefix: the cache is dropped and rebuilt only
+     after N matching frames. Memory: one 11 MB image per cached pass kind, counted in the pool, freed when idle.
+   Host tests: bit-identical output across frames with and without; invalidation on each input; partial scissors.
+4. **Phone checks**: pixel-identical screenshots with the cache on and off (linear display `HM_UBWC_DISPLAY=0` for
+   readable shots: CC, App Library, dock, home pages, Safari, Photos); v4 bench 3 interleaved runs per variant
+   (`pa fpsbench`, `pa benchsum`): baseline, +HM_OCCLUDE, +HM_PREFIX_CACHE, both; profile heavy frames again
+   (`tools/agent/prof/prof.sh`).
+5. **If time allows, the rest of GPU-01's open list**: CC's other full-screen passes and its blur chain (2.6 full-screen
+   passes a frame); the warm open's one-off 1127x2438 / 1028x2052 passes of 13-33 ms (the app snapshot); why
+   untextured colour fills are not faster in GMEM (`hmbench` W5 vs W7); the pool_v2 ceiling (862/920 MB, 27 refusals
+   under Safari, GPU-01 Part 1) before pool_v2 is made the default.
 
 ## Done when
 
+- Heavy home-page frames' GPU time p50 under 11.1 ms; v4 bench pages on-time >= 85% and GPU-bound share (`gpu>vs`)
+  under 10%, with CC and warm open measurably better than the GPU-01 result (3 runs each, `pa benchsum`).
+- Zero pixel differences against cache-off on the listed screens; host tests green on both chips.
+- Smoke test passed (10 min, 0 panics, 0 new CRASH lines, display/touch/Wi-Fi/cellular), switches default on in the
+  same merge, merged into main, `devices/redfin/device.conf` and docs updated.
+
 ## Stop and report if
+
+- The prefix is not static between frames (parallax or animation moves it every frame): report what changes; DSP-01
+  or a reduced-rate reuse (an owner decision: it shows stale pixels) are the alternatives.
+- Any pixel difference that cannot be explained and removed, or a GPU fault.
 
 ## Result log
 
