@@ -149,7 +149,7 @@ Output over CTX_MAX (60) lines is cut; the full text goes to logs/ctx-out/ (path
 | `pace-k5.py` | pace-k5.py KLOG [RUN]: xnu 1114 pacing ring (SWEET PACE: f lines from kern.sweet_pace_dump=1) per fpsbench phase. |
 | `phone-agent.sh` | phone-agent: lets Claude drive the phone from this WSL session through the shared project folder. |
 | `phonelog.py` | phonelog: what was done to the phone, by whom, and which kernel is really running. |
-| `prof/` | files: frame.py, mainpass.py, prof-an.py, prof.sh |
+| `prof/` | files: frame.py, mainpass.py, perfrun.sh, prof-an.py, prof.sh, stagedis.cpp |
 | `pstk.py` | pstk.py OUT NAME... : pstack every phone process whose path contains NAME, symbolicate with ipsw + the |
 | `pwr-drain.sh` | pwr-drain.sh — PWR-03 repeatable battery drain & top-waker sampler (survives USB unplug). |
 | `quickwins-launchd.py` | Optional boot-time tweaks for the iOS root: launchd.plist jobs and one SpringBoard default. |

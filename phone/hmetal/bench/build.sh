@@ -19,9 +19,9 @@ CA_SHA=2f905fa6f74c956a20a93b629c09762efbbaa3797aa20e847029bbdfc8baf1aa
 LLVM_AS=${LLVM_AS:-$(command -v llvm-as || ls /usr/bin/llvm-as-* 2>/dev/null | sort -V | tail -1)}
 
 # 1. the metallib
-for k in tri_attr_vs tri_tex_fs tri_color_fs; do "$LLVM_AS" "$UP/tools/kernels/$k.ll" -o "$O/obj/$k.bc"; done
+for k in tri_attr_vs tri_tex_fs tri_color_fs tri_cflat_fs tri_texb_fs; do "$LLVM_AS" "$UP/tools/kernels/$k.ll" -o "$O/obj/$k.bc"; done
 python3 mkmetallib.py "$O/hmbench.metallib" tri_attr_vs:vertex:"$O/obj/tri_attr_vs.bc" \
-	tri_tex_fs:fragment:"$O/obj/tri_tex_fs.bc" tri_color_fs:fragment:"$O/obj/tri_color_fs.bc"
+	tri_tex_fs:fragment:"$O/obj/tri_tex_fs.bc" tri_color_fs:fragment:"$O/obj/tri_color_fs.bc" tri_cflat_fs:fragment:"$O/obj/tri_cflat_fs.bc" tri_texb_fs:fragment:"$O/obj/tri_texb_fs.bc"
 
 # 2. hmbench
 "$CC" -x objective-c -fobjc-arc -O2 -g -Wall -Wno-deprecated-declarations -o "$O/hmbench" hmbench.m \
