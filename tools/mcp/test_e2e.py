@@ -381,6 +381,27 @@ async def run_tests() -> None:
                         assert (await session.call_tool("run_shell", {"command": "fastboot flash abl abl.img", "root": "pf"})).is_error
                         print("[PASS] 6h. Path traversal and fastboot flash guardrails")
 
+                        # HK-03: committed reads (ref=), root aliases, not-found hints, shell hints
+                        res = await session.call_tool(
+                            "fs_read", {"root": "repo", "path": "AGENTS.md", "end_line": 1, "ref": "main"}
+                        )
+                        assert not res.is_error and "AGENTS.md@main L1-1" in tool_text(res), tool_text(res)
+                        res = await session.call_tool(
+                            "fs_search", {"root": "repo", "pattern": "^# ", "path": "AGENTS.md", "ref": "main"}
+                        )
+                        assert not res.is_error and "main:AGENTS.md:1:" in tool_text(res), tool_text(res)
+                        res = await session.call_tool("fs_read", {"root": "repo", "path": "AGENTS.md", "ref": "--output=x"})
+                        assert res.is_error
+                        res = await session.call_tool("fs_read", {"root": "pf", "path": "nope/AGENTS.md"})
+                        assert res.is_error and "same name in repo" in tool_text(res), tool_text(res)
+                        res = await session.call_tool("fs_list", {"root": "no-such-root-xyz", "path": "."})
+                        assert res.is_error and "git worktrees" in tool_text(res), tool_text(res)
+                        res = await session.call_tool("run_shell", {"command": "head -n 1 AGENTS.md", "root": "repo"})
+                        assert "[hint] fs_read(" in tool_text(res), tool_text(res)
+                        res = await session.call_tool("run_shell", {"command": "head -n 1 AGENTS.md | wc -l; true", "root": "repo"})
+                        assert "[hint]" not in tool_text(res), tool_text(res)
+                        print("[PASS] 6h2. ref= reads, root/not-found hints, shell hints")
+
                         # Background job + job('status', wait_s=5) single-call wait
                         res = await session.call_tool(
                             "run_shell",
@@ -415,6 +436,8 @@ async def run_tests() -> None:
             assert any(e["tool"] == "ctx_run" and e["client_id"] == client_id and e["ok"] for e in audit_lines)
             assert any(e["tool"] == "pa_run" and e["ok"] for e in audit_lines)
             assert any(e["tool"] == "run_shell" and not e["ok"] for e in audit_lines)  # the refused fastboot flash (6h)
+            assert any(e["tool"] == "run_shell" and e.get("exit") == 0 and "out_chars" in e for e in audit_lines)
+            assert any(e.get("hint") == "read" for e in audit_lines)
             print(f"[PASS] 7. Audit log recorded {len(audit_lines)} tool calls")
 
             # 8. Refresh & revoke
