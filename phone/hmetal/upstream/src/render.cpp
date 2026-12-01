@@ -4755,6 +4755,28 @@ void prefixDumpDraw(const Program& program, const RenderPass& pass, const Draw& 
     for (size_t i = 0; i < fs.textures.size(); i++) {
         if (fs.textures[i] != nullptr && !((fs.nullMask >> i) & 1)) untextured = false;
     }
+    if (!untextured && program.fs.k.numWords <= 32) {
+        // (GPU-04) a small textured fragment stage (CA's image layers: samb with a bias from a constant): its words, and
+        // the constant file's first 8 vec4 as the UBO ranges push them, to read the bias a draw runs with
+        fprintf(fp, " fsw_hex=");
+        for (uint32_t i = 0; i < program.fs.k.numWords && program.fs.k.words != nullptr; i++) fprintf(fp, "%08x", program.fs.k.words[i]);
+        fprintf(fp, " consts=");
+        for (uint32_t r = 0; r < program.fs.k.numUboRanges && r < kMaxUboRanges; r++) {
+            const KernelUboRange& u = program.fs.k.uboRanges[r];
+            if (u.block >= fs.buffers.size() || fs.buffers[u.block].buffer == nullptr) continue;
+            const Binding& b = fs.buffers[u.block];
+            for (uint32_t i = 0; i < u.sizeDwords && u.offsetVec4 * 4 + i < 32; i++) {
+                const uint64_t off = b.offset + 4ull * (u.startDword + i);
+                if (off + 4 > b.buffer->length()) break;
+                bool c = false;
+                const uint8_t* q = render::cpuView(b.buffer, off, 4, &c);
+                if (q == nullptr) break;
+                float f;
+                memcpy(&f, q, 4);
+                fprintf(fp, "c%u.%c=%g,", u.offsetVec4 + i / 4, "xyzw"[i % 4], f);
+            }
+        }
+    }
     if (untextured && d.indirect == nullptr) {
         uint32_t ids[6];
         const uint32_t nv = std::min<uint32_t>(d.vertexCount, 6);
