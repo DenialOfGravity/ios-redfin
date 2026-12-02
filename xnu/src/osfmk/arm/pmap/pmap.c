@@ -2067,6 +2067,36 @@ pmap_get_arm64_prot(
 
 	return effective_prot_bits;
 }
+#if defined(SWEET)
+extern void sweet_pmap_make_kernel_rx(vm_map_address_t start, vm_map_address_t end);
+
+void
+sweet_pmap_make_kernel_rx(vm_map_address_t start, vm_map_address_t end)
+{
+	const pt_attr_t * const pt_attr = pmap_get_pt_attr(kernel_pmap);
+	pmap_lock(kernel_pmap, PMAP_LOCK_EXCLUSIVE);
+	for (vm_map_address_t va = start; va < end; va += PAGE_SIZE) {
+		for (unsigned int level = pt_attr->pta_root_level; level <= pt_attr->pta_max_level; level++) {
+			tt_entry_t *ttep = pmap_ttne(kernel_pmap, level, va);
+			if (ttep == NULL || !(*ttep & ARM_TTE_VALID)) {
+				break;
+			}
+			if (level < pt_attr->pta_max_level && (*ttep & ARM_TTE_TYPE_MASK) == ARM_TTE_TYPE_TABLE) {
+				*ttep &= ~ARM_TTE_TABLE_PXN;
+			} else {
+				tt_entry_t pte = *ttep;
+				pte = (pte & ~(ARM_PTE_PNX | ARM_PTE_APMASK)) | ARM_PTE_AP(AP_RONA) | ARM_PTE_NX;
+				*ttep = pte;
+				break;
+			}
+		}
+	}
+	FLUSH_PTE_STRONG();
+	__asm__ volatile("dsb ishst\n\ttlbi vmalle1is\n\tdsb ish\n\tisb" ::: "memory");
+	pmap_unlock(kernel_pmap, PMAP_LOCK_EXCLUSIVE);
+}
+#endif /* SWEET */
+
 #endif /* __arm64__ */
 
 /*
@@ -5878,12 +5908,6 @@ pmap_enter_options_internal(
 	pa &= ARM_PTE_PAGE_MASK;
 
 	if ((prot & VM_PROT_EXECUTE) && (pmap == kernel_pmap)) {
-#if defined(SWEET)
-		extern vm_offset_t sweet_fp_exec_start, sweet_fp_exec_end;
-		if (sweet_fp_exec_start != 0 && v >= sweet_fp_exec_start && v < sweet_fp_exec_end) {
-			/* STR-03: scoped RX transition for SweetFairPlay __TEXT_EXEC */
-		} else
-#endif
 #if defined(KERNEL_INTEGRITY_CTRR) && defined(CONFIG_XNUPOST)
 		extern vm_offset_t ctrr_test_page;
 		if (__probable(v != ctrr_test_page))
