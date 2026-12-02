@@ -22,7 +22,6 @@
 #include <IOKit/IOUserClient.h>
 #include <IOKit/IOKitKeys.h>
 #include <pexpert/pexpert.h>
-#include <sys/proc.h>
 
 class AppleMobileFileIntegrity : public IOService {
 	OSDeclareDefaultStructors(AppleMobileFileIntegrity);
@@ -77,20 +76,17 @@ AppleMobileFileIntegrityUserClient::externalMethod(uint32_t selector, IOExternal
     IOExternalMethodDispatch *dispatch, OSObject *target, void *reference)
 {
 	static uint32_t logged;	/* one line per selector */
-	static uint32_t unsup_logged;
-	char pn[32];
-	proc_selfname(pn, sizeof(pn));
 	if (selector == 6) {
 		if (!(logged & (1u << 6))) {
 			logged |= 1u << 6;
-			IOLog("SWEET AMFI: %s trust cache query (%u-byte cdhash): trusted\n", pn, args->structureInputSize);
+			IOLog("SWEET AMFI: trust cache query (%u-byte cdhash): trusted\n", args->structureInputSize);
 		}
 		return kIOReturnSuccess;
 	}
-	if (unsup_logged++ < 40) {
-		IOLog("SWEET AMFI: %s selector %u (in %u/%u out %u/%u) unsupported\n", pn, selector,
-		    args->scalarInputCount, args->structureInputSize,
-		    args->scalarOutputCount, args->structureOutputSize);
+	if (selector < 32 && !(logged & (1u << selector))) {
+		logged |= 1u << selector;
+		IOLog("SWEET AMFI: selector %u (in %u/%u) unsupported\n", selector, args->scalarInputCount,
+		    args->structureInputSize);
 	}
 	return kIOReturnUnsupported;
 }
