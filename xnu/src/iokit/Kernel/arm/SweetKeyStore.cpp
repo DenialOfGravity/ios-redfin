@@ -102,6 +102,8 @@ public:
 
 OSDefineMetaClassAndStructors(AppleKeyStore, IOService);
 
+extern "C" void sweet_fp_publish(void);
+
 bool
 AppleKeyStore::start(IOService *provider)
 {
@@ -115,6 +117,7 @@ AppleKeyStore::start(IOService *provider)
 	if (sweet_pc_mode() != 0) {
 		sweet_acm_publish();    /* 1195: boot-arg sweetpasscode=1..3 */
 	}
+	sweet_fp_publish();
 	return true;
 }
 
