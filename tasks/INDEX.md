@@ -3,20 +3,20 @@
 Generated from the task files by `pa tasks` tooling (track.py index) on every state change: do not edit it.
 The task file is the truth. Live view with activity and STALE flags: `pa tasks` (`--all` for done ones).
 
-## doing (3)
+## doing (4)
 
 | Task | Title | Owner | Priority | Value / complexity | Phone | Owner needed | Depends on |
 |---|---|---|---|---|---|---|---|
 | [GPU-03](GPU-03.md) | Static-prefix reuse and hidden-draw removal for CoreAnimation's full-screen passes (the wallpaper stack) | GPU-03/claude | tier 1 of 4 | 5/5 / 4/5 | heavy (profiles, v4 bench A/B, pixel diffs) | no | GPU-01 merged (its result is the baseline: HakiosMetal `188fa00d` + `HM_MEMLESS=1`) |
 | [SYS-02](SYS-02.md) | Root-cause the spontaneous resets | mcp | tier 2 of 4 | 5/5 / 4/5 | light | no | SYS-01 (helps, not required) |
+| [STR-01](STR-01.md) | Observe and spec the App Store stack's missing-hardware calls | mcp | tier 4 of 4 | 2/5 / 3/5 | heavy (one RAM boot + interactive: launch AppStore, attempt sign-in, capture logs) | yes: approve the `fastboot boot` of the observation image; optionally sign in once with the owner's own Apple ID typed on the phone (never by the agent) | nothing |
 | [HK-03](HK-03.md) | Agent tooling: cut shell bypass and context use (redfin-mcp fixes, Claude ctx nudges) | HK-03/claude | - | 3/5 / 2/5 | none | restart of the running MCP server after merge | nothing |
 
-## blocked (2)
+## blocked (1)
 
 | Task | Title | Owner | Priority | Value / complexity | Phone | Owner needed | Depends on |
 |---|---|---|---|---|---|---|---|
 | [LOC-03](LOC-03.md) | Gyroscope and compass | unassigned | tier 2 of 4 | 3/5 / 3/5 | light | no | nothing |
-| [STR-01](STR-01.md) | Observe and spec the App Store stack's missing-hardware calls | mcp | tier 4 of 4 | 2/5 / 3/5 | heavy (one RAM boot + interactive: launch AppStore, attempt sign-in, capture logs) | yes: approve the `fastboot boot` of the observation image; optionally sign in once with the owner's own Apple ID typed on the phone (never by the agent) | nothing |
 
 ## paused (3)
 
