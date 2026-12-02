@@ -5754,6 +5754,64 @@ HM_MEMLESS_EDITS = [
 ]
 
 
+# (GPU-06) HM_VTMTS (default 0: off): VideoToolbox's VTMetalTransferSession (VTMTS) AllowLowQualityScaling=true
+# path has a bug on iOS 16.7 when AppleM2ScalerCSCDriver is absent (redfin): it runs a 1-pass bilinear compute shader
+# (VTMTSComputeFunction, fc[63]=5, R32Uint) while leaving the 9-tap horizontal Lanczos offset (-3.28526 for
+# 1125x2436->787x1705) in VTMTSScaleAndOffset.src[0].affine.offset.x, pushing dst x=0..1 out-of-bounds (< 0) into
+# opaque black (0xff000000) across all 1705 rows (the thin black left edge on every App Switcher preview card) and
+# shifting the preview ~2.3 px right. Reproduced identically on both HakiosMetal and SweetMetal2/Turnip when
+# supportsFeatureSet:1 returns YES. Returning NO to VideoToolbox's supportsFeatureSet: query routes VTPixelTransferSession
+# to VTPixelTransferNodeSoftware (NEON CPU): pixel-accurate (0 black pixels), zero GPU ring contention, and faster
+# (BGRA 1125x2436->787x1705 lowQ 38.0 vs 38.9 ms, HQ 31.9 vs 58.7 ms, 1080p 420v->BGRA 2.41 vs 44.5 ms).
+# Set HM_VTMTS=1 to restore the old VideoToolbox supportsFeatureSet: behaviour for A/B testing.
+HM_VTMTS_HELPERS = r"""/* (GPU-06) HM_VTMTS: see bench/plugin.py */
+static int
+hm_vt_vtmts_on(void)
+{
+	static int on = -1;
+
+	if (on < 0) {
+		const char *e = getenv("HM_VTMTS");
+		on = e != NULL && atoi(e) != 0;
+	}
+	return on;
+}
+
+/* RA (a method's return address) is in VideoToolbox's image */
+static BOOL
+hm_caller_is_videotoolbox(const void *ra)
+{
+	static const void *base;
+	Dl_info info;
+
+	if (ra == NULL || dladdr(ra, &info) == 0 || info.dli_fbase == NULL) return NO;
+	const void *cached = __atomic_load_n(&base, __ATOMIC_ACQUIRE);
+	if (cached != NULL) return info.dli_fbase == cached;
+	if (info.dli_fname != NULL && strstr(info.dli_fname, "/VideoToolbox.framework/VideoToolbox") != NULL) {
+		__atomic_store_n(&base, info.dli_fbase, __ATOMIC_RELEASE);
+		return YES;
+	}
+	return NO;
+}
+
+"""
+
+HM_VTMTS_EDITS = [
+    ('/* (ws-hm-alib) HM_CA_B3A8: see bench/plugin.py */\n',
+     HM_VTMTS_HELPERS + '/* (ws-hm-alib) HM_CA_B3A8: see bench/plugin.py */\n'),
+    ('/* (ws-hm-alib) HM_CA_B3A8: QuartzCore\'s Apple3 question (its \'b3a8\' surfaces), see bench/plugin.py */\n',
+     '/* (GPU-06) HM_VTMTS: VideoToolbox\'s VTMTS gate (see bench/plugin.py) */\n'
+     '- (BOOL)supportsFeatureSet:(MTLFeatureSet)featureSet\n{\n'
+     '\tif (!hm_vt_vtmts_on() && hm_caller_is_videotoolbox(__builtin_return_address(0))) {\n'
+     '\t\tHM_ONCE("GPU-06: VideoToolbox asked for supportsFeatureSet:%lu: NO (avoiding VTMTS AllowLowQualityScaling left-edge offset bug; HM_VTMTS=1 restores)\\n",\n'
+     '\t\t\t(unsigned long)featureSet);\n'
+     '\t\treturn NO;\n\t}\n'
+     '\tstruct objc_super sup = { self, class_getSuperclass([HakiosMetalDevice class]) };\n'
+     '\treturn ((BOOL (*)(struct objc_super *, SEL, MTLFeatureSet))objc_msgSendSuper)(&sup, _cmd, featureSet);\n}\n\n'
+     '/* (ws-hm-alib) HM_CA_B3A8: QuartzCore\'s Apple3 question (its \'b3a8\' surfaces), see bench/plugin.py */\n'),
+]
+
+
 def main():
     src = apply(open(sys.argv[1]).read())
     src, scopes = hmt_scopes(src)   # (redfin hm-trace)
@@ -5768,6 +5826,7 @@ def main():
     src = apply(src, HM_PLANES_SWZ_EDITS)   # (ws-hm-planes) HM_540_SWIZZLE
     src = apply(src, PHASE2_EDITS)   # (upstream 5c7defe71, 4e7237211, de30abf66, 4de967cd, 4d86b443c)
     src = apply(src, HM_MEMLESS_EDITS)   # (redfin memless) HM_MEMLESS, HM_MEMLESS_LOG
+    src = apply(src, HM_VTMTS_EDITS)   # (GPU-06) HM_VTMTS
     open(sys.argv[2], 'w').write(src)
     print('plugin.py: %d edits, %d hm-trace scopes, %d plug-fast edits, %d nouc edits, %d phase2 edits' % (
         len(EDITS), sum(scopes.values()), len(HM_PLUGCPU_EDITS), len(HM_NOUC_EDITS), len(PHASE2_EDITS)))
