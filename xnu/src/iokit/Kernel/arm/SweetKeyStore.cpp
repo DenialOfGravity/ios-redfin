@@ -103,8 +103,6 @@ public:
 
 OSDefineMetaClassAndStructors(AppleKeyStore, IOService);
 
-extern "C" void sweet_fp_publish(void);
-
 bool
 AppleKeyStore::start(IOService *provider)
 {
@@ -118,7 +116,6 @@ AppleKeyStore::start(IOService *provider)
 	if (sweet_pc_mode() != 0) {
 		sweet_acm_publish();    /* 1195: boot-arg sweetpasscode=1..3 */
 	}
-	sweet_fp_publish();
 	return true;
 }
 
@@ -599,131 +596,5 @@ AppleKeyStoreUserClient::externalMethod(uint32_t selector, IOExternalMethodArgum
 		    arg0, arg1, in_scalars, in_struct, hex, out_scalars, out_struct, ret);
 	}
 	return ret;
-}
-
-/*
- * STR-01: logging-only stub for com_apple_driver_FairPlayIOKit.
- * Publishes the IOService so fairplayd.H2 / adid / fairplaydeviceidentityd can open
- * com_apple_driver_FairPlayIOKitUserClient and reveal every selector + argument shape,
- * then returns kIOReturnUnsupported (soft error, no hang). Reverted before merge.
- */
-class com_apple_driver_FairPlayIOKit : public IOService {
-	OSDeclareDefaultStructors(com_apple_driver_FairPlayIOKit);
-
-public:
-	bool start(IOService *provider) APPLE_KEXT_OVERRIDE;
-};
-
-OSDefineMetaClassAndStructors(com_apple_driver_FairPlayIOKit, IOService);
-
-bool
-com_apple_driver_FairPlayIOKit::start(IOService *provider)
-{
-	if (!IOService::start(provider)) {
-		return false;
-	}
-	setProperty(kIOUserClientClassKey, "com_apple_driver_FairPlayIOKitUserClient");
-	return true;
-}
-
-extern "C" void
-sweet_fp_publish(void)
-{
-	IOService *res = IOService::getResourceService();
-	com_apple_driver_FairPlayIOKit *s = OSTypeAlloc(com_apple_driver_FairPlayIOKit);
-	if (res == NULL || s == NULL || !s->init()) {
-		OSSafeReleaseNULL(s);
-		return;
-	}
-	if (!s->attach(res)) {
-		s->release();
-		return;
-	}
-	if (!s->start(res)) {
-		s->detach(res);
-		s->release();
-		return;
-	}
-	s->registerService();
-	IOLog("SWEET FAIRPLAY: com_apple_driver_FairPlayIOKit published (STR-01 logging-only stub)\n");
-}
-
-class com_apple_driver_FairPlayIOKitUserClient : public IOUserClient {
-	OSDeclareDefaultStructors(com_apple_driver_FairPlayIOKitUserClient);
-
-public:
-	bool start(IOService *provider) APPLE_KEXT_OVERRIDE;
-	IOReturn clientClose(void) APPLE_KEXT_OVERRIDE;
-	IOReturn externalMethod(uint32_t selector, IOExternalMethodArguments *args,
-	    IOExternalMethodDispatch *dispatch, OSObject *target,
-	    void *reference) APPLE_KEXT_OVERRIDE;
-};
-
-OSDefineMetaClassAndStructors(com_apple_driver_FairPlayIOKitUserClient, IOUserClient);
-
-bool
-com_apple_driver_FairPlayIOKitUserClient::start(IOService *provider)
-{
-	if (!IOUserClient::start(provider)) {
-		return false;
-	}
-	char name[32];
-	proc_selfname(name, sizeof(name));
-	IOLog("SWEET FAIRPLAY: userclient opened by %s\n", name);
-	return true;
-}
-
-IOReturn
-com_apple_driver_FairPlayIOKitUserClient::clientClose(void)
-{
-	terminate();
-	return kIOReturnSuccess;
-}
-
-IOReturn
-com_apple_driver_FairPlayIOKitUserClient::externalMethod(uint32_t selector, IOExternalMethodArguments *args,
-    __unused IOExternalMethodDispatch *dispatch, __unused OSObject *target,
-    __unused void *reference)
-{
-	static uint32_t fp_logged;
-	if (fp_logged++ < 200) {
-		char name[32];
-		proc_selfname(name, sizeof(name));
-		uint32_t in_scalars = args->scalarInputCount;
-		uint32_t in_struct = args->structureInputDescriptor != NULL ?
-		    (uint32_t)args->structureInputDescriptor->getLength() : args->structureInputSize;
-		uint32_t out_scalars = args->scalarOutputCount;
-		uint32_t out_struct = sweet_aks_struct_out_size(args);
-		uint64_t arg0 = in_scalars > 0 ? args->scalarInput[0] : 0;
-		uint64_t arg1 = in_scalars > 1 ? args->scalarInput[1] : 0;
-		char hex[40];
-		hex[0] = '-';
-		hex[1] = 0;
-		if (in_struct > 0) {
-			uint8_t hb[16];
-			uint32_t hn = in_struct > sizeof(hb) ? (uint32_t)sizeof(hb) : in_struct;
-			bool ok = false;
-			if (args->structureInputDescriptor != NULL) {
-				if (args->structureInputDescriptor->prepare() == kIOReturnSuccess) {
-					ok = (args->structureInputDescriptor->readBytes(0, hb, hn) == hn);
-					args->structureInputDescriptor->complete();
-				}
-			} else if (args->structureInput != NULL) {
-				memcpy(hb, args->structureInput, hn);
-				ok = true;
-			}
-			if (ok) {
-				static const char xd[] = "0123456789abcdef";
-				for (uint32_t i = 0; i < hn; i++) {
-					hex[i * 2] = xd[hb[i] >> 4];
-					hex[i * 2 + 1] = xd[hb[i] & 0xf];
-				}
-				hex[hn * 2] = 0;
-			}
-		}
-		IOLog("SWEET FAIRPLAY: %s sel %u arg0 0x%llx arg1 0x%llx in %u/%u [%s] out %u/%u -> kIOReturnUnsupported\n",
-		    name, selector, arg0, arg1, in_scalars, in_struct, hex, out_scalars, out_struct);
-	}
-	return kIOReturnUnsupported;
 }
 #endif /* SWEET */
