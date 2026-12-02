@@ -44,7 +44,7 @@
 #include <ptrauth.h>
 #endif // defined(HAS_APPLE_PAC)
 
-#if __x86_64__
+#if __x86_64__ || defined(SWEET)
 static void
 _backtrace_packed_out_of_reach(void)
 {
@@ -72,7 +72,7 @@ _backtrace_pack_addr(backtrace_pack_t packing, uint8_t *dst, size_t dst_size,
 	case BTP_KERN_OFFSET_32:;
 		uintptr_t addr_delta = addr - vm_kernel_stext;
 		int32_t addr_packed = (int32_t)addr_delta;
-#if __x86_64__
+#if __x86_64__ || defined(SWEET)
 		if ((uintptr_t)(int32_t)addr_delta != addr_delta) {
 			addr = (vm_offset_t)&_backtrace_packed_out_of_reach;
 			addr_delta = addr - vm_kernel_stext;
