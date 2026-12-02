@@ -138,9 +138,9 @@ const char * gIOKernelConfigTables =
     "     'IOMatchCategory' = AppleMobileFileIntegrity;"
     "   },"
     "   {"
-    "     'IOClass'         = com_apple_driver_FairPlayIOKit;"
+    "     'IOClass'         = 'com_apple_driver_FairPlayIOKit';"
     "     'IOProviderClass' = IOResources;"
-    "     'IOMatchCategory' = com_apple_driver_FairPlayIOKit;"
+    "     'IOMatchCategory' = 'com_apple_driver_FairPlayIOKit';"
     "   },"
 #endif
     "   {"
