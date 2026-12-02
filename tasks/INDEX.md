@@ -3,12 +3,11 @@
 Generated from the task files by `pa tasks` tooling (track.py index) on every state change: do not edit it.
 The task file is the truth. Live view with activity and STALE flags: `pa tasks` (`--all` for done ones).
 
-## doing (4)
+## doing (3)
 
 | Task | Title | Owner | Priority | Value / complexity | Phone | Owner needed | Depends on |
 |---|---|---|---|---|---|---|---|
 | [GPU-03](GPU-03.md) | Static-prefix reuse and hidden-draw removal for CoreAnimation's full-screen passes (the wallpaper stack) | GPU-03/claude | tier 1 of 4 | 5/5 / 4/5 | heavy (profiles, v4 bench A/B, pixel diffs) | no | GPU-01 merged (its result is the baseline: HakiosMetal `188fa00d` + `HM_MEMLESS=1`) |
-| [GPU-05](GPU-05.md) | Why CoreAnimation's full-screen image layers cost 2-3 ms: texture size/format and the UBWC target (hmbench) | GPU-05/claude | tier 2 of 4 | 4/5 (image layers are the heaviest draws left after GPU-03's cull fix) / 2/5 (a microbenchmark first) | light (hmbench runs in `/var/local/scratch`, GPU counters) | no | GPU-04 merged (hmbench W8-W12, `tools/agent/prof/perfrun.sh`, `stagedis.cpp`) |
 | [SYS-02](SYS-02.md) | Root-cause the spontaneous resets | mcp | tier 2 of 4 | 5/5 / 4/5 | light | no | SYS-01 (helps, not required) |
 | [HK-03](HK-03.md) | Agent tooling: cut shell bypass and context use (redfin-mcp fixes, Claude ctx nudges) | HK-03/claude | - | 3/5 / 2/5 | none | restart of the running MCP server after merge | nothing |
 
@@ -56,7 +55,7 @@ The task file is the truth. Live view with activity and STALE flags: `pa tasks` 
 | [TEL-10](TEL-10.md) | VoLTE / Wi-Fi calling research | unassigned | tier 4 of 4 | 2/5 / 5/5 | none | no | nothing |
 | [TEL-11](TEL-11.md) | Mobile data activation retry storm (CommCenter ~290 % CPU, phone at 75-78 °C) | unassigned | - | 5 / 3 | light (read-only diagnosis first; one owner action) | yes: toggle Cellular Data off/on once (step 1); confirm the SIM's data plan still has allowance | nothing |
 
-## done (28)
+## done (29)
 
 | Task | Title | Owner | Priority | Value / complexity | Phone | Owner needed | Depends on |
 |---|---|---|---|---|---|---|---|
@@ -73,6 +72,7 @@ The task file is the truth. Live view with activity and STALE flags: `pa tasks` 
 | [TEL-04](TEL-04.md) | Call audio polish and validation | unassigned | tier 1 of 4 | 4/5 / 2/5 | heavy (calls) | Owner places/answers test calls and reports what they hear. | nothing |
 | [TEL-06a](TEL-06a.md) | Bluetooth during calls: safe refusal + chip recovery | unassigned | tier 1 of 4 | 4/5 / 2/5 | heavy | One call with BT headphones connected. | nothing |
 | [DSP-01](DSP-01.md) | Display-plane composition: CoreAnimation's 2-layer swaps on MDP pipes (Source Split + MDP SMMU) | DSP-01/gemini | tier 2 of 4 | 4/5 (zero-copy Photos/Camera/Video 2-layer scanout + MDP SMMU) / 4/5 | heavy (display engine work, SMMU bank 2, scanout tests, visual diff) | no | nothing |
+| [GPU-05](GPU-05.md) | Why CoreAnimation's full-screen image layers cost 2-3 ms: texture size/format and the UBWC target (hmbench) | GPU-05/claude | tier 2 of 4 | 4/5 (image layers are the heaviest draws left after GPU-03's cull fix) / 2/5 (a microbenchmark first) | light (hmbench runs in `/var/local/scratch`, GPU counters) | no | GPU-04 merged (hmbench W8-W12, `tools/agent/prof/perfrun.sh`, `stagedis.cpp`) |
 | [HK-04](HK-04.md) | Manifest: [boot] (baseline) and [flashed] (boot slot) as separate sections | HK-04/claude | tier 2 of 4 | 3/5 / 2/5 | light (state diff reads) | no | nothing |
 | [LOC-01](LOC-01.md) | GNSS: first fix and the Maps blue dot | unassigned | tier 2 of 4 | 4/5 / 4/5 | light | One unplugged run at the window (~10 min) and possibly an outdoor run. | TEL-01 (for airplane A/B; optional) |
 | [MED-03](MED-03.md) | Video: decode plug-in update, zero-copy decode, HEVC/CBR properties | unassigned | tier 2 of 4 | 3/5 / 3/5 | light | no | nothing |
