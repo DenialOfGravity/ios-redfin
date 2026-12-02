@@ -5878,6 +5878,12 @@ pmap_enter_options_internal(
 	pa &= ARM_PTE_PAGE_MASK;
 
 	if ((prot & VM_PROT_EXECUTE) && (pmap == kernel_pmap)) {
+#if defined(SWEET)
+		extern vm_offset_t sweet_fp_exec_start, sweet_fp_exec_end;
+		if (sweet_fp_exec_start != 0 && v >= sweet_fp_exec_start && v < sweet_fp_exec_end) {
+			/* STR-03: scoped RX transition for SweetFairPlay __TEXT_EXEC */
+		} else
+#endif
 #if defined(KERNEL_INTEGRITY_CTRR) && defined(CONFIG_XNUPOST)
 		extern vm_offset_t ctrr_test_page;
 		if (__probable(v != ctrr_test_page))
