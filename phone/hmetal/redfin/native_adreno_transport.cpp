@@ -129,7 +129,7 @@ bool kernelCoherentProbe() {   // (once per device: NativeAdrenoTransport::kerne
     static bool said = false;
     if (k && !said) {
         said = true;
-        fprintf(stderr, "hakios-metal: kern.sweet_surf_coh=1: IOSurface cache maintenance left to the kernel (HM_KCOH=0: ours)\n");
+        fprintf(stderr, "hakios-metal: kern.sweet_surf_coh=%d: IOSurface cache maintenance left to the kernel (HM_KCOH=0: ours)\n", v);
     }
     return k;
 }
