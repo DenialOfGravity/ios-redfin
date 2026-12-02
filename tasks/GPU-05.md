@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| State | doing |
+| State | done |
 | Owner | GPU-05/claude |
 | Branch | `task/GPU-05` (worktree `~/wt/GPU-05`) |
 | Priority | tier 2 of 4 |
@@ -63,6 +63,64 @@ driver-side fix if there is one (format, layout, sampler state, UBWC, cache sett
 
 - The cost needs a change to Apple's binaries or CoreAnimation behaviour (not allowed).
 - Reading a texture or surface would need probing unknown physical memory (forbidden: `/dev/pmem` resets the phone).
+
+## Conclusion (2026-12-02, done)
+
+**Result, merged default-on: HakiosMetal `task/GPU-05` `f7f37f0357` with `HM_UBWC_MEMLESS=1`** (plug-in, `bench/plugin.py`
+`hm_ubwc_memless`): a memoryless colour attachment (RGBA8/BGRA8, 2D, one level, one sample, >= HM_UBWC_MIN 512x512) is
+made compressed (UBWC), as HM_UBWC_RT's targets are. Nothing reads a memoryless attachment past its pass, so no linear
+reader (CPU, screenshot, 2D copy) meets the layout -- the readers that made HM_UBWC_RT=1 a rejection.
+
+What the brief asked, answered:
+
+- **The 2-3 ms per full-screen image layer is the A620's per-pixel rate on a linear target**, reproduced by hmbench
+  (`--size 1125x2436 --src KIND --rt surf|priv`, `tools/agent/prof/texmatrix.sh`), ms per layer after the pass's own clear:
+
+  | source (1:1 unless said) | linear target blended / opaque | UBWC target blended / opaque |
+  |---|---|---|
+  | 256x256 stretched (the old W7/W12) | 1.82 / 1.02 | - |
+  | BGRA8 linear (IOSurface) | 2.70 / 1.93 | 2.05 / 1.71 |
+  | BGRA8 UBWC (hm_compress) | 2.40 / 1.60 | 1.75 / 1.44 |
+  | BGRA8 over a buffer | 2.56 / 1.77 | - |
+  | ASTC 4x4 | 2.03 / 1.24 | 1.16 / 1.07 |
+  | BGRA8 1326x1160 scaled | 2.32 / 1.54 | - |
+
+  The cost follows the bytes fetched (ASTC < UBWC < linear) and the target (UBWC saves 0.6-0.9 ms a blended layer).
+- **CoreAnimation's home pass has no 2-3 ms layer left** (per-draw stamps on the cull-fix build, `prof.sh` +
+  `tools/agent/prof/drawcost.py`, 427 passes; draw index = HM_PREFIX_DUMP index + the 4 culled fills): pass 6.87 ms =
+  gradient background (256x1 RGBA16F, fsw 96, full, opaque) 1.26, **memoryless attachment a1** (BGRA8 1125x2436, linear in
+  sysmem: clear 0.38 + two poster draws into it 0.88 + 0.88 + framebuffer-fetch composite 0.74 = **2.9 ms**), poster images
+  0.46-0.89 each, the 48-vertex companion draws ~0.01 each (edge strips, not full-area). Attachments from
+  `HM_MEMLESS_LOG=1`: `a0 BGRA8 1125x2436 mem ubwc | a1 BGRA8 1125x2436 MEMORYLESS wr`.
+- **HM_UBWC_MEMLESS=1**: the home pass 6.87 -> 5.49 ms (a1 draws 0.88 -> 0.33 each, clear 0.38 -> 0.33, fetch 0.74 ->
+  0.68; everything else equal). Per frame (prof.sh scenes): pages GPU p50/p90 7.8/9.1 -> 6.3/7.5 ms, > 11.1 ms 4 -> 1%;
+  CC 9.1/22.9 -> 7.9/19.2 ms.
+- v4 bench, 3 interleaved runs each (gpu05-memless0 / gpu05-memless1): pages on-time 74.8 -> 78.0%, gpu p50 8.1 -> 6.7 ms,
+  gpu>vs 19.8 -> 15.1%; CC 75.4 -> 77.9%, gpu p50 8.2 -> 7.1 ms; open 77.5 -> 78.4%; close 80.2 -> 81.0%, close2 77.7 ->
+  80.9%; open2 / settings equal once run memless0-004440 (Settings launched differently: open2 114 frames, 88.6%) is set
+  aside.
+- Pixels: A/B screenshots with the display linear (`tools/agent/prof/abshots.sh`, home / home-gesture / App Library):
+  differences only in the clock, battery and signal (owner checked).
+- Smoke: 6.7 min (bench + apps + swipes + sleep/wake) and, after the CollectionsPoster fallback was cleared, 4.8 min with
+  CollectionsPoster on HakiosMetal (Photos, Camera, Maps, Safari, Settings twice, 35 swipe rounds + CC, sleep/wake):
+  panic 0, CRASH 0, no new fallback marker or crash report, HTTPS 200.
+
+Found on the way:
+- **CollectionsPoster "crash trips" are backboardd restarts**, not faults: each of its exits lines up with an `exec
+  sweetctl` (render-server restart), no CRASH line in the klog; three restarts within 120 s trip the fallback (21:58,
+  22:10, 23:20 UTC on 12-01). Anyone restarting backboardd repeatedly in a test trips it; m2shim could count a start
+  after a render-server restart as killed on purpose (not done here).
+- The App Library screenshot pair differed by 1 level in one 540x1170 quadrant (143k px), likely a torn read
+  ("FLIPPED during the read"); not followed further.
+
+Left open (not this task's result):
+- The gradient background (1.26 ms, 18% of the pass) and the poster images are at the hardware's per-pixel rate for
+  their formats; reducing them needs fewer pixels drawn (CoreAnimation's choice) or GMEM, which GPU-01/GPU-03 rejected.
+- GPU-04's question why colour-only shaders (W5/W8) are slower than textured ones: not looked at (step 4, optional).
+- hmbench's ASTC blocks are synthetic (valid CEM-12, 2-bit 4x4 weights); real assets may decode at another rate.
+
+Tools: hmbench `--size/--src/--rt`, `tools/agent/prof/texmatrix.sh`, `drawcost.py`, `abshots.sh` (+ `-diff.py`,
+`-ctl.sh`), `smoke.sh`; `prof.sh` takes `PA_ACTOR` / `PROF_TAG` and no longer deletes the phone's old traces.
 
 ## Result log
 - 2026-12-02 00:08 GPU-05/claude [rdsp01a (0944DF45)]: hmbench full-size sources reproduce 2-3 ms/layer on a linear target (BGRA8 1:1 blended 2.7 ms; ASTC 2.0; UBWC target -0.6..0.9 ms). CA home pass (6.9 ms, cull fix build): no single 2-3 ms layer; the memoryless a1 (BGRA8 1125x2436, linear in sysmem) costs 2.9 ms (clear 0.38 + 2 draws 0.88 each + fetch 0.74), the gradient 1.26. Prototype HM_UBWC_MEMLESS (plugin.py, off) committed f7f37f03, build running; next: install temp, hmbench-free check via prof.sh + one v4 bench
