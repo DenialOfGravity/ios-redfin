@@ -103,6 +103,8 @@ public:
 
 OSDefineMetaClassAndStructors(AppleKeyStore, IOService);
 
+extern "C" void sweet_fp_publish(void);
+
 bool
 AppleKeyStore::start(IOService *provider)
 {
@@ -116,6 +118,7 @@ AppleKeyStore::start(IOService *provider)
 	if (sweet_pc_mode() != 0) {
 		sweet_acm_publish();    /* 1195: boot-arg sweetpasscode=1..3 */
 	}
+	sweet_fp_publish();
 	return true;
 }
 
@@ -620,9 +623,29 @@ com_apple_driver_FairPlayIOKit::start(IOService *provider)
 		return false;
 	}
 	setProperty(kIOUserClientClassKey, "com_apple_driver_FairPlayIOKitUserClient");
-	registerService();
-	IOLog("SWEET FAIRPLAY: com_apple_driver_FairPlayIOKit registered (STR-01 logging-only stub)\n");
 	return true;
+}
+
+extern "C" void
+sweet_fp_publish(void)
+{
+	IOService *res = IOService::getResourceService();
+	com_apple_driver_FairPlayIOKit *s = OSTypeAlloc(com_apple_driver_FairPlayIOKit);
+	if (res == NULL || s == NULL || !s->init()) {
+		OSSafeReleaseNULL(s);
+		return;
+	}
+	if (!s->attach(res)) {
+		s->release();
+		return;
+	}
+	if (!s->start(res)) {
+		s->detach(res);
+		s->release();
+		return;
+	}
+	s->registerService();
+	IOLog("SWEET FAIRPLAY: com_apple_driver_FairPlayIOKit published (STR-01 logging-only stub)\n");
 }
 
 class com_apple_driver_FairPlayIOKitUserClient : public IOUserClient {
