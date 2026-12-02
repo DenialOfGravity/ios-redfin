@@ -3,13 +3,12 @@
 Generated from the task files by `pa tasks` tooling (track.py index) on every state change: do not edit it.
 The task file is the truth. Live view with activity and STALE flags: `pa tasks` (`--all` for done ones).
 
-## doing (4)
+## doing (3)
 
 | Task | Title | Owner | Priority | Value / complexity | Phone | Owner needed | Depends on |
 |---|---|---|---|---|---|---|---|
 | [GPU-03](GPU-03.md) | Static-prefix reuse and hidden-draw removal for CoreAnimation's full-screen passes (the wallpaper stack) | GPU-03/claude | tier 1 of 4 | 5/5 / 4/5 | heavy (profiles, v4 bench A/B, pixel diffs) | no | GPU-01 merged (its result is the baseline: HakiosMetal `188fa00d` + `HM_MEMLESS=1`) |
 | [SYS-02](SYS-02.md) | Root-cause the spontaneous resets | mcp | tier 2 of 4 | 5/5 / 4/5 | light | no | SYS-01 (helps, not required) |
-| [STR-02](STR-02.md) | On-device App Store (browse → download → install → run) — implementation strategy | STR-02/antigravity | tier 4 of 4 | 3/5 / 5/5 | none for the plan itself (its child tasks are heavy) | yes: sign off on the research-build scope below; later, perform the one-time credential extraction on the owner's own jailbroken device and the on-phone Apple ID sign-in | STR-01 (its shim spec is Stage A's input) |
 | [HK-03](HK-03.md) | Agent tooling: cut shell bypass and context use (redfin-mcp fixes, Claude ctx nudges) | HK-03/claude | - | 3/5 / 2/5 | none | restart of the running MCP server after merge | nothing |
 
 ## blocked (1)
@@ -26,7 +25,7 @@ The task file is the truth. Live view with activity and STALE flags: `pa tasks` 
 | [MED-02](MED-02.md) | Camera: Time-lapse crash loop | unassigned | tier 3 of 4 | 2/5 / 3/5 | light | no | nothing |
 | [TEL-06b](TEL-06b.md) | Bluetooth HFP call audio | unassigned | tier 4 of 4 | 3/5 / 5/5 | heavy | Several calls with a BT headset. | TEL-06a |
 
-## todo (31)
+## todo (37)
 
 | Task | Title | Owner | Priority | Value / complexity | Phone | Owner needed | Depends on |
 |---|---|---|---|---|---|---|---|
@@ -57,12 +56,18 @@ The task file is the truth. Live view with activity and STALE flags: `pa tasks` 
 | [NET-05](NET-05.md) | AirDrop / AWDL research | unassigned | tier 4 of 4 | 2/5 / 5/5 | none | no | nothing |
 | [PWR-05](PWR-05.md) | Wireless and reverse charging research | unassigned | tier 4 of 4 | 1/5 / 4/5 | none | no | PWR-04 |
 | [PWR-07](PWR-07.md) | Research & design: ApplePPM Peak Power Manager backed by SM7250 PMIC BCL | unassigned | tier 4 of 4 | 2/5 (battery peak-current protection and clean `thermalmonitord`/`powerd` integration) / 3/5 | none for Phase 1 (research & DT/ABI inspection); light for Phase 2 (PMIC BCL readback + load tests) | no | nothing (`PWR-04` helpful for charger/PM7250B coordination) |
+| [STR-03](STR-03.md) | App Store Stage A — com_apple_driver_FairPlayIOKit shim (fairplayd.H2 + adid) | unassigned | tier 4 of 4 | 3/5 / 4/5 | heavy (RAM boots + interactive AppStore/Settings logs) | no (RAM boot only; never flash) | STR-01, STR-02 |
+| [STR-04](STR-04.md) | App Store Stage B — standalone on-device Apple ID sign-in (no Mac) | unassigned | tier 4 of 4 | 3/5 / 4/5 | heavy | yes: enter the owner's designated research Apple ID password and 2FA code directly on the phone (agent never handles them) | STR-03 |
+| [STR-05](STR-05.md) | App Store Stage C — on-device encrypted IPA + SINF download | unassigned | tier 4 of 4 | 3/5 / 3/5 | heavy | no (uses an owner-owned app under the already signed-in research Apple ID) | STR-04 |
+| [STR-06](STR-06.md) | App Store Stage D — FairPlay decryption in the install path | unassigned | tier 4 of 4 | 3/5 / 4/5 | medium (on-device install-path test; initial decrypt unit tests can run in WSL against `secrets/leboncoin-sample.ipa`) | no (donor extraction already completed 2026-12-02; see `secrets/README.md`) | STR-05 (offline decryptor prototype can start in parallel against `secrets/leboncoin-sample.ipa`) |
+| [STR-07](STR-07.md) | App Store Stage E — AMFI, installd, and LaunchServices acceptance | unassigned | tier 4 of 4 | 3/5 / 3/5 | heavy | no | STR-06 |
+| [STR-08](STR-08.md) | App Store Stage F — launch and per-app validation | unassigned | tier 4 of 4 | 3/5 / 3/5 | heavy | optional (if testing an app that needs manual sign-in or interactive confirmation) | STR-07 |
 | [SYS-07](SYS-07.md) | Research & design: Hardware-backed AppleKeyStore (SEP replacement) via QSEE / Titan M | unassigned | tier 4 of 4 | 3/5 (real hardware-sealed Keychain / Data Protection keys instead of stub keystore) / 5/5 | none for Phase 1 (research & security design); heavy for Phase 2 (QSEE/Titan M integration + boot/lock tests) | yes (sign-off on any key-wrapping / data-protection migration before touching persisted keychain data) | KMV-02 (kernel QSEECOM path makes QSEE Keymaster/Gatekeeper access much cleaner; helpful, not required for Phase 1) |
 | [TEL-09](TEL-09.md) | Visual Voicemail revisit | unassigned | tier 4 of 4 | 1/5 / 2/5 | light | no | nothing |
 | [TEL-10](TEL-10.md) | VoLTE / Wi-Fi calling research | unassigned | tier 4 of 4 | 2/5 / 5/5 | none | no | nothing |
 | [TEL-11](TEL-11.md) | Mobile data activation retry storm (CommCenter ~290 % CPU, phone at 75-78 °C) | unassigned | - | 5 / 3 | light (read-only diagnosis first; one owner action) | yes: toggle Cellular Data off/on once (step 1); confirm the SIM's data plan still has allowance | nothing |
 
-## done (31)
+## done (32)
 
 | Task | Title | Owner | Priority | Value / complexity | Phone | Owner needed | Depends on |
 |---|---|---|---|---|---|---|---|
@@ -95,5 +100,6 @@ The task file is the truth. Live view with activity and STALE flags: `pa tasks` 
 | [SEN-02](SEN-02.md) | True Tone feasibility | unassigned | tier 3 of 4 | 2/5 / 3/5 | light | no | SEN-01 |
 | [SYS-05](SYS-05.md) | Design: booting the kernel without the PC | unassigned | tier 3 of 4 | 4/5 / 4/5 | none | Owner decision required before ANY implementation (safety rule: boot images RAM-only). | nothing |
 | [STR-01](STR-01.md) | Observe and spec the App Store stack's missing-hardware calls | mcp | tier 4 of 4 | 2/5 / 3/5 | heavy (one RAM boot + interactive: launch AppStore, attempt sign-in, capture logs) | yes: approve the `fastboot boot` of the observation image; optionally sign in once with the owner's own Apple ID typed on the phone (never by the agent) | nothing |
+| [STR-02](STR-02.md) | On-device App Store (browse → download → install → run) — implementation strategy | STR-02/antigravity | tier 4 of 4 | 3/5 / 5/5 | none for the plan itself (its child tasks are heavy) | yes: sign off on the research-build scope below; later, perform the one-time credential extraction on the owner's own jailbroken device and the on-phone Apple ID sign-in | STR-01 (its shim spec is Stage A's input) |
 | [GPU-02](GPU-02.md) | Bench v4: frame consistency during interaction (per-frame pacing ring) and app open/close animations, via pa and the MCP | GPU-02/claude | - | 4/5 / 2/5 | light (test runs) | no | nothing |
 | [INT-01](INT-01.md) | One integration pass onto the rtel06b baseline, kernel as a git tree, camera 1257 as private overlay | HK-tools/claude | - | 5 / 5 | heavy at the end (boot + smoke test), owner call test | yes: the call test before main moves | nothing |
