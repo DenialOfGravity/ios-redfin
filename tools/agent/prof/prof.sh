@@ -1,8 +1,8 @@
 #!/bin/bash
 # GPU-01 per-pass profile: HM_TRACE=2 + draw timestamps, a ring dump before/after each scene, pulled to OUT
-export PA_ACTOR=GPU-01/claude
+export PA_ACTOR=${PA_ACTOR:-GPU-01/claude}
 cd ~/ios-redfin || exit 1
-OUT=${OUT:-/mnt/d/ClaudeProjects/iOS_Pixel5/logs/hmt/gpu01-prof-$(date +%m%d-%H%M)}
+OUT=${OUT:-/mnt/d/ClaudeProjects/iOS_Pixel5/logs/hmt/${PROF_TAG:-gpu01}-prof-$(date +%m%d-%H%M)}
 mkdir -p "$OUT"
 ENV=/var/local/hmetal/env
 EXTRA=${EXTRA:-}
@@ -12,7 +12,7 @@ pa state set $ENV:HM_TRACE 2 --temp | tail -1
 pa state set $ENV:HM_TRACE_DRAW_TS 1 --temp | tail -1
 pa state set $ENV:HM_TRACE_RING_KB 32768 --temp | tail -1
 for kv in $EXTRA; do pa state set "$ENV:${kv%%=*}" "${kv#*=}" --temp | tail -1; done
-pa sh 'rm -f /var/local/hmetal/trace/backboardd-*.hmt; sweetctl render' >/dev/null 2>&1
+pa sh 'sweetctl render' >/dev/null 2>&1
 sleep 60; c wake; sleep 2; c key 3; sleep 15
 # warm-up: Settings once (so the later launch is warm), home
 c swipe 900 1200 180 1200 250; sleep 1.5; c tap 914 290; sleep 3; c swipe 540 2335 540 1500 120; sleep 2
