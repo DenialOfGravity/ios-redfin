@@ -48,6 +48,7 @@ roots = [
   "/System/Library/VideoDecoders/ExampleIPB.videodecoder",
   "/System/Library/xpc",
   "/Applications/SweetControl.app",
+  "/Applications/SweetStore.app",
   "/private/var/containers/Shared/SystemGroup/systemgroup.com.apple.mobilegestaltcache/Library/Caches",
   "/usr/lib/libBKDM1.dylib",
   "/System/Library/LaunchDaemons/com.apple.biometrickitd.mesa.plist",
@@ -1025,6 +1026,15 @@ CFBundleIdentifier = "org.iosonpixel.sweetcontrol"
 CFBundleShortVersionString = "1.0"
 CFBundleVersion = "1"
 files = { "AppIcon60x60@2x.png" = "bafb34036ef3e903128e7e839af6f71074a1befc211a4d6323bc91dbf649d619", "AppIcon60x60@3x.png" = "8309f4373f83b3e0481e28a41d298d996e1b8d7dd9e41a30b9863ee9a2fabe84", "Info.plist" = "ced1437a4164bb0247964e68032b348be5e321aa9a727b9f25c33e786d09ea5b", "Knobs.json" = "596db8f8c712f834159a4d0af6f41388250a0ca481cc7ec850f42ba863fff824", SweetControl = "409f9371d40940d01d9f2ca60e3d00251d415c1d6e04b553baa274d15ecda8c5", "_CodeSignature/CodeResources" = "9b0c7d0dd5a4e5ed8305a0f7691a264a54a46173641f275738c8e337d8c0c97b" }
+
+[[bundle]]
+path = "/Applications/SweetStore.app"
+source = "builds/userland/str09-sweetstore-e729fcf0db/SweetStore.app"
+note = "2026-12-03 (STR-09): standalone attestation-free App Store & AltStore catalog browser (iTunes RSS charts, Search/Lookup, mzstatic artwork/screenshots, AltStore JSON sources)"
+CFBundleIdentifier = "org.iosonpixel.sweetstore"
+CFBundleShortVersionString = "1.0"
+CFBundleVersion = "1"
+files = { "AppIcon60x60@2x.png" = "521013620718dbd71f616c7cfc549c1d64e0301fe1e74a0e6870b622bb5e2f4e", "AppIcon60x60@3x.png" = "1e4a00dfe7e2ceb9cfab33b924a8fb4a573b9a3577f2d19b9512661f177c0002", "Info.plist" = "2dd77e62cd9430ae4ed2fa525d1adc13f929a0359a45a4db7f0f511aa795b03c", SweetStore = "d7ead92716b50cb10086924ffa0b8a5e5d909372b2702af1991b3fc56f3fdb43", "_CodeSignature/CodeResources" = "1c4d862dad3a219c936df1962b0de8862153f6ae62efe4a33451ee1581976c93" }
 
 [[bundle]]
 path = "/System/Library/Audio/Plug-Ins/HAL/RedwoodAudio.driver"
