@@ -12,12 +12,13 @@ The task file is the truth. Live view with activity and STALE flags: `pa tasks` 
 | [STR-05](STR-05.md) | App Store Stage C — on-device encrypted IPA + SINF download | STR-05/claude | tier 4 of 4 | 3/5 / 3/5 | heavy | no (uses an owner-owned app under the already signed-in research Apple ID) | STR-04 |
 | [HK-03](HK-03.md) | Agent tooling: cut shell bypass and context use (redfin-mcp fixes, Claude ctx nudges) | HK-03/claude | - | 3/5 / 2/5 | none | restart of the running MCP server after merge | nothing |
 
-## blocked (2)
+## blocked (3)
 
 | Task | Title | Owner | Priority | Value / complexity | Phone | Owner needed | Depends on |
 |---|---|---|---|---|---|---|---|
 | [LOC-03](LOC-03.md) | Gyroscope and compass | unassigned | tier 2 of 4 | 3/5 / 3/5 | light | no | nothing |
 | [STR-03](STR-03.md) | App Store Stage A — com_apple_driver_FairPlayIOKit shim (fairplayd.H2 + adid) | STR-03/antigravity | tier 4 of 4 | 3/5 / 4/5 | heavy (RAM boots + interactive AppStore/Settings logs) | no (RAM boot only; never flash) | STR-01, STR-02 |
+| [STR-11](STR-11.md) | App Store Stage H - ipatool in SweetStore: on-phone Apple ID login + encrypted IPA download | unassigned | tier 4 of 4 | 3/5 / 3/5 | medium (ipatool runs, SweetStore UI test) | yes: types their own Apple ID password and 2FA code on the phone (Step 3, Step 5) | STR-09 (SweetStore.app, done) |
 
 ## paused (3)
 
@@ -27,7 +28,7 @@ The task file is the truth. Live view with activity and STALE flags: `pa tasks` 
 | [MED-02](MED-02.md) | Camera: Time-lapse crash loop | unassigned | tier 3 of 4 | 2/5 / 3/5 | light | no | nothing |
 | [TEL-06b](TEL-06b.md) | Bluetooth HFP call audio | unassigned | tier 4 of 4 | 3/5 / 5/5 | heavy | Several calls with a BT headset. | TEL-06a |
 
-## todo (36)
+## todo (35)
 
 | Task | Title | Owner | Priority | Value / complexity | Phone | Owner needed | Depends on |
 |---|---|---|---|---|---|---|---|
@@ -62,7 +63,6 @@ The task file is the truth. Live view with activity and STALE flags: `pa tasks` 
 | [STR-07](STR-07.md) | App Store Stage E — AMFI, installd, and LaunchServices acceptance | unassigned | tier 4 of 4 | 3/5 / 3/5 | heavy | no | STR-06 |
 | [STR-08](STR-08.md) | App Store Stage F — launch and per-app validation | unassigned | tier 4 of 4 | 3/5 / 3/5 | heavy | optional (if testing an app that needs manual sign-in or interactive confirmation) | STR-07 |
 | [STR-10](STR-10.md) | Restore the Settings Apple ID banner — fix the type-20 AppleAccount loginDelegates credential | unassigned | tier 4 of 4 | 3/5 / 4/5 | medium (account probes; owner sign-in may be needed) | maybe (a fresh Apple ID sign-in to re-wire the credential) | STR-04 (the seamless completion mechanism is in place as the baseline) |
-| [STR-11](STR-11.md) | App Store Stage H - ipatool in SweetStore: on-phone Apple ID login + encrypted IPA download | unassigned | tier 4 of 4 | 3/5 / 3/5 | medium (ipatool runs, SweetStore UI test) | yes: types their own Apple ID password and 2FA code on the phone (Step 3, Step 5) | STR-09 (SweetStore.app, done) |
 | [SYS-07](SYS-07.md) | Research & design: Hardware-backed AppleKeyStore (SEP replacement) via QSEE / Titan M | unassigned | tier 4 of 4 | 3/5 (real hardware-sealed Keychain / Data Protection keys instead of stub keystore) / 5/5 | none for Phase 1 (research & security design); heavy for Phase 2 (QSEE/Titan M integration + boot/lock tests) | yes (sign-off on any key-wrapping / data-protection migration before touching persisted keychain data) | KMV-02 (kernel QSEECOM path makes QSEE Keymaster/Gatekeeper access much cleaner; helpful, not required for Phase 1) |
 | [TEL-09](TEL-09.md) | Visual Voicemail revisit | unassigned | tier 4 of 4 | 1/5 / 2/5 | light | no | nothing |
 | [TEL-10](TEL-10.md) | VoLTE / Wi-Fi calling research | unassigned | tier 4 of 4 | 2/5 / 5/5 | none | no | nothing |
