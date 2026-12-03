@@ -20,9 +20,6 @@ note_1116 = "Re-baselined from claude/redfin-handover-2026-11-16.md sections 1 a
 
 # What runs: image/kernel/cmdline. Never applied by state.py (no reboots): `cycle` / `boot` do that; diff checks kern.uuid and kern.bootargs.
 [boot]
-# The baseline every task starts from (= main): what the phone should be running. It may be a RAM (`fastboot boot`)
-# image; the boot slot is [flashed] below. 2026-12-02 (STR-03): rstr03j, STR-03's kernel (SweetFairPlay FairPlayIOKit
-# shim + backtrace fix, built over rdsp01b/GPU-06 baseline) on rint01's base, verified 12-02 18:33. Earlier: rdsp01b (HK-04), rint01 (INT-01). History: git log -p -- state/redfin.toml.
 image = "rstr03j"
 base = "rint01"
 kernel_dir = "builds/xnu/task_STR-03-f2b3baec39"
@@ -32,9 +29,8 @@ kernel_uuid = "309DC146-35AA-3B09-963B-4F25969AC84E"
 cmdline_file = "rstr03j/rstr03j.cmdline"
 bootargs = "debug=0xc serial=3 cpus=8 rd=ufsroot0 ufsrw=1 rootrw=1 unentitled_ios_sim_launch=1 ignition_level=1 launchd_unsecure_cache=1 wdt=-1 sweetfb_noconsole=1 sweetfb_hz=90 sweetusb=2 sweetgpufreq=4 sweetbattery=1 sweetgpu=1 sweetmtl=2 sectouch=1 sweethaptic=2 sweetbl=1 sweetnull=backboardd sweettorch=2 sweetcam=2 sweetcamdev=1 flamecpufreq=2 sweetbig=2 adsp=2 adsp_sleep=1 sndgpio=1 sound=4 mic=1 micgain=51 sweetbtnub=7 btbridge=1 sweetfbx=263 sectouchx=0xd sweetfbflip=1 sweetgov=4060 sweetrtcoff=1792779327 xram=15 sweetabp=15 sweetbb=31 sweetufs=15 sweetubwc=2 sweettouchid=1 sweetui90=29"
 
+# The boot slot: what a power press or a reset brings back. Changes only when the owner flashes (`pa flashed NAME --manifest FILE`); diff reports it apart from [boot], never as drift.
 [flashed]
-# The boot slot (what a power press or a reset boots): set with `pa flashed NAME --manifest FILE` after the
-# owner flashes an image; [boot] above is the baseline that should be running. state diff reports them apart.
 image = "rint01"
 kernel_dir = "builds/xnu/task_INT-01-e1ad86a2f2"
 kernel_branch = "main"
@@ -49,18 +45,15 @@ roots = [
   "/var/local",
   "/System/Library/Extensions/SweetMetal2.bundle",
   "/System/Library/Audio/Plug-Ins/HAL/RedwoodAudio.driver",
-  # 2026-11-27 (MED-03): vtvenus in VideoToolbox's own decoder slot (VT dlopens it in every process)
   "/System/Library/VideoDecoders/ExampleIPB.videodecoder",
   "/System/Library/xpc",
   "/Applications/SweetControl.app",
   "/Applications/SweetStore.app",
   "/private/var/containers/Shared/SystemGroup/systemgroup.com.apple.mobilegestaltcache/Library/Caches",
-  # 2026-11-18 Touch ID test: relinked iPhone 8 libBKDM1 + mesa biometrickitd plist (single files)
   "/usr/lib/libBKDM1.dylib",
   "/System/Library/LaunchDaemons/com.apple.biometrickitd.mesa.plist",
 ]
 ignore = [
-  # 2026-11-26: pa put/revert's own rollback copies, and the live HakiosMetal seed cache (read by m2shim/plugin, like cache/*)
   "*.st-prev",
   "*.st-reverted",
   "/var/local/hmetal/cache-seed/*",
@@ -73,7 +66,6 @@ ignore = [
   "/var/local/fw/rmtfs/*",
 ]
 volatile = [
-  # 2026-11-26: runtime state written by daemons / hakios-metal (markers, locks, trip records, live status)
   "/var/local/hmetal/intent/*",
   "/var/local/hmetal/trips/*",
   "/var/local/hmetal/ca/bbd-hm.tripped*",
@@ -156,24 +148,17 @@ scratch = "/var/local/scratch"
 "kern.sweet_voice_gain_tx" = 4
 "kern.sweet_clpc" = 15
 "kern.sweet_cm" = 1
-# 2026-12-02 (GPU-06): IOSurfaceLock waits for in-flight GPU writes (<= 1 s) and invalidates CPU cache (iOS
-# behaviour, xnu 1318/1319) so SplashBoard snapshot ASTC reads do not race GPU rasterization (cold-launch triangles).
 "kern.sweet_surf_coh" = 2
 
 # Runtime values diff checks but that are NOT written to the conf (kernel defaults, boot-args); apply sets them with sctl.
 [sysctl_expect]
-# 2026-11-18 baseline: set at boot by sweettouchid=1 (xnu ws-tid-k), checked only (kern.sweet_touchid_boot lists each errno)
-# 2026-11-29: kernel defaults from int-1129-p1 (1640 PWR-06), checked only
 "kern.sweet_reboot_fastboot" = 1
-# 2026-11-29: kernel defaults from int-1129 (1430 TEL-01, 1440 TEL-02, 1510/1511 LOC-03), checked only
 "kern.sweet_ipa_qtime" = 1
 "kern.sweet_dt_baseband" = 1
 "kern.sweet_gyro_deg" = 1
 "kern.sweet_sensors_devmotion" = 1
-# 2026-11-29: kernel defaults from 1520 (SEN-01), checked only
 "kern.sweet_bl_nits" = 1
 "kern.sweet_als_throttle" = 1
-# 2026-11-27: kernel defaults from 1680 (KMV-05) and 1610 (PWR-01), checked only
 "kern.sweet_cam_aesettle" = 2
 "kern.sweet_cam_afdone" = 1
 "kern.sweet_cam_antiband" = 50
@@ -244,7 +229,6 @@ scratch = "/var/local/scratch"
 "kern.sweet_mlink_idle_us" = 4000
 "kern.sweet_mqrtr_aux" = 1
 "kern.sweet_wifi_sig" = 35
-# 2026-11-20 (owner): camera switches of the private camera kernel ([boot] priv-simhold), set every boot via boot.conf: IFE pixel path for preview + stills, IOSurface in-use (1258). Were temp overrides lost on every reboot (stills fell back to 3088x2320 CPU path).
 "kern.sweet_ife" = 1
 "kern.sweet_surf_inuse" = 1
 "kern.sweet_mtl" = 2
@@ -273,7 +257,7 @@ scratch = "/var/local/scratch"
 "kern.sweet_qmi_plmnblip_ms" = 1500
 "kern.sweet_qmi_policy_file" = 1
 "kern.sweet_qmi_split_ms" = 300
-"kern.sweet_qmi_vocoder" = 1   # kernel default since TEL-04 (1450, sweet_qmux.c): real vocoder answers for call audio
+"kern.sweet_qmi_vocoder" = 1
 "kern.sweet_qmi_vocoder_type" = 16
 "kern.sweet_qmi_withhold_s" = 600
 "kern.sweet_qmux_cidfail" = 0
@@ -286,13 +270,9 @@ scratch = "/var/local/scratch"
 "kern.sweet_qmux_pds_ms" = 400
 "kern.sweet_qmux_reuse" = 1
 "kern.sweet_rpmh_recover" = 3
-# 2026-11-20 (owner): 1269 per-client RPMh bus votes on, 3 = aggregate + skip unchanged sends
 "kern.sweet_rpmh_agg" = 3
-# 2026-11-20 (owner): 1270 Venus IOMMU on (zero-copy buffers; venusctl/venusd use it with VENUSCTL_VMMU=1)
 "kern.sweet_vmmu" = 1
-# 2026-11-21 (owner): 1277 TCS completion: 3 = trigger + first polls with IRQs off, resend an ambiguous vote (rpmh_recover 3: a quarantined TCS is reclaimed at the next vote)
 "kern.sweet_rpmh_tcs" = 3
-# 2026-11-20 (owner): rpmh_recover 2 (was 0): a single RPMh vote timeout (seen twice with Venus power collapse/resume) no longer locks out all bus/power votes until a reboot; also set in boot.conf
 "kern.sweet_scangate_flag" = 1
 "kern.sweet_scangate_mode" = 1
 "kern.sweet_scangate_queue" = 1
@@ -325,7 +305,7 @@ scratch = "/var/local/scratch"
 "kern.sweet_voice_below_ear" = 240
 "kern.sweet_voice_below_spk" = 160
 "kern.sweet_voice_dtmflog" = 1
-"kern.sweet_voice_proxy" = 2   # kernel default since TEL-04 (1450, sweet_voice.c): Stage-4 /dev/redwood-voice call audio
+"kern.sweet_voice_proxy" = 2
 "kern.sweet_voice_proxy_gain_dl" = 0
 "kern.sweet_voice_proxy_gain_ul" = 0
 "kern.sweet_voice_proxy_opts" = 0
@@ -351,7 +331,6 @@ name = "mediaserverd"
 [[process]]
 name = "CommCenter"
 
-# wland, sensd, btd-bridge (and sweetlocd) moved into XNU in 1305..1308; userland binaries exit 0 early.
 [[process]]
 name = "fastrpcd"
 
@@ -376,6 +355,12 @@ name = "dropbearmulti"
 restart = "-"
 note = "ssh: never restarted by state.py"
 
+[[process]]
+name = "sweetfpcd"
+
+[[process]]
+name = "biometrickitd"
+
 
 # Single files. source = PF-relative path of the build output (builds/<target>/<ref>-<sha10>/NAME), agent/stage/..., "stock" (Apple, untouched) or "unknown" (provenance not found: resolve or retire).
 [[file]]
@@ -388,8 +373,8 @@ note = "vmd disabled 2026-10-29; job restored into /System/Library/xpc/launchd.p
 
 [[file]]
 path = "/System/Library/xpc/launchd.plist"
-source = "state/files/str03/launchd.plist-cb5934a6b4"
-sha256 = "cb5934a6b4d248f042cbb2ff9a50c6411dbc98b19c3689e4e7c980cac203b0cf"
+source = "state/files/str04/launchd.plist.appleidd"
+sha256 = "b62d27bebe5fe5abba7ab33444348e939b433cb2ee31af8e4cfe1754971e9c48"
 mode = "644"
 owner = "0:0"
 restart = "reboot"
@@ -972,6 +957,48 @@ source = "/home/rorya/ios-redfin/phone/boot/cell-data-up.sh"
 sha256 = "77fb2897f1b01c2369e38f3f89110c14f6a3bf042edd1c6bcb5c9a37c47c92b4"
 mode = "755"
 
+[[file]]
+path = "/var/local/bin/sweetfpcd"
+source = "builds/userland/privr-pm-6cf7951afc/sweetfpcd"
+sha256 = "9607d265676f98329d0986d60a7637ce2980276e2b8f005658b6abbbf3ccfaa4"
+mode = "755"
+owner = "0:0"
+target = "userland"
+ref = "privr-pm"
+sha = "6cf7951afc"
+restart = "sweetfpcd"
+note = "2026-11-25 (6fe11097): eliminate idle polling wakeups in watchdog and qsee hal_wait; launchd job com.redfin.sweetfpcd (KeepAlive SuccessfulExit=false). Previous a2e9e189."
+
+[[file]]
+path = "/var/local/bin/pvm"
+source = "builds/userland/c8d929506bc99c7159d599f18c278be68e2d9550-c8d929506b/pvm"
+sha256 = "305b43c5dc4ab7785d16519d486da1fe1ae7fdee11766396c1cc240735134b3a"
+mode = "755"
+
+[[file]]
+path = "/var/local/bin/surfinuse"
+source = "builds/tools/surfinuse-1258"
+sha256 = "278079d94a5e28c9d215b528e372088200dc7de0a9cd91c31f9948042bba556f"
+mode = "755"
+
+[[file]]
+path = "/var/local/appleid-construct"
+source = "state/files/str04/appleid-construct"
+sha256 = "d4acb9675babb3119aac51a3191e12ce9eee80c2bd95feffe28429e25a3e8844"
+mode = "755"
+
+[[file]]
+path = "/var/local/accountsd_wrap"
+source = "state/files/str04/accountsd_wrap"
+sha256 = "12b44682abb02420978c73ba561e50977c071d9bd0687b04ad2d8340b10c943f"
+mode = "755"
+
+[[file]]
+path = "/var/local/fix_cansave.dylib"
+source = "state/files/str04/fix_cansave.dylib"
+sha256 = "f8ff166e1121ffa14c700fc4e802bd590b111da361e7162e11bdcca0f2eae417"
+mode = "755"
+
 
 # Bundle directories: every file with its sha256; apply installs the whole bundle from source.
 [[bundle]]
@@ -1064,6 +1091,13 @@ note = "every installed file matches the source build"
 target = "metal2"
 ref = ""
 sha = "da1d8a3bf8"
+
+[[bundle]]
+path = "/var/local/fpc/ta"
+source = "firmware-copy"
+firmware = true
+files = { "fpctzappfingerprint.b00" = "1a5c5eb4296244f1189b1589d175720c4307807d14056c38f9b498463bf26794", "fpctzappfingerprint.b01" = "33b17d9f350bce5d867a88b041a35cdd5e2b73371516b5f03dfcb7192ea8b66e", "fpctzappfingerprint.b02" = "ef048bfdb15ad7127b6a6ab5a21a96a8167ba895162148b56e2c67daea706ebb", "fpctzappfingerprint.b03" = "8553f23b2bf81fd81151f3d47a8c1b98f4f93a96d379c5fa62430c2d1691ae6d", "fpctzappfingerprint.b04" = "15ade50a4b2c566be83fc5a019cf27c333ba33c4af5de0c4754f5fee673a9219", "fpctzappfingerprint.b05" = "aaf07cff6555293e06be8338d00bc06a188289cd23d867d49e790beafe0db8ca", "fpctzappfingerprint.b06" = "9fbe711e824651d845255cf12c0463171675fce8c2b50b47d5acbe98943d1410", "fpctzappfingerprint.b07" = "d54b474b9cc570635ab791297620110ebc35ce6a50002f65a59869d6374a9586", "fpctzappfingerprint.mdt" = "af350df5dd0dfdda7ddfc1781641e8d858579ffb99d55f7bfbf7d80062542f40" }
+note = "the stock FPC fingerprint TA from the phone's own vendor partition: never in git, never written by state.py"
 
 
 # Symlinks.
@@ -1345,7 +1379,7 @@ HM_HANG_BLAME=1
 *:HM_CA_IOSURFACE_COMPRESSION=0
 
 # (hm-int3) the stage cache's check, for the first days on cache format 2: one stage or kernel in 20 read from the
-# cache, the memo or a seed compiled again in the background and compared ("hm-cache: verify ok N of M" / "STALE").
+# cache, the memo or a seed compiled again in the background and compared (\"hm-cache: verify ok N of M\" / \"STALE\").
 # Back to 0 (the compiled default, off) once no STALE line has shown for a few days.
 *:HM_CACHE_VERIFY=20
 
@@ -1362,7 +1396,7 @@ HM_PREWARM=1
 #HM_SPEC_ASYNC=1
 # fold CA's constant scratch config struct (default 0). Part of the cache key: turning it on compiles every stage again
 #HM_SCRATCH_FOLD=1
-# the "compile: pipeline ..." wall/CPU lines (default: on with HM_PROF>=1)
+# the \"compile: pipeline ...\" wall/CPU lines (default: on with HM_PROF>=1)
 #HM_COMPILE_LOG=1
 # the pre-warm's start, seconds after QuartzCore's library is loaded (default 60)
 #HM_PREWARM_DELAY=60
@@ -1599,6 +1633,51 @@ content = """
 # Add only per-phone or temporary overrides here.
 """
 mode = "644"
+
+[[flag]]
+path = "/usr/lib/libBKDM1.dylib"
+secret = true
+sha256 = "c94b5e50076667056786d07dd14ef876b8569b09fb4594ae66cdf8228a66b49f"
+mode = "755"
+restart = "reboot"
+source_note = "Apple file: never in git, kept in the project folder / PF only"
+note = "relinked iPhone 8 20H392 libBKDM1 (fingerprint-bkdm1-relink-2026-11-18.md); copy lives in ~/fpr2/bkdm1/out/libBKDM1.v3.dylib"
+
+[[flag]]
+path = "/System/Library/LaunchDaemons/com.apple.biometrickitd.mesa.plist"
+secret = true
+sha256 = "03e2c5efdf8c918f3d78b5fa7148eedd0dc373ecfdcf8934c5ef217676ffb191"
+mode = "644"
+restart = "reboot"
+source_note = "Apple file: never in git, kept in the project folder / PF only"
+note = "iPhone 8 biometrickitd.mesa plist; reference only, launchd reads the job from the merged launchd.plist"
+
+[[flag]]
+path = "/var/local/fpc/gk-test.pw"
+secret = true
+sha256 = "b1eefae198b3a7e1e8313f10263f48223082cec709bb0127a61d23f61604ccbb"
+mode = "600"
+note = "STOP-GAP enrol credential (gk-test-file) until the kernel-derived GK password (audit 5.4); not needed for matching"
+
+[[flag]]
+path = "/private/var/containers/Shared/SystemGroup/systemgroup.com.apple.mobilegestaltcache/Library/Caches/com.apple.MobileGestalt.plist"
+secret = true
+sha256 = "8800e186306a0d8a6c117ba58884d8948d01b95d63e3d68a071fffc0bbdd575a"
+source = "<PF copy of the phone's MG cache with the keys below>"
+restart = "reboot"
+note = "CacheExtra 8Shl+AdVKo09f1Sldkb0kA (touch-id) = true (isTouchIDPlatform, libBKDM1 init), z5G/N9jcMdgPm8UegLwbKg = true (lock-screen padlock, touchid-lockui), and lo3szoQ4sLy7o3+ZD0GcAQ (ambient-light-sensor) = true (SEN-01 Settings Auto-Brightness switch). MG rewrites this file: re-adopt after any MG rebuild"
+
+[[flag]]
+path = "/var/local/sweettidui"
+sha256 = "aaa9402664f1a41f40ebbc52c9993eb66aeb366602958fdfaa283b71e64db123"
+mode = "644"
+note = "1-byte switch file (\"h\") for the Touch ID lock-screen UI (SweetFPS padlock)"
+
+[[flag]]
+path = "/var/local/fpc/allow-match"
+sha256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+mode = "600"
+note = "empty marker file: sweetfpcd allows matching"
 
 
 # Must NOT exist. diff lists them while present; `apply --retire` moves them to /var/local/scratch/retired-DATE/.
@@ -3942,97 +4021,6 @@ reason = "old sensd variant (1970 date, 106800 B): no source found on any branch
 path = "/System/Library/Audio/Plug-Ins/HAL/RedwoodAudio.driver/RedwoodAudio.pre-s4"
 reason = "backup binary (dcc81fd) kept inside the plug-in bundle: the build has it in builds/userland"
 
-# ---- 2026-11-18 Touch ID native start (BASELINE, owner-confirmed; touchid-integration-2026-11-18.md) ----
-# Kernel: ws-tid-k ec02376 (Touch ID line incl. boot-arg sweettouchid). The switch set comes from
-# the boot-arg sweettouchid=1 in the image cmdline (agent/stage/cmdline.bb19u15-ubwc2-xr13-tid2), NOT from [sysctl]:
-# the conf is applied by sensdprobe after launchd starts, too late for biometrickitd's IOKit launch event.
-
-[[flag]]
-path = "/usr/lib/libBKDM1.dylib"
-secret = true
-sha256 = "c94b5e50076667056786d07dd14ef876b8569b09fb4594ae66cdf8228a66b49f"
-mode = "755"
-restart = "reboot"
-source_note = "Apple file: never in git, kept in the project folder / PF only"
-note = "relinked iPhone 8 20H392 libBKDM1 (fingerprint-bkdm1-relink-2026-11-18.md); copy lives in ~/fpr2/bkdm1/out/libBKDM1.v3.dylib"
-
-[[flag]]
-path = "/System/Library/LaunchDaemons/com.apple.biometrickitd.mesa.plist"
-secret = true
-sha256 = "03e2c5efdf8c918f3d78b5fa7148eedd0dc373ecfdcf8934c5ef217676ffb191"
-mode = "644"
-restart = "reboot"
-source_note = "Apple file: never in git, kept in the project folder / PF only"
-note = "iPhone 8 biometrickitd.mesa plist; reference only, launchd reads the job from the merged launchd.plist"
-
-[[file]]
-path = "/var/local/bin/sweetfpcd"
-source = "builds/userland/privr-pm-6cf7951afc/sweetfpcd"
-sha256 = "9607d265676f98329d0986d60a7637ce2980276e2b8f005658b6abbbf3ccfaa4"
-mode = "755"
-owner = "0:0"
-target = "userland"
-ref = "privr-pm"
-sha = "6cf7951afc"
-restart = "sweetfpcd"
-note = "2026-11-25 (6fe11097): eliminate idle polling wakeups in watchdog and qsee hal_wait; launchd job com.redfin.sweetfpcd (KeepAlive SuccessfulExit=false). Previous a2e9e189."
-
-[[bundle]]
-path = "/var/local/fpc/ta"
-source = "firmware-copy"
-firmware = true
-files = { "fpctzappfingerprint.b00" = "1a5c5eb4296244f1189b1589d175720c4307807d14056c38f9b498463bf26794", "fpctzappfingerprint.b01" = "33b17d9f350bce5d867a88b041a35cdd5e2b73371516b5f03dfcb7192ea8b66e", "fpctzappfingerprint.b02" = "ef048bfdb15ad7127b6a6ab5a21a96a8167ba895162148b56e2c67daea706ebb", "fpctzappfingerprint.b03" = "8553f23b2bf81fd81151f3d47a8c1b98f4f93a96d379c5fa62430c2d1691ae6d", "fpctzappfingerprint.b04" = "15ade50a4b2c566be83fc5a019cf27c333ba33c4af5de0c4754f5fee673a9219", "fpctzappfingerprint.b05" = "aaf07cff6555293e06be8338d00bc06a188289cd23d867d49e790beafe0db8ca", "fpctzappfingerprint.b06" = "9fbe711e824651d845255cf12c0463171675fce8c2b50b47d5acbe98943d1410", "fpctzappfingerprint.b07" = "d54b474b9cc570635ab791297620110ebc35ce6a50002f65a59869d6374a9586", "fpctzappfingerprint.mdt" = "af350df5dd0dfdda7ddfc1781641e8d858579ffb99d55f7bfbf7d80062542f40" }
-note = "the stock FPC fingerprint TA from the phone's own vendor partition: never in git, never written by state.py"
-
-[[flag]]
-path = "/var/local/fpc/gk-test.pw"
-secret = true
-sha256 = "b1eefae198b3a7e1e8313f10263f48223082cec709bb0127a61d23f61604ccbb"
-mode = "600"
-note = "STOP-GAP enrol credential (gk-test-file) until the kernel-derived GK password (audit 5.4); not needed for matching"
-
-[[flag]]
-path = "/private/var/containers/Shared/SystemGroup/systemgroup.com.apple.mobilegestaltcache/Library/Caches/com.apple.MobileGestalt.plist"
-secret = true
-sha256 = "8800e186306a0d8a6c117ba58884d8948d01b95d63e3d68a071fffc0bbdd575a"
-source = "<PF copy of the phone's MG cache with the keys below>"
-restart = "reboot"
-note = "CacheExtra 8Shl+AdVKo09f1Sldkb0kA (touch-id) = true (isTouchIDPlatform, libBKDM1 init), z5G/N9jcMdgPm8UegLwbKg = true (lock-screen padlock, touchid-lockui), and lo3szoQ4sLy7o3+ZD0GcAQ (ambient-light-sensor) = true (SEN-01 Settings Auto-Brightness switch). MG rewrites this file: re-adopt after any MG rebuild"
-
-[[flag]]
-path = "/var/local/sweettidui"
-sha256 = "aaa9402664f1a41f40ebbc52c9993eb66aeb366602958fdfaa283b71e64db123"
-mode = "644"
-note = "1-byte switch file (\"h\") for the Touch ID lock-screen UI (SweetFPS padlock)"
-
-[[flag]]
-path = "/var/local/fpc/allow-match"
-sha256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
-mode = "600"
-note = "empty marker file: sweetfpcd allows matching"
-
-[[process]]
-name = "sweetfpcd"
-
-[[process]]
-name = "biometrickitd"
-
-# 2026-11-19 camera wrap-up (redfin-int c8d9295): phone tools and camera plug-in flags (docs/history/NOTES.md "Camera ..." lines).
-# camera-ife / camera-ife-still only act with a kernel that has the IFE sysctls (private camera kernel); otherwise the plug-in falls back to RAW10.
-[[file]]
-path = "/var/local/bin/pvm"
-source = "builds/userland/c8d929506bc99c7159d599f18c278be68e2d9550-c8d929506b/pvm"
-sha256 = "305b43c5dc4ab7785d16519d486da1fe1ae7fdee11766396c1cc240735134b3a"
-mode = "755"
-
-[[file]]
-path = "/var/local/bin/surfinuse"
-source = "builds/tools/surfinuse-1258"
-sha256 = "278079d94a5e28c9d215b528e372088200dc7de0a9cd91c31f9948042bba556f"
-mode = "755"
-
-
-# 2026-11-26 (manifest adopted from the phone): stale copies and test leftovers found by state diff; cleanup = pa state apply --retire (owner OK first)
 [[retired]]
 path = "/var/local/hmetal/SweetMetal2-shim.bundle.int2-knowngood"
 reason = "old hakios-metal stage/seed/bundle copy: the git manifest history is the backup now"
@@ -4505,8 +4493,6 @@ reason = "pre-change backup / old experiment copy: the git manifest history is t
 path = "/var/local/sweetctl/knobs.json.pre-n12"
 reason = "pre-change backup / old experiment copy: the git manifest history is the backup now"
 
-
-
 [[retired]]
 path = "/var/local/camera-tsfix"
 reason = "2026-11-27 KMV-05 (owner OK): now kern.sweet_cam_tsfix (kernel default)"
@@ -4590,3 +4576,4 @@ reason = "2026-11-27 HK-01 (owner OK): nothing reads it: the installed SweetFPS 
 [[retired]]
 path = "/var/local/loc.on"
 reason = "2026-11-29 SYS-03/LOC-02: kernel GNSS bridge 1307 supersedes legacy userland sweetlocd; xtrafetch runs unconditionally"
+
