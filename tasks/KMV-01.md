@@ -2,8 +2,8 @@
 
 | | |
 |---|---|
-| State | todo |
-| Owner | unassigned |
+| State | done |
+| Owner | antigravity |
 | Branch | `task/KMV-01` (worktree `~/wt/KMV-01`) |
 | Priority | tier 2 of 4 (2026-11-26 ranking) |
 | Category | Userland -> kernel |
@@ -56,7 +56,7 @@ All checks pass with venusd absent; kill-safety problem gone (a crashing client 
 - **Wire protocol**: reuses `struct venusd_msg` (96 bytes, `VENUSD_MAGIC`, `VENUSD_VERSION = 3`) and `struct venusd_enc_open` (64 bytes) verbatim so `vtvenus.c`, `vtvenc.c`, and `venusc.c` keep their state machines intact via a thin transport abstraction (`phone/video/venus_xport.h`).
 - **External method selectors**:
   - `SVENUS_SEL_SEND (0)`: `structureInput` = `struct venusd_msg` (96 B), `scalarInput[3]` = `{ payload_uaddr, payload_len, timeout_ms }`. Copies payload in (`<= VENUSD_MAX_AU = 8 MiB`), enforces TX backpressure (blocks interruptibly while Venus input slots are full), and dispatches to the worker thread.
-  - `SVENUS_SEL_RECV (1)`: `scalarInput[3]` = `{ payload_uaddr, payload_cap, timeout_ms }`, `structureOutput` = `struct venusd_msg` (96 B), `scalarOutput[1]` = `{ needed_len }`. Pops next queued message for this client (or sleeps up to `timeout_ms`, returning `kIOReturnTimeout`; if `msg.len > payload_cap`, returns `kIOReturnNoSpace` with `needed_len = msg.len` without popping so the client grows its buffer and retries).
+  - `SVENUS_SEL_RECV (1)`: `scalarInput[3]` = `{ payload_uaddr, payload_cap, timeout_ms }`, `structureOutput` = `struct venusd_msg` (96 B), `scalarOutput[1]` = `{ needed_len }`. Pops next queued message for this client (or sleeps up to `timeout_ms`, returning `kIOReturnTimeout`; if `msg.len > payload_cap`, returns `kIOReturnSuccess` with `structureOutputSize = 0` and `needed_len = msg.len` without popping — because XNU `IOUserClient` skips `scalarOutput` copy-out on error returns — so the client grows its buffer and retries).
   - `SVENUS_SEL_SHUTDOWN (2)`: marks connection shutting down and wakes blocked `SEND`/`RECV` threads immediately (semantic equivalent of `shutdown(fd, SHUT_RDWR)`).
   - `SVENUS_SEL_INFO (3)`: `structureOutput` = `struct sweet_venus_info` (64 B: abi_version, kernel_active, hw_up, pc_down, fault, sess_state, clients, sessions, pc_count, etc.).
 
@@ -84,11 +84,27 @@ All checks pass with venusd absent; kill-safety problem gone (a crashing client 
   - **Userland**: `builds/userland/task_KMV-01-feb73c4896/` (`venusd` `8a9bb975...`, `venusc` `3a832cff...`, `vtvenus.dylib` `fc76710c...`, `vtvenc.dylib` `c96e995e...`, zero new warnings, `IOKit` linkage verified).
   - **Host test**: `cc -O2 -Wall -Wextra -Werror phone/video/test/kmv01_test.c -lm` -> `ALL PASS`.
 
-#### On-device test checklist (once phone is available)
-1. Boot `task_KMV-01-2f11beccac` via `pa cycle` (boots with `kern.sweet_venus_kernel=0` safe default; verify `pa snap --short` = `verified` and `sysctl kern.sweet_venus_kernel kern.sweet_venus_state`).
-2. Stage updated `venusd`, `venusc`, `vtvenus.dylib` (`/System/Library/VideoDecoders/ExampleIPB.videodecoder` + `/var/local/lib/vtvenus.dylib`), and `vtvenc.dylib` (`/var/local/lib/vtvenc.dylib`) via `pa put`.
-3. Verify `venusd` stops cleanly (`sysctl -w kern.sweet_venus_kernel=1`, stop running `venusd` cleanly via `SIGTERM`, verify launchd does not keep it running because `venusd` exits 0).
-4. Stage A — firmware + decode: run `venusc` on test clip (socket-copy and `--surf` credited IOSurface paths); inspect `sysctl kern.sweet_venus_state` and `pa klog --digest`; confirm power collapse ~1.5 s after close (`pc=1`, `pc_n=1`).
-5. Stage B — encode: restart `mediaserverd`, run `vtenc_test` 1080p H.264 90/90 frames at bitrate (firmware VBR + CBR) and HEVC, plus Camera 1080p30 recording.
-6. Stage C — kill-safety: `kill -9` a client (`venusc` / `mediaserverd`) mid-session, verify kernel cleans up cleanly (`sess=0`, `vmmu=0/0KB`), power collapses after 1.5 s, and the next session succeeds without reboot.
-7. Once verified: flip `sv_kernel_on` default from `0` to `1` in `sweet_venus.c`, update `state/redfin.toml` & `devices/redfin/device.conf`, run 10-min smoke test, and merge into `main`.
+#### On-device Bring-up & Verification (2026-12-04, phone `rkmv01b` -> `rkmv01c` -> `rkmv01d`)
+- **Bugs found & fixed during live bring-up (`5d999d61` / `297ff714`)**:
+  1. `SVENUS_SEL_RECV` buffer-grow copy-out: XNU `IOUserClient` omits `scalarOutput` copy-out when `externalMethod` returns non-zero (`kIOReturnNoSpace`). Changed `SweetVenus.cpp` to return `kIOReturnSuccess` with `structureOutputSize = 0` and `scalarOutput[0] = needed` (and updated `venus_xport.h` to grow `*buf` and retry on `m_sz == 0 && needed > 0`).
+  2. `SV_MSG_CLOSE` / `owner_drop_pending` close race: if `clientClose()` arrived while `sv_worker_thread` was inside `sv_sess_end("close")`, `sv.owner` became `-1` before the worker loop re-checked `owner_drop_pending`, leaving `IOServiceClose` waiting. Fixed in `sv_sess_end()` (clears `sv.owner = -1` and wakes `owner_drop_pending` under `sv_lock`) and `sv_worker_thread` (scans all slots for stale `owner_drop_pending`).
+- **All acceptance checks passed with `venusd` absent and `/var/run/venusd.sock` absent**:
+  - **Firmware + sys init + decode (`rkmv01c`)**:
+    - Cold bring-up + `OPEN` in **182 ms** (`VIDEO.IR.1.2-00068-PROD-2`, CB6, VMMU attached).
+    - `venusc /var/local/testclip.h264 /dev/null` (copy-out): **300/300 frames**, power collapse #1 after 1500 ms idle (`pc=1`, `vmmu=0/0KB`, `fsr=0x0`).
+    - `venusc --surf /var/local/testclip.h264 /dev/null`: **9 ms** resume from power collapse, **300/300 frames at 438.9 fps** (270 credited `SweetSurface`, 30 copy-out, 0 handed back).
+    - `vtdecode --raw /var/local/testclip.h264 --hw require`: **300/300 frames at 316.2 fps**, 0 dropped, 0 errors via `mediaserverd` + `ExampleIPB.videodecoder`.
+  - **Encode + Camera 1080p30 recording (`rkmv01c`)**:
+    - `vtenc_test -R -c avc1 -s 1920x1080 -n 90 -f 30 -b 8000000`: **90/90 zero-copy frames** (3 sync, 0 dropped, 0 errors), **7926 kbit/s** at 31.2 fps, CVP secure non-pixel persist (`CB12 SMR16`), firmware VBR RC, clean power collapse.
+    - `vtenc_test -R -c hvc1 -s 1920x1080 -n 90 -f 30 -b 8000000`: **90/90 zero-copy frames**, **7964 kbit/s** at 31.4 fps.
+    - Round-trip 1080p decode (`venusc --surf` / `--hevc --surf`): H.264 **90/90 at 86.0 fps**, HEVC **90/90 at 99.7 fps** (100% credited surfaces).
+    - Copy-input encode (`vtenc_test -R -p own -s 1280x720 -n 60 -b 4000000`): **60/60 at 3968 kbit/s**.
+    - Live `Camera.app` 1080p30 HEVC recording (`IMG_0303.MOV`, 2.06 MB): **158/158 zero-copy frames at 30.6 fps, 3067 kbit/s**, clean power collapse; AVFoundation/VideoToolbox playback via `vtdecode IMG_0303.MOV`: **158 frames at 109.7 fps** (hardware decoder).
+  - **Kill-safety (`rkmv01c`)**:
+    - `kill -9` mid-decode (`venusc --surf`, session 14): kernel logged `client closed`, unmapped 43 VMMU mappings (`0/0KB`), power-collapsed after 1500 ms; immediate next decode passed **300/300 at 439.9 fps**.
+    - `kill -9` mid-encode (`vtenc_test` 1080p zero-copy, session 16 at 31/120 frames): kernel logged `client closed`, unmapped 19 VMMU mappings (`0/0KB`), power-collapsed after 1500 ms; immediate next 1080p encode passed **60/60 at 7898 kbit/s**.
+  - **Fallback check**: setting `kern.sweet_venus_kernel=0` cleanly triggered `Venus down (kern.sweet_venus_kernel=0)` (`up=0 pc=0 vmmu=0/0KB fsr=0x0`).
+- **Final default-on build & manifest (`rkmv01d`, `kern.sweet_venus_kernel=1` default)**:
+  - **XNU**: `builds/xnu/task_KMV-01-d58db76fcb/kernel.development.sweet.gz` (`sha256 7c576666cdfc...`, `kern.uuid 0C86727F-726B-39F3-A0A7-09F7C41C4D09`, ISA check ok, private camera overlay applied).
+  - **Userland**: `builds/userland/task_KMV-01-5d999d6192/` (`venusd` `8a9bb975...`, `venusc` `4057bc60...`, `vtvenus.dylib` / `ExampleIPB.videodecoder` `a44141ff...`, `vtvenc.dylib` `f69153e4...`).
+  - **Cold boot & smoke test (`rkmv01d` verified)**: `venusd` exited 0 at boot (`NO_VENUSD`, `/var/run/venusd.sock` absent), `venusc --surf` 300/300 (431.4 fps, 100% credited surfaces), `vtdecode --raw --hw require` 300/300 (179.9 fps), 1080p H.264 60/60 (7898 kbit/s) + HEVC 60/60 (7918 kbit/s), power collapse (`pc=1`, `vmmu=0/0KB`, `fsr=0x0`), Wi-Fi (DNS/HTTPS 200), cellular (LTE registered, 3 bars), audio, display/touch, Metal all on `hm`, zero panics or new crashes over 10+ min uptime.
