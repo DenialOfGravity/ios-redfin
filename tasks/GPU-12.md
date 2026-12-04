@@ -2,8 +2,8 @@
 
 | | |
 |---|---|
-| State | todo |
-| Owner | unassigned |
+| State | doing |
+| Owner | GPU-12/antigravity |
 | Branch | `task/GPU-12` (worktree `~/wt/GPU-12`) |
 | Priority | - |
 | Value / complexity | ?/5 / ?/5 |
@@ -28,4 +28,4 @@
 ## Stop and report if
 
 ## Result log
-
+- 2026-12-04 23:38 GPU-12/antigravity [rtel12d (8B44402C)]: starting: OOM purge hook, memoryless MSAA/depth, dormant switches A/B, GMU slumber and DCVS v2
