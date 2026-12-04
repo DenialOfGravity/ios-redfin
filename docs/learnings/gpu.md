@@ -21,3 +21,7 @@ Evidence: iOS 16.7.16 DSC disassembly + kernelcache + sweet_a6xx.c + SweetFrameb
 ### L5 · 2026-12-04 23:57 · GPU-12/antigravity · rtel12d (8B44402C) · observed
 GPU-08 Phase 1 audit: global Apple4+ breaks QuartzCore and CoreImage (_CIMetalDeviceGetFeatures reads supportsFamily:1004 directly and emits unimplemented tile shaders/imageblocks + Tier2 RW textures); HM_XR10=1 blows the 11.1 ms 90 Hz budget (uncompressed 8 Bpp RGBA16Float + 3.84 ms xr_encode). Safe positive-ROI paths are HM_NONUNIFORM_TG (compute) and selective HM_APPLE3 + quad_* (keeping HM_XR10=0, HM_VTMTS=0, Safari HM_CA_B3A8=0).
 Evidence: iOS 16.7 DSC Metal/QuartzCore/CoreImage/MPSCore/Espresso audit + phone/hmetal (tasks/GPU-08.md)
+
+### L6 · 2026-12-05 00:18 · GPU-12/antigravity · rtel12d (8B44402C) · observed
+Maps allocates a 44.3 MB 4x MSAA colour + 14.1 MB depth MTLStorageModeMemoryless pair every frame that is never bound in 2D panning. HM_MEMLESS_LAZY=1 (default) defers GPU BO creation until first bind (liveTex), cutting Maps kernel BO allocs 6.8x (1858->274), halving median GPU time (11.7->6.4 ms), and lifting Maps cold pacing to 68.0% on-time (gpu>vs 51.9%->31.1%).
+Evidence: GPU-12 HM_MEMLESS_LOG + Maps pacing dumps + mosaic 16/16 on rtel12d
