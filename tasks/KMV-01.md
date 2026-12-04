@@ -65,3 +65,30 @@ All checks pass with venusd absent; kill-safety problem gone (a crashing client 
 - `kern.sweet_venus_state` (RD string), `kern.sweet_venus_pc_ms` (RW uint, 1500), `kern.sweet_venus_idle_s` (RW uint, 0), `kern.sweet_venus_debug` (RW uint, 0x18), `kern.sweet_venus_verbose` (RW int, 0), `kern.sweet_venus_bus` (RW int, 1).
 - Reuses KMV-05 sysctls `kern.sweet_venus_on`, `kern.sweet_venus_hwrc`, `kern.sweet_venus_rpmh_soft`, `kern.sweet_venus_hevc`.
 - `venusd` checks `kern.sweet_venus_kernel != 0` at startup and exits `0` immediately (not restarted by launchd), matching `wland`/`sensd`.
+#### Offline Implementation & Build Verification (2026-12-04, no device used)
+- **Branch / worktree**: `task/KMV-01` at `~/wt/KMV-01` (branched from `main` @ `659fb200`).
+- **Kernel changes (`xnu/src`)**:
+  - `bsd/dev/sweet_venus_abi.h`: shared wire/selector ABI (`SVENUS_SEL_SEND/RECV/SHUTDOWN/INFO`, `sweet_venus_msg`, `sweet_venus_enc_open`, `sweet_venus_info`).
+  - `bsd/dev/sweet_venus.c`: full kernel Venus/IRIS1 driver (MMIO, clock/GDSC safety gates, raise-only `cx.lvl` + TBU vote + RPMh BCM client-4 aggregation, Lucid PLL0, SMMU window + CVP secure non-pixel bank + `hyp_assign`, VFS firmware loader via `vnode_lookup`/`vn_rdwr`/`vnode_put`, PAS SMC lifecycle + LEFT POWERED latch, HFI queues + `tx_req` doorbell + `A2HWD` watchdog + `SESSION_ABORT`, H.264/HEVC SPS parsers, H.264/HEVC decode with `SEQUENCE_CHANGED` reconfig + direct `SweetSurface` `VD_CREDIT`, H.264/HEVC encode with zero-copy `SweetSurface` + firmware VBR/CBR RC + integer fixed-point QP, idle power collapse + RPMh soft-recovery resume, worker thread, client RX/TX queues, kill-safe teardown).
+  - `iokit/Kernel/arm/SweetVenus.cpp`: `SweetVenus` IOService + `SweetVenusUserClient` (`clientClose()` tears down owned session and releases VMMU/surfaces).
+  - `bsd/dev/sweet_vmmu.c` + `iokit/Kernel/arm/SweetVideoMMU.cpp`: kernel-internal `sweet_vmmu_k_*` API (`VM_KERN_CLIENT = -2`) and `sweet_venus_surf_*` helpers (`SweetSurface` direct kernel access, coherence lock/unlock, seed bump).
+  - `bsd/dev/sweet_flags.c` + `bsd/dev/sweet_rpmh.c`: exported getters `sweet_flag_venus_*`, `sweet_rpmh_last_vote`, `sweet_rpmh_agg_get`.
+  - Wired into `bsd/conf/files`, `iokit/conf/files.arm64`, `bsd/dev/sweet_ufs.c` (`sweet_venus_init`), and `iokit/Kernel/arm/SweetKeyStore.cpp` (`sweet_venus_publish`).
+- **Userland changes (`phone/video`)**:
+  - `venus_xport.h`: dual transport (`SweetVenus` IOUserClient when `kern.sweet_venus_kernel != 0`, transparent fallback to `/var/run/venusd.sock`, override `VENUS_FORCE_SOCK=1`).
+  - `vtvenus.c`, `vtvenc.c`, `venusc.c`, `build.sh`: switched to `venus_xport.h` + linked `-framework IOKit`.
+  - `venusd.c`: exits `0` immediately when `kern.sweet_venus_kernel != 0` (launchd does not restart it).
+  - `test/kmv01_test.c`: host unit test verifying ABI struct sizes/offsets/enums, fixed-point QP accuracy (`max_diff=0` across 320 cases), and BCM bus math.
+- **Built artifacts (ready for phone testing)**:
+  - **XNU**: `builds/xnu/task_KMV-01-2f11beccac/kernel.development.sweet.gz` (`sha256 e3602780514b...`, ISA check ok, private camera overlay applied, 107 linked symbols verified via `llvm-nm`).
+  - **Userland**: `builds/userland/task_KMV-01-feb73c4896/` (`venusd` `8a9bb975...`, `venusc` `3a832cff...`, `vtvenus.dylib` `fc76710c...`, `vtvenc.dylib` `c96e995e...`, zero new warnings, `IOKit` linkage verified).
+  - **Host test**: `cc -O2 -Wall -Wextra -Werror phone/video/test/kmv01_test.c -lm` -> `ALL PASS`.
+
+#### On-device test checklist (once phone is available)
+1. Boot `task_KMV-01-2f11beccac` via `pa cycle` (boots with `kern.sweet_venus_kernel=0` safe default; verify `pa snap --short` = `verified` and `sysctl kern.sweet_venus_kernel kern.sweet_venus_state`).
+2. Stage updated `venusd`, `venusc`, `vtvenus.dylib` (`/System/Library/VideoDecoders/ExampleIPB.videodecoder` + `/var/local/lib/vtvenus.dylib`), and `vtvenc.dylib` (`/var/local/lib/vtvenc.dylib`) via `pa put`.
+3. Verify `venusd` stops cleanly (`sysctl -w kern.sweet_venus_kernel=1`, stop running `venusd` cleanly via `SIGTERM`, verify launchd does not keep it running because `venusd` exits 0).
+4. Stage A — firmware + decode: run `venusc` on test clip (socket-copy and `--surf` credited IOSurface paths); inspect `sysctl kern.sweet_venus_state` and `pa klog --digest`; confirm power collapse ~1.5 s after close (`pc=1`, `pc_n=1`).
+5. Stage B — encode: restart `mediaserverd`, run `vtenc_test` 1080p H.264 90/90 frames at bitrate (firmware VBR + CBR) and HEVC, plus Camera 1080p30 recording.
+6. Stage C — kill-safety: `kill -9` a client (`venusc` / `mediaserverd`) mid-session, verify kernel cleans up cleanly (`sess=0`, `vmmu=0/0KB`), power collapses after 1.5 s, and the next session succeeds without reboot.
+7. Once verified: flip `sv_kernel_on` default from `0` to `1` in `sweet_venus.c`, update `state/redfin.toml` & `devices/redfin/device.conf`, run 10-min smoke test, and merge into `main`.
