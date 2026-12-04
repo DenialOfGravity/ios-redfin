@@ -35,3 +35,33 @@ A kernel Venus driver (IOKit service + user client) owns firmware, HFI queues, s
 All checks pass with venusd absent; kill-safety problem gone (a crashing client can't wedge the hardware).
 
 ## Result log
+### 2026-12-04: Architecture & User-Client ABI Design (offline implementation)
+
+#### Responsibilities moved from `venusd` into XNU
+1. **Hardware power & clocks (`xnu/src/bsd/dev/sweet_venus.c`)**:
+   - Direct MMIO mappings (`ml_io_map_unmappable`) for GCC (`0x00100000`), VIDEO_CC (`0x0ab00000`), Venus core (`0x0aa00000`), SMMU (`0x15000000`), efuse (`0x00786000`), TBU (`0x15182000`), cmd-db (`0x80860000`), PIL carve-out (`0x86a00000` + 5 MB), HFI queue block (`0xa2600000` + 4 MB), and CVP secure persist slot (`0xac900000` + 1 MB).
+   - Preserves all hardware safety invariants: `vcc_gate` / `core_gate` (3 reads, 1 ms apart), `tbu_ok`, `ahb_hwctl_clear`/`restore`, raise-only `cx.lvl` voting (never ARC 0), `mnoc_sf_0_tbu` hlos1 vote (`0x17d054`), BCM client-4 (`venus`) voting via `sweet_rpmh_vote`, Lucid PLL0 (`240/338/365 MHz` + efuse check), `video_cc_xo`, GDSCs `mvsc`/`mvs0`/`mvs1` (CVP), and strict **LEFT POWERED** fault latch if PAS shutdown fails.
+   - Replaces `setjmp`/`longjmp` STOP unwind with explicit error propagation (`-EIO`), SFR dump, and `hw_down()` recovery (never panics).
+2. **Firmware loading & SMMU**:
+   - Reads `/vendor/firmware/venus.mdt` + `venus.bNN` (fallback `/var/local/fw/venus/`) via VFS (`vnode_open`/`vn_rdwr`) and authenticates via `sweet_smc` PAS (`supported`/`init_image`/`mem_setup`/`auth_and_reset`/`shutdown` + `SCM_MP_VIDEO_VAR` + `SCM_VIDEO_SET_STATE`).
+   - Sets up the SMMU window bank (`0x1380/0x13a0/0x13c0/0x13e0/0x1360`, L1/L2 at `0xa29fe000`) and attaches `sweet_vmmu` directly in-kernel (`sweet_vmmu_k_attach`), plus the secure non-pixel bank (`0x1304/0xe0`) + `hyp_assign` (`VMID_HLOS <-> VMID_CP_NP`) for encoder firmware RC persist buffers.
+3. **HFI engine, sessions, zero-copy `SweetSurface`, power collapse & watchdog**:
+   - Dedicated kernel worker thread (`sweet_venus_worker`) owns all Venus hardware access, HFI `cmdq`/`msgq`/`dbgq`, `tx_req` doorbell (once per drain pass), `A2HWD` watchdog checks, `SESSION_ABORT` fallback on close-step timeouts, H.264 & HEVC 8-bit Main decode (with `SEQUENCE_CHANGED` reconfig + `VD_CREDIT`/`VD_UNCREDIT` direct kernel `SweetSurface` placement + coherence/seed updates), H.264 & HEVC encode (zero-copy `SweetSurface` VMMU mapping + fallback direct kernel plane copy, firmware VBR/CBR RC via `kern.sweet_venus_hwrc` + constant QP + dynamic `VD_ENC_QP`/`VD_ENC_RATE`), and idle power collapse (`kern.sweet_venus_pc_ms`, default 1500 ms, strict `PC_READY + WFI` check, up to 10 skips before full down; RPMh soft-recovery retries on resume via `kern.sweet_venus_rpmh_soft`).
+   - All session buffers use ordinary wired kernel pages mapped into the Venus SMMU bank via new kernel-internal `sweet_vmmu_k_*` APIs (`sweet_vmmu.c` + `SweetVideoMMU.cpp`), keeping `/dev/vmmu` intact for `venusctl`/`venusd`.
+
+#### IOKit Service & `IOUserClient` ABI (`xnu/src/iokit/Kernel/arm/SweetVenus.cpp`, `phone/video/venus_xport.h`)
+- **Service name**: `SweetVenus` (published on `IOService::getResourceService()`, `kIOUserClientClassKey = "SweetVenusUserClient"`).
+- **`IOServiceOpen(svc, mach_task_self(), 0, &conn)`**: succeeds only when `kern.sweet_venus_kernel != 0` (otherwise returns `kIOReturnUnsupported` so plug-ins fall back transparently to `/var/run/venusd.sock`).
+- **Kill safety**: `SweetVenusUserClient::clientClose()` wakes blocked callers and notifies the worker thread to tear down any owned session (HFI flush/stop/abort, VMMU unmap, `SweetSurface` release, schedule power collapse) before freeing the client slot. A `SIGKILL`ed client cannot wedge Venus.
+- **Wire protocol**: reuses `struct venusd_msg` (96 bytes, `VENUSD_MAGIC`, `VENUSD_VERSION = 3`) and `struct venusd_enc_open` (64 bytes) verbatim so `vtvenus.c`, `vtvenc.c`, and `venusc.c` keep their state machines intact via a thin transport abstraction (`phone/video/venus_xport.h`).
+- **External method selectors**:
+  - `SVENUS_SEL_SEND (0)`: `structureInput` = `struct venusd_msg` (96 B), `scalarInput[3]` = `{ payload_uaddr, payload_len, timeout_ms }`. Copies payload in (`<= VENUSD_MAX_AU = 8 MiB`), enforces TX backpressure (blocks interruptibly while Venus input slots are full), and dispatches to the worker thread.
+  - `SVENUS_SEL_RECV (1)`: `scalarInput[3]` = `{ payload_uaddr, payload_cap, timeout_ms }`, `structureOutput` = `struct venusd_msg` (96 B), `scalarOutput[1]` = `{ needed_len }`. Pops next queued message for this client (or sleeps up to `timeout_ms`, returning `kIOReturnTimeout`; if `msg.len > payload_cap`, returns `kIOReturnNoSpace` with `needed_len = msg.len` without popping so the client grows its buffer and retries).
+  - `SVENUS_SEL_SHUTDOWN (2)`: marks connection shutting down and wakes blocked `SEND`/`RECV` threads immediately (semantic equivalent of `shutdown(fd, SHUT_RDWR)`).
+  - `SVENUS_SEL_INFO (3)`: `structureOutput` = `struct sweet_venus_info` (64 B: abi_version, kernel_active, hw_up, pc_down, fault, sess_state, clients, sessions, pc_count, etc.).
+
+#### Sysctls & Transition
+- `kern.sweet_venus_kernel` (RW int, default `0` during initial on-device validation, boot-arg `sweetvenusk=1`; flip default to `1` once verified).
+- `kern.sweet_venus_state` (RD string), `kern.sweet_venus_pc_ms` (RW uint, 1500), `kern.sweet_venus_idle_s` (RW uint, 0), `kern.sweet_venus_debug` (RW uint, 0x18), `kern.sweet_venus_verbose` (RW int, 0), `kern.sweet_venus_bus` (RW int, 1).
+- Reuses KMV-05 sysctls `kern.sweet_venus_on`, `kern.sweet_venus_hwrc`, `kern.sweet_venus_rpmh_soft`, `kern.sweet_venus_hevc`.
+- `venusd` checks `kern.sweet_venus_kernel != 0` at startup and exits `0` immediately (not restarted by launchd), matching `wland`/`sensd`.

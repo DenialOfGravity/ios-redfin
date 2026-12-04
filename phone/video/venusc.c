@@ -31,10 +31,12 @@
 #include "venus_h264.h"
 #include "venus_hevc.h"
 #include "venus_proto.h"
+#include "venus_xport.h"
 
 #define PTS_STEP	33333u
 
-static int fd = -1, nullout, want, hevc = -1;	/* 4e: -1 = from the stream */
+static struct venus_xport xp = VENUS_XPORT_INIT;
+static int nullout, want, hevc = -1;	/* 4e: -1 = from the stream */
 static FILE *out;
 static double *sent_t;		/* when FRAME n went out */
 static volatile int stop, eos_done, closed, fatal;
@@ -57,40 +59,12 @@ static double now_s(void)
 	return t.tv_sec + t.tv_usec / 1e6;
 }
 
-static int wr_full(const void *b, size_t n)
-{
-	const uint8_t *p = b;
-	while (n) {
-		ssize_t k = write(fd, p, n);
-		if (k < 0 && errno == EINTR)
-			continue;
-		if (k <= 0)
-			return -1;
-		p += k, n -= (size_t)k;
-	}
-	return 0;
-}
-
-static int rd_full(void *b, size_t n)
-{
-	uint8_t *p = b;
-	while (n) {
-		ssize_t k = read(fd, p, n);
-		if (k < 0 && errno == EINTR)
-			continue;
-		if (k <= 0)
-			return -1;
-		p += k, n -= (size_t)k;
-	}
-	return 0;
-}
-
 static int send_msg(int type, uint64_t pts, uint32_t seq, const void *payload, uint32_t len, uint32_t w, uint32_t h)
 {
 	struct venusd_msg m = { .magic = VENUSD_MAGIC, .type = (uint16_t)type, .version = VENUSD_VERSION, .len = len,
 		.pts = pts, .seq = seq, .codec = type == VD_OPEN ? (hevc ? VD_CODEC_HEVC : VD_CODEC_H264) : 0, .width = w,
 		.height = h };
-	return wr_full(&m, sizeof m) || (len && wr_full(payload, len)) ? -1 : 0;
+	return vx_send(&xp, &m, payload, 20000);
 }
 
 static const char *errname(int32_t s)
@@ -106,7 +80,7 @@ static int send_credit(uint32_t id, uint32_t w, uint32_t h)	/* vdcredit */
 {
 	struct venusd_msg m = { .magic = VENUSD_MAGIC, .type = VD_CREDIT, .version = VENUSD_VERSION, .surface = id,
 		.width = w, .height = h };
-	return wr_full(&m, sizeof m);
+	return vx_send(&xp, &m, NULL, 20000);
 }
 
 /* vdcredit: the surfaces venusd is done with, credited again (main thread: the only writer while frames go) */
@@ -261,20 +235,14 @@ static void *reader(void *arg)
 	(void)arg;
 	for (;;) {
 		struct venusd_msg m;
-		if (rd_full(&m, sizeof m) || m.magic != VENUSD_MAGIC) {
+		int rr = vx_recv(&xp, &m, &fbuf, &fbuf_len, 32u << 20, 500, 20000);
+		if (rr == 0)
+			continue;
+		if (rr < 0) {
 			if (!closed)
-				printf("venusc: venusd connection lost\n");
+				printf("venusc: %s connection lost\n", xp.is_kern ? "SweetVenus" : "venusd");
 			break;
 		}
-		if (m.len > fbuf_len) {
-			free(fbuf);
-			fbuf = malloc(m.len);
-			fbuf_len = fbuf ? m.len : 0;
-			if (!fbuf)
-				break;
-		}
-		if (m.len && rd_full(fbuf, m.len))
-			break;
 		if (m.type == VD_DECODED) {
 			decoded(&m);
 		} else if (m.type == VD_ERROR) {
@@ -381,22 +349,18 @@ int main(int argc, char **argv)
 		return 1;
 	}
 	const char *sp = getenv("VENUSD_SOCK") ? getenv("VENUSD_SOCK") : VENUSD_SOCK;
-	struct sockaddr_un a = { .sun_family = AF_UNIX };
-	snprintf(a.sun_path, sizeof a.sun_path, "%s", sp);
-	fd = socket(AF_UNIX, SOCK_STREAM, 0);
-	if (fd < 0 || connect(fd, (struct sockaddr *)&a, sizeof a)) {
-		printf("venusc: can't connect to %s: %s\n", sp, strerror(errno));
+	if (vx_connect(&xp, sp) < 0) {
+		printf("venusc: can't connect to SweetVenus or %s: %s\n", sp, strerror(errno));
 		return 1;
 	}
-	int sz = 4 << 20;
-	setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &sz, sizeof sz);
+	printf("venusc: connected via %s\n", xp.is_kern ? "SweetVenus kernel IOUserClient" : sp);
 
 	/* OPEN, answered before anything else (Venus may boot: ~1.1 s) */
 	double t0 = now_s();
 	struct venusd_msg m;
-	if (send_msg(VD_OPEN, 0, 0, NULL, 0, (uint32_t)sps.w, (uint32_t)sps.h) || rd_full(&m, sizeof m) ||
-	    m.magic != VENUSD_MAGIC || m.type != VD_OPEN) {
-		printf("venusc: OPEN: no answer from venusd\n");
+	if (send_msg(VD_OPEN, 0, 0, NULL, 0, (uint32_t)sps.w, (uint32_t)sps.h) ||
+	    vx_recv(&xp, &m, &fbuf, &fbuf_len, 4096, 20000, 20000) != 1 || m.type != VD_OPEN) {
+		printf("venusc: OPEN: no answer\n");
 		return 1;
 	}
 	double t_open = now_s() - t0;
@@ -435,7 +399,7 @@ int main(int argc, char **argv)
 	double wall = (t_eos_done > 0 ? t_eos_done : now_s()) - t1;
 	send_msg(VD_CLOSE, 0, 0, NULL, 0, 0, 0);
 	pthread_join(th, NULL);
-	close(fd);
+	vx_close(&xp);
 	if (out)
 		fclose(out);
 	printf("venusc: %d frames of %d sent%s%s; wall %.2f s (first FRAME to EOS_DONE) = %.1f fps\n", frames, n,
