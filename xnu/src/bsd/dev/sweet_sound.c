@@ -72,6 +72,7 @@
 #include <vm/memory_types.h>
 #include <pexpert/pexpert.h>
 #include <sys/systm.h>
+#include <sys/sysctl.h>
 #include <sys/redwood_audio.h>
 
 extern vm_offset_t ml_io_map(vm_offset_t phys_addr, vm_size_t size);
@@ -92,6 +93,7 @@ static uint32_t level, hold_secs = 3, use_lpi = 1;
 static uint32_t below = 160;            /* the amplifiers' level, eighths of a dB under Android's (sndbelow) */
 static uint32_t below_min = 48;         /* the loudest ever allowed: 6 dB under Android's level (hard cap) */
 static uint32_t guard_gain = REDWOOD_GUARD_MAX_GAIN;    /* sndgain, sound=4 */
+static bool guard_hpf = true;
 
 /* bsd/dev/sweet_cs35l41.c */
 extern bool sweet_amp_prepare(void);
@@ -103,6 +105,8 @@ extern bool sweet_amp_ready(void);
 extern void sweet_amp_status(void);
 extern void sweet_amp_reprobe(void);
 extern void sweet_amp_select(uint32_t mask);
+extern bool sweet_amp_dsp_active(void);
+extern int sweet_amp_set_dsp(int on);
 /* bsd/dev/sweet_mic.c */
 extern int sweet_mic_cmd(uint32_t seconds);
 extern void sweet_mic_status(void);
@@ -1689,7 +1693,74 @@ sweet_sound_cmd(const char *s, const char *end)
 		SAY("on: the amplifiers may run again\n");
 		return 0;
 	}
+	if (is(w, len, "dsp")) {
+		uint32_t on = number(&s, end, 1);
+
+		(void)sweet_amp_set_dsp(on != 0 ? 1 : 0);
+		return 0;
+	}
 	SAY("poke a: unknown command (status, tone [MS], gain DB, off, on, probe, mic SECS)\n");
 	return -1;
 }
+static int
+sysctl_sweet_snd_gain SYSCTL_HANDLER_ARGS
+{
+#pragma unused(oidp, arg1, arg2)
+	int val = (int)guard_gain;
+	int err = sysctl_handle_int(oidp, &val, 0, req);
+
+	if (err == 0 && req->newptr != USER_ADDR_NULL) {
+		if (val < 0) {
+			val = 0;
+		} else if (val > (int)REDWOOD_GUARD_MAX_GAIN) {
+			val = (int)REDWOOD_GUARD_MAX_GAIN;
+		}
+		guard_gain = (uint32_t)val;
+		redwood_guard_configure(guard_hpf, level >= 4 ? guard_gain : 0);
+		SAY("guard gain set to %u/8 dB (hpf %u)\n", guard_gain, guard_hpf ? 1u : 0u);
+	}
+	return err;
+}
+SYSCTL_PROC(_kern, OID_AUTO, sweet_snd_gain, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0, sysctl_sweet_snd_gain, "I",
+    "Speaker guard pre-gain in 1/8 dB (0..96)");
+
+static int
+sysctl_sweet_snd_hpf SYSCTL_HANDLER_ARGS
+{
+#pragma unused(oidp, arg1, arg2)
+	int val = guard_hpf ? 1 : 0;
+	int err = sysctl_handle_int(oidp, &val, 0, req);
+
+	if (err == 0 && req->newptr != USER_ADDR_NULL) {
+		guard_hpf = val != 0;
+		redwood_guard_configure(guard_hpf, level >= 4 ? guard_gain : 0);
+		SAY("guard HPF %s (gain %u/8 dB)\n", guard_hpf ? "on" : "off", guard_gain);
+	}
+	return err;
+}
+SYSCTL_PROC(_kern, OID_AUTO, sweet_snd_hpf, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0, sysctl_sweet_snd_hpf, "I",
+    "Speaker guard 200 Hz high-pass filter (0=off, 1=on)");
+
+static int
+sysctl_sweet_snd_below SYSCTL_HANDLER_ARGS
+{
+#pragma unused(oidp, arg1, arg2)
+	int val = (int)below_wanted;
+	int err = sysctl_handle_int(oidp, &val, 0, req);
+
+	if (err == 0 && req->newptr != USER_ADDR_NULL) {
+		uint32_t min_b = sweet_amp_dsp_active() ? 0u : below_min;
+
+		if (val < (int)min_b) {
+			val = (int)min_b;
+		} else if (val > 816) {
+			val = 816;
+		}
+		below_wanted = (uint32_t)val;
+		thread_wakeup(&watch_wake);
+	}
+	return err;
+}
+SYSCTL_PROC(_kern, OID_AUTO, sweet_snd_below, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0, sysctl_sweet_snd_below, "I",
+    "CS35L41 digital volume in 1/8 dB under Android level (0..816; floor 48 in bypass, 0 with Halo DSP)");
 #endif /* ARM64_BOARD_CONFIG_SWEET */

@@ -37,6 +37,8 @@
 #include "sweet_spmi.h"
 #include <sys/systm.h>
 #include <sys/errno.h>
+#include <sys/sysctl.h>
+#include <sys/redwood_audio.h>
 
 extern vm_offset_t ml_io_map(vm_offset_t phys_addr, vm_size_t size);
 extern int sweet_se9_xfer(uint8_t addr, const uint8_t *tx, unsigned nt, uint8_t *rx, unsigned nr);
@@ -50,6 +52,8 @@ bool sweet_amp_ready(void);
 void sweet_amp_status(void);
 void sweet_amp_reprobe(void);
 void sweet_amp_select(uint32_t mask);
+bool sweet_amp_dsp_active(void);
+int sweet_amp_set_dsp(int on);
 int sweet_audio_pmic_gpio(unsigned sid, unsigned peripheral, int high);
 
 #define SAY(...)                printf("SWEET AMP: " __VA_ARGS__)
@@ -260,7 +264,36 @@ sweet_audio_pmic_gpio(unsigned sid, unsigned peripheral, int high)
 #define CS_IRQ1_STATUS3         0x00010018u
 #define CS_IRQ1_STATUS4         0x0001001cu
 #define CS_IRQ1_MASK1           0x00010110u
+#define CS_DSP1_RX1_SRC         0x00004c40u
+#define CS_DSP1_RX2_SRC         0x00004c44u
+#define CS_DSP1_RX3_SRC         0x00004c48u
+#define CS_DSP1_RX4_SRC         0x00004c4cu
+#define CS_DSP_MBOX_2           0x00013004u
+#define CS_DSP_VIRT1_MBOX_1     0x00013020u
+#define CS_DSP1_XMEM_PACK_0     0x02000000u
+#define CS_DSP1_XMEM_UNPACK24_0 0x02800000u
+#define CS_DSP1_CTRL_BASE       0x02b80000u
+#define CS_DSP1_CORE_SOFT_RST   0x02b80010u
+#define CS_DSP1_SCRATCH1        0x02b805c0u
+#define CS_DSP1_SCRATCH2        0x02b805c8u
+#define CS_DSP1_SCRATCH3        0x02b805d0u
+#define CS_DSP1_SCRATCH4        0x02b805d8u
 #define CS_DSP1_CCM_CORE_CTRL   0x02bc1000u
+#define CS_DSP1_MPU_BASE        0x02bc3000u
+#define CS_DSP1_MPU_LOCK_CFG    0x02bc3140u
+#define CS_DSP1_WDT_CTRL        0x02bc7000u
+#define CS_DSP1_YMEM_PACK_0     0x02c00000u
+#define CS_DSP1_YMEM_UNPACK24_0 0x03400000u
+#define CS_DSP1_PMEM_0          0x03800000u
+
+#define CS_PCM_SRC_ASP          0x08u
+#define CS_PCM_SRC_DSP1TX1      0x32u
+#define CS_HALO_CORE_EN         0x00000001u
+#define CS_HALO_CORE_RESET      0x00000200u
+#define CS_CSPL_MBOX_PAUSE      1u
+#define CS_CSPL_MBOX_RESUME     2u
+#define CS_CSPL_STS_RUNNING     0u
+#define CS_CSPL_STS_PAUSED      1u
 
 #define CS_CHIP_ID              0x35a40u
 #define CS_CHIP_ID_R            0x35b40u
@@ -278,15 +311,16 @@ static struct amp {
 	uint8_t addr;
 	const char *name;
 	unsigned slot, reset_gpio;              /* reset_gpio: index into allowed[] */
-	bool present, prepared, on;
+	bool present, prepared, on, dsp_loaded, dsp_running;
 	uint32_t revid, otpid, pwr2;
 	unsigned reprobes;                      /* 0958: lazy re-probes made (limit CS_REPROBE_MAX per boot) */
 	uint64_t last_try_us;                   /* 0958: when the last one began (0: none yet) */
 } amps[2] = {
 	/* (position labels as heard on the phone, r29b: 0x41 is the bottom speaker, 0x40 the top/earpiece one; routing unchanged) */
-	{ AMP_L, "0x40 (top)", 0, 0, false, false, false, 0, 0, 0, 0, 0 },
-	{ AMP_R, "0x41 (bottom)", 1, 1, false, false, false, 0, 0, 0, 0, 0 },
+	{ AMP_L, "0x40 (top)", 0, 0, false, false, false, false, false, 0, 0, 0, 0, 0 },
+	{ AMP_R, "0x41 (bottom)", 1, 1, false, false, false, false, false, 0, 0, 0, 0, 0 },
 };
+static int amp_dsp_wanted = 0;                  /* MED-06: boot-arg snddsp / kern.sweet_amp_dsp (0=bypass, 1=Halo DSP) */
 static unsigned se9_waited_ms;                  /* 0958: how long sweet_amp_prepare() waited for SE9 */
 static LCK_MTX_DECLARE(reprobe_lock, &amp_lock_group);
 #define CS_REPROBE_MAX          20u             /* per boot, per amplifier */
@@ -328,6 +362,257 @@ cs_bits(struct amp *a, uint32_t reg, uint32_t mask, uint32_t val)
 	int err = cs_read(a, reg, &old);
 
 	return err ? err : cs_write(a, reg, (old & ~mask) | (val & mask));
+}
+
+/* Burst raw write to CS35L41 memory (up to 60 bytes payload per 64-byte SE9 I2C TX FIFO transfer). */
+static int
+cs_write_raw(struct amp *a, uint32_t reg, const uint8_t *buf, uint32_t len)
+{
+	uint8_t tx[64];
+
+	while (len > 0) {
+		uint32_t chunk = len > 60 ? 60 : len;
+		int err;
+
+		tx[0] = (uint8_t)(reg >> 24);
+		tx[1] = (uint8_t)(reg >> 16);
+		tx[2] = (uint8_t)(reg >> 8);
+		tx[3] = (uint8_t)reg;
+		memcpy(tx + 4, buf, chunk);
+		err = sweet_se9_xfer(a->addr, tx, 4 + chunk, NULL, 0);
+		if (err != 0) {
+			return err;
+		}
+		reg += chunk;
+		buf += chunk;
+		len -= chunk;
+	}
+	return 0;
+}
+
+static uint32_t
+le32_at(const uint8_t *p)
+{
+	return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+}
+
+static uint16_t
+le16_at(const uint8_t *p)
+{
+	return (uint16_t)((uint16_t)p[0] | ((uint16_t)p[1] << 8));
+}
+
+static uint32_t
+halo_region_to_reg(uint32_t type, uint32_t off)
+{
+	switch (type) {
+	case 0x05:      /* WMFW_ADSP2_XM */
+		return CS_DSP1_XMEM_UNPACK24_0 + off * 4u;
+	case 0x06:      /* WMFW_ADSP2_YM */
+		return CS_DSP1_YMEM_UNPACK24_0 + off * 4u;
+	case 0x10:      /* WMFW_HALO_PM_PACKED */
+		return CS_DSP1_PMEM_0 + off * 5u;
+	case 0x11:      /* WMFW_HALO_XM_PACKED */
+		return (CS_DSP1_XMEM_PACK_0 + off * 3u) & ~3u;
+	case 0x12:      /* WMFW_HALO_YM_PACKED */
+		return (CS_DSP1_YMEM_PACK_0 + off * 3u) & ~3u;
+	default:
+		return 0;
+	}
+}
+
+static int
+halo_mbox_cmd(struct amp *a, uint32_t cmd, uint32_t expect_sts)
+{
+	uint32_t sts = 0xffffffffu;
+	int err = cs_write(a, CS_DSP_VIRT1_MBOX_1, cmd);
+
+	if (err != 0) {
+		return err;
+	}
+	for (unsigned i = 0; i < 10; i++) {
+		sleep_ms(2);
+		if (cs_read(a, CS_DSP_MBOX_2, &sts) == 0 && sts == expect_sts) {
+			return 0;
+		}
+	}
+	SAY("%s: Halo mbox cmd %u -> sts %#x (want %u)\n", a->name, cmd, sts, expect_sts);
+	return ETIMEDOUT;
+}
+
+static int
+halo_configure_mpu(struct amp *a)
+{
+	static const uint32_t offs[20] = {
+		0x00, 0x04, 0x08, 0x0c, 0x14,
+		0x18, 0x1c, 0x20, 0x24, 0x2c,
+		0x30, 0x34, 0x38, 0x3c, 0x44,
+		0x48, 0x4c, 0x50, 0x54, 0x5c,
+	};
+	int err = cs_write(a, CS_DSP1_MPU_LOCK_CFG, 0x5555) || cs_write(a, CS_DSP1_MPU_LOCK_CFG, 0xaaaa);
+
+	for (unsigned i = 0; i < 20 && !err; i++) {
+		err = cs_write(a, CS_DSP1_MPU_BASE + offs[i], 0xffffffffu);
+	}
+	return err || cs_write(a, CS_DSP1_MPU_LOCK_CFG, 0);
+}
+
+static void
+halo_stop_core(struct amp *a)
+{
+	(void)cs_bits(a, CS_DSP1_CCM_CORE_CTRL, CS_HALO_CORE_EN, 0);
+	(void)cs_bits(a, CS_DSP1_CORE_SOFT_RST, 1, 1);
+	a->dsp_running = false;
+}
+
+static bool
+halo_load(struct amp *a)
+{
+	const char *wmfw_name = (a->revid == 0xb2) ? "cs35l41-revB2-dsp1-spk-prot.wmfw" : "cs35l41-revB0-dsp1-spk-prot.wmfw";
+	const char *bin_name = (a->addr == AMP_L) ?
+	    ((a->revid == 0xb2) ? "cs35l41-revB2-dsp1-spk-prot.bin" : "cs35l41-revB0-dsp1-spk-prot.bin") :
+	    ((a->revid == 0xb2) ? "R-cs35l41-revB2-dsp1-spk-prot.bin" : "R-cs35l41-revB0-dsp1-spk-prot.bin");
+	const uint8_t *wmfw = NULL, *bin = NULL;
+	uint64_t wmfw_sz = 0, bin_sz = 0;
+	struct { uint32_t id, xm_base, ym_base; } algs[16];
+	unsigned n_algs = 0;
+	int err = 0;
+
+	wmfw = redwood_adsp_fw_file(wmfw_name, &wmfw_sz);
+	if (wmfw == NULL || wmfw_sz < 48 || memcmp(wmfw, "WMFW", 4) != 0) {
+		SAY("%s: Halo fw %s missing or invalid (%llu B): staying in ASP bypass\n", a->name, wmfw_name, wmfw_sz);
+		goto fail;
+	}
+	bin = redwood_adsp_fw_file(bin_name, &bin_sz);
+	if (bin == NULL || bin_sz < 36 || memcmp(bin, "WMDR", 4) != 0) {
+		SAY("%s: Halo tuning %s missing or invalid (%llu B): staying in ASP bypass\n", a->name, bin_name, bin_sz);
+		goto fail;
+	}
+	halo_stop_core(a);
+	err = cs_write(a, CS_DSP1_CCM_CORE_CTRL, 0) || cs_bits(a, CS_DSP1_WDT_CTRL, 1, 0);
+	if (err != 0) {
+		goto fail;
+	}
+	/* 1. Upload WMFW memory regions */
+	uint32_t pos = le32_at(wmfw + 4), blks = 0;
+	while (pos + 8 <= wmfw_sz) {
+		uint32_t type_off = le32_at(wmfw + pos), blen = le32_at(wmfw + pos + 4);
+		uint32_t type = type_off >> 24, off = type_off & 0xffffffu;
+		uint32_t reg = halo_region_to_reg(type, off);
+
+		if (blen > wmfw_sz - pos - 8) {
+			err = EINVAL;
+			goto fail;
+		}
+		if (reg != 0 && blen > 0) {
+			err = cs_write_raw(a, reg, wmfw + pos + 8, blen);
+			if (err != 0) {
+				SAY("%s: WMFW blk %u (type %#x reg %#x len %u) write failed (%d)\n", a->name, blks, type, reg, blen, err);
+				goto fail;
+			}
+		}
+		pos += 8 + blen;
+		blks++;
+	}
+	/* 2. Read hardware-unpacked Halo ID + algorithm table from XMEM_UNPACK24 */
+	uint32_t fw_id = 0, fw_ver = 0, fw_xm = 0, fw_ym = 0, alg_cnt = 0;
+	err = cs_read(a, CS_DSP1_XMEM_UNPACK24_0 + 3 * 4, &fw_id) ||
+	    cs_read(a, CS_DSP1_XMEM_UNPACK24_0 + 4 * 4, &fw_ver) ||
+	    cs_read(a, CS_DSP1_XMEM_UNPACK24_0 + 5 * 4, &fw_xm) ||
+	    cs_read(a, CS_DSP1_XMEM_UNPACK24_0 + 7 * 4, &fw_ym) ||
+	    cs_read(a, CS_DSP1_XMEM_UNPACK24_0 + 9 * 4, &alg_cnt);
+	if (err != 0) {
+		goto fail;
+	}
+	algs[n_algs].id = fw_id;
+	algs[n_algs].xm_base = fw_xm;
+	algs[n_algs].ym_base = fw_ym;
+	n_algs++;
+	if (alg_cnt > 15) {
+		alg_cnt = 15;
+	}
+	for (unsigned i = 0; i < alg_cnt; i++) {
+		uint32_t base = CS_DSP1_XMEM_UNPACK24_0 + (10u + i * 6u) * 4u;
+		uint32_t aid = 0, axm = 0, aym = 0;
+
+		err = cs_read(a, base + 0, &aid) || cs_read(a, base + 8, &axm) || cs_read(a, base + 16, &aym);
+		if (err != 0) {
+			goto fail;
+		}
+		algs[n_algs].id = aid;
+		algs[n_algs].xm_base = axm;
+		algs[n_algs].ym_base = aym;
+		n_algs++;
+	}
+	/* 3. Upload per-transducer WMDR tuning (.bin) */
+	pos = le32_at(bin + 4);
+	uint32_t cblks = 0;
+	while (pos + 20 <= bin_sz) {
+		uint32_t off = le16_at(bin + pos), type = le16_at(bin + pos + 2);
+		uint32_t id = le32_at(bin + pos + 4), clen = le32_at(bin + pos + 16);
+
+		if (clen > bin_sz - pos - 20) {
+			err = EINVAL;
+			goto fail;
+		}
+		if (type == 0xfe00) {
+			char label[96];
+			uint32_t n = clen < sizeof(label) - 1 ? clen : (uint32_t)(sizeof(label) - 1);
+
+			memcpy(label, bin + pos + 20, n);
+			label[n] = 0;
+			SAY("%s: Halo tuning: %s\n", a->name, label);
+		} else if (type == 0x05 || type == 0x06 || type == 0x10 || type == 0x11 || type == 0x12) {
+			uint32_t base = 0;
+			bool found = false;
+
+			for (unsigned i = 0; i < n_algs; i++) {
+				if (algs[i].id == id) {
+					base = (type == 0x05 || type == 0x11) ? algs[i].xm_base : algs[i].ym_base;
+					found = true;
+					break;
+				}
+			}
+			if (found && clen > 0) {
+				uint32_t reg = halo_region_to_reg(type, base) + off;
+
+				err = cs_write_raw(a, reg, bin + pos + 20, clen);
+				if (err != 0) {
+					SAY("%s: WMDR blk %u (id %#x type %#x reg %#x len %u) write failed (%d)\n", a->name, cblks, id, type, reg, clen, err);
+					goto fail;
+				}
+				cblks++;
+			}
+		}
+		pos += 20u + ((clen + 3u) & ~3u);
+	}
+	/* 4. Lock MPU & route ASP + VMON/IMON -> DSP1 -> DAC */
+	err = halo_configure_mpu(a) ||
+	    cs_write(a, CS_DSP1_RX1_SRC, 0x08) || cs_write(a, CS_DSP1_RX2_SRC, 0x09) ||
+	    cs_write(a, CS_DSP1_RX3_SRC, 0x18) || cs_write(a, CS_DSP1_RX4_SRC, 0x19) ||
+	    cs_bits(a, CS_DAC_PCM1_SRC, 0x7f, CS_PCM_SRC_DSP1TX1);
+	if (err != 0) {
+		goto fail;
+	}
+	a->dsp_loaded = true;
+	a->dsp_running = false;
+	SAY("%s: Halo DSP loaded (%s + %s: fw %#x v%u.%u.%u, %u algs, %u coeff blks, DAC<-DSP1TX1)\n", a->name, wmfw_name, bin_name,
+	    fw_id, (fw_ver >> 16) & 0xff, (fw_ver >> 8) & 0xff, fw_ver & 0xff, alg_cnt, cblks);
+	redwood_adsp_fw_free(wmfw, wmfw_sz);
+	redwood_adsp_fw_free(bin, bin_sz);
+	return true;
+fail:
+	if (wmfw != NULL) {
+		redwood_adsp_fw_free(wmfw, wmfw_sz);
+	}
+	if (bin != NULL) {
+		redwood_adsp_fw_free(bin, bin_sz);
+	}
+	a->dsp_loaded = false;
+	a->dsp_running = false;
+	(void)cs_write(a, CS_DSP1_CCM_CORE_CTRL, 0);
+	(void)cs_bits(a, CS_DAC_PCM1_SRC, 0x7f, CS_PCM_SRC_ASP);
+	return false;
 }
 
 static int
@@ -505,6 +790,9 @@ configure(struct amp *a)
 	SAY("%s: %s (PWR_CTRL2 %#x)\n", a->name, err ? "CONFIGURATION FAILED" : "configured: ASP bypass, DSP_A slot, 24/32, PLL from "
 	    "SCLK 6.144 MHz, gain 17, muted", pwr2);
 	a->prepared = !err;
+	if (!err && amp_dsp_wanted) {
+		(void)halo_load(a);
+	}
 	return !err;
 }
 
@@ -589,6 +877,11 @@ sweet_amp_prepare(void)
 {
 	static bool tried;
 	bool any = false;
+	uint32_t dsp_arg = 0;
+
+	if (PE_parse_boot_argn("snddsp", &dsp_arg, sizeof(dsp_arg))) {
+		amp_dsp_wanted = dsp_arg != 0 ? 1 : 0;
+	}
 
 	if (tried) {
 		return sweet_amp_ready();
@@ -683,14 +976,42 @@ sweet_amp_start(void)
 			any |= a->on;
 			continue;
 		}
-		/* "Main AMP" (PWR_CTRL2 AMP_EN), the boost converter (BST_EN 2), then cs35l41_main_amp_event POST_PMU */
-		err = cs_bits(a, CS_PWR_CTRL2, 0x31, 0x21) || cs_unlock(a, true) || cs_write(a, 0x2084, 0x002f1aa0) ||
+		/* "Main AMP" (PWR_CTRL2 AMP_EN), boost (BST_EN 2), plus VMON/IMON/VPMON/VBSTMON/TEMPMON when Halo DSP runs */
+		uint32_t p2_mask = a->dsp_loaded ? 0x3731u : 0x31u;
+		uint32_t p2_val = a->dsp_loaded ? 0x3721u : 0x21u;
+		err = cs_bits(a, CS_PWR_CTRL2, p2_mask, p2_val) || cs_unlock(a, true) || cs_write(a, 0x2084, 0x002f1aa0) ||
 		    cs_unlock(a, false) || cs_bits(a, CS_PWR_CTRL1, 1, 1);
 		sleep_ms(2);
+		if (!err && a->dsp_loaded) {
+			if (!a->dsp_running) {
+				uint32_t mbox2 = 0xffffffffu, sc1 = 0, sc2 = 0;
+
+				err = cs_bits(a, CS_DSP1_CCM_CORE_CTRL, CS_HALO_CORE_RESET | CS_HALO_CORE_EN,
+				    CS_HALO_CORE_RESET | CS_HALO_CORE_EN) ||
+				    cs_bits(a, CS_DSP1_CCM_CORE_CTRL, CS_HALO_CORE_RESET, 0);
+				for (unsigned ms = 0; !err && ms < 50; ms += 2) {
+					sleep_ms(2);
+					if (cs_read(a, CS_DSP_MBOX_2, &mbox2) == 0 &&
+					    (mbox2 == CS_CSPL_STS_RUNNING || mbox2 == CS_CSPL_STS_PAUSED)) {
+						break;
+					}
+				}
+				(void)cs_read(a, CS_DSP1_SCRATCH1, &sc1);
+				(void)cs_read(a, CS_DSP1_SCRATCH2, &sc2);
+				SAY("%s: Halo core started (MBOX2 %#x, SCRATCH1 %#x SCRATCH2 %#x)\n", a->name, mbox2, sc1, sc2);
+				if (!err && mbox2 == CS_CSPL_STS_PAUSED) {
+					(void)halo_mbox_cmd(a, CS_CSPL_MBOX_RESUME, CS_CSPL_STS_RUNNING);
+				}
+				a->dsp_running = !err;
+			} else {
+				(void)halo_mbox_cmd(a, CS_CSPL_MBOX_RESUME, CS_CSPL_STS_RUNNING);
+			}
+		}
 		err = err || cs_bits(a, CS_AMP_OUT_MUTE, 0x10, 0);
 		(void)cs_read(a, CS_IRQ1_STATUS1, &s1);
 		(void)cs_read(a, CS_PWR_CTRL2, &pwr2);
-		SAY("%s: %s (IRQ1_STATUS1 %#x, PWR_CTRL2 %#x)\n", a->name, err ? "START FAILED" : "ON", s1, pwr2);
+		SAY("%s: %s (IRQ1_STATUS1 %#x, PWR_CTRL2 %#x%s)\n", a->name, err ? "START FAILED" : "ON", s1, pwr2,
+		    a->dsp_running ? ", Halo DSP" : "");
 		a->on = !err;
 		any |= a->on;
 	}
@@ -709,6 +1030,9 @@ amp_off(struct amp *a)
 			return;
 		}
 		(void)cs_bits(a, CS_AMP_OUT_MUTE, 0x10, 0x10);
+		if (a->dsp_running) {
+			(void)halo_mbox_cmd(a, CS_CSPL_MBOX_PAUSE, CS_CSPL_STS_PAUSED);
+		}
 		(void)cs_bits(a, CS_PWR_CTRL1, 1, 0);
 		for (ms = 0; ms < 100; ms++) {
 			if (cs_read(a, CS_IRQ1_STATUS1, &s1) == 0 && (s1 & CS_PDN_DONE)) {
@@ -807,4 +1131,48 @@ sweet_amp_status(void)
 		    below_now % 8 * 125 / 100, gave_up ? "; GIVEN UP after an error" : "");
 	}
 }
+bool
+sweet_amp_dsp_active(void)
+{
+	return amps[0].dsp_loaded && amps[1].dsp_loaded;
+}
+
+int
+sweet_amp_set_dsp(int on)
+{
+	amp_dsp_wanted = on != 0 ? 1 : 0;
+	sweet_amp_stop();
+	for (unsigned i = 0; i < 2; i++) {
+		struct amp *a = &amps[i];
+
+		if (!a->prepared) {
+			continue;
+		}
+		if (amp_dsp_wanted) {
+			(void)halo_load(a);
+		} else {
+			halo_stop_core(a);
+			a->dsp_loaded = false;
+			(void)cs_write(a, CS_DSP1_CCM_CORE_CTRL, 0);
+			(void)cs_bits(a, CS_DAC_PCM1_SRC, 0x7f, CS_PCM_SRC_ASP);
+			SAY("%s: switched back to ASP bypass\n", a->name);
+		}
+	}
+	return 0;
+}
+
+static int
+sysctl_sweet_amp_dsp SYSCTL_HANDLER_ARGS
+{
+#pragma unused(oidp, arg1, arg2)
+	int val = amp_dsp_wanted;
+	int err = sysctl_handle_int(oidp, &val, 0, req);
+
+	if (err == 0 && req->newptr != USER_ADDR_NULL) {
+		err = sweet_amp_set_dsp(val);
+	}
+	return err;
+}
+SYSCTL_PROC(_kern, OID_AUTO, sweet_amp_dsp, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0, sysctl_sweet_amp_dsp, "I",
+    "CS35L41 Halo DSP firmware (0=ASP bypass, 1=Halo spk-prot)");
 #endif /* ARM64_BOARD_CONFIG_SWEET */
