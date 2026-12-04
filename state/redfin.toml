@@ -984,7 +984,7 @@ mode = "755"
 [[file]]
 path = "/var/local/appleid-construct"
 source = "state/files/str04/appleid-construct"
-sha256 = "d4acb9675babb3119aac51a3191e12ce9eee80c2bd95feffe28429e25a3e8844"
+sha256 = "e8efdb397c74158e70b9ad127a75d1e059ce76a5dc4101b597f1209c55fd57b4"
 mode = "755"
 
 [[file]]
