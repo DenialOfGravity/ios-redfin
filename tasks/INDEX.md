@@ -27,11 +27,10 @@ The task file is the truth. Live view with activity and STALE flags: `pa tasks` 
 | [MED-02](MED-02.md) | Camera: Time-lapse crash loop | unassigned | tier 3 of 4 | 2/5 / 3/5 | light | no | nothing |
 | [TEL-06b](TEL-06b.md) | Bluetooth HFP call audio | unassigned | tier 4 of 4 | 3/5 / 5/5 | heavy | Several calls with a BT headset. | TEL-06a |
 
-## todo (32)
+## todo (31)
 
 | Task | Title | Owner | Priority | Value / complexity | Phone | Owner needed | Depends on |
 |---|---|---|---|---|---|---|---|
-| [GPU-10](GPU-10.md) | HakiosMetal & Adreno 620 enhancements: completion QoS, GMEM binning, upstream backports, screen-off OPP | unassigned | tier 1 of 4 | 5/5 / 2/5 | medium (mosaic gate, tprobe, hmbench, fpsbench v4 A/B) | no | GPU-09 (done, `b3afd308`: `ir3sweep`, `mosaic.sh`, `tprobe`/`tsample`, `docs/redfin/gpu-perf-guide.md`) |
 | [NET-04](NET-04.md) | Bluetooth on the kernel bridge: validation incl. LE | unassigned | tier 1 of 4 | 3/5 / 2/5 | light | Owner pairs headphones and an LE device (watch/tracker/keyboard) if available. | nothing |
 | [RES-01](RES-01.md) | Never-tried feature sweep | unassigned | tier 1 of 4 | 3/5 / 1/5 | heavy (interactive) | Some items need the owner (USB-C audio adapter, USB stick, BT LE device). | nothing |
 | [SEN-03](SEN-03.md) | Night Shift: validate the hardware matrix path | unassigned | tier 1 of 4 | 3/5 / 2/5 | light | Owner eyeballs the colour change. | nothing |
@@ -64,12 +63,13 @@ The task file is the truth. Live view with activity and STALE flags: `pa tasks` 
 | [TEL-10](TEL-10.md) | VoLTE / Wi-Fi calling research | unassigned | tier 4 of 4 | 2/5 / 5/5 | none | no | nothing |
 | [TEL-11](TEL-11.md) | Mobile data activation retry storm (CommCenter ~290 % CPU, phone at 75-78 °C) | unassigned | - | 5 / 3 | light (read-only diagnosis first; one owner action) | yes: toggle Cellular Data off/on once (step 1); confirm the SIM's data plan still has allowance | nothing |
 
-## done (40)
+## done (41)
 
 | Task | Title | Owner | Priority | Value / complexity | Phone | Owner needed | Depends on |
 |---|---|---|---|---|---|---|---|
 | [GPU-01](GPU-01.md) | Metal performance: eliminate remaining UI/scroll hitches and 90 Hz swap->latch gap | mcp | tier 1 of 4 | 5/5 / 4/5 | heavy (A/B benchmarks, hm-trace, visual checks) | no (optional eyeball check for UBWC/GMEM visual cleanliness) | nothing |
 | [GPU-04](GPU-04.md) | Per-draw GPU cost: slow colour fills, Control Center's blur chain, app-open snapshot passes | GPU-04/claude | tier 1 of 4 | 4/5 / 3/5 | heavy (hmbench, profiles, v4 bench) | no | GPU-03's HM_CULL fix merged (HakiosMetal ffac7d0edc: the baseline) |
+| [GPU-10](GPU-10.md) | HakiosMetal & Adreno 620 enhancements: completion QoS, GMEM binning, upstream backports, screen-off OPP | unassigned | tier 1 of 4 | 5/5 / 2/5 | medium (mosaic gate, tprobe, hmbench, fpsbench v4 A/B) | no | GPU-09 (done, `b3afd308`: `ir3sweep`, `mosaic.sh`, `tprobe`/`tsample`, `docs/redfin/gpu-perf-guide.md`) |
 | [HK-01](HK-01.md) | Retire leftover stand-ins and temp tools | unassigned | tier 1 of 4 | 3/5 / 2/5 | light | Owner OK needed for any file deletion on the phone. | nothing |
 | [HK-02](HK-02.md) | Phone state drift cleanup | unassigned | tier 1 of 4 | 3/5 / 1/5 | light | Owner OK for deletions. | nothing |
 | [KMV-04](KMV-04.md) | boot.conf defaults into the kernel | unassigned | tier 1 of 4 | 4/5 / 2/5 | heavy (boots) | no | nothing |

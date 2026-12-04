@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| State | todo |
+| State | done |
 | Owner | unassigned |
 | Branch | `task/GPU-10` (worktree `~/wt/GPU-10`) |
 | Priority | tier 1 of 4 |
@@ -102,3 +102,6 @@ instead of jumping straight to `abshots.sh` or `fpsbench`:
   - Added `kern.sweet_gpu_off_level` (RW sysctl, default `1` = 275 MHz LOW_SVS; `0` = display-on policy) synced on `sweet_display_off` transitions via `sweet_gpu_bus_pm_tick()` (fixed-level mode) and clamped in `dcvs_thread` / `sweet_gpu_dcvs_boost` (DCVS mode).
   - Verified live on `rgpu10a` (`builds/xnu/task_GPU-10-eb335bd51f`, UUID `E2610C69-160F-31AF-A7E0-8A115E9951A8`, `panic 0`):
     - Display ON → `625 MHz`; `pa sleep` → `275 MHz`; live toggle `kern.sweet_gpu_off_level 1→0→1` while screen off → `625 → 275 MHz`; `kern.sweet_gpu_dcvs 1` while screen off → pinned at `275 MHz` (below `dcvs_floor_mhz=400`); `pa wake` → `625 MHz` restored immediately.
+
+## Result log
+- 2026-12-04 20:43 GPU-10/antigravity [rgpu10a (E2610C69)]: merged: e5374ae6 (rgpu10a verified, kern.uuid E2610C69, 10m+ smoke ok, metal: all on hm). Part 1 (529d602e): hakios.metal.waiter at QOS_CLASS_USER_INTERACTIVE (tprobe prio 37); v4 post-respring A/B (gpu10-base vs gpu10-p1p3, 3x each): CC on-time 81.3->83.6% (p99 88.9->77.8 ms), Settings 98.1->98.8% (lost/s 26.8->14.8 ms/s, stalls 3->0, thread hitches 6->0), close hitches 1/2->0/0, open stalls 1->0 (worst 77.8->33.3 ms); cold-boot rgpu10a-smoke CC 84.0%, open 88.9%, settings 97.7%. Part 2: confirmed hardware binning already on by default in HakiosMetalCA.orig.m:5146 (HM_GMEM_BINNING dropped in 754e7a2e); perfrun W10/W12 -10/-22.5% in binned GMEM, but backboardd HM_GMEM=auto,64 regressed CC/open/pages vs auto (kept auto). Part 3: backported missing Nov 18-30 upstream fixes (80dfcc2e computed AIR locations, 22e6af71 shader-read usage, d7170b7f sourceBytes/buffer_holds_region + deferred refusal ordering, 46dae65a queue-in-callback test); ir3sweep-diff 0 shaders changed/0 spills, host suite 405+16+216 PASS on A635 & A620, mosaic.sh 16/16 exact match. Part 4 (zizhan 17ccd80): kern.sweet_gpu_off_level=1 pins A620 to 275 MHz LOW_SVS when display off (both fixed and DCVS modes), restoring 625 MHz on wake.
