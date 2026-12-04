@@ -512,7 +512,7 @@ note = "STR-06: native on-device ad-hoc Mach-O & bundle re-signer (CS_ADHOC=0x2 
 [[file]]
 path = "/var/local/bin/sweetipa"
 source = "builds/userland/str06-tools/sweetipa"
-sha256 = "76353abf789b2df765bae98f0bdcab40d3ef835a1c5c36c996c69986510ff68c"
+sha256 = "3a5deb4d1a5d6bc6671aa4552692d59ee0458325e8f970149aa7a6b46145df06"
 mode = "755"
 owner = "0:0"
 note = "STR-06: end-to-end on-device IPA extractor -> sweetfpdecrypt -> sweetadhocsign -> ipainstall; source phone/tools/sweetipa.m"
