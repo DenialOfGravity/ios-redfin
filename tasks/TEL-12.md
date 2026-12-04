@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| State | doing |
+| State | blocked |
 | Owner | TEL-12/antigravity |
 | Branch | `task/TEL-12` (worktree `~/wt/TEL-12`) |
 | Priority | P1 |
@@ -61,3 +61,4 @@ Run 100% unmodified Apple `CommCenter` with **zero** in-kernel binary/COW patchi
 - 2026-12-04 23:04 TEL-12/antigravity [rtel12a (8F6A22D5)]: rtel12a verified CS_VALID=1 CS_DEBUGGED=0 on CommCenter (pid 100); caught missing AppleBasebandPCIInterface::matchPropertyTable() causing pbl match to open sahara (sel 5 -> kIOReturnUnsupported); fixed in SweetABP.cpp; next: pa cycle rtel12b
 - 2026-12-04 23:12 TEL-12/antigravity [rtel12b (40EBCF7A)]: rtel12b real ABM boot (BHI+Sahara) succeeded ('Baseband bootup succeeded', CommCenter CS_VALID=1 CS_DEBUGGED=0), then rfs.mod.client timed out opening missing 'refs' pipe (RemoteFSSyncError 10s loop); added idle refs pipe (index 3) in SweetABP.cpp; next: pa cycle rtel12c
 - 2026-12-04 23:19 TEL-12/antigravity [rtel12c (B66C5FF6)]: rtel12c eliminated 10s RemoteFSSyncError; caught 35s AP-triggered HardReset ('locationd PDS - wrong tracking state') caused by static PDS 0x0020 INACTIVE reply when loc.on is absent; fixed in sweet_loc.c + sweet_qmux.c; next: pa cycle rtel12d
+- 2026-12-04 23:23 TEL-12/antigravity [rtel12d (8B44402C)]: OWNER ACTION: rtel12d (task/TEL-12 837d3ca1, kern.uuid 8B44402C-39D3-37DA-B171-588113F54FFB) is booted verified with ZERO CommCenter binary patches (CommCenter[100] CS_VALID=1 CS_DEBUGGED=0; real ABM BHI+Sahara boot complete 1, resets 0, odd 0, bbresets 0, 33 ms). Please unlock the phone and enter the SIM PIN so we can verify carrier registration, signal bars, cellular data (pdp_ip0 / IPA stage 2) with zero sweet_cc_datacap patch, and (optionally) a quick call/SMS test before updating state/redfin.toml and merging.
