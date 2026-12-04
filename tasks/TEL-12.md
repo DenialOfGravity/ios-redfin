@@ -5,27 +5,55 @@
 | State | todo |
 | Owner | unassigned |
 | Branch | `task/TEL-12` (worktree `~/wt/TEL-12`) |
-| Priority | - |
-| Value / complexity | ?/5 / ?/5 |
-| Phone use | none / light / heavy |
-| Owner needed | no |
+| Priority | P1 |
+| Value / complexity | 4/5 / 3/5 |
+| Phone use | heavy (CommCenter restarts + RAM-boots) |
+| Owner needed | yes (SIM PIN unlock after RAM-boots; final call/SMS/data smoke confirmation if needed) |
 | Depends on | nothing |
-| Related | - |
+| Related | TEL-01, TEL-02, TEL-03, TEL-11, KMV-04 |
 | Kernel changes | commits on `task/TEL-12` in `xnu/src` |
 
 ## Problem
 
-(what is wrong or missing, with the evidence)
+XNU currently performs two live copy-on-write binary patches inside Apple's `CommCenter` process from `shared_region_check_np()` (`xnu/src/bsd/vm/vm_unix.c:2163-2165` -> `xnu/src/bsd/dev/sweet_abp.c`), calling `cs_allow_invalid(p)` (`CS_DEBUGGED`) on `CommCenter` on every launch:
+
+1. **Fake-boot patch (`sweet_abp_dyld_hook`, `sweetabp & 2`, active on current bootargs `sweetabp=15 sweetbb=31`)**:
+   - COW-patches `capabilities::bb::abm::shouldBoot()` in the dyld shared cache (`0x1ae1df4a8`, iOS 16.7 20H392) from `mov w0, #1` (`0x52800020`) to `mov w0, #0` (`0x52800000`) so ABM takes its "Faking bootup" path instead of pushing Mav17 firmware.
+   - Kernel patch 1071 (`SBB_REALBOOT`, `sweetbb & 0x40`) already implemented emulated BHI (`pbl`, index 0) and Sahara (`sahara`, index 1) pipes in `SweetABP.cpp` + `sweet_abp.c` + `sweet_bb.c` so unmodified `CommCenter` runs real `performBootup`, but it was never tested on the phone or enabled in the bootargs/defaults (and depends on unpacked Mav17 firmware in the Preboot personalized folder / `MSUDataAccessor` check R-B1).
+2. **Data-capable patch (`sweet_cc_datacap_hook`, `kern.sweet_cc_datacap=1`, active by default since patch 1157)**:
+   - COW-patches `CommCenter`'s main Mach-O at hardcoded file offset `0x3cb48c` from `mov w0, #0` (`0x52800000`) to `mov w0, #1` (`0x52800020`).
+   - Breaks code-signing validity (`CS_DEBUGGED`), is brittle to any iOS binary update, and violates the port rule: never patch Apple binaries around a port bug — make the kernel/DT/IOKit/QMI layer behave like Apple's hardware.
 
 ## Goal
 
+Run 100% unmodified Apple `CommCenter` with **zero** in-kernel binary/COW patching (`cs_allow_invalid` never invoked on `CommCenter`, `CS_VALID` preserved):
+
+1. Enable and validate real ABM baseband boot (`SBB_REALBOOT`, `sweetbb & 0x40`) so `sweet_abp_dyld_hook` is no longer needed (keep behind opt-in fallback or retire cleanly once verified).
+2. Reverse-engineer the exact caller and condition gated by `0x3cb48c` (`sweet_cc_datacap`) in `CommCenter`, and satisfy it natively via XNU (IODeviceTree / IOKit properties / QMI responses / MobileGestalt-free kernel state) — or prove whether it is even still needed after `TEL-02` / `data_ark.plist` — so `kern.sweet_cc_datacap` defaults to `0` (or is retired) with cellular data working natively.
+
 ## Steps
 
-1. 
+1. Inspect live phone state, `CommCenter` binary hash/version, `CS_FLAGS`, Preboot Mav17 firmware presence, and current cellular/data status.
+2. Offline RE + live A/B of `0x3cb48c` (`sweet_cc_datacap`): verify exact vtable/caller on the live `CommCenter` binary (note: in `research/cc/CommCenter.bin` `0x1003cb48c` sits at `DataAPNSettings` primary vtable `+0x460`, while `ActivationStatus` `vf438` is `0x100b3a82c`). Test `kern.sweet_cc_datacap=0` live with a `CommCenter` restart under `oslog` to observe the exact failure (if any) and trace the root cause.
+3. Stage/verify Preboot Mav17 firmware (checking R-B1 `MSUDataAccessor` path on our rootfs) and test `SBB_REALBOOT` (`sweetbb & 0x40`) on a RAM-booted kernel image; fix any BHI/Sahara/timing/MSU issues found in `SweetABP.cpp` / `sweet_abp.c` / `sweet_bb.c`.
+4. Implement the native kernel fix for `sweet_cc_datacap` (no binary patching), make `SBB_REALBOOT` default-on (or update boot defaults/cmdline cleanly) and `sweet_cc_datacap` default `0` (preserving `kern.sweet_*` A/B fallback switches where appropriate).
+5. Build, RAM-boot, and verify:
+   - `CommCenter` launches with zero `SWEET ABP: fake boot` and zero `SWEET CC: data-capable` patches (`CS_VALID`, no `CS_DEBUGGED`).
+   - Real ABM boot completes (`BHI` + `Sahara` -> `alive` `0xe3ff8001`).
+   - Cellular registration, signal bars, and mobile data (`pdp_ip0` + IPA stage 2 + traffic) come up cleanly; no panics or new CRASH lines over a 10-min smoke check.
+   - Owner verification for SIM PIN / call / SMS if required.
+6. Update `devices/redfin/device.conf` (+ `docs-gen.py`), `state/redfin.toml` (if any manifest/boot default changes), checkpoint, and merge `task/TEL-12` into `main`.
 
 ## Done when
 
+- `CommCenter` runs unmodified with **0** in-kernel COW patches (`shouldBoot` left alone, `0x3cb48c` left alone, `cs_allow_invalid` not called on `CommCenter`).
+- Real ABM boot succeeds on cold boot; cellular registration, bars, and cellular data work; 10-min smoke test passes with no panics/CRASHes.
+- `state diff` reports `no drift` (or only documented expected manifest changes); `task/TEL-12` merged into `main`.
+
 ## Stop and report if
+
+- `MSUDataAccessor` refuses to locate the Preboot personalized firmware folder on our non-APFS/single-volume layout in a way that cannot be solved cleanly in kernel/rootfs mount metadata.
+- The `0x3cb48c` gate turns out to be an Apple-signed cryptographic/activation attestation check that cannot be satisfied without Apple factory keys (in which case document the exact disassembly proof and ask the owner before deciding how to proceed).
 
 ## Result log
 
