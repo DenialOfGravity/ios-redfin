@@ -74,3 +74,32 @@ Conduct a disciplined **Phase 1 research & design study** (desk work first) to d
 - Adreno 620 cannot isolate `M2Scaler` jobs from `backboardd`/`SpringBoard` GPU frames without reintroducing app-close/scroll hitches, and SM7250 DPU writeback cannot coexist with `DSP-01`.
 
 ## Result log
+
+### Phase 1 Research & Design Report (2026-12-04, antigravity)
+
+> **Verdict: NO-GO / DEFER** — Do **not** implement `AppleM2ScalerCSCDriver` in Phase 2.
+> All three stop-conditions triggered during iOS 16.7.16 binary & SM7250 kernel analysis:
+> 1. **Unsafe partial fallback (Option C fails):** Once `AppleM2ScalerCSCDriver` matches, `VideoToolbox` unconditionally registers 19+ baseline format pairs (`420v`, `420f`, `BGRA`, `422f`, `422v`, `444v`, `444f`, `L565`, `l10r`, `RGhA`) before checking optional capability keys, and **neither `VideoToolbox` nor `AppleJPEG` falls back to NEON software when `IOSurfaceAcceleratorTransformSurface` returns a non-zero `IOReturn`**.
+> 2. **Adreno 620 ring contention (Option A blocked):** `SweetAdreno` (`sweet_a6xx.c`, `SweetAccelerator.cpp:1375`, `SweetSurfaceCoh.cpp:82`) is strictly **single-ring (`RB0`), FIFO, non-preemptible**. Submitting `M2Scaler` work onto `RB0` reintroduces the exact app-close GPU stall eliminated in GPU-06 (`close` max GPU `61.9 -> 20.1 ms`, on-time `81.0% -> 86.4%`), while adding `0.85–1.9 ms` of `dc civac` cache coherency overhead against a NEON CPU baseline that already runs 1080p `420v -> BGRA` in **`2.41 ms`**.
+> 3. **SM7250 DPU writeback conflict (Option B blocked):** SM7250 (`lito`) has only **2 `VIG` pipes** (`VIG0`/`VIG1`, max scaled linewidth `2560 px`; `DMA0-2` lack scaler & YUV CSC). Both `VIG0` and `VIG1` are occupied by `DSP-01` 2-layer Source Split scanout (`kern.sweet_mdp_layers=1`) on the exact workloads (`Photos`, `Camera`, video) that need scaling; `WB2` (`+0x65000`) cannot scale/CSC without a `VIG` pipe, cannot scale 4K (`3840 > 2560`) in one pipe, and time-sharing `VIG1` across 90 Hz `CTL0` TE boundaries costs `16–22 ms` round-trip.
+
+#### 1. `IOSurfaceAccelerator` <-> `AppleM2ScalerCSCDriver` ABI (iOS 16.7.16 DSC + kernelcache)
+- **Matching & Open**: `IOSurfaceAcceleratorCreate` matches `IOServiceMatching("AppleM2ScalerCSCDriver")` (or `"AppleSRSDriver"` if `"Sharpener"` property set) and opens `IOServiceOpen(service, task, type=0, &connect)`. Missing service returns `0xe00002c0` (`kIOReturnNoDevice`).
+- **IORegistry Properties**: `IOSurfaceAcceleratorCapabilitiesDict` (min/max src/dst dimensions, `MaxHUpscale/Downscale`, `MaxVUpscale/Downscale`, `IOSurfaceAcceleratorScalerVersion`, 6 custom polyphase filter tap/phase/coeff keys, `HDR`, `IdentityCSC`, `Rotation`, `DirectionalScaling`, `Tiling`, `FractionalXYOffsetsSupported`, `ColorManager`, `HistogramValues`, plus 20+ optional `IOSurfaceAcceleratorFormatIn/Out*` keys) and `PerformanceStats`.
+- **`IOUserClient` Selectors (0..9)**:
+  - `0`: `CaptureSurface` (`0x40` B struct)
+  - `1`: `TransformSurface` / `BlitSurface` / `TransferSurface` / `ConditionalTransferSurfaceWithSwap` (**`0x170` = 368 B** `TransformSurfaceData`: `srcSurfaceID` `+0x00`, `dstSurfaceID` `+0x04`, 24 B async `completion` `+0x08`, `optionsFlags` `+0x20`, 16.16 fixed-point `srcRect[4]` `+0x28`, integer `dstRect[4]` `+0x58`, `alphaOverride` `+0x68`, `BorderFill` `+0x6c`, `writeOnly[4]` `+0x8c`, `Histogram` `+0x9c`, `histogramBins[8]` `+0xb0`, 4×40 B `CommEntry` `+0xd0`)
+  - `2`/`3`: `AbortTransfers`/`AbortCaptures` (0 scalars)
+  - `4`: `SetCustomFilter` (`0x20` B struct: 6×`u32` + user ptr)
+  - `5`: `GetID` (0 in, 1 scalar out); `6`: profiler db; `7`: `ConfigurePerformanceStats` (1 scalar); `8`: `KernelTests` (`0xfa8` B); `9`: `GetHistogram` (`0x08` B user ptr).
+  - `TransferSurfaceWithSwap` (`0x1d3c22f18`) and `BlitSurfaceWithSwap` (`0x1d3c22f3c`) are no-ops returning `0`. Async completion uses `IONotificationPort` via `IOConnectSetNotificationPort(connect, 0, machPort, 0)`.
+
+#### 2. Callers & Failure Semantics
+- **Probed by 19 DSC frameworks** (`VideoToolbox`, `QuartzCore`, `ImageIO`, `AppleJPEG`, `CMCapture`, `CMPhoto`, `VideoProcessing`, `WebCore`, `MobileIcons`, `AirPlaySupport`, `AVD.videodecoder`, `CMImaging`, `Portrait`, `MediaAnalysis`, `Vision`, `VisionCore`, `AppleCVA`, `FRC`, `HDRProcessing`, `CoreRE`); `SpringBoard` (2,340 probes) and `backboardd` (2,144 probes) in live logs.
+- **`VideoToolbox`** (`_FigRegisterIOSurfacePixelTransferCapabilityOnce` `0x194cc85a4`, `__VTPixelTransferSessionTransferImage` `0x194d20598..0x194d2077c`): unconditionally registers 19+ baseline format pairs on `Create` success; returns transfer error or `-12905` (`kVTPixelTransferNotSupportedErr`) with **no fallback to `VTPixelTransferNodeSoftware`**.
+- **`AppleJPEG`** (`_plugin_iosaccelerator_resize` `0x1d3becda8`): uses striped `16.16` partial scaling and hard-fails with error `1` on any non-zero `IOReturn`.
+- **`QuartzCore`** (`CA::HDRProcessorInternal` `0x188465c6c`, `0x188467d80`): aborts (`brk #1`) if `HDR` is advertised and `Create` fails.
+- **`CMCapture`/`VideoProcessing`/`CMPhoto`**: require custom polyphase filters (Selector 4) and async Mach-port completions.
+
+#### 3. Reopen Conditions
+Keep GPU-06 (`HM_VTMTS=0` + `kern.sweet_surf_coh=2`) + DSP-01 (`kern.sweet_mdp_layers=1`) as the permanent design. Reopen only if (1) profiling of 4K30/4K60 Camera (`MED-01`) or 4K video export proves NEON CPU CSC/scaling is a real >10 ms/fr bottleneck, AND (2) either a narrow userspace offload is used (preferred) or Adreno 620 hardware multi-ring preemption (`RB0` high-priority UI + `RB1` preemptible background) is built first.

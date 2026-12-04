@@ -59,3 +59,24 @@ Audit which downgraded Metal capabilities actually hold back real iOS workloads 
 - Enabling `XR10` globally forces `backboardd` into wider uncompressed surfaces that blow the 90 Hz frame budget (`11.1 ms`) — recommend keeping `XR10` opt-in or scoped rather than global.
 
 ## Result log
+
+### Phase 1 Capability Audit & Go/No-Go Report (2026-12-04, antigravity)
+
+> **Verdict: SELECTIVE-GO for Rank 1–4 (`HM_NONUNIFORM_TG`, opt-in `HM_APPLE3`, narrow `fbRead` GMEM tuning, `quad_*` exposure); HARD NO-GO for global `Apple4+`/`Apple5+`, `HM_XR10=1` / 10-bit scanout, tile shaders/imageblocks, Argument Buffers Tier 2, ROGs, and `Apple6` SIMD-group.**
+
+#### 1. `HakiosMetalDevice` Capability Audit (`featureProfile = 1` = `Apple2`)
+- `_MTLDevice` (`apple-ref/16.7/ipsw/extract/Metal`) maps `featureProfile = 1` -> `Apple1 (1001)`, `Apple2 (1002)`, `Common1 (3001)`, `supportsPublicXR10Formats = YES`, `supportsProgrammableBlending = YES`, `supportsMemorylessRenderTargets = YES`, `argumentBuffersSupport = Tier1 (0)`, `readWriteTextureSupport = None (0)`, `supportsNonUniformThreadgroupSize = NO`, `supportsTileShaders = NO`, `supportsRasterOrderGroups = NO`, `supportsQuadGroup = NO`, `supportsSIMDGroup = NO` (`Apple6`).
+- Overrides: `HM_CA_B3A8=1` answers `YES` to `Apple3 (1003)` for QuartzCore only (explicitly `0` in Safari/WebKit via GPU-11); `HM_VTMTS=0` answers `NO` to VideoToolbox (GPU-06); `HM_XR10=0` keeps `supportsExtendedXR10Formats = NO`; `maxThreadsPerThreadgroup = {1024,1024,1024}`, `maxBufferLength = 256 MiB`, `hasUnifiedMemory = YES`.
+
+#### 2. iOS 16.7 Framework Queries (`apple-ref/16.7/`)
+- **`QuartzCore`**: `Apple3` (`1003`) already active for `'b3a8'` via `HM_CA_B3A8=1`. Queries `supportsRasterOrderGroups` (`limits |= 0x1000`) and `supportsTileShaders` (`limits |= 0x800000`) — both flip to `YES` at `Apple4 (1004)` and emit tile shaders refused by `air_to_nir.c:2367`. `supportsExtendedXR10Formats = YES` promotes `550..555` to uncompressed 8 Bpp `BGRA10_XR` / `RGBA16Float`.
+- **`CoreImage`**: `_CIMetalDeviceGetFeatures` (`0x194a5ab64`) reads `[1003, 1004, 1006, 1004]` directly from `supportsFamily:` without separately checking `supportsTileShaders`! Advertising `Apple4 (1004)` immediately triggers `newRenderPipelineStateWithTileDescriptor:` (`0x194a5b664`), `dispatchThreadsPerTile:` (`0x194a5cf30`), and `readWriteTextureSupport == Tier2` (`XMatting*`), breaking CoreImage.
+- **`MPSCore` / `Espresso` (CoreML) / `NeutrinoCore`**: `MPSCore` ladders `Apple2 -> Apple3 -> Apple4` and checks `supportsQuadShufflesAndBroadcast` + `dispatchThreads:threadsPerThreadgroup:`. `Espresso` makes 19 `supportsFeatureSet:` calls (`4`/`7` = `Apple3`, `11` = `Apple4`). `NeutrinoCore` only checks up to `Apple3_v2 (7)`. `Photos`/`SpringBoard` need no Apple4+ queries.
+
+#### 3. Adreno 620 (`a6xx_gen1`, 1 SP, 1 CCU, 512 KiB GMEM, 64-lane waves, no `has_getfiberid`) Mapping & Ranking
+1. **GO — Non-uniform threadgroups (`HM_NONUNIFORM_TG`)**: Currently refused in `dispatchThreads:threadsPerThreadgroup:` (`0x2725c`). Clean Adreno mapping: round `groups = ceil(grid/tg)`, pass `threadsPerGrid` in unused `compute.cpp:349` driver-param slots `12..14`, lower `AIR_SV_THREADS_PER_GRID`, and emit barrier-safe NIR bounds guard. Zero UI render risk; unlocks `MPS`/`Espresso`/third-party compute.
+2. **SELECTIVE-GO — Opt-in `Apple3` (`HM_APPLE3=0` default) + `supportsQuadShufflesAndBroadcast`**: Unlocks `Espresso`, `MPSCore` A9/A10 tier, `CoreImage` A9+, `NeutrinoCore`, and 4-lane hardware-exact `quad_*` ops (already lowered in `air_intrinsics.c:1516`) while keeping `HM_XR10=0`, `HM_VTMTS=0`, and Safari `HM_CA_B3A8=0`. Requires `v4` bench + QuartzCore pipeline table A/B before promoting.
+3. **SELECTIVE-GO — GMEM auto-tuner for `<=5`-draw `fbRead` linear passes (`render.cpp:5302`)**: Programmable blending (`[[color(n)]]` -> `txf_ms_fb`) already works natively in GMEM and sysmem (`HM_FETCH_ORDER=1`, `HM_UBWC_MEMLESS=1`). Only `<=5`-draw `fbRead` chains on small linear intermediates (`<=8` tiles) are currently skipped by the `last <= 5` cutoff.
+4. **NO-GO — Global `Apple4+`/`Apple5+` (`featureProfile = 5/6`)**: Immediately breaks `QuartzCore` & `CoreImage` via unimplemented tile shaders, imageblocks, and 3D IBO read-write textures.
+5. **NO-GO — 10-bit `XR10` (`HM_XR10=1` + `HM_CA_DEEP_FB=1` + 10-bit MDP scanout)**: Apple's biased `XR10` encoding (`(code-384)/510.0`) has zero Adreno 620 / SM7250 MDP hardware support; forces uncompressed 8 Bpp `RGBA16Float` companions (2× BW, loses `HM_UBWC_DISPLAY=1` and `HM_UBWC_MEMLESS=1`: `+2–4 ms/fr`) plus **`3.84 ms` measured `xr_encode` write-back alone** — blowing the `11.1 ms` 90 Hz frame budget.
+6. **NO-GO — Tile shaders/imageblocks, Read-Write Tier 2, ROGs, Argument Buffers Tier 2, `Apple6` SIMD-group**: Hardware-absent or 64-lane vs 32-lane mismatch on A620 (`a6xx_gen1`), zero or negative ROI on iOS 16.7 system workloads.
