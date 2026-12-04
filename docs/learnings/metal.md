@@ -13,3 +13,7 @@ Evidence: bench-pace.tsv labels gpu01-v4-A..E (3 runs each, 2026-12-01 13:12-14:
 ### L3 · 2026-12-01 15:30 · GPU-01/claude · rsys02 (E44DB69C) · observed
 On rsys02 the home screen's heavy frames (whole screen redrawn) are dominated by the CollectionsPoster wallpaper stack drawn first in backboardd's main pass every frame: 4 untextured opaque full-screen fills + Head/Body.HEIC image layers with shadow draws = 9-11.5 ms of a 11-14 ms pass. Every full-screen layer costs ~1.6-2 ms in sysmem on the A620 (hmbench W5-W7, Turnip the same); GMEM makes these passes slower because CA loads the UBWC display surface.
 Evidence: logs/hmt/gpu01-prof-1201-1500 (first-14-draw split), -1518 (GMEM forced), hmbench W5-W7 on hm and m2v
+
+### L4 · 2026-12-04 20:41 · GPU-10/antigravity · rgpu10a (E2610C69) · observed
+Raising CommandQueue::waiter (hakios.metal.waiter) to QOS_CLASS_USER_INTERACTIVE (upstream 529d602e) moves it from unnamed policy 1 prio 20-31 to prio 37 in tprobe -t backboardd, improving Control Center on-time 81.3->83.6% (p99 88.9->77.8 ms), Settings scroll 98.1->98.8% (lost/s 26.8->14.8 ms/s, thread hitches 6->0, stalls 3->0), and cutting app-close hitches 1/2->0/0.
+Evidence: GPU-10: tprobe -t backboardd (rkmv01d & rgpu10a); benchsum gpu10-base vs gpu10-p1p3 (3 runs each, post-respring)
