@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| State | todo |
+| State | paused |
 | Owner | unassigned |
 | Branch | `task/GPU-08` (worktree `~/wt/GPU-08`) |
 | Priority | tier 3 of 4 |
@@ -80,3 +80,4 @@ Audit which downgraded Metal capabilities actually hold back real iOS workloads 
 4. **NO-GO — Global `Apple4+`/`Apple5+` (`featureProfile = 5/6`)**: Immediately breaks `QuartzCore` & `CoreImage` via unimplemented tile shaders, imageblocks, and 3D IBO read-write textures.
 5. **NO-GO — 10-bit `XR10` (`HM_XR10=1` + `HM_CA_DEEP_FB=1` + 10-bit MDP scanout)**: Apple's biased `XR10` encoding (`(code-384)/510.0`) has zero Adreno 620 / SM7250 MDP hardware support; forces uncompressed 8 Bpp `RGBA16Float` companions (2× BW, loses `HM_UBWC_DISPLAY=1` and `HM_UBWC_MEMLESS=1`: `+2–4 ms/fr`) plus **`3.84 ms` measured `xr_encode` write-back alone** — blowing the `11.1 ms` 90 Hz frame budget.
 6. **NO-GO — Tile shaders/imageblocks, Read-Write Tier 2, ROGs, Argument Buffers Tier 2, `Apple6` SIMD-group**: Hardware-absent or 64-lane vs 32-lane mismatch on A620 (`a6xx_gen1`), zero or negative ROI on iOS 16.7 system workloads.
+- 2026-12-04 23:57 GPU-12/antigravity [rtel12d (8B44402C)]: Phase 1 complete (Phase 1 Go/No-Go gate): full HakiosMetal capability + iOS 16.7 DSC + Adreno 620 audit recorded. GO: non-uniform threadgroups (HM_NONUNIFORM_TG); SELECTIVE-GO: opt-in HM_APPLE3 + quad_* + narrow fbRead GMEM tuning; NO-GO: global Apple4+/5+, XR10/10-bit scanout (3.84 ms xr_encode + 2x BW blows 11.1 ms budget), tile shaders, Tier-2 argbufs, ROGs, Apple6 SIMD. Stopped at Phase 1 gate awaiting approval.
