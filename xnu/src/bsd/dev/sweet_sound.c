@@ -90,10 +90,10 @@ static LCK_GRP_DECLARE(sound_lock_group, "sweet-sound");
 static LCK_MTX_DECLARE(sound_lock, &sound_lock_group);  /* the path being set up or taken down */
 
 static uint32_t level, hold_secs = 3, use_lpi = 1;
-static uint32_t below = 160;            /* the amplifiers' level, eighths of a dB under Android's (sndbelow) */
+static uint32_t below = 48;             /* MED-06: -6 dB under Android's level (sndbelow, floor 48 in bypass) */
 static uint32_t below_min = 48;         /* the loudest ever allowed: 6 dB under Android's level (hard cap) */
-static uint32_t guard_gain = REDWOOD_GUARD_MAX_GAIN;    /* sndgain, sound=4 */
-static bool guard_hpf = true;
+static uint32_t guard_gain = 0;         /* MED-06: 0 dB pre-gain (sndgain; avoids limiter pumping on iOS output) */
+static bool guard_hpf = false;          /* MED-06: 200 Hz HPF off (preserves bottom speaker bass) */
 static volatile bool guard_on = true;   /* MED-06: kern.sweet_snd_guard (0 allowed only with Halo DSP) */
 
 /* bsd/dev/sweet_cs35l41.c */
@@ -108,8 +108,6 @@ extern void sweet_amp_reprobe(void);
 extern void sweet_amp_select(uint32_t mask);
 extern bool sweet_amp_dsp_active(void);
 extern int sweet_amp_set_dsp(int on);
-extern void sweet_amp_reg_rd(uint32_t idx, uint32_t reg);
-extern void sweet_amp_reg_wr(uint32_t idx, uint32_t reg, uint32_t val);
 /* bsd/dev/sweet_mic.c */
 extern int sweet_mic_cmd(uint32_t seconds);
 extern void sweet_mic_status(void);
@@ -1700,31 +1698,6 @@ sweet_sound_cmd(const char *s, const char *end)
 		uint32_t on = number(&s, end, 1);
 
 		(void)sweet_amp_set_dsp(on != 0 ? 1 : 0);
-		return 0;
-	}
-	if (is(w, len, "rd") || is(w, len, "wr")) {
-		bool is_wr = is(w, len, "wr");
-		uint32_t idx = number(&s, end, 99);
-		size_t rlen = 0, vlen = 0;
-		const char *rw = word(&s, end, &rlen);
-		uint32_t reg = 0, val = 0;
-
-		for (size_t i = 0; i < rlen; i++) {
-			char c = rw[i];
-			if (i == 1 && rw[0] == '0' && (c == 'x' || c == 'X')) { continue; }
-			reg = (reg << 4) | (uint32_t)(c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : c >= 'A' && c <= 'F' ? c - 'A' + 10 : 0);
-		}
-		if (is_wr) {
-			const char *vw = word(&s, end, &vlen);
-			for (size_t i = 0; i < vlen; i++) {
-				char c = vw[i];
-				if (i == 1 && vw[0] == '0' && (c == 'x' || c == 'X')) { continue; }
-				val = (val << 4) | (uint32_t)(c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : c >= 'A' && c <= 'F' ? c - 'A' + 10 : 0);
-			}
-			sweet_amp_reg_wr(idx, reg, val);
-		} else {
-			sweet_amp_reg_rd(idx, reg);
-		}
 		return 0;
 	}
 	SAY("poke a: unknown command (status, tone [MS], gain DB, off, on, probe, mic SECS)\n");

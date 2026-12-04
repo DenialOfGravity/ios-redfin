@@ -54,8 +54,6 @@ void sweet_amp_reprobe(void);
 void sweet_amp_select(uint32_t mask);
 bool sweet_amp_dsp_active(void);
 int sweet_amp_set_dsp(int on);
-void sweet_amp_reg_rd(uint32_t idx, uint32_t reg);
-void sweet_amp_reg_wr(uint32_t idx, uint32_t reg, uint32_t val);
 int sweet_audio_pmic_gpio(unsigned sid, unsigned peripheral, int high);
 
 #define SAY(...)                printf("SWEET AMP: " __VA_ARGS__)
@@ -313,7 +311,8 @@ sweet_audio_pmic_gpio(unsigned sid, unsigned peripheral, int high)
 #define CS_TEMP_WARN            0x8000u
 #define CS_VOL_MUTE             0x4cfu
 #define CS_VOL_MAX_BELOW        816u            /* 1/8 dB: -102 dB is the quietest code */
-#define CS_PCM_GAIN_ANDROID     17u             /* mixer "AMP PCM Gain" 17 */
+#define CS_PCM_GAIN_ANDROID     17u             /* mixer "AMP PCM Gain" 17 (17.5 dB, bottom + Halo + handset) */
+#define CS_PCM_GAIN_TOP_BYPASS  5u              /* MED-06: 5.5 dB (-12 dB vs bottom) on 0x40 top Surface in ASP bypass */
 
 static struct amp {
 	uint8_t addr;
@@ -328,7 +327,8 @@ static struct amp {
 	{ AMP_L, "0x40 (top)", 0, 0, false, false, false, false, false, 0, 0, 0, 0, 0, 0, 0 },
 	{ AMP_R, "0x41 (bottom)", 1, 1, false, false, false, false, false, 0, 0, 0, 0, 0, 0, 0 },
 };
-static int amp_dsp_wanted = 0;                  /* MED-06: boot-arg snddsp / kern.sweet_amp_dsp (0=bypass, 1=Halo DSP) */
+static int amp_dsp_wanted = 0;
+static uint32_t top_gain = CS_PCM_GAIN_TOP_BYPASS;                  /* MED-06: boot-arg snddsp / kern.sweet_amp_dsp (0=bypass, 1=Halo DSP) */
 static unsigned se9_waited_ms;                  /* 0958: how long sweet_amp_prepare() waited for SE9 */
 static LCK_MTX_DECLARE(reprobe_lock, &amp_lock_group);
 #define CS_REPROBE_MAX          20u             /* per boot, per amplifier */
@@ -820,8 +820,9 @@ configure(struct amp *a)
 	    cs_bits(a, CS_PLL_CLK_CTRL, 0x07, 0) || cs_bits(a, CS_PLL_CLK_CTRL, 0x0800, 0) || cs_bits(a, CS_PLL_CLK_CTRL, 0x10, 0x10);
 	/* the FS monitor for SCLK > 6 MHz (cs35l41_dai_set_sysclk): fs1 16, fs2 36 */
 	err = err || cs_unlock(a, true) || cs_write(a, CS_TST_FS_MON0, 16 | 36u << 12) || cs_unlock(a, false);
-	/* gain 17 as Android, digital volume muted, output muted, DRE on, the ASP's RX1 on */
-	err = err || cs_bits(a, CS_AMP_GAIN_CTRL, 0x1f << 5, CS_PCM_GAIN_ANDROID << 5) ||
+	/* gain: bottom 17 (17.5 dB as Android), top 5 (5.5 dB, -12 dB balance in ASP bypass); muted, DRE on, ASP RX1 on */
+	uint32_t init_gain = (a->addr == AMP_L && !amp_dsp_wanted) ? top_gain : CS_PCM_GAIN_ANDROID;
+	err = err || cs_bits(a, CS_AMP_GAIN_CTRL, 0x1f << 5, init_gain << 5) ||
 	    cs_bits(a, CS_AMP_DIG_VOL_CTRL, 0x7ff << 3, CS_VOL_MUTE << 3) || cs_bits(a, CS_AMP_OUT_MUTE, 0x10, 0x10) ||
 	    cs_bits(a, CS_PWR_CTRL3, 1u << 20 | 1u << 4, 1u << 20 | 1u << 4) || cs_bits(a, CS_SP_ENABLES, 1u << 16, 1u << 16);
 	(void)cs_read(a, CS_PWR_CTRL2, &pwr2);
@@ -1110,6 +1111,10 @@ sweet_amp_select(uint32_t mask)
 		    (mask & 2) ? amps[1].name : "");
 	}
 	amp_mask = mask;
+	if (amps[0].prepared && !amps[0].dsp_loaded) {
+		uint32_t g0 = (mask == 1) ? CS_PCM_GAIN_ANDROID : top_gain;
+		(void)cs_bits(&amps[0], CS_AMP_GAIN_CTRL, 0x1f << 5, g0 << 5);
+	}
 	for (unsigned i = 0; i < 2; i++) {
 		if (!(mask & (1u << i))) {
 			amp_off(&amps[i]);
@@ -1211,31 +1216,6 @@ sweet_amp_dsp_active(void)
 	return amps[0].dsp_loaded && amps[1].dsp_loaded;
 }
 
-void
-sweet_amp_reg_rd(uint32_t idx, uint32_t reg)
-{
-	uint32_t val = 0;
-	int err;
-
-	if (idx > 1) {
-		return;
-	}
-	err = cs_read(&amps[idx], reg, &val);
-	SAY("%s: rd %#x -> %#x (err %d)\n", amps[idx].name, reg, val, err);
-}
-
-void
-sweet_amp_reg_wr(uint32_t idx, uint32_t reg, uint32_t val)
-{
-	int err;
-
-	if (idx > 1) {
-		return;
-	}
-	err = cs_write(&amps[idx], reg, val);
-	SAY("%s: wr %#x <- %#x (err %d)\n", amps[idx].name, reg, val, err);
-}
-
 int
 sweet_amp_set_dsp(int on)
 {
@@ -1248,12 +1228,16 @@ sweet_amp_set_dsp(int on)
 			continue;
 		}
 		if (amp_dsp_wanted) {
+			(void)cs_bits(a, CS_AMP_GAIN_CTRL, 0x1f << 5, CS_PCM_GAIN_ANDROID << 5);
 			(void)halo_load(a);
 		} else {
 			halo_stop_core(a);
 			a->dsp_loaded = false;
 			(void)cs_write(a, CS_DSP1_CCM_CORE_CTRL, 0);
 			(void)cs_bits(a, CS_DAC_PCM1_SRC, 0x7f, CS_PCM_SRC_ASP);
+			if (a->addr == AMP_L && amp_mask != 1) {
+				(void)cs_bits(a, CS_AMP_GAIN_CTRL, 0x1f << 5, top_gain << 5);
+			}
 			SAY("%s: switched back to ASP bypass\n", a->name);
 		}
 	}
@@ -1274,4 +1258,28 @@ sysctl_sweet_amp_dsp SYSCTL_HANDLER_ARGS
 }
 SYSCTL_PROC(_kern, OID_AUTO, sweet_amp_dsp, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0, sysctl_sweet_amp_dsp, "I",
     "CS35L41 Halo DSP firmware (0=ASP bypass, 1=Halo spk-prot)");
+
+static int
+sysctl_sweet_amp_top_gain SYSCTL_HANDLER_ARGS
+{
+#pragma unused(oidp, arg1, arg2)
+	int val = (int)top_gain;
+	int err = sysctl_handle_int(oidp, &val, 0, req);
+
+	if (err == 0 && req->newptr != USER_ADDR_NULL) {
+		if (val < 0) {
+			val = 0;
+		} else if (val > 20) {
+			val = 20;
+		}
+		top_gain = (uint32_t)val;
+		if (amps[0].prepared && !amps[0].dsp_loaded && amp_mask != 1) {
+			(void)cs_bits(&amps[0], CS_AMP_GAIN_CTRL, 0x1f << 5, top_gain << 5);
+		}
+		SAY("0x40 (top): ASP bypass analog gain set to %u (%u.5 dB)\n", top_gain, top_gain);
+	}
+	return err;
+}
+SYSCTL_PROC(_kern, OID_AUTO, sweet_amp_top_gain, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0, sysctl_sweet_amp_top_gain, "I",
+    "CS35L41 0x40 (top) ASP bypass analog PCM gain (0..20, 1 dB steps, default 5)");
 #endif /* ARM64_BOARD_CONFIG_SWEET */
