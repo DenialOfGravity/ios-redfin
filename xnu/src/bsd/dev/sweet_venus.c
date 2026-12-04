@@ -526,7 +526,7 @@ static struct {
 	struct {
 		uint32_t tag, seq, surface;
 		uint64_t pts;
-		int      zc;
+		int      zc, done_fbd;
 	} etag[SV_ETAG_N];
 	uint32_t             etag_next;
 	uint32_t             enc_fps_q16, enc_bitrate, enc_qi, enc_qp;
@@ -1692,28 +1692,31 @@ sv_video_set_state(int st)
 static uint8_t *
 sv_vfs_read_all(const char *path, size_t max_len, size_t *len_out)
 {
+	if (rootvnode == NULLVP) {
+		return NULL;
+	}
 	vfs_context_t ctx = vfs_context_kernel();
 	vnode_t vp = NULLVP;
-	if (vnode_open(path, FREAD, 0, 0, &vp, ctx) != 0) {
+	if (vnode_lookup(path, 0, &vp, ctx) != 0) {
 		return NULL;
 	}
 	struct vnode_attr va;
 	VATTR_INIT(&va);
 	VATTR_WANTED(&va, va_data_size);
 	if (vnode_getattr(vp, &va, ctx) != 0 || va.va_data_size == 0 || va.va_data_size > max_len) {
-		vnode_close(vp, FREAD, ctx);
+		vnode_put(vp);
 		return NULL;
 	}
 	size_t sz = (size_t)va.va_data_size;
 	uint8_t *buf = kalloc_data(sz, Z_WAITOK);
 	if (!buf) {
-		vnode_close(vp, FREAD, ctx);
+		vnode_put(vp);
 		return NULL;
 	}
 	int resid = 0;
 	int err = vn_rdwr(UIO_READ, vp, (caddr_t)buf, (int)sz, 0, UIO_SYSSPACE, 0,
 	    vfs_context_ucred(ctx), &resid, vfs_context_proc(ctx));
-	vnode_close(vp, FREAD, ctx);
+	vnode_put(vp);
 	if (err != 0 || resid != 0) {
 		kfree_data(buf, sz);
 		return NULL;
@@ -1725,12 +1728,15 @@ sv_vfs_read_all(const char *path, size_t max_len, size_t *len_out)
 static bool
 sv_vfs_exists(const char *path)
 {
-	vfs_context_t ctx = vfs_context_kernel();
-	vnode_t vp = NULLVP;
-	if (vnode_open(path, FREAD, 0, 0, &vp, ctx) != 0) {
+	if (rootvnode == NULLVP) {
 		return false;
 	}
-	vnode_close(vp, FREAD, ctx);
+	vfs_context_t ctx = vfs_context_kernel();
+	vnode_t vp = NULLVP;
+	if (vnode_lookup(path, 0, &vp, ctx) != 0) {
+		return false;
+	}
+	vnode_put(vp);
 	return true;
 }
 
@@ -3311,14 +3317,19 @@ sv_enc_pkt(int n)
 		sv.ebds++;
 		uint32_t tag = p[6];
 		for (int k = 0; k < SV_ETAG_N; k++) {
-			if (sv.etag[k].tag == tag && sv.etag[k].zc) {
-				for (int j = 0; j < SV_EMAP_MAX; j++) {
-					if (sv.emap[j].id == sv.etag[k].surface && sv.emap[j].busy > 0) {
-						sv.emap[j].busy--;
+			if (tag && sv.etag[k].tag == tag) {
+				if (sv.etag[k].zc) {
+					for (int j = 0; j < SV_EMAP_MAX; j++) {
+						if (sv.emap[j].id == sv.etag[k].surface && sv.emap[j].busy > 0) {
+							sv.emap[j].busy--;
+						}
 					}
+					sv_enc_indone(sv.etag[k].seq, sv.etag[k].surface, 0, 1);
+					sv.etag[k].zc = 0;
 				}
-				sv_enc_indone(sv.etag[k].seq, sv.etag[k].surface, 0, 1);
-				sv.etag[k].zc = 0;
+				if (sv.etag[k].done_fbd) {
+					sv.etag[k].tag = 0;
+				}
 				break;
 			}
 		}
@@ -3342,10 +3353,13 @@ sv_enc_pkt(int n)
 						sv.enc_cfg++;
 					} else {
 						for (int k = 0; k < SV_ETAG_N; k++) {
-							if (sv.etag[k].tag == tag) {
+							if (tag && sv.etag[k].tag == tag) {
 								m.seq = sv.etag[k].seq;
 								m.pts = sv.etag[k].pts;
-								sv.etag[k].tag = 0;
+								sv.etag[k].done_fbd = 1;
+								if (!sv.etag[k].zc) {
+									sv.etag[k].tag = 0;
+								}
 								break;
 							}
 						}
@@ -3354,6 +3368,7 @@ sv_enc_pkt(int n)
 						sv.frames++;
 						sv.frames_total++;
 					}
+					m.frames = sv.enc_out;
 					sv_send_msg(sv.owner, &m, out, len);
 				}
 			}
@@ -3395,19 +3410,12 @@ sv_enc_open_hfi(const struct sweet_venus_msg *m, const struct sweet_venus_enc_op
 	sv.enc_fps_q16 = fps_q16;
 	sv.enc_bitrate = eo->bitrate;
 	sv.enc_zc_on = (eo->flags & 1u) == 0;
-	sv.enc_rc = (sweet_flag_venus_hwrc() && eo->bitrate && !eo->qp_i && !eo->qp_p)
-	    ? ((eo->flags & 4u) ? 2 : 1) : 0;
-	if (sv.enc_rc) {
-		sv.enc_qi = 0;
-		sv.enc_qp = 0;
-	} else if (eo->qp_i) {
+	sv.enc_rc = (sweet_flag_venus_hwrc() && eo->bitrate) ? ((eo->flags & 4u) ? 2 : 1) : 0;
+	if (eo->qp_i) {
 		sv.enc_qi = eo->qp_i;
 		sv.enc_qp = eo->qp_p ? eo->qp_p : eo->qp_i + 2u;
-	} else if (eo->bitrate) {
-		sv_enc_qp_for(eo->bitrate, (uint32_t)W, (uint32_t)H, fps_q16, sv.sess_hevc, &sv.enc_qi, &sv.enc_qp);
 	} else {
-		sv.enc_qi = 26;
-		sv.enc_qp = 28;
+		sv_enc_qp_for(eo->bitrate, (uint32_t)W, (uint32_t)H, fps_q16, sv.sess_hevc, &sv.enc_qi, &sv.enc_qp);
 	}
 	int32_t gop = eo->gop ? eo->gop : (int32_t)(fps * 2u);
 
@@ -3586,14 +3594,15 @@ sv_enc_handle_frame(const struct sweet_venus_msg *m)
 	sv.etag[tslot].surface = m->surface;
 	sv.etag[tslot].pts = m->pts;
 	sv.etag[tslot].zc = 0;
+	sv.etag[tslot].done_fbd = 0;
 
 	/* Zero-copy eligible iff page-aligned plane 0, stride/uvoff match Venus layout */
 	bool zc_ok = sv.enc_zc_on &&
-	    si.plane[0].width >= (uint32_t)sv.w && si.plane[0].height >= (uint32_t)sv.h &&
+	    si.plane[0].width == (uint32_t)sv.w && si.plane[0].height == (uint32_t)sv.h &&
 	    (si.plane[0].offset & 0xfffu) == 0 &&
 	    si.plane[0].bytes_per_row == st && si.plane[1].bytes_per_row == st &&
 	    si.plane[1].offset == si.plane[0].offset + uvo &&
-	    si.alloc_size >= si.plane[0].offset + sz;
+	    si.alloc_size >= si.plane[0].offset + uvo + st * (((uint32_t)sv.h + 1u) / 2u);
 
 	int em = -1;
 	if (zc_ok) {
