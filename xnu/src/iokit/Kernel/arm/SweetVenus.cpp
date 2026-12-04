@@ -151,6 +151,11 @@ SweetVenusUserClient::externalMethod(uint32_t selector, IOExternalMethodArgument
 		if (args->scalarOutput && args->scalarOutputCount >= 1) {
 			args->scalarOutput[0] = needed;
 		}
+		if (err == ENOSPC) {
+			/* XNU IOUserClient skips scalarOutput copyout on error returns; signal needed size via structureOutputSize=0. */
+			args->structureOutputSize = 0;
+			return kIOReturnSuccess;
+		}
 		if (err == 0) {
 			memcpy(args->structureOutput, &out, sizeof(out));
 			args->structureOutputSize = sizeof(out);

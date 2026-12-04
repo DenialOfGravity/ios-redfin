@@ -245,20 +245,20 @@ vx_recv(struct venus_xport *x, struct venusd_msg *m, uint8_t **buf, size_t *cap,
 			kern_return_t kr = IOConnectCallMethod(x->conn, SVENUS_SEL_RECV,
 			    in, 3, NULL, 0, &needed, &out_cnt, m, &m_sz);
 			if (kr == kIOReturnSuccess) {
+				if (m_sz == 0 && attempt == 0 && needed > 0 && needed <= max_len) {
+					uint8_t *nb = (uint8_t *)realloc(*buf, (size_t)needed);
+					if (!nb)
+						return -1;
+					*buf = nb;
+					*cap = (size_t)needed;
+					continue;
+				}
 				if (m_sz != sizeof(*m) || m->magic != VENUSD_MAGIC || m->len > max_len)
 					return -1;
 				return 1;
 			}
 			if (kr == kIOReturnTimeout)
 				return 0;
-			if (kr == kIOReturnNoSpace && attempt == 0 && needed > 0 && needed <= max_len) {
-				uint8_t *nb = (uint8_t *)realloc(*buf, (size_t)needed);
-				if (!nb)
-					return -1;
-				*buf = nb;
-				*cap = (size_t)needed;
-				continue;
-			}
 			return -1;
 		}
 		return -1;

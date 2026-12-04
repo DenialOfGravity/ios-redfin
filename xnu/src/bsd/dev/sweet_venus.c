@@ -3695,7 +3695,8 @@ sv_enc_handle_frame(const struct sweet_venus_msg *m)
 static void
 sv_sess_end(const char *why)
 {
-	if (sv.owner < 0) return;
+	int old_owner = sv.owner;
+	if (old_owner < 0) return;
 	SV_SAY("session %u %s (%s %s, in=%u out=%d zc=%u cp=%u placed=%u)\n",
 	    sv.nsess, why, sv.sess_enc ? "enc" : "dec", sv.sess_hevc ? "HEVC" : "H.264",
 	    sv.sent, sv.frames, sv.enc_zc, sv.enc_copy, sv.n_placed);
@@ -3710,11 +3711,19 @@ sv_sess_end(const char *why)
 	sv_enc_reset_maps();
 	sweet_vmmu_k_reset("session end");
 	sv.nin = sv.ndpb = sv.nopb = sv.nintl = 0;
+	sv.n_placed = 0;
+	sv.n_sock = 0;
+	lck_mtx_lock(&sv_lock);
 	sv.owner = -1;
 	sv.sess = SV_S_NONE;
 	sv.sess_enc = false;
 	sv.sess_hevc = false;
 	sv.idle_since_ms = sv_now_ms();
+	if (old_owner >= 0 && old_owner < SV_MAXCL && sv_cl[old_owner].owner_drop_pending) {
+		sv_cl[old_owner].owner_drop_pending = false;
+		wakeup(&sv_cl[old_owner].owner_drop_pending);
+	}
+	lck_mtx_unlock(&sv_lock);
 	if (down_needed || sv.fw_dead || sv.gate_failed) {
 		sv_hw_down(sv.fw_dead ? "firmware dead" : sv.gate_failed ? "clock/GDSC stop" : "session close failed");
 	}
@@ -4049,9 +4058,17 @@ sv_worker_thread(__unused void *param, __unused wait_result_t wr)
 		uint32_t cmd_data_len = 0;
 
 		lck_mtx_lock(&sv_lock);
-		if (sv.owner >= 0 && sv_cl[sv.owner].owner_drop_pending) {
-			drop_cid = sv.owner;
-		} else {
+		for (int i = 0; i < SV_MAXCL; i++) {
+			if (!sv_cl[i].owner_drop_pending) continue;
+			if (sv.owner == i) {
+				drop_cid = i;
+				break;
+			}
+			/* Session already closed before clientClose(); release waiter immediately */
+			sv_cl[i].owner_drop_pending = false;
+			wakeup(&sv_cl[i].owner_drop_pending);
+		}
+		if (drop_cid < 0) {
 			/* Prioritize non-data control commands (CLOSE/UNCREDIT/CREDIT), then any runnable TX */
 			for (int pass = 0; pass < 2 && cmd_cid < 0; pass++) {
 				for (int i = 0; i < SV_MAXCL; i++) {
@@ -4129,7 +4146,13 @@ sv_worker_thread(__unused void *param, __unused wait_result_t wr)
 
 		/* 4. Sleep until work arrives or next poll deadline */
 		lck_mtx_lock(&sv_lock);
-		bool has_work = (sv.owner >= 0 && sv_cl[sv.owner].owner_drop_pending);
+		bool has_work = false;
+		for (int i = 0; i < SV_MAXCL; i++) {
+			if (sv_cl[i].owner_drop_pending) {
+				has_work = true;
+				break;
+			}
+		}
 		if (!has_work) {
 			for (int i = 0; i < SV_MAXCL; i++) {
 				if (sv_cl[i].used && sv_cl[i].tx_pending && sv_can_dequeue_tx(i, &sv_cl[i].tx_msg)) {
