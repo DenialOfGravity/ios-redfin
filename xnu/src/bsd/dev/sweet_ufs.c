@@ -2315,6 +2315,7 @@ sweet_ufs_init(void)
 	sweet_cpufreq_init();
 	sweet_pmem_init();       /* /dev/pmem: bsd/dev/sweet_pmem.c */
 	{ extern void sweet_vmmu_init(void); sweet_vmmu_init(); }       /* 1270: /dev/vmmu (bsd/dev/sweet_vmmu.c) */
+	{ extern void sweet_venus_init(void); sweet_venus_init(); }     /* KMV-01: kernel Venus driver */
 	flame_wlan_init();       /* /dev/wlan, en0 + Apple80211 for wifid: bsd/dev/flame_wlan.c */
 	sweet_gpu_init();        /* Adreno 640 (sweetgpu=1): bsd/dev/sweet_gpu.c */
 	/* Input drivers (HID services in iokit/Kernel/arm/hid/SweetHID.cpp). */

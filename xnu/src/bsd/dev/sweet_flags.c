@@ -57,4 +57,14 @@ SYSCTL_INT(_kern, OID_AUTO, sweet_venus_rpmh_soft, CTLFLAG_RW | CTLFLAG_LOCKED, 
     "redfin 1680: Venus RPMh soft recovery mode (0/1, default 1; replaces venus-rpmh-soft)");
 SYSCTL_INT(_kern, OID_AUTO, sweet_venus_hevc, CTLFLAG_RW | CTLFLAG_LOCKED, &sweet_venus_hevc, 0,
     "redfin 1680: vtvenc register HEVC hardware encoder (0/1, default 1; replaces vtvenc-env VTVENC_HEVC)");
+
+int sweet_flag_venus_on(void);
+int sweet_flag_venus_hwrc(void);
+int sweet_flag_venus_rpmh_soft(void);
+int sweet_flag_venus_hevc(void);
+
+int sweet_flag_venus_on(void) { return sweet_venus_on; }
+int sweet_flag_venus_hwrc(void) { return sweet_venus_hwrc; }
+int sweet_flag_venus_rpmh_soft(void) { return sweet_venus_rpmh_soft; }
+int sweet_flag_venus_hevc(void) { return sweet_venus_hevc; }
 #endif /* ARM64_BOARD_CONFIG_SWEET */

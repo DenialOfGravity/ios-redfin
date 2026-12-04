@@ -60,6 +60,7 @@ extern void *sweet_vmmu_pin_phys(uint64_t pa, uint64_t len, int *err);
 extern void *sweet_vmmu_pin_surface(uint32_t id, uint64_t *len, uint32_t info[4], int *err);
 extern uint64_t sweet_vmmu_pa(void *pin, uint64_t off);
 extern void sweet_vmmu_unpin(void *pin);
+extern void *sweet_vmmu_alloc_kbuf(uint64_t len, void **kva_out, int *err);
 void sweet_vmmu_init(void);
 
 struct vmmu_attach {
@@ -742,6 +743,189 @@ sweet_vmmu_init(void)
 		return;
 	}
 	printf("SWEET VMMU: /dev/vmmu ready (major %d), kern.sweet_vmmu %d\n", major, vmu_enabled);
+}
+
+
+/* ---- KMV-01: kernel-internal VMMU API for sweet_venus.c (client id -2, never collides with /dev/vmmu minors) ---- */
+#define VM_KERN_CLIENT  (-2)
+
+int sweet_vmmu_k_attach(uint32_t cb, uint64_t l1);
+uint32_t sweet_vmmu_k_alloc(uint32_t size, uint32_t fixed_iova, void **kva_out, uint32_t *plen_out);
+uint32_t sweet_vmmu_k_map_surface(uint32_t surf_id, uint32_t *plen_out, uint32_t info[4]);
+uint32_t sweet_vmmu_k_map_phys(uint64_t pa, uint32_t len, uint32_t fixed_iova);
+int sweet_vmmu_k_unmap(uint32_t iova);
+int sweet_vmmu_k_sync(uint64_t iova, uint64_t len, uint32_t op);
+void sweet_vmmu_k_reset(const char *why);
+void sweet_vmmu_k_detach(void);
+void sweet_vmmu_k_status(uint32_t *maps, uint64_t *bytes, uint32_t *fsr, uint64_t *far, uint32_t *sid);
+
+int
+sweet_vmmu_k_attach(uint32_t cb, uint64_t l1)
+{
+	struct vmmu_attach a = { .cb = cb, .flags = 0, .l1 = l1 };
+	lck_mtx_lock(&sweet_vmmu_lock);
+	int err = vmu_attach(&a);
+	lck_mtx_unlock(&sweet_vmmu_lock);
+	return err;
+}
+
+uint32_t
+sweet_vmmu_k_alloc(uint32_t size, uint32_t fixed_iova, void **kva_out, uint32_t *plen_out)
+{
+	if (!size) {
+		return 0;
+	}
+	uint64_t len = ((uint64_t)size + 0x3fffULL) & ~0x3fffULL;
+	void *kva = NULL;
+	int err = 0;
+	void *pin = sweet_vmmu_alloc_kbuf(len, &kva, &err);
+	if (pin == NULL) {
+		printf("SWEET VMMU: k_alloc %u B failed (%d)\n", size, err);
+		return 0;
+	}
+	lck_mtx_lock(&sweet_vmmu_lock);
+	if (vmu_cb < 0 || vmu_nents >= VM_MAPS) {
+		lck_mtx_unlock(&sweet_vmmu_lock);
+		sweet_vmmu_unpin(pin);
+		return 0;
+	}
+	uint64_t iova = fixed_iova;
+	if (iova) {
+		if ((iova & 0xfff) || iova < VM_IOVA_LO || iova >= VM_IOVA_HI || len > VM_IOVA_HI - iova ||
+		    vmu_overlaps(iova, len, 0)) {
+			lck_mtx_unlock(&sweet_vmmu_lock);
+			sweet_vmmu_unpin(pin);
+			return 0;
+		}
+	} else if (!(iova = vmu_alloc_iova(len))) {
+		lck_mtx_unlock(&sweet_vmmu_lock);
+		sweet_vmmu_unpin(pin);
+		return 0;
+	}
+	err = vmu_l1_fix();
+	if (!err) {
+		err = vmu_set_ptes(iova, len, pin, 0);
+	}
+	if (err) {
+		vmu_set_ptes(iova, len, NULL, 0);
+		vmu_tlb_flush();
+		lck_mtx_unlock(&sweet_vmmu_lock);
+		sweet_vmmu_unpin(pin);
+		printf("SWEET VMMU: k_alloc map %llu KB at 0x%llx failed (%d)\n", len >> 10, iova, err);
+		return 0;
+	}
+	vmu_tlb_flush();
+	vmu_ents[vmu_nents++] = (struct vmu_ent){ .iova = iova, .len = len, .pin = pin, .surface = 0, .client = VM_KERN_CLIENT };
+	struct vmmu_sync sy = { .iova = iova, .op = 2 };
+	(void)vmu_sync(&sy);
+	vmu_bytes += len;
+	vmu_fault_check(NULL);
+	lck_mtx_unlock(&sweet_vmmu_lock);
+	if (kva_out) {
+		*kva_out = kva;
+	}
+	if (plen_out) {
+		*plen_out = (uint32_t)len;
+	}
+	return (uint32_t)iova;
+}
+
+uint32_t
+sweet_vmmu_k_map_surface(uint32_t surf_id, uint32_t *plen_out, uint32_t info[4])
+{
+	struct vmmu_map m;
+	bzero(&m, sizeof(m));
+	m.surface = surf_id;
+	lck_mtx_lock(&sweet_vmmu_lock);
+	int err = vmu_map(VM_KERN_CLIENT, &m);
+	lck_mtx_unlock(&sweet_vmmu_lock);
+	if (err) {
+		return 0;
+	}
+	if (plen_out) {
+		*plen_out = (uint32_t)m.plen;
+	}
+	if (info) {
+		memcpy(info, m.info, sizeof(m.info));
+	}
+	return (uint32_t)m.iova;
+}
+
+uint32_t
+sweet_vmmu_k_map_phys(uint64_t pa, uint32_t len, uint32_t fixed_iova)
+{
+	struct vmmu_map m;
+	bzero(&m, sizeof(m));
+	m.addr = pa;
+	m.len = len;
+	m.flags = 4 | 2;
+	m.iova = fixed_iova;
+	lck_mtx_lock(&sweet_vmmu_lock);
+	int err = vmu_map(VM_KERN_CLIENT, &m);
+	lck_mtx_unlock(&sweet_vmmu_lock);
+	return err ? 0 : (uint32_t)m.iova;
+}
+
+int
+sweet_vmmu_k_unmap(uint32_t iova)
+{
+	lck_mtx_lock(&sweet_vmmu_lock);
+	int i = vmu_find((uint64_t)iova);
+	int err = 0;
+	if (i < 0 || vmu_ents[i].client != VM_KERN_CLIENT) {
+		err = ENOENT;
+	} else {
+		vmu_drop((unsigned)i, true);
+	}
+	lck_mtx_unlock(&sweet_vmmu_lock);
+	return err;
+}
+
+int
+sweet_vmmu_k_sync(uint64_t iova, uint64_t len, uint32_t op)
+{
+	struct vmmu_sync s = { .iova = iova, .off = 0, .len = len, .op = op };
+	lck_mtx_lock(&sweet_vmmu_lock);
+	int err = vmu_sync(&s);
+	lck_mtx_unlock(&sweet_vmmu_lock);
+	return err;
+}
+
+void
+sweet_vmmu_k_reset(const char *why)
+{
+	lck_mtx_lock(&sweet_vmmu_lock);
+	vmu_fault_check(NULL);
+	vmu_drop_client(VM_KERN_CLIENT, why ? why : "reset");
+	lck_mtx_unlock(&sweet_vmmu_lock);
+}
+
+void
+sweet_vmmu_k_detach(void)
+{
+	lck_mtx_lock(&sweet_vmmu_lock);
+	vmu_fault_check(NULL);
+	vmu_drop_client(VM_KERN_CLIENT, "detach");
+	if (vmu_nents == 0) {
+		vmu_cb = -1;
+		vmu_l1 = 0;
+	}
+	lck_mtx_unlock(&sweet_vmmu_lock);
+}
+
+void
+sweet_vmmu_k_status(uint32_t *maps, uint64_t *bytes, uint32_t *fsr, uint64_t *far, uint32_t *sid)
+{
+	struct vmmu_status st;
+	bzero(&st, sizeof(st));
+	lck_mtx_lock(&sweet_vmmu_lock);
+	vmu_fault_check(&st);
+	if (maps) *maps = vmu_nents;
+	if (bytes) *bytes = vmu_bytes;
+	lck_mtx_unlock(&sweet_vmmu_lock);
+	if (fsr) *fsr = st.fsr;
+	if (far) *far = st.far;
+	if (sid) *sid = st.sid;
 }
 
 /*
