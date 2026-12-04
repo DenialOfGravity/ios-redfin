@@ -57,3 +57,4 @@ Run 100% unmodified Apple `CommCenter` with **zero** in-kernel binary/COW patchi
 
 ## Result log
 - 2026-12-04 22:49 TEL-12/antigravity [rgpu10a (E2610C69)]: starting: created worktree ~/wt/TEL-12; next: claim phone, check live CommCenter binary & Preboot fw, test sweet_cc_datacap=0 & trace 0x3cb48c
+- 2026-12-04 22:59 TEL-12/antigravity [rgpu10a (E2610C69)]: unpacked Mav17.Release.bbfw to Preboot (MSUDataAccessor verified ret=0); proved 0x3cb48c is uncalled DataAPNSettings +0x460 (not vf438); committed kernel defaults (SBB_REALBOOT=1, sweet_cc_datacap=0) on task/TEL-12; next: pa cycle rtel12a
