@@ -2,8 +2,8 @@
 
 | | |
 |---|---|
-| State | todo |
-| Owner | unassigned |
+| State | done |
+| Owner | antigravity |
 | Branch | `task/MED-06` (worktree `~/wt/MED-06`) |
 | Priority | tier 3 of 4 (2026-11-26 ranking) |
 | Category | Implemented, not finished/validated |
@@ -72,3 +72,17 @@ Owner says speakers sound right (clean, loud, no rattle) and all Phase 4 regress
 ## Result log
 
 - 2026-12-04 14:08 audit (read-only): audited full audio stack (`audio_plugin.c`, `sweet_cs35l41.c`, `sweet_sound.c`, `sweet_guard.c`, `sweet_mic.c`, `state/redfin.toml`, `origin/ws-speaker-tune` `48b15b59`, vendor firmware under `$HOME/camwork/vendor_x/firmware/`); updated brief with 4 root causes and phased execution plan.
+- 2026-12-04 14:40 Phase 1 (owner A/B sweep on rebased `ws-speaker-tune` `cf5d5921` / `RedwoodAudio.driver` `05f0833a800a`):
+  - `mix=bottom`: eliminated boomy screen-vibration rattle (proving `0x40` top under-display Surface transducer was overdriven), still scratchy >25% vol and hollow/quiet.
+  - `mix=top`: reproduced the boomy screen-vibration feel.
+  - `atten=12` (cancelling `sweet_guard`'s `+12 dB` pre-gain): much cleaner, faint high-vol scratchiness.
+  - `atten=12 hpf=350 prefill=50`: best userland-only test (cleared `/private/var/local/speaker-tune` afterward).
+- 2026-12-04 15:10 Phase 2 (iOS `D22` tuning audit): decoded `/Library/Audio/Tunings/D22/VAD/d22_speaker_general.austrip` (14 AUs: `dccb`, `vben`, `mozs`, `rosh`, `tmst`×2, `vrq2`, `mstk`, `buzk`, `cfrk`, `plug`, `cdly`, `voli`, `spp3`) and `d22-aufx-spp3-appl.plist`. Confirmed channel order matches Pixel 5 (`ch0` = top/tweeter -> `0x40`, `ch1` = bottom -> `0x41`); `spp3` injects a 43.066 Hz pilot and runs blind IV-sense (all zeros). No Apple files modified.
+- 2026-12-04 15:55–17:25 Phase 3 (CS35L41 Halo DSP bring-up & gain-staging tuning):
+  - Confirmed both CS35L41 amps are `REVID 0xb2`. Staged stock Pixel 5 `cs35l41-revB2-dsp1-spk-prot.{wmfw,bin}`, `R-cs35l41-revB2-dsp1-spk-prot.bin`, and factory `/persist/audio/audio.cal` (`cs35l41-audio.cal`: `0x40` `R=0x2c54`, `0x41` `R=0x25c7`, `amb=27°C`) to `/private/var/local/fw/` (hashes tracked in `state/redfin.toml`; never committed to git).
+  - Implemented full Halo WMFW + per-transducer WMDR `.bin` + factory calibration loader, SE9 64-byte burst TX, FS errata (`DSP1_RX/TX1..8_RATE=1`), `DSP1_RX1..8_SRC`, MPU lock, `VMON|IMON|VPMON|VBSTMON|TEMPMON`, and live CSPL/BDLOG telemetry in `sweet_cs35l41.c` behind opt-in `kern.sweet_amp_dsp` (`snddsp`, default 0).
+  - Halo DSP boots cleanly (`HALO_STATE=0x2`, 48 kHz, `CAL_SET_STATUS=2`, `T ~31–34°C`, zero `BDLOG`/`VPBR`/`VBBR`/`STRMARB` errors), **but** the `ASPRX1 -> DSP1 -> DSP1TX1` path is consistently ~18–20 dB quieter than `ASPRX1 -> DAC` even with `CSPL_ENABLE=0` (left opt-in for future follow-up).
+  - In ASP bypass, removing `sweet_guard`'s `+12 dB` pre-gain (`gain=0`) and 200 Hz HPF (`hpf=0`) while raising `below` from `-20 dB` (`160`) to `-6 dB` (`48`) restored full bass, clarity, and loudness; lowering `0x40` (top Surface transducer) analog gain from `17` (17.5 dB) to `5` (5.5 dB, `-12 dB` vs bottom `0x41` at `17`) fixed the top/bottom balance ("about as good as it can get" — owner sign-off).
+- 2026-12-04 17:35 Phase 4 (bake defaults, verify & baseline):
+  - Baked winning defaults into kernel (`5cfb5aab`): `below=48`, `guard_gain=0`, `guard_hpf=false`, `top_gain=5` (`kern.sweet_amp_top_gain`, restoring `17` on `0x40` during `TEL-04` handset-only calls and opt-in Halo DSP).
+  - Built & RAM-booted `rmed06e` (`builds/xnu/task_MED-06-5cfb5aab6d`, `kern.uuid 3668B21C-99F3-3609-8A23-74F9C4E6B794`, `KLOG_PA 0x101e601c0`), verified fresh-boot sysctls, test tone, zero amp faults, zero `cs_invalid_page`, updated `state/redfin.toml` (`boot` + `/var/local/fw` hashes; zero MED-06 drift in `state.py diff`).

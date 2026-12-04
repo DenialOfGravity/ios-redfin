@@ -31,7 +31,7 @@ Made by `tools/docs-gen.py redfin` from [devices/redfin/device.conf](../../devic
 | backlight | works | panel brightness in nits for CoreBrightness |
 | torch | works | camera flash LED as the torch, Control Center button; UI state sync: SEN-04 |
 | haptics | works | TI DRV2624 on QUP I2C SE3 |
-| audio | works | speakers (two CS35L41 amps) and microphones through the ADSP (RedwoodAudio.driver, FastRPC); sound quality: MED-06 |
+| audio | works | speakers (two CS35L41 amps, MED-06 tuned: -6 dB below, 0 dB pre-gain, HPF off, top Surface -12 dB balance; opt-in Halo DSP via kern.sweet_amp_dsp) and microphones through the ADSP (RedwoodAudio.driver, FastRPC) |
 | usb | works | USB networking (CDC Ethernet) and the live kernel log |
 | wifi | works | WCN3990 in the kernel; Settings > Wi-Fi scans, joins and reports RSSI; scan stall, firmware reset and 5 GHz fixed (NET-02) |
 | gps | works | GNSS in the kernel driven by locationd: 1 Hz 3D fixes, the Maps blue dot (LOC-01), XTRA auto-refresh (LOC-02) |
