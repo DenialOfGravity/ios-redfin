@@ -3712,7 +3712,6 @@ sv_sess_end(const char *why)
 	sweet_vmmu_k_reset("session end");
 	sv.nin = sv.ndpb = sv.nopb = sv.nintl = 0;
 	sv.n_placed = 0;
-	sv.n_sock = 0;
 	lck_mtx_lock(&sv_lock);
 	sv.owner = -1;
 	sv.sess = SV_S_NONE;
