@@ -324,6 +324,7 @@ gpu_bus_vote(void)
 	gpu_bus_vote_level(false);
 }
 
+static void gpu_display_opp_sync(void);
 void sweet_gpu_bus_pm_tick(void);
 void
 sweet_gpu_bus_pm_tick(void)
@@ -335,6 +336,7 @@ sweet_gpu_bus_pm_tick(void)
 		} else if (!want_low && __atomic_exchange_n(&gpu_bus_sleep_voted, 0, __ATOMIC_ACQ_REL)) {
 			gpu_bus_vote_level(false);
 		}
+		gpu_display_opp_sync();
 		if (!sweet_display_off && gpu_slumbering) {
 			thread_wakeup((event_t)&dcvs_chan);
 		}
@@ -555,8 +557,21 @@ sweet_gpu_ready(void)
 int sweet_gpu_level_cap(unsigned max_lvl);
 static uint32_t gpu_boot_lvl;           /* 1036: sweetgpufreq's level (the fixed level with kern.sweet_gpu_dcvs 0) */
 static uint32_t gpu_tcap;               /* 1036: the thermal cap last asked for (0 = none) */
+static int gpu_off_level = 1;           /* GPU-10 (zizhan 17ccd80): screen-off min GPU OPP level (1 = 275 MHz LOW_SVS; 0 = display-on policy) */
 static int dcvs_on;                     /* 1036: kern.sweet_gpu_dcvs */
 static void dcvs_fixed_locked(void);
+static uint32_t
+gpu_fixed_target_locked(void)
+{
+	if (!gpu_boot_lvl) {
+		gpu_boot_lvl = gpu.perf_level ? gpu.perf_level : 1;
+	}
+	uint32_t lvl = (gpu_tcap && gpu_tcap < gpu_boot_lvl) ? gpu_tcap : gpu_boot_lvl;
+	if (gpu_off_level > 0 && sweet_display_off != 0 && (uint32_t)gpu_off_level < lvl) {
+		lvl = (uint32_t)gpu_off_level;
+	}
+	return lvl;
+}
 int
 sweet_gpu_level_cap(unsigned max_lvl)
 {
@@ -576,7 +591,7 @@ sweet_gpu_level_cap(unsigned max_lvl)
 		lck_mtx_unlock(&sweet_gpu_lock);
 		return rc;
 	}
-	uint32_t lvl = (max_lvl && max_lvl < gpu_boot_lvl) ? max_lvl : gpu_boot_lvl;
+	uint32_t lvl = gpu_fixed_target_locked();
 	if (lvl != gpu.perf_level) {
 		gpu.perf_level = lvl;   /* also what a reset/recovery brings the GPU up at */
 		rc = (gpu_ready && !gpu_slumbering) ? a6_perf_vote(&gpu, lvl) : 0;
@@ -610,10 +625,7 @@ static void
 dcvs_fixed_locked(void)
 {
 	extern int a6_perf_vote(struct a6_gpu *g, uint32_t lvl);
-	if (!gpu_boot_lvl) {
-		gpu_boot_lvl = gpu.perf_level ? gpu.perf_level : 1;
-	}
-	uint32_t lvl = (gpu_tcap && gpu_tcap < gpu_boot_lvl) ? gpu_tcap : gpu_boot_lvl;
+	uint32_t lvl = gpu_fixed_target_locked();
 	if (lvl != gpu.perf_level) {
 		gpu.perf_level = lvl;
 		if (gpu_ready && !gpu_slumbering) {
@@ -623,12 +635,34 @@ dcvs_fixed_locked(void)
 	gpu_mhz_now = (int)(a6_level_khz(gpu.perf_level) / 1000);
 }
 
+/* GPU-10 (zizhan 17ccd80): drop GPU OPP to gpu_off_level while display is off, restore immediately on wake. */
+static void
+gpu_display_opp_sync(void)
+{
+	lck_mtx_lock(&sweet_gpu_lock);
+	if (!(dcvs_on & 1)) {
+		uint32_t prev = gpu.perf_level;
+		dcvs_fixed_locked();
+		if (gpu.perf_level != prev) {
+			a6_log("display %s: perf level %u -> %u (%u MHz)\n",
+			    sweet_display_off ? "off" : "on", prev, gpu.perf_level,
+			    a6_level_khz(gpu.perf_level) / 1000);
+		}
+	} else {
+		thread_wakeup((event_t)&dcvs_chan);
+	}
+	lck_mtx_unlock(&sweet_gpu_lock);
+}
+
 void sweet_gpu_dcvs_boost(int why);
 void
 sweet_gpu_dcvs_boost(int why)
 {
 	/* why: 0 touch (SweetHID), 1 frames flowing (SwapEnds < 50 ms apart), 2 CPU present (0970's codes) */
 	if (!(dcvs_on & 1) || dcvs_boost_ms <= 0 || (why == 0 && (dcvs_on & 2)) || (why != 0 && (dcvs_on & 4))) {
+		return;
+	}
+	if (gpu_off_level > 0 && sweet_display_off != 0) {
 		return;
 	}
 	uint64_t now = mach_absolute_time(), d;
@@ -734,6 +768,23 @@ dcvs_thread(void *arg __unused, wait_result_t wr __unused)
 		while (floor < top && a6_level_khz(floor) < (uint32_t)dcvs_floor_mhz * 1000) {
 			floor++;
 		}
+		/* GPU-10 (zizhan 17ccd80): while display is off, pin DCVS to gpu_off_level (default 1: 275 MHz LOW_SVS) */
+		bool disp_off_pin = (gpu_off_level > 0 && sweet_display_off != 0);
+		{
+			static bool was_off_pin;
+			if (disp_off_pin) {
+				uint32_t off_lvl = (uint32_t)gpu_off_level;
+				if (off_lvl < top) {
+					top = off_lvl;
+				}
+				floor = top;
+			}
+			if (disp_off_pin != was_off_pin) {
+				was_off_pin = disp_off_pin;
+				a6_log("dcvs: display %s, levels %u..%u (%u MHz)\n",
+				    disp_off_pin ? "off" : "on", floor, top, a6_level_khz(top) / 1000);
+			}
+		}
 		busy_ms = pct >= 95 ? busy_ms + win_ms : 0;
 		idle_ms = pct < 3 ? idle_ms + win_ms : 0;
 		uint64_t need = (uint64_t)a6_level_khz(cur) * pct / 50 * 11 / 10;
@@ -741,7 +792,7 @@ dcvs_thread(void *arg __unused, wait_result_t wr __unused)
 		while (want < top && a6_level_khz(want) < need) {
 			want++;
 		}
-		bool boost = now < dcvs_boost_until;
+		bool boost = !disp_off_pin && (now < dcvs_boost_until);
 		if (boost && !boosting) {
 			boosts++;
 		}
@@ -909,6 +960,28 @@ sysctl_sweet_gpu_dcvs_boost_ms SYSCTL_HANDLER_ARGS
 }
 SYSCTL_PROC(_kern, OID_AUTO, sweet_gpu_dcvs_boost_ms, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED,
     0, 0, sysctl_sweet_gpu_dcvs_boost_ms, "I", "SWEET GPU: DCVS touch/SwapEnd boost at the top, ms (0 none)");
+
+static int
+sysctl_sweet_gpu_off_level SYSCTL_HANDLER_ARGS
+{
+#pragma unused(oidp, arg1, arg2)
+	int value = 0, changed = 0;
+	int error = sysctl_io_number(req, gpu_off_level, sizeof(value), &value, &changed);
+	if (error || !changed) {
+		return error;
+	}
+	if (value < 0 || value > 8) {
+		return EINVAL;
+	}
+	gpu_off_level = value;
+	printf("SWEET GPU: display-off level %d\n", value);
+	if (gpu_ready) {
+		gpu_display_opp_sync();
+	}
+	return 0;
+}
+SYSCTL_PROC(_kern, OID_AUTO, sweet_gpu_off_level, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED,
+    0, 0, sysctl_sweet_gpu_off_level, "I", "SWEET GPU: screen-off min OPP level (default 1 = 275 MHz LOW_SVS; 0 = display-on policy)");
 /*
  * 1043: kern.sweet_gpu_mhz read 0 from boot until kern.sweet_gpu_dcvs was written (gpu_mhz_now was only set by the
  * governor and dcvs_fixed_locked). Now computed on each read from the level the GPU is at (or comes up at):

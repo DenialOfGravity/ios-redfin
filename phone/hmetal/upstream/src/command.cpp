@@ -15,7 +15,9 @@
 #include <mutex>
 #include <cstdlib>
 #include <cstring>
-#include <cstdlib>
+#if defined(__APPLE__)
+#include <pthread.h>
+#endif
 
 namespace hakios::metal {
 
@@ -1548,6 +1550,13 @@ std::string CommandBuffer::hangReport() const {
 }
 
 void CommandQueue::waiter(const std::shared_ptr<bool>& orphaned) {
+#if defined(__APPLE__)
+    // (upstream 529d602e) At the class Metal's own completion thread has. Made by std::thread it had the default
+    // one, and under animation load (e.g. Control Center closing) it went without a core for up to 350 ms, holding
+    // back buffer completions.
+    pthread_setname_np("hakios.metal.waiter");
+    pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
+#endif
     std::unique_lock<std::mutex> g(lock_);
     for (;;) {
         changed_.wait(g, [this] { return quit_ || !inFlight_.empty(); });

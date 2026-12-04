@@ -64,3 +64,41 @@ instead of jumping straight to `abshots.sh` or `fpsbench`:
 - Parts 1–3 (and Part 4 if kernel change is included) verified with `ir3sweep-diff.py`, `mosaic.sh` (16/16 PASS),
   `tprobe -t backboardd`, and `pa fpsbench` v4 (`pa benchsum` showing no regressions and expected improvements),
   plus 10-min smoke test and merge into `main`.
+
+## Results (2026-12-04)
+
+- **Part 1 — Completion waiter QoS (upstream `529d602e`, `phone/hmetal/upstream/src/command.cpp`):**
+  - `CommandQueue::waiter` sets thread name `hakios.metal.waiter` and `QOS_CLASS_USER_INTERACTIVE` via `pthread_set_qos_class_self_np` on Darwin.
+  - Verified live with `tprobe -t backboardd` on `rkmv01d` and `rgpu10a`: `hakios.metal.waiter` moved from unnamed policy 1 prio 20–31 to policy 1 prio 37.
+  - Post-respring 3x `pa fpsbench` v4 A/B on `rkmv01d` (`pa benchsum gpu10-base gpu10-p1p3`, same post-respring state, 0 dropped, `metal: all on hm`):
+    - `cc`: on-time **81.3% → 83.6%** (+2.3 pts), `v2` 328 → 274, `p99` 88.9 → 77.8 ms.
+    - `settings`: on-time **98.1% → 98.8%**, `lost/s` **26.8 → 14.8 ms/s** (-45%), stalls 3 → 0, `thread` hitches 6 → 0, `worst_ms` 88.9 → 55.6 ms.
+    - `close` / `close2`: hitches **1/2 → 0/0**, `worst_ms` 33.3 → 22.2 ms.
+    - `open`: stalls **1 → 0**, `worst_ms` 77.8 → 33.3 ms, `gpu p50` 5.3 → 5.0 ms.
+    - `pages`: within noise (84.8% vs 83.8%; `client` hitches 170 → 143, `render` 6 → 3).
+  - Cold-boot smoke on `rgpu10a` (`rgpu10a-smoke`, signal bars): `cc` **84.0%** on-time (vs `gpu06-smoke` 76.6%), `open` **88.9%** (vs 64.6%), `open2` **61.1%** (vs 40.4%), `close`/`close2` 0 hitches, `settings` 97.7%.
+
+- **Part 2 — Re-evaluation of `HM_GMEM_BINNING=1` on Adreno 620:**
+  - Confirmed `HakiosMetalCA.orig.m:5146` already enables hardware binning (`hakios_metal_cb_set_gmem_binning(_cb, (hm_gmem_off() & 16) == 0)`) on every GMEM pass; the redundant `HM_GMEM_BINNING` env switch from `a4e84281` was removed in `754e7a2e`.
+  - Adreno 620 `perfrun.sh` (60 frames, `RBBM:0,SP:0,SP:1,TP:0,UCHE:0`): binned GMEM (`HM_GMEM=2`) speeds up textured linear passes (`W10` aon 1.09 → 0.98 s / -10.1%, `W12` 1.29 → 1.00 s / -22.5%, `UCHE` -44%, `TP` -38%), while untextured fills (`W5`/`W8`) are 6.8–18.9% faster in sysmem.
+  - Tested lifting `backboardd`'s GMEM autotuner cap from `HM_GMEM=auto` (8 tiles) to `HM_GMEM=auto,64` (`gpu10-p1p3` vs `gpu10-gmem64`, 3 runs each): regressed `cc` (83.6% → 81.2%, `p99` 77.8 → 88.9 ms), `open` (84.7% → 80.6%), `pages` (83.8% → 83.0%), and `settings` (98.8% → 98.1%) because CA's display and memoryless surfaces are already UBWC-compressed in sysmem. Reverted to `HM_GMEM=auto` (`MobileSlideShow:HM_GMEM=auto,128` unchanged).
+
+- **Part 3 — Upstream `hakios-xnu-kernel` Nov 18–30 backports (`phone/hmetal/`):**
+  - Audited all 11 commits against `phone/hmetal/`:
+    - Already present: `e6585602` (`1a709b45`), `984e334e` (`97f84038` + `413c04a8`), `b38d5c99` (`DeferTally` + detach), `5b813eab` (`HM_SURFACE_HANDOVER`), `d7170b7f` queue lifetime/`QueueHold`/cache `fstat`/`kPitchMax`, `22e6af71` `wrapSurfacePlane` (`c57c9d16`), `a84c96de` `WidgetRenderer_Default` on GPU (all procs on HM via `m2shim.m`) & `waitUntilScheduled` (`_sent` in `ws-hm-defer`).
+    - N/A on redfin: `0cd34060`, `044aa095` (upstream GMEM `appendGrouped` static draw-state groups are not in redfin's `render.cpp`; redfin's `HM_PASS_STATIC` is a separate sysmem head-carry path).
+    - Backported missing pieces:
+      - `80dfcc2e`: AIR resource `air.location_index` computed from function constants (`phone/hmetal/mesa/air/air_private.h`, `air_to_nir.c`).
+      - `22e6af71` (part 1): allow sampling/reading textures without `shader-read` usage (`render.cpp`, `compute.cpp`, `render_test.cpp`, `compute_test.cpp`).
+      - `d7170b7f` (remaining): `Texture::sourceBytes` + `hakios_metal_buffer_holds_region` bounds checks on CPU buffer→texture copies (`texture.hpp`, `texture.cpp`, `hakios_metal.h`, `c_api.cpp`, `plugin.py`) and deferred refusal ordering in `hakios_metal_cb_draw_indexed` / `hakios_metal_cb_clear`.
+      - `46dae65a`: `c_api_a_queue_freed_inside_its_last_buffers_callback` host unit test (`c_api_test.cpp`).
+  - Gates:
+    - `hmesa` build (`task_GPU-10-1f4283f45b`): 59/59 A635 fixtures identical, 0 refused.
+    - `ir3sweep-diff.py` on QuartzCore `default.metallib` (A620): `0 shaders changed (0 status), net instrs +0, net spills +0`.
+    - `hmetal-mesa` host tests (`task_GPU-10-eb335bd51f`): `405/405` upstream, `16/16` transport, `216/216` e2e on both A635 and A620 (0 failures).
+    - `mosaic.sh`: `16/16` exact 64-bit FNV-1a pixel match vs golden on both `rkmv01d` and `rgpu10a`.
+
+- **Part 4 — Screen-off minimum GPU OPP lock (`xnu/src/bsd/dev/sweet_gpu.c`, after `qiumochen/UniXNU-zizhan` `17ccd80`):**
+  - Added `kern.sweet_gpu_off_level` (RW sysctl, default `1` = 275 MHz LOW_SVS; `0` = display-on policy) synced on `sweet_display_off` transitions via `sweet_gpu_bus_pm_tick()` (fixed-level mode) and clamped in `dcvs_thread` / `sweet_gpu_dcvs_boost` (DCVS mode).
+  - Verified live on `rgpu10a` (`builds/xnu/task_GPU-10-eb335bd51f`, UUID `E2610C69-160F-31AF-A7E0-8A115E9951A8`, `panic 0`):
+    - Display ON → `625 MHz`; `pa sleep` → `275 MHz`; live toggle `kern.sweet_gpu_off_level 1→0→1` while screen off → `625 → 275 MHz`; `kern.sweet_gpu_dcvs 1` while screen off → pinned at `275 MHz` (below `dcvs_floor_mhz=400`); `pa wake` → `625 MHz` restored immediately.

@@ -1549,6 +1549,27 @@ bool Texture::replaceSlices(uint32_t level, uint32_t x, uint32_t y, uint32_t z, 
     return true;
 }
 
+bool Texture::sourceBytes(uint32_t w, uint32_t h, uint32_t d, uint64_t bytesPerRow, uint64_t bytesPerImage, uint64_t* out) const {
+    *out = 0;
+    if (d == 0 && staging_ != nullptr) return staging_->sourceBytes(w, h, d, bytesPerRow, bytesPerImage, out);
+    if (w == 0 || h == 0) return true;
+    if (d == 0 && info_->pvrtcBpp != 0) {
+        const uint32_t bw = info_->pvrtcBpp == 2 ? 8 : 4, bh = 4;
+        const uint32_t wb = std::max<uint32_t>((w + bw - 1) / bw, 2), hb = std::max<uint32_t>((h + bh - 1) / bh, 2);
+        uint64_t last = 0;
+        for (uint32_t by = 0; by < hb; by++) {
+            for (uint32_t bx = 0; bx < wb; bx++) last = std::max<uint64_t>(last, pvrtcTwiddle(bx, by, wb, hb));
+        }
+        *out = 8 * (last + 1);
+        return true;
+    }
+    const uint64_t rows = d == 0 ? blocksDown(*info_, h) : h;
+    const uint64_t row = d == 0 ? uint64_t(blocksAcross(*info_, w)) * info_->bytesPerPixel : uint64_t(w) * info_->bytesPerPixel;
+    uint64_t images = 0, lines = 0;
+    return !__builtin_mul_overflow(uint64_t(d == 0 ? 0 : d - 1), bytesPerImage, &images) && !__builtin_mul_overflow(rows - 1, bytesPerRow, &lines) &&
+           !__builtin_add_overflow(images, lines, out) && !__builtin_add_overflow(*out, row, out);
+}
+
 bool Texture::readSlices(uint32_t level, uint32_t x, uint32_t y, uint32_t z, uint32_t w, uint32_t h, uint32_t d, void* bytes, uint64_t bytesPerRow,
                          uint64_t bytesPerImage, std::string* why) const {
     if (!slicesFit(*this, x, y, z, w, h, d, bytesPerRow, bytesPerImage, why) || !regionFits(*this, level, x, y, w, h, bytesPerRow, why)) return false;

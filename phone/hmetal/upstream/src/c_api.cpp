@@ -1122,6 +1122,19 @@ int hakios_metal_texture_replace_level(hakios_metal_texture* t, unsigned level, 
     return 0;
 }
 
+int hakios_metal_buffer_holds_region(hakios_metal_buffer* b, uint64_t offset, hakios_metal_texture* t, unsigned w, unsigned h, unsigned d,
+                                     uint64_t bytesPerRow, uint64_t bytesPerImage) {
+    const uint64_t length = b->buffer->length();
+    uint64_t bytes = 0;
+    if (!t->texture->sourceBytes(w, h, d, bytesPerRow, bytesPerImage, &bytes) || offset > length || bytes > length - offset) {
+        failed("a copy of " + std::to_string(w) + " x " + std::to_string(h) + " x " + std::to_string(std::max(d, 1u)) + " " + t->texture->info().name +
+               " from offset " + std::to_string(offset) + " of a " + std::to_string(length) + "-byte buffer, rows " + std::to_string(bytesPerRow) +
+               " and images " + std::to_string(bytesPerImage) + " bytes apart: it reads past the buffer");
+        return -1;
+    }
+    return 0;
+}
+
 int hakios_metal_texture_read(hakios_metal_texture* t, unsigned x, unsigned y, unsigned w, unsigned h, void* bytes, uint64_t bytesPerRow) {
     return hakios_metal_texture_read_level(t, 0, x, y, w, h, bytes, bytesPerRow);
 }
@@ -2368,6 +2381,13 @@ int hakios_metal_cb_draw_indexed(hakios_metal_cb* cb, hakios_metal_program* p, c
                                  int baseVertex, unsigned baseInstance, hakios_metal_buffer* const* vsBuffers, const uint64_t* vsOffsets, unsigned vsCount,
                                  hakios_metal_buffer* const* fsBuffers, const uint64_t* fsOffsets, unsigned fsCount, hakios_metal_texture* const* fsTextures,
                                  unsigned fsTextureCount, hakios_metal_sampler* const* fsSamplers, unsigned fsSamplerCount) {
+    if (deferring(cb) && indexBuffer == nullptr) {
+        // (upstream d7170b7f) refused on the recording thread, in its place among the jobs: here it would write the
+        // command buffer's error while that thread records into the same buffer
+        cb->deferrer->post(cb->pending, [cb] { cb->cb->refuse("an indexed draw with no index buffer"); });
+        failed("an indexed draw with no index buffer");
+        return -1;
+    }
     if (deferring(cb) && indexBuffer != nullptr && deferPoolOn()) {
         DrawPost* j = drawPost(p, pass, viewport, scissor, primitive, instanceCount, vsBuffers, vsOffsets, vsCount, fsBuffers, fsOffsets, fsCount, fsTextures,
                                fsTextureCount, fsSamplers, fsSamplerCount);
@@ -2408,7 +2428,8 @@ int hakios_metal_cb_draw_indexed(hakios_metal_cb* cb, hakios_metal_program* p, c
 }
 
 int hakios_metal_cb_clear(hakios_metal_cb* cb, const struct hakios_metal_render_pass* pass) {
-    if (deferring(cb) && pass != nullptr) {
+    // (upstream d7170b7f) no pass is posted too: a clear refused records into the buffer on the recording thread
+    if (deferring(cb)) {
         auto c = std::make_shared<PassCopy>();
         c->take(pass);
         cb->deferrer->post(cb->pending, [cb, c] { refusedThere(cb, hakios_metal_cb_clear(cb, c->get())); });

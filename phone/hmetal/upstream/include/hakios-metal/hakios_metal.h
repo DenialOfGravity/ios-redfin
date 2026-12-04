@@ -338,6 +338,10 @@ int hakios_metal_texture_read(hakios_metal_texture *texture, unsigned x, unsigne
 /* the two of mip level LEVEL (the region inside that level's size) */
 int hakios_metal_texture_replace_level(hakios_metal_texture *texture, unsigned level, unsigned x, unsigned y, unsigned w,
     unsigned h, const void *bytes, uint64_t bytes_per_row);
+/* (upstream d7170b7f) 0 when BUFFER holds the bytes a CPU replace (D 0) or replace_3d (D slices) would read from
+ * OFFSET at these strides; -1 with hakios_metal_error() when it would read past the buffer or overflow 64 bits. */
+int hakios_metal_buffer_holds_region(hakios_metal_buffer *buffer, uint64_t offset, hakios_metal_texture *texture,
+    unsigned w, unsigned h, unsigned d, uint64_t bytes_per_row, uint64_t bytes_per_image);
 int hakios_metal_texture_read_level(hakios_metal_texture *texture, unsigned level, unsigned x, unsigned y, unsigned w,
     unsigned h, void *bytes, uint64_t bytes_per_row);
 
