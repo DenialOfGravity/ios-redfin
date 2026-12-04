@@ -12,8 +12,8 @@
  * SweetVenusUserClient). Kill-safe: clientClose() tears down any owned session
  * and releases VMMU/SweetSurface references before recycling the slot.
  *
- * Switch: kern.sweet_venus_kernel (RW int, default 0 during initial on-device
- * bring-up; boot-arg sweetvenusk=1). Reuses KMV-05 sysctls kern.sweet_venus_on,
+ * Switch: kern.sweet_venus_kernel (RW int, default 1; boot-arg sweetvenusk=0
+ * falls back to userland venusd). Reuses KMV-05 sysctls kern.sweet_venus_on,
  * kern.sweet_venus_hwrc, kern.sweet_venus_rpmh_soft, kern.sweet_venus_hevc.
  */
 #if defined(ARM64_BOARD_CONFIG_SWEET)
@@ -89,7 +89,7 @@ extern void sweet_venus_surf_release(void *handle);
 #define SV_DBG(fmt, ...) do { if (sv_verbose) printf("SWEET VENUS: " fmt, ##__VA_ARGS__); } while (0)
 
 /* ---- Sysctls & tunables ---- */
-static int      sv_kernel_on   = 0;     /* kern.sweet_venus_kernel (default 0 until phone-verified) */
+static int      sv_kernel_on   = 1;     /* kern.sweet_venus_kernel (default 1; boot-arg sweetvenusk=0 for venusd fallback) */
 static uint32_t sv_pc_ms       = 1500;  /* power collapse idle delay ms (0 = off) */
 static uint32_t sv_idle_s      = 0;     /* full PAS shutdown idle delay s (0 = collapse only) */
 static uint32_t sv_debug_mask  = 0x18;  /* HFI firmware debug mask (error | fatal) */
