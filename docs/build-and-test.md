@@ -40,7 +40,8 @@ the private camera overlay when `private/camera/kernel/series/` exists (only on 
   [docs/redfin/sweetmon-guide.md](redfin/sweetmon-guide.md).
 - **Performance:** `pa trace NAME SECS`, `pa session NAME [SECS]` (free use with a slow-moment report),
   `pa fpsbench LABEL` (compare labels with `pa benchsum A B`), A/B experiments with `pa exp PLAN`
-  (tools/agent/exp-run.py).
+  (tools/agent/exp-run.py). For the full GPU/Metal iteration ladder (`ir3sweep.sh`, `mosaic.sh`, `perfrun.sh`,
+  `texmatrix.sh`, `drawcost.py`, `tprobe`, `tsample`), see [docs/redfin/gpu-perf-guide.md](redfin/gpu-perf-guide.md).
 
 ## Judging UI smoothness: consistency, not fps
 

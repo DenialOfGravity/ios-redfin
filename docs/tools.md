@@ -149,7 +149,7 @@ Output over CTX_MAX (60) lines is cut; the full text goes to logs/ctx-out/ (path
 | `pace-k5.py` | pace-k5.py KLOG [RUN]: xnu 1114 pacing ring (SWEET PACE: f lines from kern.sweet_pace_dump=1) per fpsbench phase. |
 | `phone-agent.sh` | phone-agent: lets Claude drive the phone from this WSL session through the shared project folder. |
 | `phonelog.py` | phonelog: what was done to the phone, by whom, and which kernel is really running. |
-| `prof/` | files: frame.py, mainpass.py, perfrun.sh, prof-an.py, prof.sh, stagedis.cpp |
+| `prof/` | files: abshots-ctl.sh, abshots-diff.py, abshots.sh, drawcost.py, frame.py, ir3sweep-diff.py, ir3sweep.cpp, ir3sweep.sh, ... |
 | `pstk.py` | pstk.py OUT NAME... : pstack every phone process whose path contains NAME, symbolicate with ipsw + the |
 | `pwr-drain.sh` | pwr-drain.sh — PWR-03 repeatable battery drain & top-waker sampler (survives USB unplug). |
 | `quickwins-launchd.py` | Optional boot-time tweaks for the iOS root: launchd.plist jobs and one SpringBoard default. |
@@ -210,6 +210,7 @@ Output over CTX_MAX (60) lines is cut; the full text goes to logs/ctx-out/ (path
 | `redfin-camsensor.py` | Read a Pixel 5 camera sensor module file (Qualcomm CamX "QTI Chromatix Header", Parameter Parser V2.0.0): |
 | `redfin-camtab.py` | Make a camera sensor's register tables for the kernel (bsd/dev/sweet_cam.c, "poke c 21 N [MODE]") out of |
 | `redfin-camtune.py` | Make a camera's colour tuning for the phone's camera plug-in (phone/audio/camera_isp.c, isp_load_tuning(): the |
+| `redfin-extract-fairplay.py` | Extract com.apple.driver.FairPlayIOKit from the owner's own iOS 16.7.16 kernelcache |
 | `redfin-install-audio.sh` | Install RedwoodAudio.driver (phone/audio, the CoreAudio HAL plug-in for the speaker and the haptics) |
 | `redfin-install-hexagon-wsl.sh` | Install fastrpcd and the files the ADSP's sensors PD reads (WS-D) -- in WSL, like redfin-install-wifi-wsl.sh. |
 | `redfin-install-root-wsl.sh` | Write the iOS root image to the Pixel 5's userdata partition, from WSL, through TWRP. |
