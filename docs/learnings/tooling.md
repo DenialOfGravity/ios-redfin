@@ -13,3 +13,7 @@ Evidence: STR-07 2026-12-04: manifest had /var/local/lib/mishook.dylib but apply
 ### L3 · 2026-12-04 10:45 · STR-07/claude · rstr07b (046A6151) · observed
 Class-dump Apple frameworks from the DSC under PF: /mnt/d/ClaudeProjects/iOS_Pixel5/apple-ref/16.7/dsc/dyld_shared_cache_arm64 with '~/bin/ipsw class-dump <DSC> <dylib-path> --class <regex>' (also 'ipsw dyld symaddr <DSC> _OBJC_CLASS_$_Name' to find the owning image, 'ipsw macho info --ent/--sig <file>'). ctx/ctx grep cannot see it (it is PF data, not the ~/ios-redfin repo). pa shot cannot read UBWC-compressed framebuffers (e.g. Settings) - the grab is hatched/unreadable, so some screens have no pixel screenshot.
 Evidence: STR-05/07 2026-12-04: class-dumped AppStoreDaemon + InstalledContentLibrary; pa shot of Settings returned UBWC NOT READ layers
+
+### L4 · 2026-12-04 15:10 · STR-11/antigravity · rstr07c (1C3955FB) · observed
+Before scrubbing git secrets/PII, scan ALL local refs (git log --all -S) and raw objects in .git/objects, not just main: task branches can hold separate copies. Use python3 tools/agent/secret-scan.py [--staged] (auto-run by pa checkpoint and pa learn) to catch emails, altDSID, numeric DSIDs, and forbidden files before commit.
+Evidence: 2026-12-04 STR-11 audit: git log --all -S caught hardcoded value on task/STR-05 storeprobe.m; secret-scan.py wired into track.py
