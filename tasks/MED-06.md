@@ -10,29 +10,65 @@
 | Value / complexity | 3/5 / 4/5 |
 | Estimate | 3-5 agent-days |
 | Phone use | light |
-| Owner needed | Owner listening tests. |
+| Owner needed | Owner listening tests (Phase 1 A/B sweep + Phase 3/4 sign-off). |
 | Depends on | nothing |
-| Overlaps (coordinate) | TEL-04 |
+| Overlaps (coordinate) | TEL-04 (must not regress call audio, amp selection, or call gain), haptic-audio decoupling (`audio_plugin.c`) |
 | Kernel changes | commits on `task/MED-06` in `xnu/src` |
 
 ## Read
-- claude/redfin-later-list.md (Speaker entry)
+- `phone/audio/audio_plugin.c` (HAL `Speaker`/`Actuator`/`Codec`/`Baseband Voice`, haptic-audio decoupling)
+- `git show 48b15b59` (`origin/ws-speaker-tune`: unmerged speaker-tune switches & telemetry)
+- `xnu/src/bsd/dev/sweet_cs35l41.c` (CS35L41 amps in ASP bypass), `sweet_sound.c`, `sweet_guard.c`
+- `state/redfin.toml` (boot-args: `adsp=2 adsp_sleep=1 sndgpio=1 sound=4 mic=1 micgain=51`)
+- `docs/history/redfin/qol-plan.md` (WS-A run book; Halo protection firmware deferred)
+- Local vendor firmware (never commit to git): `$HOME/camwork/vendor_x/firmware/cs35l41-revB*-dsp1-spk-prot.{wmfw,bin}` and `R-cs35l41-revB*-dsp1-spk-prot.bin`
 
-## Where it stands (2026-11-26; verify on the phone before relying on it)
-Speaker rattly and hollow. Likely iOS's iPhone X speaker tuning (virtual bass, EQ, BuzzKill, speaker protection fed zeros, 43 Hz pilot) on different hardware. Test switches on branch ws-speaker-tune 48b15b5 (prefill/atten/hpf/swap/mix via /private/var/local/speaker-tune), never merged. Bigger fixes: a redfin speaker tuning file, or a CS35L41 DSP firmware loader (firmware on the PC under recon/fw-adsp/fw).
+## Where it stands (audited 2026-12-04)
+Speaker sounds rattly and hollow. Code audit identified four compounding root causes:
+
+1. **iPhone X (`D22`) speaker DSP on Pixel 5 hardware**: `VirtualAudio.plugin` loads `d22_speaker_general` from `/Library/Audio/Tunings/D22` (EQ, virtual bass, BuzzKill, speaker protection, 43 Hz pilot). `RedwoodAudio` returns all zeros on `Speaker` input (`audio_plugin.c:2053`), so iOS speaker protection runs blind with zero IV-sense feedback while applying iPhone X curves.
+2. **CS35L41 amps run in raw ASP bypass (no Halo DSP firmware)**: `sweet_cs35l41.c` holds the Halo core in reset (`CS_DSP1_CCM_CORE_CTRL = 0`) and routes `ASP RX1` directly to the DAC (`0x08`). Both physically asymmetric speakers — `0x40` (slot 0, **top / under-display transducer**) and `0x41` (slot 1, **bottom ported speaker**) — get identical `AMP PCM Gain = 17`, identical digital volume, and zero per-speaker EQ/crossover/protection. Stock Pixel 5 relies on Cirrus Halo `.wmfw` + separate L (`cs35l41-*`) and R (`R-cs35l41-*`) `.bin` tuning blobs plus `/persist` calibration.
+3. **Channel mapping & gain-staging conflict**: `0x40` (top) is ch0 and `0x41` (bottom) is ch1; if `d22_speaker_general` assumes opposite ordering or sends bass to ch0, the under-display transducer is overdriven. Meanwhile `sweet_guard.c` (ported from HackiOS for Awinic AW882xx) applies `+12 dB` pre-gain (`sndgain=96`, default) into a generic 2nd-order 200 Hz HPF + peak/power limiter while the amps sit at `sndbelow=160` (-20 dB default, hard-capped at `below_min=48` = -6 dB because Halo protection is absent).
+4. **Ring startup zero-padding**: `sweet_sound.c` zero-pads any 20 ms period the ring cannot fill, causing onset clicks/gaps (especially waking from patch 1301's idle feeder pause).
+
+**Unmerged / unexecuted work**:
+- `origin/ws-speaker-tune` (`48b15b59`, 2026-11-09) added `/private/var/local/speaker-tune` (`prefill=`, `atten=`, `hpf=`, `swap=`, `mix=stereo|mono|bottom|top`) and per-run peak/full-scale/DC/clip telemetry in `audio_plugin.c`, but was never rebased onto current `main` (post-S4 & `audit1`) or A/B tested.
+- CS35L41 Halo DSP firmware loader was deferred in `qol-plan.md` and never implemented; vendor `.wmfw`/`.bin` files are already extracted under `$HOME/camwork/vendor_x/firmware/`.
 
 ## Goal
-Speaker sounds like the Pixel's (owner judgement), loud without rattle.
+Speakers sound clean, balanced, and loud like stock Pixel 5 (owner judgement) — no rattle, no hollowness, no onset gaps — without regressing `TEL-04` call audio or haptic-audio decoupling.
 
 ## Steps
-1. Rebase ws-speaker-tune onto the current audio line; owner A/B with each switch.
-2. If the amp runs without its DSP firmware (bypass mode), load the CS35L41 protection/tuning firmware (from the owner's own dump, never git) in the kernel amp driver.
-3. Find where the iPhone X tuning comes from (audio tuning plists in /System/Library/Audio/Tunings) and whether a neutral tuning can be selected via our device identity/properties rather than editing Apple files.
+
+### Phase 1: Rebase `ws-speaker-tune` & A/B diagnose (userland, low risk)
+1. Rebase `48b15b59` onto current `phone/audio/audio_plugin.c` (preserving S4 `Baseband Voice` and `audit1` seqlock barriers).
+2. Capture baseline per-run speaker telemetry (`in peak L/R`, `full-scale`, `DC L/R`, `out peak`, `clipped`), `SWEET SOUND:`/`SWEET AMP:` guard logs, and both amps' `REVID` (`B0` vs `B2`).
+3. Owner A/B sweep via `/private/var/local/speaker-tune` (one knob at a time):
+   - `mix=bottom` vs `mix=top` vs `mix=mono` vs `swap=1` (isolate top under-display vs bottom rattle and L/R channel order).
+   - `atten=6` / `12` and `hpf=300` / `400` (check 43 Hz pilot / virtual bass / `+12 dB` guard pumping).
+   - `prefill=40` / `60` (check ring startup zero-padding).
+
+### Phase 2: Investigate iOS `D22` tuning chain (read-only first)
+1. Inspect `/Library/Audio/Tunings/D22` (and `/System/Library/Audio/Tunings`) on the phone to document what `d22_speaker_general` applies (channel order, EQ, BuzzKill, virtual bass, 43 Hz pilot, IV-sense protection).
+2. Check whether `RedwoodAudio.driver` or ADT properties can select a neutral/flat tuning without modifying Apple files. If editing/overriding an Apple tuning file is the only path, stop and ask the owner first.
+
+### Phase 3: CS35L41 Halo DSP firmware & tuning loader (kernel)
+1. Match amp `REVID` (`B0` vs `B2`) to `$HOME/camwork/vendor_x/firmware/cs35l41-revB*-dsp1-spk-prot.{wmfw,bin}` and `R-cs35l41-revB*-dsp1-spk-prot.bin` (never git); check `/persist` backup for factory per-unit speaker calibration (`Re`/`T0`/`F0`).
+2. Implement Halo `.wmfw` + L/R `.bin` firmware loader in `sweet_cs35l41.c` behind a switch (`kern.sweet_amp_dsp`, default 0 until verified): load from `/private/var/local/fw/` via `redwood_adsp_fw_file()`, inject calibration if present, switch `CS_DAC_PCM1_SRC` from ASP bypass (`0x08`) to `DSP1TX1` (`0x32`), unhalt Halo core, and preserve `sweet_amp_select()` + `PDN_DONE` + `IRQ1_STATUS1` fault handling.
+3. Once real Halo protection is active and verified, retune gain staging (`sweet_guard.c` `+12 dB` pre-gain / 200 Hz HPF, `sndbelow` -20 dB default / -6 dB cap, and L/R balance if needed).
+
+### Phase 4: Verify & merge
+1. Owner listening sign-off across music, speech, ringtones, and UI sounds at low/medium/max volume.
+2. Regression check: `TEL-04` calls (earpiece, speakerphone, route switch, mute, DTMF), haptic-audio decoupling, zero `SWEET AMP:` faults, 10-min smoke test with no panics or `mediaserverd` crashes.
+3. Default winning switches on, update `state/redfin.toml` (`state diff` = `no drift`), update `devices/redfin/device.conf` + `python3 -I tools/docs-gen.py redfin`, merge `task/MED-06` into `main`.
 
 ## Done when
-Owner says it sounds right.
+Owner says speakers sound right (clean, loud, no rattle) and all Phase 4 regression/smoke checks pass.
 
 ## Stop and report if
-Editing Apple tuning files: ask first.
+- Editing or overriding Apple tuning files (`/Library/Audio/Tunings/...` or `/System/Library/Audio/Tunings/...`): ask the owner first.
+- Any `SWEET AMP:` hardware fault (amp short, boost OVP/UVP, over-temp) during Halo DSP bring-up or gain changes.
 
 ## Result log
+
+- 2026-12-04 14:08 audit (read-only): audited full audio stack (`audio_plugin.c`, `sweet_cs35l41.c`, `sweet_sound.c`, `sweet_guard.c`, `sweet_mic.c`, `state/redfin.toml`, `origin/ws-speaker-tune` `48b15b59`, vendor firmware under `$HOME/camwork/vendor_x/firmware/`); updated brief with 4 root causes and phased execution plan.
