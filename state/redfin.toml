@@ -494,6 +494,14 @@ mode = "755"
 owner = "0:0"
 
 [[file]]
+path = "/var/local/bin/ipatool"
+source = "builds/ipatool-2.8.1-ios-aarch64/ipatool"
+sha256 = "2b0e20f33b3df97683e59ff4e8d641fb573c1a0cf6ddfadeffc718aa63cef4d1"
+mode = "755"
+owner = "0:0"
+note = "STR-11: ipatool 2.8.1 rebuilt for iOS arm64 with -DUNICORN_ARCH=aarch64 (fixes upstream #680/#682 UC_ERR_ARCH); signed with resources/ios-entitlements.plist"
+
+[[file]]
 path = "/var/local/bin/ipainstall"
 source = "builds/userland/str07-ipainstall/ipainstall"
 sha256 = "0bf66c16a3995ad98a9999aaad653f7100d564d729958ebb861cef95b1636bcd"
