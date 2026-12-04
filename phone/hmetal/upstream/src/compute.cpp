@@ -232,11 +232,8 @@ bool encodeAny(pm4::Stream& stream, const Kernel& k, const uint32_t groups[3], u
             if (t.write && (tex->usage() & kTextureUsageWrite) == 0) {
                 return refuse(why, "texture " + n(i) + " was made without shader-write usage; " + k.name + " writes it");
             }
-            if (t.read && (tex->usage() & kTextureUsageRead) == 0) {
-                return refuse(why, "texture " + n(i) + " was made without shader-read usage; " + k.name + " loads from it");
-            }
-        } else if ((tex->usage() & kTextureUsageRead) == 0) {
-            return refuse(why, "texture " + n(i) + " was made without shader-read usage; " + k.name + " reads it");
+            // (upstream 22e6af71) a read through a texture made without shader-read usage is served, as by Apple's
+            // driver: render.cpp, where a draw samples one
         }
         *out = tex;
         return true;

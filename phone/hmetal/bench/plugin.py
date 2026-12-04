@@ -5812,6 +5812,29 @@ HM_VTMTS_EDITS = [
 ]
 
 
+# (GPU-10) upstream d7170b7f: bounds-check CPU buffer->texture copies against the buffer length before reading
+HM_GPU10_EDITS = [
+    ('\t\tif (texture != NULL && hakios_metal_texture_replace(texture, 0, 0, (unsigned)[descriptor width], (unsigned)[descriptor height], from,\n'
+     '\t\t\t\t\t\t\t\t    (uint64_t)bytesPerRow) != 0) {\n',
+     '\t\t/* (upstream d7170b7f) check the source rows against the buffer before reading */\n'
+     '\t\tif (texture != NULL && (hakios_metal_buffer_holds_region(_buffer, (uint64_t)offset, texture, (unsigned)[descriptor width],\n'
+     '\t\t\t\t\t\t\t\t\t (unsigned)[descriptor height], 0, (uint64_t)bytesPerRow, 0) != 0 ||\n'
+     '\t\t\t\t\thakios_metal_texture_replace(texture, 0, 0, (unsigned)[descriptor width], (unsigned)[descriptor height], from,\n'
+     '\t\t\t\t\t\t\t\t     (uint64_t)bytesPerRow) != 0)) {\n'),
+    ('\t\tif (base == NULL || (!planes && sourceSize.depth != 1) ||\n'
+     '\t\t    hakios_metal_texture_replace_3d(to, (unsigned)destinationLevel, (unsigned)destinationOrigin.x, (unsigned)destinationOrigin.y,\n',
+     '\t\t/* (upstream d7170b7f) check source bytes against the buffer before reading */\n'
+     '\t\tif (base == NULL || (!planes && sourceSize.depth != 1) ||\n'
+     '\t\t    hakios_metal_buffer_holds_region(from, sourceOffset, to, (unsigned)sourceSize.width, (unsigned)sourceSize.height,\n'
+     '\t\t\t\t\t\t     (unsigned)sourceSize.depth, sourceBytesPerRow, sourceBytesPerImage) != 0 ||\n'
+     '\t\t    hakios_metal_texture_replace_3d(to, (unsigned)destinationLevel, (unsigned)destinationOrigin.x, (unsigned)destinationOrigin.y,\n'),
+    ('\t\t\tif (base == NULL || hakios_metal_texture_replace_level(to, (unsigned)destinationLevel, (unsigned)destinationOrigin.x,\n',
+     '\t\t\tif (base == NULL || hakios_metal_buffer_holds_region(from, sourceOffset, to, (unsigned)sourceSize.width,\n'
+     '\t\t\t\t\t\t\t\t\t     (unsigned)sourceSize.height, 0, sourceBytesPerRow, 0) != 0 ||\n'
+     '\t\t\t    hakios_metal_texture_replace_level(to, (unsigned)destinationLevel, (unsigned)destinationOrigin.x,\n'),
+]
+
+
 def main():
     src = apply(open(sys.argv[1]).read())
     src, scopes = hmt_scopes(src)   # (redfin hm-trace)
@@ -5827,6 +5850,7 @@ def main():
     src = apply(src, PHASE2_EDITS)   # (upstream 5c7defe71, 4e7237211, de30abf66, 4de967cd, 4d86b443c)
     src = apply(src, HM_MEMLESS_EDITS)   # (redfin memless) HM_MEMLESS, HM_MEMLESS_LOG
     src = apply(src, HM_VTMTS_EDITS)   # (GPU-06) HM_VTMTS
+    src = apply(src, HM_GPU10_EDITS)   # (GPU-10) upstream d7170b7f buffer_holds_region
     open(sys.argv[2], 'w').write(src)
     print('plugin.py: %d edits, %d hm-trace scopes, %d plug-fast edits, %d nouc edits, %d phase2 edits' % (
         len(EDITS), sum(scopes.values()), len(HM_PLUGCPU_EDITS), len(HM_NOUC_EDITS), len(PHASE2_EDITS)))

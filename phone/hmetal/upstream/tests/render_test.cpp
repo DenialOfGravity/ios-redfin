@@ -3674,10 +3674,15 @@ TEST(a_draw_refuses_a_texture_the_fs_cannot_sample) {
     wrongClass.textures = {ints.get()};
     wrongClass.samplers = {&smp};
     refusedWith(texProgram(), wrongClass, "texture 0 is R32Uint (uint); tri_tex_fs_air reads it as texture2d<float>");
+    // (upstream 22e6af71) a texture made without shader-read usage is sampled all the same, as Apple's driver samples it
     Bindings unreadable;
     unreadable.textures = {writeOnly.get()};
     unreadable.samplers = {&smp};
-    refusedWith(texProgram(), unreadable, "texture 0 was made without shader-read usage; tri_tex_fs_air samples it");
+    {
+        Encoded e(r, texProgram(), pass, wholeDraw(6), render::Options{}, Bindings{}, unreadable);
+        CHECK(e.ok);
+        if (!e.ok) std::printf("       %s\n", e.error.c_str());
+    }
     // the prefetch's own slots: a texture index the FS does not declare, a bindless or unknown command
     Bindings ok;
     ok.textures = {tex.get()};
