@@ -2,8 +2,8 @@
 
 | | |
 |---|---|
-| State | todo |
-| Owner | unassigned |
+| State | doing |
+| Owner | TEL-12/antigravity |
 | Branch | `task/TEL-12` (worktree `~/wt/TEL-12`) |
 | Priority | P1 |
 | Value / complexity | 4/5 / 3/5 |
@@ -56,4 +56,4 @@ Run 100% unmodified Apple `CommCenter` with **zero** in-kernel binary/COW patchi
 - The `0x3cb48c` gate turns out to be an Apple-signed cryptographic/activation attestation check that cannot be satisfied without Apple factory keys (in which case document the exact disassembly proof and ask the owner before deciding how to proceed).
 
 ## Result log
-
+- 2026-12-04 22:49 TEL-12/antigravity [rgpu10a (E2610C69)]: starting: created worktree ~/wt/TEL-12; next: claim phone, check live CommCenter binary & Preboot fw, test sweet_cc_datacap=0 & trace 0x3cb48c
