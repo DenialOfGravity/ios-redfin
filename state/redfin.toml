@@ -500,6 +500,28 @@ sha256 = "2b0e20f33b3df97683e59ff4e8d641fb573c1a0cf6ddfadeffc718aa63cef4d1"
 mode = "755"
 owner = "0:0"
 note = "STR-11: ipatool 2.8.1 rebuilt for iOS arm64 with -DUNICORN_ARCH=aarch64 (fixes upstream #680/#682 UC_ERR_ARCH); signed with resources/ios-entitlements.plist"
+path = "/var/local/bin/sweetfpdecrypt"
+source = "builds/userland/str06-tools/sweetfpdecrypt"
+sha256 = "b258e3e29bcce28cdd27fad21457701fb4b6a11a277a891342b8191207c59b23"
+mode = "755"
+owner = "0:0"
+note = "STR-06: native on-device FairPlay Mach-O decryptor (SINF/SUPF v3/v5); source phone/tools/sweetfpdecrypt.c"
+
+[[file]]
+path = "/var/local/bin/sweetadhocsign"
+source = "builds/userland/str06-tools/sweetadhocsign"
+sha256 = "858aad2ee3bd03ea7f152ae58f13d4eaf3c672097f7157c77298fe1b1d93145d"
+mode = "755"
+owner = "0:0"
+note = "STR-06: native on-device ad-hoc Mach-O & bundle re-signer (CS_ADHOC=0x2 + CodeResources update); source phone/tools/sweetadhocsign.m"
+
+[[file]]
+path = "/var/local/bin/sweetipa"
+source = "builds/userland/str06-tools/sweetipa"
+sha256 = "3a5deb4d1a5d6bc6671aa4552692d59ee0458325e8f970149aa7a6b46145df06"
+mode = "755"
+owner = "0:0"
+note = "STR-06: end-to-end on-device IPA extractor -> sweetfpdecrypt -> sweetadhocsign -> ipainstall; source phone/tools/sweetipa.m"
 
 [[file]]
 path = "/var/local/bin/ipainstall"
@@ -1335,6 +1357,14 @@ target = "/var/local/bin/toybox-full"
 
 
 # Small config/flag/env files with their content (content wins; sha256 only for secret or redacted files: never their content).
+[[flag]]
+path = "/var/local/fairplay.key"
+secret = true
+sha256 = "aa6a060bf646616c44cc6c47f30348582f56a0f5028f317bda3248d7b17aa778"
+mode = "600"
+owner = "0:0"
+source_note = "Owner's 16-byte FairPlay account credential (secrets/README.md): never in git or state dumps (*.key redacted by sweetstate.sh)"
+
 [[flag]]
 path = "/var/local/abp-policy.conf"
 secret = true

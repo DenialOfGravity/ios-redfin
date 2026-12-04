@@ -57,3 +57,8 @@ sh ../video/build.sh || echo "WARN phone/video build failed"
 sh ../qsee/build.sh || echo "WARN phone/qsee build failed"
 # sweetfpcd (ws-fpcd-a): FPC fingerprint TA daemon for SweetMesa, on qsee_lib
 sh ../fpc/build.sh || echo "WARN phone/fpc build failed"
+
+# STR-06: on-device FairPlay decrypt -> ad-hoc bundle re-sign -> IPA install
+build sweetfpdecrypt sweetfpdecrypt.c
+build sweetadhocsign sweetadhocsign.m -fobjc-arc -framework Foundation
+build sweetipa sweetipa.m -fobjc-arc -framework Foundation -lz
