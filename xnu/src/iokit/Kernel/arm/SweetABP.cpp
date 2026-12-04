@@ -101,7 +101,8 @@ void sweet_pdp_unblock_all(void);
 #define ABP_NQMUX       2u      /* qmux1, qmux2: frames go to wland / the kernel router */
 #define ABP_PIPE_PBL    2u      /* 1071: emulated BHI (published only with sweetbb & 0x40) */
 #define ABP_PIPE_SAHARA 3u      /* 1071: emulated Sahara target */
-#define ABP_NPIPES      4u
+#define ABP_PIPE_REFS   4u      /* TEL-12: idle REFS (RemoteFS) pipe for rfs.mod.client (real EFS is in sweet_efs.c) */
+#define ABP_NPIPES      5u
 #define SBB_REALBOOT    0x40u   /* sweet_bb.h */
 #define ABP_MAXREADS    32u
 #define ABP_RXQ         128u
@@ -111,7 +112,8 @@ void sweet_pdp_unblock_all(void);
 
 enum { ABPB_DATA = 0, ABPB_OPEN = 1, ABPB_CLOSE = 2, ABPB_START = 3, ABPB_ABORT = 4 };
 
-static const char * const abp_pipe_names[ABP_NPIPES] = { "qmux1", "qmux2", "pbl", "sahara" };
+static const char * const abp_pipe_names[ABP_NPIPES] = { "qmux1", "qmux2", "pbl", "sahara", "refs" };
+static const uint32_t abp_pipe_indices[ABP_NPIPES] = { 4, 5, 0, 1, 3 };
 
 static uint32_t abp_lines;
 #define ABPLOG(fmt, ...) do { if (abp_lines < ABP_LOGLINES) { abp_lines++; IOLog("SWEET ABP: " fmt "\n", ##__VA_ARGS__); } } while (0)
@@ -167,7 +169,7 @@ struct abp_pipe {
 };
 
 static abp_pipe abp_pipes[ABP_NPIPES];
-static IOService *abp_services[12];
+static IOService *abp_services[16];
 static unsigned abp_nservices;
 static bool abp_started;                /* pipes set up (locks); the services may still be unpublished (1063 deferred publish) */
 static IOLock *abp_svc_lock;            /* 1063: publish / unpublish against each other and the service loops */
@@ -758,7 +760,7 @@ AppleBasebandPCIUserClient::detachFromPipe(bool send)
 		abp_end_session(fPipe, sess, send);
 		if (fPipe < ABP_NQMUX) {
 			sweet_abp_c2w(fPipe, sess, ABPB_CLOSE, NULL, 0);
-		} else {
+		} else if (fPipe == ABP_PIPE_PBL || fPipe == ABP_PIPE_SAHARA) {
 			abm_on_close(fPipe, sess);
 		}
 	}
@@ -815,7 +817,7 @@ AppleBasebandPCIUserClient::externalMethod(uint32_t selector, IOExternalMethodAr
 		ABPLOG("%s/%u: open%s (%u session(s) open)", abp_pipe_names[fPipe], fSess, fresh ? "" : " again", live);
 		if (fPipe < ABP_NQMUX) {
 			sweet_abp_c2w(fPipe, fSess, ABPB_OPEN, &v, sizeof(v));
-		} else {
+		} else if (fPipe == ABP_PIPE_PBL || fPipe == ABP_PIPE_SAHARA) {
 			abm_on_open(fPipe, fSess);
 		}
 		break;
@@ -869,7 +871,7 @@ AppleBasebandPCIUserClient::externalMethod(uint32_t selector, IOExternalMethodAr
 			if (fPipe < ABP_NQMUX) {
 				abp_log_frame(fPipe, fSess, "-> wland", buf, len, nth);
 				sweet_abp_c2w(fPipe, fSess, ABPB_DATA, buf, len);
-			} else {
+			} else if (fPipe == ABP_PIPE_PBL || fPipe == ABP_PIPE_SAHARA) {
 				abm_on_write(fPipe, fSess, buf, len);
 			}
 		}
@@ -1679,7 +1681,7 @@ abp_publish_all(void)
 	}
 	if (ctl && abp_publish(ctl, platform, NULL, "AppleBasebandPCIControlUserClient")) {
 		for (unsigned i = 0; i < ABP_NPIPES; i++) {
-			if (i >= ABP_NQMUX && !abm_on()) {
+			if ((i == ABP_PIPE_PBL || i == ABP_PIPE_SAHARA) && !abm_on()) {
 				continue;       /* 1071: the boot pipes exist only for the real-boot emulation */
 			}
 			AppleBasebandPCIInterface *ifc = OSTypeAlloc(AppleBasebandPCIInterface);
@@ -1691,8 +1693,8 @@ abp_publish_all(void)
 			}
 			ifc->fPipe = i;
 			ifc->setProperty("ABPInterfaceProtocol", abp_pipe_names[i]);
-			/* qmux1/qmux2 = PCITransportInterface 4/5; 1071: pbl/sahara = 0/1 */
-			ifc->setProperty("ABPInterfaceIndex", (unsigned long long)(i < ABP_NQMUX ? i + 4 : i - ABP_PIPE_PBL), 32);
+			/* qmux1=4, qmux2=5, pbl=0, sahara=1, refs=3 */
+			ifc->setProperty("ABPInterfaceIndex", (unsigned long long)abp_pipe_indices[i], 32);
 			abp_publish(ifc, ctl, NULL, "AppleBasebandPCIUserClient");
 		}
 		AppleBasebandPCITrace *tr = OSTypeAlloc(AppleBasebandPCITrace);
@@ -1764,7 +1766,7 @@ SweetABPPublish(bool on, const char *why)
 		sweet_pdp_publish();            /* 1075: pdp_ip0..7 once, only with sweetbb & 0x10 */
 		return 0;
 	}
-	IOService *svcs[12];
+	IOService *svcs[16];
 	unsigned n = abp_nservices;
 	memcpy(svcs, abp_services, n * sizeof(svcs[0]));
 	abp_nservices = 0;
