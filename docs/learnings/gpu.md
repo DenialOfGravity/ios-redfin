@@ -5,3 +5,7 @@ Hints from working sessions, not verified documentation: each entry says what wa
 ### L1 · 2026-12-04 22:15 · GPU-11/antigravity · rgpu10a (E2610C69) · observed
 Maps allocates a 42.2 MB MSAA render target every frame; Maps:HM_RT_CACHE=24 cannot fit it and thrashes the kernel GPU pool (~1.5 GB/s) until ENOMEM (141 refused textures/copies). Maps:HM_RT_CACHE=64 + HM_RT_CACHE_IDLE_S=10 + HM_GMEM=auto,128 + HM_GMEM_DEPTH=1 eliminates all OOM refusals and cuts hitches 112->77 and p95 44.4->33.3 ms.
 Evidence: GPU-11 klog pool trace + warm/cold Maps kernel pacing dumps on rgpu10a
+
+### L2 · 2026-12-04 22:15 · GPU-11/antigravity · rgpu10a (E2610C69) · observed
+Promoting proven safe HakiosMetal switches globally (*:HM_CULL=2, HM_DEADFILL=2, HM_PLUG_FAST=1, HM_DRAW_SKIP=all, HM_NOUC=1, HM_XR_REUSE=1, HM_GMEM=auto, HM_MEMLESS=1, HM_UBWC_MEMLESS=1) and disabling HM_CA_B3A8=0 in WebKit.GPU/WebContent/MobileSafari raised native HakiosMetal Safari pacing from 82.7% to 90.9% on-time (lost/s 179.3->111.7, gpu>vs 25.0%->13.9%).
+Evidence: GPU-11 Safari kernel pacing dumps on rgpu10a
