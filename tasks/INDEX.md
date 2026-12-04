@@ -3,7 +3,7 @@
 Generated from the task files by `pa tasks` tooling (track.py index) on every state change: do not edit it.
 The task file is the truth. Live view with activity and STALE flags: `pa tasks` (`--all` for done ones).
 
-## doing (5)
+## doing (6)
 
 | Task | Title | Owner | Priority | Value / complexity | Phone | Owner needed | Depends on |
 |---|---|---|---|---|---|---|---|
@@ -11,15 +11,15 @@ The task file is the truth. Live view with activity and STALE flags: `pa tasks` 
 | [SYS-02](SYS-02.md) | Root-cause the spontaneous resets | mcp | tier 2 of 4 | 5/5 / 4/5 | light | no | SYS-01 (helps, not required) |
 | [STR-05](STR-05.md) | App Store Stage C — on-device encrypted IPA + SINF download | STR-05/claude | tier 4 of 4 | 3/5 / 3/5 | heavy | no (uses an owner-owned app under the already signed-in research Apple ID) | STR-04 |
 | [STR-06](STR-06.md) | App Store Stage D — FairPlay decryption in the install path | STR-06/antigravity | tier 4 of 4 | 3/5 / 4/5 | medium (on-device install-path test; initial decrypt unit tests can run in WSL against `secrets/leboncoin-sample.ipa`) | no (donor extraction already completed 2026-12-02; see `secrets/README.md`) | STR-05 (offline decryptor prototype can start in parallel against `secrets/leboncoin-sample.ipa`) |
+| [STR-11](STR-11.md) | App Store Stage H - ipatool in SweetStore: on-phone Apple ID login + encrypted IPA download | STR-11/antigravity | tier 4 of 4 | 3/5 / 3/5 | medium (ipatool runs, SweetStore UI test) | yes: types their own Apple ID password and 2FA code on the phone (Step 3, Step 5) | STR-09 (SweetStore.app, done) |
 | [HK-03](HK-03.md) | Agent tooling: cut shell bypass and context use (redfin-mcp fixes, Claude ctx nudges) | HK-03/claude | - | 3/5 / 2/5 | none | restart of the running MCP server after merge | nothing |
 
-## blocked (3)
+## blocked (2)
 
 | Task | Title | Owner | Priority | Value / complexity | Phone | Owner needed | Depends on |
 |---|---|---|---|---|---|---|---|
 | [LOC-03](LOC-03.md) | Gyroscope and compass | unassigned | tier 2 of 4 | 3/5 / 3/5 | light | no | nothing |
 | [STR-03](STR-03.md) | App Store Stage A — com_apple_driver_FairPlayIOKit shim (fairplayd.H2 + adid) | STR-03/antigravity | tier 4 of 4 | 3/5 / 4/5 | heavy (RAM boots + interactive AppStore/Settings logs) | no (RAM boot only; never flash) | STR-01, STR-02 |
-| [STR-11](STR-11.md) | App Store Stage H - ipatool in SweetStore: on-phone Apple ID login + encrypted IPA download | unassigned | tier 4 of 4 | 3/5 / 3/5 | medium (ipatool runs, SweetStore UI test) | yes: types their own Apple ID password and 2FA code on the phone (Step 3, Step 5) | STR-09 (SweetStore.app, done) |
 
 ## paused (3)
 
