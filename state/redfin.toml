@@ -31,13 +31,15 @@ bootargs = "debug=0xc serial=3 cpus=8 rd=ufsroot0 ufsrw=1 rootrw=1 unentitled_io
 
 # The boot slot: what a power press or a reset brings back. Changes only when the owner flashes (`pa flashed NAME --manifest FILE`); diff reports it apart from [boot], never as drift.
 [flashed]
-image = "rint01"
-kernel_dir = "builds/xnu/task_INT-01-e1ad86a2f2"
-kernel_branch = "main"
-kernel_sha = "429c422434"
-kernel_uuid = "11CF56F3-4EF2-332F-9B43-1FB118109FF2"
-cmdline_file = "rint01/rint01.cmdline"
-flashed = "2026-11-30"
+# The boot slot (what a power press or a reset boots): set with `pa flashed NAME --manifest FILE` after the
+# owner flashes an image; [boot] above is the baseline that should be running. state diff reports them apart.
+image = "rstr07c"
+kernel_dir = "builds/xnu/task_STR-07-b88a91ab1a"
+kernel_branch = "task/STR-07"
+kernel_sha = "b88a91ab1a"
+kernel_uuid = "1C3955FB-BA4D-38AC-A178-B5D69CA94706"
+cmdline_file = "rstr07c/rstr07c.cmdline"
+flashed = "2026-12-04"
 
 # Paths state.py may write (roots) and how the dump is read. Outside roots or under firmware: apply refuses.
 [managed]
