@@ -794,10 +794,10 @@ sweet_loc_pds_request(uint32_t pipe, uint32_t sess_id, unsigned cid, const uint8
 		return 0;
 	}
 	lck_mtx_lock(&loc_lock);
-	if (!on_present || !w_pds) {
-		lck_mtx_unlock(&loc_lock);
-		return 0;
-	}
+	/* TEL-12: always serve consistent stateful PDS replies + GPS_SERVICE_STATE_IND even when loc.on is
+	 * absent; otherwise static PDS 0x0020 (tracking=INACTIVE) makes locationd request a hard baseband
+	 * reset every 35 s under real ABM boot. LOC hardware still starts only when on_present && w_pds. */
+	int loc_hw = (on_present && w_pds);
 	if (!pds_inited) {
 		pdsemu_init(&pds);
 		pds_inited = 1;
@@ -805,9 +805,11 @@ sweet_loc_pds_request(uint32_t pipe, uint32_t sess_id, unsigned cid, const uint8
 	struct pds_client c = { pipe, sess_id, cid, 1 };
 	int mine = pdsemu_request_locked(&pds, &c, sdu, sn, fail_out, code_out, tl_out, tn_out);
 	if (mine) {
-		status_dirty = 1;
 		pds_ind_flush_locked();
-		loc_wake_locked();
+		if (loc_hw) {
+			status_dirty = 1;
+			loc_wake_locked();
+		}
 	}
 	lck_mtx_unlock(&loc_lock);
 	return mine;

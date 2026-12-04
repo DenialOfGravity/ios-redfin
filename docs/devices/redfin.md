@@ -39,7 +39,7 @@ Made by `tools/docs-gen.py redfin` from [devices/redfin/device.conf](../../devic
 | power | partial | RPMh sleep/wake vote sets (PWR-02), OLED sleep blank, IRQ/idle backoff; no deep AP sleep yet; screen-off drain measured (PWR-03); screen-off min GPU OPP lock (GPU-10, kern.sweet_gpu_off_level=1: 275 MHz LOW_SVS) |
 | camera | partial | back IMX363 (12 MP stills, 1080p60 video) and front IMX355 through RedwoodAudio.driver; 4K30 records at ~14 fps (MED-01), Time-lapse crash loop (MED-02); needs fw/camera-<sensor>.tab from tools/redfin-camtab.py |
 | bluetooth | partial | WCN3998 in the kernel; scan, pairing and A2DP headphone audio work; safe refusal + chip recovery during calls (TEL-06a); HFP call audio not yet (TEL-06b) |
-| cellular | partial | CommCenter + kernel QMI router and MPSS/IPA/QRTR: native SIM PIN, registration, signal bars (TEL-03), SMS, voice calls with two-way audio, LTE data, Visual Voicemail; the data activation retry storm (TEL-11); no MMS (TEL-07), 5G NR untested |
+| cellular | partial | unmodified Apple CommCenter (CS_VALID=1, real ABM BHI/Sahara boot, TEL-12) + kernel QMI router and MPSS/IPA/QRTR: native SIM PIN, registration, signal bars (TEL-03), SMS, voice calls with two-way audio, LTE data, Visual Voicemail; the data activation retry storm (TEL-11); no MMS (TEL-07), 5G NR untested |
 | sensors | partial | accelerometer, barometer, proximity, ambient light, orientation and auto-rotate; gyroscope and compass waiting for the owner's rotation check (LOC-03); proximity during calls (TEL-05) |
 | battery | partial | charge level is an estimate (SDAM-seeded coulomb count + voltage); not calibrated |
 | charging | partial | charges while iOS runs, up to 900 mA on USB 3 ports; detection and fast charge: PWR-04 |
