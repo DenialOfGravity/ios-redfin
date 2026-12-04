@@ -20,13 +20,13 @@ note_1116 = "Re-baselined from claude/redfin-handover-2026-11-16.md sections 1 a
 
 # What runs: image/kernel/cmdline. Never applied by state.py (no reboots): `cycle` / `boot` do that; diff checks kern.uuid and kern.bootargs.
 [boot]
-image = "rkmv01d"
+image = "rgpu10a"
 base = "rstr07c"
-kernel_dir = "builds/xnu/task_KMV-01-d58db76fcb"
+kernel_dir = "builds/xnu/task_GPU-10-eb335bd51f"
 kernel_branch = "main"
-kernel_sha = "d58db76fcb"
-kernel_uuid = "0C86727F-726B-39F3-A0A7-09F7C41C4D09"
-cmdline_file = "rkmv01d/rkmv01d.cmdline"
+kernel_sha = "eb335bd51f"
+kernel_uuid = "E2610C69-160F-31AF-A7E0-8A115E9951A8"
+cmdline_file = "rgpu10a/rgpu10a.cmdline"
 bootargs = "debug=0xc serial=3 cpus=8 rd=ufsroot0 ufsrw=1 rootrw=1 unentitled_ios_sim_launch=1 ignition_level=1 launchd_unsecure_cache=1 wdt=-1 sweetfb_noconsole=1 sweetfb_hz=90 sweetusb=2 sweetgpufreq=4 sweetbattery=1 sweetgpu=1 sweetmtl=2 sectouch=1 sweethaptic=2 sweetbl=1 sweetnull=backboardd sweettorch=2 sweetcam=2 sweetcamdev=1 flamecpufreq=2 sweetbig=2 adsp=2 adsp_sleep=1 sndgpio=1 sound=4 mic=1 micgain=51 sweetbtnub=7 btbridge=1 sweetfbx=263 sectouchx=0xd sweetfbflip=1 sweetgov=4060 sweetrtcoff=1792779327 xram=15 sweetabp=15 sweetbb=31 sweetufs=15 sweetubwc=2 sweettouchid=1 sweetui90=29"
 
 # The boot slot: what a power press or a reset brings back. Changes only when the owner flashes (`pa flashed NAME --manifest FILE`); diff reports it apart from [boot], never as drift.
@@ -221,6 +221,7 @@ scratch = "/var/local/scratch"
 "kern.sweet_gov_framehold" = 65
 "kern.sweet_gpu_cap_mb" = 256
 "kern.sweet_gpu_dcvs" = 0
+"kern.sweet_gpu_off_level" = 1
 "kern.sweet_gpu_dcvs_boost_ms" = 1000
 "kern.sweet_gpu_dcvs_floor" = 400
 "kern.sweet_gpu_ibmax" = 16
@@ -1114,15 +1115,15 @@ note = "AirFair moved aside (FairPlay off; KNOWN-GOOD rk3a notes)"
 
 [[bundle]]
 path = "/var/local/hmetal/lib/HakiosMetal.bundle"
-source = "builds/hmetal-mesa/task_GPU-06-fc166227a3/bench/HakiosMetal.bundle"
+source = "builds/hmetal-mesa/task_GPU-10-eb335bd51f/bench/HakiosMetal.bundle"
 target = "hmetal-mesa"
-ref = "task/GPU-06"
-sha = "fc166227a3"
-note = "2026-12-02 (GPU-06): task/GPU-06 fc166227a3 = f7f37f0357 + HM_VTMTS=0 default (VideoToolbox supportsFeatureSet: NO, avoiding Apple VTMTS AllowLowQualityScaling left-edge black-line offset bug and routing VTPixelTransferSession to NEON CPU: 1125x2436->787x1705 HQ 58.7->31.9 ms, 1080p 420v->BGRA 44.5->2.41 ms) + accurate kern.sweet_surf_coh log; paired with kern.sweet_surf_coh=2 in [sysctl]. Previous: 2026-12-02 (GPU-05): task/GPU-05 f7f37f0357 = ffac7d0edc + GPU-04 (switches off) + HM_UBWC_MEMLESS (plug-in: memoryless colour attachments compressed; on in the env). Home pass 6.87 -> 5.49 ms; v4 bench 3x interleaved (gpu05-memless0/1): pages on-time 74.8 -> 78.0%, gpu p50 8.1 -> 6.7 ms; CC 75.4 -> 77.9%, gpu p50 8.2 -> 7.1 ms; other phases equal. Previous: 2026-12-01 (GPU-03 cull fix): task/GPU-03 ffac7d0edc = GPU-01 188fa00d18 + HM_CULL pixel-centre rounding (CA dirty-rect fills culled under the wallpaper cover) + HM_PREFIX_DUMP (off). v4 bench gpu03-base vs gpu03-cullfix (3 runs each): pages on-time 66.7 -> 75.3%, CC 54.7 -> 76.0%, open 73.5 -> 80.6%. Previous: GPU-01 188fa00d18. 2026-12-01 (GPU-01 result): task/GPU-01 188fa00d18 = fb4583c72a (the previous default, ui90-upstream-port) + deferred blits (a3532ff1: cb_copy/fill/blit/mipmaps no longer syncAll under HM_DEFER) + the UBWC full fetch barrier (b3863fcc) + HM_GMEM_UBWC / HM_GMEM_ATEND (off by default) + ui90-memless (memoryless attachments, HM_MEMLESS, on in the env) + a notice when a VSC overflow turns binning off. Judged by the v4 bench (gpu01-v4-A..E, gpu01-final-C): neutral to slightly better than fb4583c72a (pages on-time 67 -> ~70%, Settings 96.6 -> ~97.5%). Previous: ui90-upstream-port fb4583c72a."
+ref = "task/GPU-10"
+sha = "eb335bd51f"
+note = "2026-12-04 (GPU-10): task/GPU-10 eb335bd51f = GPU-06 fc166227a3 + Part 1 completion waiter QoS (529d602e: hakios.metal.waiter at QOS_CLASS_USER_INTERACTIVE) + Part 3 upstream backports (80dfcc2e computed AIR resource indices, 22e6af71 shader-read usage relaxation, d7170b7f buffer_holds_region + deferred refusal ordering, 46dae65a test). Previous: 2026-12-02 (GPU-06): task/GPU-06 fc166227a3 = f7f37f0357 + HM_VTMTS=0 default (VideoToolbox supportsFeatureSet: NO, avoiding Apple VTMTS AllowLowQualityScaling left-edge black-line offset bug and routing VTPixelTransferSession to NEON CPU: 1125x2436->787x1705 HQ 58.7->31.9 ms, 1080p 420v->BGRA 44.5->2.41 ms) + accurate kern.sweet_surf_coh log; paired with kern.sweet_surf_coh=2 in [sysctl]. Previous: 2026-12-02 (GPU-05): task/GPU-05 f7f37f0357 = ffac7d0edc + GPU-04 (switches off) + HM_UBWC_MEMLESS (plug-in: memoryless colour attachments compressed; on in the env). Home pass 6.87 -> 5.49 ms; v4 bench 3x interleaved (gpu05-memless0/1): pages on-time 74.8 -> 78.0%, gpu p50 8.1 -> 6.7 ms; CC 75.4 -> 77.9%, gpu p50 8.2 -> 7.1 ms; other phases equal. Previous: 2026-12-01 (GPU-03 cull fix): task/GPU-03 ffac7d0edc = GPU-01 188fa00d18 + HM_CULL pixel-centre rounding (CA dirty-rect fills culled under the wallpaper cover) + HM_PREFIX_DUMP (off). v4 bench gpu03-base vs gpu03-cullfix (3 runs each): pages on-time 66.7 -> 75.3%, CC 54.7 -> 76.0%, open 73.5 -> 80.6%. Previous: GPU-01 188fa00d18. 2026-12-01 (GPU-01 result): task/GPU-01 188fa00d18 = fb4583c72a (the previous default, ui90-upstream-port) + deferred blits (a3532ff1: cb_copy/fill/blit/mipmaps no longer syncAll under HM_DEFER) + the UBWC full fetch barrier (b3863fcc) + HM_GMEM_UBWC / HM_GMEM_ATEND (off by default) + ui90-memless (memoryless attachments, HM_MEMLESS, on in the env) + a notice when a VSC overflow turns binning off. Judged by the v4 bench (gpu01-v4-A..E, gpu01-final-C): neutral to slightly better than fb4583c72a (pages on-time 67 -> ~70%, Settings 96.6 -> ~97.5%). Previous: ui90-upstream-port fb4583c72a."
 restart = "backboardd"
 CFBundleIdentifier = "org.redfin.hakios-metal-bench"
 CFBundleVersion = "1"
-files = { HakiosMetal = "77e84ec07b5b2ed426426903a26a0ce7278f69dcc7758e31ab5f475fc7676e33", "Info.plist" = "4e5e31dbeee1dddbe8cee3b74cbe495dd24ffeb0849aeca21fc9b0405417aebe", "_CodeSignature/CodeResources" = "abcae016cd78ecd02d8106c3a45dc0765a95265dbde1d8299bd5ada32c332b58" }
+files = { HakiosMetal = "275c60d9b473e2c116fc2ec68863d682a64fbb02816ca3e6483336994ae5bf7c", "Info.plist" = "4e5e31dbeee1dddbe8cee3b74cbe495dd24ffeb0849aeca21fc9b0405417aebe", "_CodeSignature/CodeResources" = "5421c418229e1aea8fcbfce66a980a8098e2f853263d63167257dacd22d32578" }
 
 [[bundle]]
 path = "/var/local/hmetal/lib/SweetMetal2.bundle"
