@@ -13,3 +13,7 @@ Evidence: GPU-11 Safari kernel pacing dumps on rgpu10a
 ### L3 · 2026-12-04 22:15 · GPU-11/antigravity · rgpu10a (E2610C69) · observed
 kern.sweet_gpu_dcvs=1 (floor 400 MHz, boost 1000 ms) regresses CC on-time by 4.2-4.6 pts (84.0%->79.8% cold boot; 83.3%->78.7% post-respring, v2 272->351) and open by 3.2 pts (86.6%->83.4%) because gestures >1s apart start at 400 MHz during the ramp to 625 MHz. Keep dcvs=0; kern.sweet_gpu_off_level=1 already power-gates idle GX (275 MHz on sleep) with zero ramp penalty.
 Evidence: GPU-11 3x A/B fpsbench gpu11-dcvs1 + gpu11-dcvs1-pr vs gpu11-p54 + SWEET GPU DCVS 5s klog
+
+### L4 · 2026-12-04 23:57 · GPU-12/antigravity · rtel12d (8B44402C) · observed
+GPU-07 Phase 1 NO-GO: registering AppleM2ScalerCSCDriver globally is unsafe for partial offload because VideoToolbox unconditionally registers 19+ baseline format pairs on Create and neither VT nor AppleJPEG falls back to NEON on TransformSurface error; A620 has only single FIFO RB0 (no preemption) and SM7250 VIG0/VIG1 are occupied by DSP-01.
+Evidence: iOS 16.7.16 DSC disassembly + kernelcache + sweet_a6xx.c + SweetFramebuffer.cpp (tasks/GPU-07.md)
