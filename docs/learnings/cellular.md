@@ -9,3 +9,7 @@ Evidence: rtel12d (837d3ca1, kern.uuid 8B44402C-39D3-37DA-B171-588113F54FFB): Co
 ### L2 · 2026-12-04 23:31 · TEL-12/antigravity · rtel12d (8B44402C) · observed
 Real ABM boot (SBB_REALBOOT, kern.sweet_bb |= 0x40) eliminates the shouldBoot() dyld shared-cache COW patch (0x1ae1df4a8) when Preboot Mav17 firmware is unpacked from /usr/standalone/update/Mav17.Release.bbfw. AppleBasebandPCIInterface MUST override matchPropertyTable() on ABPInterfaceProtocol/ABPInterfaceIndex (libPCITransport matches top-level keys without IOPropertyMatch) and publish an idle refs pipe (ABPInterfaceIndex=3) or rfs.mod.client loops RemoteFSSyncError every 10 s.
 Evidence: rtel12a/rtel12b/rtel12d: BHI regreads 3 images 1 (238208 B), sahara complete 1 resets 0 odd 0 in 33 ms, refs opens 1 (1 live)
+
+### L3 · 2026-12-04 23:31 · TEL-12/antigravity · rtel12d (8B44402C) · observed
+Under real ABM boot, CommCenter honors locationd HardReset requests: if sweet_qmux.c returns static PDS_GET_SVC_STATE tracking=INACTIVE after PDS_SET_AUTO_TRACKING when /var/local/loc.on is absent, locationd triggers AP-triggered locationd PDS - wrong tracking state every 35 s. sweet_loc.c/sweet_qmux.c must serve stateful PDS replies and GPS_SERVICE_STATE_IND even without loc.on (without waking loc_thread or Qualcomm LOC hardware).
+Evidence: rtel12c (35s reset loop) -> rtel12d (837d3ca1): PDS(06) 0/73/0/0, bbresets 0, sahara complete 1 resets 0 over 608.9s uptime
