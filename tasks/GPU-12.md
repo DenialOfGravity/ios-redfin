@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| State | doing |
+| State | done |
 | Owner | antigravity |
 | Branch | `task/GPU-12` (worktree `~/wt/GPU-12`) |
 | Priority | P1 |
@@ -53,3 +53,4 @@
   - `open`: **`86.0%`** (`stalls 0`, `gpu>vs 38.1% -> 34.6%`, max GPU `23.4 ms`).
   - `settings`: `98.4%`; `close`: `94.5%`; `close2`: `94.4%` (`gpu p95 11.0 -> 9.8 ms`).
   - `SWEET GPU DCVS 5s`: `625:5046 ms | switches 0 | floor 625 | src gmu` (zero mid-gesture frequency switches while awake).
+- 2026-12-05 00:18 GPU-12/antigravity [rtel12d (8B44402C)]: merged (0d7f12d5): HakiosMetal.bundle dc8ac9d594 (PoolPurgeHook OOM volatile purge + HM_MEMLESS_LAZY=1 zero-BO lazy memoryless textures: Maps allocs 6.8x lower, median GPU 11.7->6.4 ms, on-time 68.0%, mosaic 16/16), promoted kern.sweet_gpu_dcvs=1 + floor=625 + kern.sweet_gpu_slumber=1 (14/14 GX+CX collapse cycles 0 errs, 295-298 ms wake; v4 bench pages 83.9% / stalls 134->11 / lost/s 348->247, open2 47.1->55.4%, cc 82.4% / lost/s 245->221). Zero GPU-12 drift or temp overrides left on phone.
