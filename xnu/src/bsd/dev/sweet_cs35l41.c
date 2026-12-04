@@ -268,6 +268,12 @@ sweet_audio_pmic_gpio(unsigned sid, unsigned peripheral, int high)
 #define CS_DSP1_RX2_SRC         0x00004c44u
 #define CS_DSP1_RX3_SRC         0x00004c48u
 #define CS_DSP1_RX4_SRC         0x00004c4cu
+#define CS_DSP1_RX5_SRC         0x00004c50u
+#define CS_DSP1_RX6_SRC         0x00004c54u
+#define CS_DSP1_RX7_SRC         0x00004c58u
+#define CS_DSP1_RX8_SRC         0x00004c5cu
+#define CS_DSP1_RX1_RATE        0x02b80080u
+#define CS_DSP1_TX1_RATE        0x02b80280u
 #define CS_DSP_MBOX_2           0x00013004u
 #define CS_DSP_VIRT1_MBOX_1     0x00013020u
 #define CS_DSP1_XMEM_PACK_0     0x02000000u
@@ -605,18 +611,22 @@ halo_load(struct amp *a)
 				(void)cs_write(a, CS_DSP1_XMEM_UNPACK24_0 + (a->cspl_xm + 8) * 4, cal_amb);
 				(void)cs_write(a, CS_DSP1_XMEM_UNPACK24_0 + (a->cspl_xm + 9) * 4, cal_st);
 				(void)cs_write(a, CS_DSP1_XMEM_UNPACK24_0 + (a->cspl_xm + 10) * 4, cal_ck);
-				(void)cs_write(a, CS_DSP1_XMEM_UNPACK24_0 + (a->cspl_xm + 12) * 4, 1);
-				SAY("%s: Halo cal applied (R=%#x amb=%u C ck=%#x)\n", a->name, cal_r, cal_amb, cal_ck);
+				SAY("%s: Halo cal staged (R=%#x amb=%u C ck=%#x)\n", a->name, cal_r, cal_amb, cal_ck);
 			}
 		}
 		if (cal != NULL) {
 			redwood_adsp_fw_free(cal, cal_sz);
 		}
 	}
-	/* 4. Lock MPU & route ASP + VMON/IMON -> DSP1 -> DAC */
-	err = halo_configure_mpu(a) ||
-	    cs_write(a, CS_DSP1_RX1_SRC, 0x08) || cs_write(a, CS_DSP1_RX2_SRC, 0x09) ||
+	/* 4. Apply CS35L41 FS errata (DSP1 RX/TX rates = 1), lock MPU, and route ASP + IV/VP/VBST/TEMP -> DSP1 -> DAC */
+	for (unsigned r = 0; r < 8 && !err; r++) {
+		err = cs_write(a, CS_DSP1_RX1_RATE + r * 8u, 1) || cs_write(a, CS_DSP1_TX1_RATE + r * 8u, 1);
+	}
+	err = err || halo_configure_mpu(a) ||
+	    cs_write(a, CS_DSP1_RX1_SRC, 0x08) || cs_write(a, CS_DSP1_RX2_SRC, 0x08) ||
 	    cs_write(a, CS_DSP1_RX3_SRC, 0x18) || cs_write(a, CS_DSP1_RX4_SRC, 0x19) ||
+	    cs_write(a, CS_DSP1_RX5_SRC, 0x20) || cs_write(a, CS_DSP1_RX6_SRC, 0x21) ||
+	    cs_write(a, CS_DSP1_RX7_SRC, 0x3a) || cs_write(a, CS_DSP1_RX8_SRC, 0x3b) ||
 	    cs_bits(a, CS_DAC_PCM1_SRC, 0x7f, CS_PCM_SRC_DSP1TX1);
 	if (err != 0) {
 		goto fail;
@@ -1157,20 +1167,27 @@ sweet_amp_status(void)
 		    "Android's%s\n", a->name, a->on ? "ON" : "off", a->revid, a->otpid, s1, p1, p2, vol, below_now / 8,
 		    below_now % 8 * 125 / 100, gave_up ? "; GIVEN UP after an error" : "");
 		if (a->dsp_loaded && a->cspl_xm != 0) {
-			uint32_t hst = 0, hhb = 0, cen = 0, cst = 0, cerr = 0, cgain = 0, calst = 0, catten = 0, mbox2 = 0, dclk = 0;
+			uint32_t hst = 0, hhb = 0, cen = 0, cst = 0, cerr = 0, ctemp = 0, cgain = 0;
+			uint32_t calst = 0, calsel = 0, calset = 0, cbal = 0, catten = 0, spow = 0, mbox2 = 0, ag = 0, rx1r = 0;
 
 			(void)cs_read(a, CS_DSP1_XMEM_UNPACK24_0 + (a->fw_xm + 0) * 4, &hst);
 			(void)cs_read(a, CS_DSP1_XMEM_UNPACK24_0 + (a->fw_xm + 1) * 4, &hhb);
 			(void)cs_read(a, CS_DSP1_XMEM_UNPACK24_0 + (a->cspl_xm + 0) * 4, &cen);
 			(void)cs_read(a, CS_DSP1_XMEM_UNPACK24_0 + (a->cspl_xm + 2) * 4, &cst);
 			(void)cs_read(a, CS_DSP1_XMEM_UNPACK24_0 + (a->cspl_xm + 3) * 4, &cerr);
+			(void)cs_read(a, CS_DSP1_XMEM_UNPACK24_0 + (a->cspl_xm + 4) * 4, &ctemp);
 			(void)cs_read(a, CS_DSP1_XMEM_UNPACK24_0 + (a->cspl_xm + 5) * 4, &cgain);
 			(void)cs_read(a, CS_DSP1_XMEM_UNPACK24_0 + (a->cspl_xm + 9) * 4, &calst);
+			(void)cs_read(a, CS_DSP1_XMEM_UNPACK24_0 + (a->cspl_xm + 11) * 4, &calsel);
+			(void)cs_read(a, CS_DSP1_XMEM_UNPACK24_0 + (a->cspl_xm + 12) * 4, &calset);
+			(void)cs_read(a, CS_DSP1_XMEM_UNPACK24_0 + (a->cspl_xm + 0x49) * 4, &cbal);
 			(void)cs_read(a, CS_DSP1_XMEM_UNPACK24_0 + (a->cspl_xm + 0x4a) * 4, &catten);
+			(void)cs_read(a, CS_DSP1_XMEM_UNPACK24_0 + (a->cspl_xm + 0x4b) * 4, &spow);
 			(void)cs_read(a, CS_DSP_MBOX_2, &mbox2);
-			(void)cs_read(a, 0x00002c08u, &dclk);
-			SAY("%s: Halo: state %#x hb %u mbox2 %#x dclk %#x | CSPL: en %#x state %#x err %#x gain %#x cal_st %#x atten %#x\n",
-			    a->name, hst, hhb, mbox2, dclk, cen, cst, cerr, cgain, calst, catten);
+			(void)cs_read(a, CS_AMP_GAIN_CTRL, &ag);
+			(void)cs_read(a, CS_DSP1_RX1_RATE, &rx1r);
+			SAY("%s: Halo: st %#x hb %u mbox2 %#x ag %#x rx1r %#x | CSPL: en %#x st %#x err %#x T %#x g %#x cal %#x/%#x/%#x bal %#x att %#x pwr %#x\n",
+			    a->name, hst, hhb, mbox2, ag, rx1r, cen, cst, cerr, ctemp, cgain, calst, calsel, calset, cbal, catten, spow);
 		}
 	}
 }
