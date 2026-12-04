@@ -94,6 +94,7 @@ static uint32_t below = 160;            /* the amplifiers' level, eighths of a d
 static uint32_t below_min = 48;         /* the loudest ever allowed: 6 dB under Android's level (hard cap) */
 static uint32_t guard_gain = REDWOOD_GUARD_MAX_GAIN;    /* sndgain, sound=4 */
 static bool guard_hpf = true;
+static volatile bool guard_on = true;   /* MED-06: kern.sweet_snd_guard (0 allowed only with Halo DSP) */
 
 /* bsd/dev/sweet_cs35l41.c */
 extern bool sweet_amp_prepare(void);
@@ -965,7 +966,7 @@ period_fill(unsigned period, uint32_t frames)
 	} else {
 		silent_periods++;
 	}
-	if (level >= 3) {
+	if (level >= 3 && (guard_on || !sweet_amp_dsp_active())) {
 		/* every period, silence too: its filter and its averages go on (sweet_guard.c) */
 		redwood_guard_process(samples, frames);
 		if (frames == PERIOD_FRAMES || (++guard_half & 1) == 0) {
@@ -1763,4 +1764,19 @@ sysctl_sweet_snd_below SYSCTL_HANDLER_ARGS
 }
 SYSCTL_PROC(_kern, OID_AUTO, sweet_snd_below, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0, sysctl_sweet_snd_below, "I",
     "CS35L41 digital volume in 1/8 dB under Android level (0..816; floor 48 in bypass, 0 with Halo DSP)");
+static int
+sysctl_sweet_snd_guard SYSCTL_HANDLER_ARGS
+{
+#pragma unused(oidp, arg1, arg2)
+	int val = guard_on ? 1 : 0;
+	int err = sysctl_handle_int(oidp, &val, 0, req);
+
+	if (err == 0 && req->newptr != USER_ADDR_NULL) {
+		guard_on = (val != 0) || !sweet_amp_dsp_active();
+		SAY("software guard %s\n", guard_on ? "ON" : "BYPASSED (Halo DSP active)");
+	}
+	return err;
+}
+SYSCTL_PROC(_kern, OID_AUTO, sweet_snd_guard, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0, sysctl_sweet_snd_guard, "I",
+    "Software speaker guard (1=on, 0=bypass when CS35L41 Halo DSP is active)");
 #endif /* ARM64_BOARD_CONFIG_SWEET */

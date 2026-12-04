@@ -312,13 +312,13 @@ static struct amp {
 	const char *name;
 	unsigned slot, reset_gpio;              /* reset_gpio: index into allowed[] */
 	bool present, prepared, on, dsp_loaded, dsp_running;
-	uint32_t revid, otpid, pwr2;
+	uint32_t revid, otpid, pwr2, fw_xm, cspl_xm;
 	unsigned reprobes;                      /* 0958: lazy re-probes made (limit CS_REPROBE_MAX per boot) */
 	uint64_t last_try_us;                   /* 0958: when the last one began (0: none yet) */
 } amps[2] = {
 	/* (position labels as heard on the phone, r29b: 0x41 is the bottom speaker, 0x40 the top/earpiece one; routing unchanged) */
-	{ AMP_L, "0x40 (top)", 0, 0, false, false, false, false, false, 0, 0, 0, 0, 0 },
-	{ AMP_R, "0x41 (bottom)", 1, 1, false, false, false, false, false, 0, 0, 0, 0, 0 },
+	{ AMP_L, "0x40 (top)", 0, 0, false, false, false, false, false, 0, 0, 0, 0, 0, 0, 0 },
+	{ AMP_R, "0x41 (bottom)", 1, 1, false, false, false, false, false, 0, 0, 0, 0, 0, 0, 0 },
 };
 static int amp_dsp_wanted = 0;                  /* MED-06: boot-arg snddsp / kern.sweet_amp_dsp (0=bypass, 1=Halo DSP) */
 static unsigned se9_waited_ms;                  /* 0958: how long sweet_amp_prepare() waited for SE9 */
@@ -524,6 +524,8 @@ halo_load(struct amp *a)
 	if (err != 0) {
 		goto fail;
 	}
+	a->fw_xm = fw_xm;
+	a->cspl_xm = 0;
 	algs[n_algs].id = fw_id;
 	algs[n_algs].xm_base = fw_xm;
 	algs[n_algs].ym_base = fw_ym;
@@ -538,6 +540,9 @@ halo_load(struct amp *a)
 		err = cs_read(a, base + 0, &aid) || cs_read(a, base + 8, &axm) || cs_read(a, base + 16, &aym);
 		if (err != 0) {
 			goto fail;
+		}
+		if (aid == 0xcd) {
+			a->cspl_xm = axm;
 		}
 		algs[n_algs].id = aid;
 		algs[n_algs].xm_base = axm;
@@ -1129,6 +1134,22 @@ sweet_amp_status(void)
 		SAY("%s: %s, REVID %#x OTP %u, IRQ1_STATUS1 %#x PWR_CTRL1 %#x PWR_CTRL2 %#x DIG_VOL %#x; level %u.%u dB under "
 		    "Android's%s\n", a->name, a->on ? "ON" : "off", a->revid, a->otpid, s1, p1, p2, vol, below_now / 8,
 		    below_now % 8 * 125 / 100, gave_up ? "; GIVEN UP after an error" : "");
+		if (a->dsp_loaded && a->cspl_xm != 0) {
+			uint32_t hst = 0, hhb = 0, cen = 0, cst = 0, cerr = 0, cgain = 0, calst = 0, catten = 0, mbox2 = 0, dclk = 0;
+
+			(void)cs_read(a, CS_DSP1_XMEM_UNPACK24_0 + (a->fw_xm + 0) * 4, &hst);
+			(void)cs_read(a, CS_DSP1_XMEM_UNPACK24_0 + (a->fw_xm + 1) * 4, &hhb);
+			(void)cs_read(a, CS_DSP1_XMEM_UNPACK24_0 + (a->cspl_xm + 0) * 4, &cen);
+			(void)cs_read(a, CS_DSP1_XMEM_UNPACK24_0 + (a->cspl_xm + 2) * 4, &cst);
+			(void)cs_read(a, CS_DSP1_XMEM_UNPACK24_0 + (a->cspl_xm + 3) * 4, &cerr);
+			(void)cs_read(a, CS_DSP1_XMEM_UNPACK24_0 + (a->cspl_xm + 5) * 4, &cgain);
+			(void)cs_read(a, CS_DSP1_XMEM_UNPACK24_0 + (a->cspl_xm + 9) * 4, &calst);
+			(void)cs_read(a, CS_DSP1_XMEM_UNPACK24_0 + (a->cspl_xm + 0x4a) * 4, &catten);
+			(void)cs_read(a, CS_DSP_MBOX_2, &mbox2);
+			(void)cs_read(a, 0x00002c08u, &dclk);
+			SAY("%s: Halo: state %#x hb %u mbox2 %#x dclk %#x | CSPL: en %#x state %#x err %#x gain %#x cal_st %#x atten %#x\n",
+			    a->name, hst, hhb, mbox2, dclk, cen, cst, cerr, cgain, calst, catten);
+		}
 	}
 }
 bool
