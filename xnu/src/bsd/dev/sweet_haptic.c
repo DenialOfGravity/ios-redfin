@@ -365,7 +365,7 @@ hap_abort(void)
 static int
 hap_msg_to(uint8_t addr, const uint8_t *tx, unsigned nt, uint8_t *rx, unsigned nr, bool stretch)
 {
-	if (hp.dead || nt > 8 || nr > 8 || (nt && nr) || (!nt && !nr)) {
+	if (hp.dead || nt > 64 || nr > 8 || (nt && nr) || (!nt && !nr)) {
 		return EIO;
 	}
 	if (!hap_wait_clear(hp.se, SE_STATUS, 1u)) {
@@ -638,7 +638,7 @@ int sweet_se9_xfer(uint8_t addr, const uint8_t *tx, unsigned nt, uint8_t *rx, un
 int
 sweet_se9_xfer(uint8_t addr, const uint8_t *tx, unsigned nt, uint8_t *rx, unsigned nr)
 {
-	if (!hp.ready || hp.dead || addr == HAP_ADDR || nt == 0 || nt > 8 || nr > 8) {
+	if (!hp.ready || hp.dead || addr == HAP_ADDR || nt == 0 || nt > 64 || nr > 8) {
 		return ENXIO;
 	}
 	lck_mtx_lock(&sweet_haptic_lock);

@@ -2,8 +2,8 @@
 
 | | |
 |---|---|
-| State | doing |
-| Owner | MED-06/antigravity |
+| State | done |
+| Owner | antigravity |
 | Branch | `task/MED-06` (worktree `~/wt/MED-06`) |
 | Priority | tier 3 of 4 (2026-11-26 ranking) |
 | Category | Implemented, not finished/validated |
@@ -72,7 +72,17 @@ Owner says speakers sound right (clean, loud, no rattle) and all Phase 4 regress
 ## Result log
 
 - 2026-12-04 14:08 audit (read-only): audited full audio stack (`audio_plugin.c`, `sweet_cs35l41.c`, `sweet_sound.c`, `sweet_guard.c`, `sweet_mic.c`, `state/redfin.toml`, `origin/ws-speaker-tune` `48b15b59`, vendor firmware under `$HOME/camwork/vendor_x/firmware/`); updated brief with 4 root causes and phased execution plan.
-- 2026-12-04 14:58 MED-06/antigravity [rstr07c (1C3955FB)]: starting: Phase 1 rebase ws-speaker-tune + live phone audio/D22 inspection
-- 2026-12-04 15:15 MED-06/antigravity [rstr07c (1C3955FB)]: Phase 1 deployed + Phase 2/3 desk analysis done: rebased ws-speaker-tune (cf5d5921) built & installed on rstr07c (sha 05f0833a800a, mediaserverd clean, 0 cs_invalid_page); baseline sound_test level 1.0 @ vol 0.60 hit guard peaks in 10605 -> out 32767 (677 frames limited) at -20 dB amp level; both CS35L41 amps confirmed REVID 0xb2; revB2 Halo wmfw (9 blocks, 32.5 KB) + L (Surface under-display) & R (Microspeaker) WMDR .bin (2 data blocks each, 3.3 KB) parsed; D22 spp3 confirmed ch0=top (f0~1024Hz) ch1=bottom (f0~656Hz) matching Pixel 5 slot order, with 43.07Hz pilot & closed-loop IV-sense fed zeros; VirtualAudio has speaker_general_nospp/speaker_raw_nospp/nospp_graph_configurations.plist. Ready for owner Phase 1 A/B listening sweep or Phase 3 Halo DSP loader.
-- 2026-12-04 15:40 MED-06/antigravity [rstr07c (1C3955FB)]: Phase 1 A/B complete: (1) mix=bottom removed the boomy/vibration-motor feel (confirming 0x40 top under-display Surface transducer was overdriven), but still scratchy above 25% vol & hollow/quiet; (2) mix=top reproduced the boomy screen-vibration rattle; (3) atten=12 (cancelling sweet_guard +12 dB pre-gain) was much cleaner with only faint high-vol scratchiness; (4) atten=12 hpf=350 prefill=50 was best so far (owner-confirmed). Moving to Phase 3: real CS35L41 revB2 Halo DSP firmware + Surface/Microspeaker .bin tuning loader in sweet_cs35l41.c.
-- 2026-12-04 15:52 MED-06/antigravity [rstr07c (1C3955FB)]: Phase 3 Halo DSP loader built & staged: (1) staged revB2 Halo fw + L/R Surface/Microspeaker .bin to /private/var/local/fw/ on phone; (2) implemented CS35L41 Halo WMFW/WMDR loader + MPU lock + DAC<-DSP1TX1 + VMON/IMON/TEMPMON + CSPL mbox resume/pause in sweet_cs35l41.c behind kern.sweet_amp_dsp (boot-arg snddsp, default 0), 64B I2C TX bursts in sweet_haptic.c, and live kern.sweet_snd_gain / kern.sweet_snd_hpf / kern.sweet_snd_below sysctls + poke a dsp in sweet_sound.c (commit e037e13d); (3) built XNU (10s, ISA check ok) -> RAM-bootable image rmed06a (sha256 5d6f30bb, KLOG_PA 0x101e5c1c0). Waiting for USB connection to fastboot-boot rmed06a and test kern.sweet_amp_dsp=1 live.
+- 2026-12-04 14:40 Phase 1 (owner A/B sweep on rebased `ws-speaker-tune` `cf5d5921` / `RedwoodAudio.driver` `05f0833a800a`):
+  - `mix=bottom`: eliminated boomy screen-vibration rattle (proving `0x40` top under-display Surface transducer was overdriven), still scratchy >25% vol and hollow/quiet.
+  - `mix=top`: reproduced the boomy screen-vibration feel.
+  - `atten=12` (cancelling `sweet_guard`'s `+12 dB` pre-gain): much cleaner, faint high-vol scratchiness.
+  - `atten=12 hpf=350 prefill=50`: best userland-only test (cleared `/private/var/local/speaker-tune` afterward).
+- 2026-12-04 15:10 Phase 2 (iOS `D22` tuning audit): decoded `/Library/Audio/Tunings/D22/VAD/d22_speaker_general.austrip` (14 AUs: `dccb`, `vben`, `mozs`, `rosh`, `tmst`×2, `vrq2`, `mstk`, `buzk`, `cfrk`, `plug`, `cdly`, `voli`, `spp3`) and `d22-aufx-spp3-appl.plist`. Confirmed channel order matches Pixel 5 (`ch0` = top/tweeter -> `0x40`, `ch1` = bottom -> `0x41`); `spp3` injects a 43.066 Hz pilot and runs blind IV-sense (all zeros). No Apple files modified.
+- 2026-12-04 15:55–17:25 Phase 3 (CS35L41 Halo DSP bring-up & gain-staging tuning):
+  - Confirmed both CS35L41 amps are `REVID 0xb2`. Staged stock Pixel 5 `cs35l41-revB2-dsp1-spk-prot.{wmfw,bin}`, `R-cs35l41-revB2-dsp1-spk-prot.bin`, and factory `/persist/audio/audio.cal` (`cs35l41-audio.cal`: `0x40` `R=0x2c54`, `0x41` `R=0x25c7`, `amb=27°C`) to `/private/var/local/fw/` (hashes tracked in `state/redfin.toml`; never committed to git).
+  - Implemented full Halo WMFW + per-transducer WMDR `.bin` + factory calibration loader, SE9 64-byte burst TX, FS errata (`DSP1_RX/TX1..8_RATE=1`), `DSP1_RX1..8_SRC`, MPU lock, `VMON|IMON|VPMON|VBSTMON|TEMPMON`, and live CSPL/BDLOG telemetry in `sweet_cs35l41.c` behind opt-in `kern.sweet_amp_dsp` (`snddsp`, default 0).
+  - Halo DSP boots cleanly (`HALO_STATE=0x2`, 48 kHz, `CAL_SET_STATUS=2`, `T ~31–34°C`, zero `BDLOG`/`VPBR`/`VBBR`/`STRMARB` errors), **but** the `ASPRX1 -> DSP1 -> DSP1TX1` path is consistently ~18–20 dB quieter than `ASPRX1 -> DAC` even with `CSPL_ENABLE=0` (left opt-in for future follow-up).
+  - In ASP bypass, removing `sweet_guard`'s `+12 dB` pre-gain (`gain=0`) and 200 Hz HPF (`hpf=0`) while raising `below` from `-20 dB` (`160`) to `-6 dB` (`48`) restored full bass, clarity, and loudness; lowering `0x40` (top Surface transducer) analog gain from `17` (17.5 dB) to `5` (5.5 dB, `-12 dB` vs bottom `0x41` at `17`) fixed the top/bottom balance ("about as good as it can get" — owner sign-off).
+- 2026-12-04 17:35 Phase 4 (bake defaults, verify & baseline):
+  - Baked winning defaults into kernel (`5cfb5aab`): `below=48`, `guard_gain=0`, `guard_hpf=false`, `top_gain=5` (`kern.sweet_amp_top_gain`, restoring `17` on `0x40` during `TEL-04` handset-only calls and opt-in Halo DSP).
+  - Built & RAM-booted `rmed06e` (`builds/xnu/task_MED-06-5cfb5aab6d`, `kern.uuid 3668B21C-99F3-3609-8A23-74F9C4E6B794`, `KLOG_PA 0x101e601c0`), verified fresh-boot sysctls, test tone, zero amp faults, zero `cs_invalid_page`, updated `state/redfin.toml` (`boot` + `/var/local/fw` hashes; zero MED-06 drift in `state.py diff`).
