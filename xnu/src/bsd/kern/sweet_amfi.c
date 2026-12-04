@@ -448,7 +448,13 @@ sweet_sandbox_syscall(struct proc *p, int call, user_addr_t arg)
  * dispatch_once, so restart it after changing this).
  */
 #define SWEET_AMFI_QUERY_BOOTARG_STATE  0x60
-int sweet_amfi_bootarg_state = 0x1;     /* bit0 = cs enforcement disabled */
+/*
+ * Bit 0 (0x1): cs_enforcement_disable (installd MIDaemonConfiguration).
+ * Bit 1 (0x2): amfi_get_out_of_my_way / allow ad-hoc signing (FrontBoardServices
+ * FBSSignatureValidationService checks state & 0x82 to set __AdHocSupported,
+ * allowing SpringBoard to launch ad-hoc-signed User apps from /var/containers).
+ */
+int sweet_amfi_bootarg_state = 0x3;
 SYSCTL_INT(_kern, OID_AUTO, sweet_amfi_bootarg_state,
     CTLFLAG_RW | CTLFLAG_LOCKED, &sweet_amfi_bootarg_state, 0,
     "AMFI bootarg-state bitmask returned to amfi_interface_query_bootarg_state");
