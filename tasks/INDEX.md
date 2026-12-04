@@ -46,7 +46,7 @@ The task file is the truth. Live view with activity and STALE flags: `pa tasks` 
 | [KMV-03](KMV-03.md) | fastrpcd audit (ADSP FastRPC) | unassigned | tier 3 of 4 | 2/5 / 2/5 | light | no | nothing |
 | [KMV-06](KMV-06.md) | Camera sensor control and 3A timing in the kernel | unassigned | tier 3 of 4 | 3/5 / 4/5 | heavy | no | nothing |
 | [MED-04b](MED-04b.md) | Camera back end M1: ICP alive | unassigned | tier 3 of 4 | 4/5 / 5/5 | heavy | no | MED-04a |
-| [MED-06](MED-06.md) | Speaker sound quality (tuning / CS35L41 DSP) | unassigned | tier 3 of 4 | 3/5 / 4/5 | light | Owner listening tests. | nothing |
+| [MED-06](MED-06.md) | Speaker sound quality (tuning / CS35L41 DSP) | unassigned | tier 3 of 4 | 3/5 / 4/5 | light | Owner listening tests (Phase 1 A/B sweep + Phase 3/4 sign-off). | nothing |
 | [NET-01](NET-01.md) | NFC: tag reading and long writes | unassigned | tier 3 of 4 | 2/5 / 2/5 | light | Owner taps an NFC tag (needs one). | nothing |
 | [NET-03](NET-03.md) | Wi-Fi: interrupt-driven CE path and WMI power save | unassigned | tier 3 of 4 | 3/5 / 4/5 | heavy | no | nothing |
 | [SEN-04](SEN-04.md) | Torch: UI state sync + shared SPMI lock | unassigned | tier 3 of 4 | 2/5 / 2/5 | light | no | nothing |
