@@ -108,6 +108,8 @@ extern void sweet_amp_reprobe(void);
 extern void sweet_amp_select(uint32_t mask);
 extern bool sweet_amp_dsp_active(void);
 extern int sweet_amp_set_dsp(int on);
+extern void sweet_amp_reg_rd(uint32_t idx, uint32_t reg);
+extern void sweet_amp_reg_wr(uint32_t idx, uint32_t reg, uint32_t val);
 /* bsd/dev/sweet_mic.c */
 extern int sweet_mic_cmd(uint32_t seconds);
 extern void sweet_mic_status(void);
@@ -1698,6 +1700,31 @@ sweet_sound_cmd(const char *s, const char *end)
 		uint32_t on = number(&s, end, 1);
 
 		(void)sweet_amp_set_dsp(on != 0 ? 1 : 0);
+		return 0;
+	}
+	if (is(w, len, "rd") || is(w, len, "wr")) {
+		bool is_wr = is(w, len, "wr");
+		uint32_t idx = number(&s, end, 99);
+		size_t rlen = 0, vlen = 0;
+		const char *rw = word(&s, end, &rlen);
+		uint32_t reg = 0, val = 0;
+
+		for (size_t i = 0; i < rlen; i++) {
+			char c = rw[i];
+			if (i == 1 && rw[0] == '0' && (c == 'x' || c == 'X')) { continue; }
+			reg = (reg << 4) | (uint32_t)(c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : c >= 'A' && c <= 'F' ? c - 'A' + 10 : 0);
+		}
+		if (is_wr) {
+			const char *vw = word(&s, end, &vlen);
+			for (size_t i = 0; i < vlen; i++) {
+				char c = vw[i];
+				if (i == 1 && vw[0] == '0' && (c == 'x' || c == 'X')) { continue; }
+				val = (val << 4) | (uint32_t)(c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : c >= 'A' && c <= 'F' ? c - 'A' + 10 : 0);
+			}
+			sweet_amp_reg_wr(idx, reg, val);
+		} else {
+			sweet_amp_reg_rd(idx, reg);
+		}
 		return 0;
 	}
 	SAY("poke a: unknown command (status, tone [MS], gain DB, off, on, probe, mic SECS)\n");

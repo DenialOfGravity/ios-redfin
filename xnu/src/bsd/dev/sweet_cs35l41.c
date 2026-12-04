@@ -54,6 +54,8 @@ void sweet_amp_reprobe(void);
 void sweet_amp_select(uint32_t mask);
 bool sweet_amp_dsp_active(void);
 int sweet_amp_set_dsp(int on);
+void sweet_amp_reg_rd(uint32_t idx, uint32_t reg);
+void sweet_amp_reg_wr(uint32_t idx, uint32_t reg, uint32_t val);
 int sweet_audio_pmic_gpio(unsigned sid, unsigned peripheral, int high);
 
 #define SAY(...)                printf("SWEET AMP: " __VA_ARGS__)
@@ -1186,8 +1188,20 @@ sweet_amp_status(void)
 			(void)cs_read(a, CS_DSP_MBOX_2, &mbox2);
 			(void)cs_read(a, CS_AMP_GAIN_CTRL, &ag);
 			(void)cs_read(a, CS_DSP1_RX1_RATE, &rx1r);
-			SAY("%s: Halo: st %#x hb %u mbox2 %#x ag %#x rx1r %#x | CSPL: en %#x st %#x err %#x T %#x g %#x cal %#x/%#x/%#x bal %#x att %#x pwr %#x\n",
-			    a->name, hst, hhb, mbox2, ag, rx1r, cen, cst, cerr, ctemp, cgain, calst, calsel, calset, cbal, catten, spow);
+			uint32_t bmt = 0, bmx = 0, bot = 0, box = 0, bab = 0, rpw = 0, bv1 = 0, p3 = 0;
+
+			(void)cs_read(a, CS_DSP1_XMEM_UNPACK24_0 + (a->cspl_xm + 0x43) * 4, &bmt);
+			(void)cs_read(a, CS_DSP1_XMEM_UNPACK24_0 + (a->cspl_xm + 0x44) * 4, &bmx);
+			(void)cs_read(a, CS_DSP1_XMEM_UNPACK24_0 + (a->cspl_xm + 0x45) * 4, &bot);
+			(void)cs_read(a, CS_DSP1_XMEM_UNPACK24_0 + (a->cspl_xm + 0x46) * 4, &box);
+			(void)cs_read(a, CS_DSP1_XMEM_UNPACK24_0 + (a->cspl_xm + 0x47) * 4, &bab);
+			(void)cs_read(a, CS_DSP1_XMEM_UNPACK24_0 + (a->cspl_xm + 0x48) * 4, &rpw);
+			(void)cs_read(a, 0x00003800u, &bv1);
+			(void)cs_read(a, CS_PWR_CTRL3, &p3);
+			SAY("%s: Halo: xm %#x st %#x hb %u mbox2 %#x ag %#x rx1r %#x bv1 %#x p3 %#x | CSPL: en %#x st %#x err %#x T %#x g %#x cal %#x/%#x/%#x bal %#x att %#x pwr %#x\n",
+			    a->name, a->cspl_xm, hst, hhb, mbox2, ag, rx1r, bv1, p3, cen, cst, cerr, ctemp, cgain, calst, calsel, calset, cbal, catten, spow);
+			SAY("%s: BDLOG: maxT %#x maxX %#x overT %u overX %u abnMute %#x redPwr %#x\n",
+			    a->name, bmt, bmx, bot, box, bab, rpw);
 		}
 	}
 }
@@ -1195,6 +1209,31 @@ bool
 sweet_amp_dsp_active(void)
 {
 	return amps[0].dsp_loaded && amps[1].dsp_loaded;
+}
+
+void
+sweet_amp_reg_rd(uint32_t idx, uint32_t reg)
+{
+	uint32_t val = 0;
+	int err;
+
+	if (idx > 1) {
+		return;
+	}
+	err = cs_read(&amps[idx], reg, &val);
+	SAY("%s: rd %#x -> %#x (err %d)\n", amps[idx].name, reg, val, err);
+}
+
+void
+sweet_amp_reg_wr(uint32_t idx, uint32_t reg, uint32_t val)
+{
+	int err;
+
+	if (idx > 1) {
+		return;
+	}
+	err = cs_write(&amps[idx], reg, val);
+	SAY("%s: wr %#x <- %#x (err %d)\n", amps[idx].name, reg, val, err);
 }
 
 int
