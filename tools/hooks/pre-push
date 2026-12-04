@@ -1,17 +1,20 @@
 #!/bin/bash
-# pre-push guard (2026-11-30, INT-01): keeps the private camera overlay and the archive refs off GitHub.
+# pre-push guard (2026-11-30, INT-01; extended 2026-12-04): keeps the private camera overlay, Apple launchd.plist /
+# staged PF state/files binaries, and the archive refs off GitHub.
 # Installed for every checkout by `git config core.hooksPath tools/hooks` (see tools/hooks/README.md).
 # Refuses the push when
 #   1. a ref is an archive/* tag or refs/archive/* (they point at the old history that still has patch 1257),
-#   2. a commit being pushed touches a private path (xnu/patches/1257-*, *NOTES.private*, private/camera/),
-#   3. a file being pushed has exactly the contents of a private overlay patch (private/camera/kernel/**.patch).
+#   2. a commit being pushed touches a forbidden path (xnu/patches/1257-*, *NOTES.private*, private/camera/,
+#      *launchd.plist*, state/files/),
+#   3. a file being pushed has the exact contents of a private camera overlay patch or PF launchd.plist copy.
 # There is no bypass on purpose: fix the commits, or ask the owner.
 set -u
 remote=${1:-origin}
 P=${P:-/mnt/d/ClaudeProjects/iOS_Pixel5}
-PRIV_RE='^xnu/patches/1257-|NOTES\.private|(^|/)private/camera/'
+PRIV_RE='^xnu/patches/1257-|NOTES\.private|(^|/)private/camera/|(^|/)[^/]*launchd\.plist|^state/files/'
 zero=0000000000000000000000000000000000000000
-blobs=$(for f in "$P"/private/camera/kernel/*.patch "$P"/private/camera/kernel/series/*.patch; do
+blobs=$(for f in "$P"/private/camera/kernel/*.patch "$P"/private/camera/kernel/series/*.patch \
+	"$P"/state/files/*launchd.plist* "$P"/state/files/*/*launchd.plist*; do
 	[ -f "$f" ] && git hash-object "$f"; done | sort -u)
 bad=0
 while read -r lref lsha rref rsha; do
@@ -21,15 +24,15 @@ while read -r lref lsha rref rsha; do
 	if [ "$rsha" = "$zero" ]; then range=("$lsha" --not "--remotes=$remote"); else range=("$rsha..$lsha"); fi
 	paths=$(git log --format= --name-only "${range[@]}" | grep -E "$PRIV_RE" | sort -u)
 	if [ -n "$paths" ]; then
-		echo "pre-push: REFUSED $rref: commits touch private paths:"; echo "$paths" | sed 's/^/  /'; bad=1
+		echo "pre-push: REFUSED $rref: commits touch private/forbidden paths:"; echo "$paths" | sed 's/^/  /'; bad=1
 	fi
 	if [ -n "$blobs" ]; then
 		hit=$(git rev-list --objects "${range[@]}" | awk '{print $1}' | grep -xFf <(echo "$blobs") | head -3)
-		if [ -n "$hit" ]; then echo "pre-push: REFUSED $rref: contains a private overlay patch (blob $hit)"; bad=1; fi
+		if [ -n "$hit" ]; then echo "pre-push: REFUSED $rref: contains a forbidden private/Apple blob ($hit)"; bad=1; fi
 	fi
 done
 if [ $bad != 0 ]; then
-	echo "pre-push: nothing was pushed. Private camera work lives in private/camera (xnu/src/REDFIN.md, tools/hooks/README.md)."
+	echo "pre-push: nothing was pushed. Private camera work lives in private/camera; Apple launchd.plist and staged binaries live in PF/state/files/ (tools/hooks/README.md)."
 	exit 1
 fi
 exit 0
