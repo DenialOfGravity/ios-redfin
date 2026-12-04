@@ -1115,15 +1115,15 @@ note = "AirFair moved aside (FairPlay off; KNOWN-GOOD rk3a notes)"
 
 [[bundle]]
 path = "/var/local/hmetal/lib/HakiosMetal.bundle"
-source = "builds/hmetal-mesa/task_GPU-10-eb335bd51f/bench/HakiosMetal.bundle"
+source = "builds/hmetal-mesa/task_GPU-11-9f46e6e16d/bench/HakiosMetal.bundle"
 target = "hmetal-mesa"
-ref = "task/GPU-10"
-sha = "eb335bd51f"
-note = "2026-12-04 (GPU-10): task/GPU-10 eb335bd51f = GPU-06 fc166227a3 + Part 1 completion waiter QoS (529d602e: hakios.metal.waiter at QOS_CLASS_USER_INTERACTIVE) + Part 3 upstream backports (80dfcc2e computed AIR resource indices, 22e6af71 shader-read usage relaxation, d7170b7f buffer_holds_region + deferred refusal ordering, 46dae65a test). Previous: 2026-12-02 (GPU-06): task/GPU-06 fc166227a3 = f7f37f0357 + HM_VTMTS=0 default (VideoToolbox supportsFeatureSet: NO, avoiding Apple VTMTS AllowLowQualityScaling left-edge black-line offset bug and routing VTPixelTransferSession to NEON CPU: 1125x2436->787x1705 HQ 58.7->31.9 ms, 1080p 420v->BGRA 44.5->2.41 ms) + accurate kern.sweet_surf_coh log; paired with kern.sweet_surf_coh=2 in [sysctl]. Previous: 2026-12-02 (GPU-05): task/GPU-05 f7f37f0357 = ffac7d0edc + GPU-04 (switches off) + HM_UBWC_MEMLESS (plug-in: memoryless colour attachments compressed; on in the env). Home pass 6.87 -> 5.49 ms; v4 bench 3x interleaved (gpu05-memless0/1): pages on-time 74.8 -> 78.0%, gpu p50 8.1 -> 6.7 ms; CC 75.4 -> 77.9%, gpu p50 8.2 -> 7.1 ms; other phases equal. Previous: 2026-12-01 (GPU-03 cull fix): task/GPU-03 ffac7d0edc = GPU-01 188fa00d18 + HM_CULL pixel-centre rounding (CA dirty-rect fills culled under the wallpaper cover) + HM_PREFIX_DUMP (off). v4 bench gpu03-base vs gpu03-cullfix (3 runs each): pages on-time 66.7 -> 75.3%, CC 54.7 -> 76.0%, open 73.5 -> 80.6%. Previous: GPU-01 188fa00d18. 2026-12-01 (GPU-01 result): task/GPU-01 188fa00d18 = fb4583c72a (the previous default, ui90-upstream-port) + deferred blits (a3532ff1: cb_copy/fill/blit/mipmaps no longer syncAll under HM_DEFER) + the UBWC full fetch barrier (b3863fcc) + HM_GMEM_UBWC / HM_GMEM_ATEND (off by default) + ui90-memless (memoryless attachments, HM_MEMLESS, on in the env) + a notice when a VSC overflow turns binning off. Judged by the v4 bench (gpu01-v4-A..E, gpu01-final-C): neutral to slightly better than fb4583c72a (pages on-time 67 -> ~70%, Settings 96.6 -> ~97.5%). Previous: ui90-upstream-port fb4583c72a."
+ref = "task/GPU-11"
+sha = "9f46e6e16d"
+note = "2026-12-04 (GPU-11): task/GPU-11 9f46e6e16d = GPU-10 eb335bd51f + real purgeable Metal memory (HM_PURGE=1, MTLPurgeableStateVolatile/Empty backing discard + immortal DISPATCH_SOURCE_TYPE_MEMORYPRESSURE handler) + HM_WAITER_SCHED=follow (hakios.metal.waiter upgrades to match submitting thread policy/prio > 37, e.g. policy 2 prio 54 in backboardd) + upstream backports (09c12530 immortal gFeMemo*, 9fb61a08 zero ATX watermark {0,0}). Previous: 2026-12-04 (GPU-10): task/GPU-10 eb335bd51f = GPU-06 fc166227a3 + Part 1 completion waiter QoS (529d602e: hakios.metal.waiter at QOS_CLASS_USER_INTERACTIVE) + Part 3 upstream backports (80dfcc2e computed AIR resource indices, 22e6af71 shader-read usage relaxation, d7170b7f buffer_holds_region + deferred refusal ordering, 46dae65a test). Previous: 2026-12-02 (GPU-06): task/GPU-06 fc166227a3 = f7f37f0357 + HM_VTMTS=0 default (VideoToolbox supportsFeatureSet: NO, avoiding Apple VTMTS AllowLowQualityScaling left-edge black-line offset bug and routing VTPixelTransferSession to NEON CPU: 1125x2436->787x1705 HQ 58.7->31.9 ms, 1080p 420v->BGRA 44.5->2.41 ms) + accurate kern.sweet_surf_coh log; paired with kern.sweet_surf_coh=2 in [sysctl]. Previous: 2026-12-02 (GPU-05): task/GPU-05 f7f37f0357 = ffac7d0edc + GPU-04 (switches off) + HM_UBWC_MEMLESS (plug-in: memoryless colour attachments compressed; on in the env). Home pass 6.87 -> 5.49 ms; v4 bench 3x interleaved (gpu05-memless0/1): pages on-time 74.8 -> 78.0%, gpu p50 8.1 -> 6.7 ms; CC 75.4 -> 77.9%, gpu p50 8.2 -> 7.1 ms; other phases equal. Previous: 2026-12-01 (GPU-03 cull fix): task/GPU-03 ffac7d0edc = GPU-01 188fa00d18 + HM_CULL pixel-centre rounding (CA dirty-rect fills culled under the wallpaper cover) + HM_PREFIX_DUMP (off). v4 bench gpu03-base vs gpu03-cullfix (3 runs each): pages on-time 66.7 -> 75.3%, CC 54.7 -> 76.0%, open 73.5 -> 80.6%. Previous: GPU-01 188fa00d18. 2026-12-01 (GPU-01 result): task/GPU-01 188fa00d18 = fb4583c72a (the previous default, ui90-upstream-port) + deferred blits (a3532ff1: cb_copy/fill/blit/mipmaps no longer syncAll under HM_DEFER) + the UBWC full fetch barrier (b3863fcc) + HM_GMEM_UBWC / HM_GMEM_ATEND (off by default) + ui90-memless (memoryless attachments, HM_MEMLESS, on in the env) + a notice when a VSC overflow turns binning off. Judged by the v4 bench (gpu01-v4-A..E, gpu01-final-C): neutral to slightly better than fb4583c72a (pages on-time 67 -> ~70%, Settings 96.6 -> ~97.5%). Previous: ui90-upstream-port fb4583c72a."
 restart = "backboardd"
 CFBundleIdentifier = "org.redfin.hakios-metal-bench"
 CFBundleVersion = "1"
-files = { HakiosMetal = "275c60d9b473e2c116fc2ec68863d682a64fbb02816ca3e6483336994ae5bf7c", "Info.plist" = "4e5e31dbeee1dddbe8cee3b74cbe495dd24ffeb0849aeca21fc9b0405417aebe", "_CodeSignature/CodeResources" = "5421c418229e1aea8fcbfce66a980a8098e2f853263d63167257dacd22d32578" }
+files = { HakiosMetal = "730801a185b2e5177c831b81db5d6a995bf7a65cacca8266f2d6b503596c709d", "Info.plist" = "4e5e31dbeee1dddbe8cee3b74cbe495dd24ffeb0849aeca21fc9b0405417aebe", "_CodeSignature/CodeResources" = "0975ff0f78b4a558c10e3fc508b2decd486a83ce2818b1c9b95d20758741500a" }
 
 [[bundle]]
 path = "/var/local/hmetal/lib/SweetMetal2.bundle"
@@ -1473,65 +1473,57 @@ HM_UBWC_RT=0
 
 # k10-1116 profiling
 
-# k10-1116 7a
-HM_CULL=2
-HM_DEADFILL=2
-# k10-1116 7c base (clean CPU switches)
-HM_PLUG_FAST=1
-HM_DRAW_SKIP=all
-# k10-1116 7c
-backboardd:HM_RT_CACHE=48
-backboardd:HM_POOL_KEEP_MB=16
-HM_NOUC=1
-HM_XR_REUSE=1
+# 2026-12-04 (GPU-11): proven safe backboardd switches promoted globally (*:) so Maps, Safari, and all native Metal apps benefit.
+*:HM_CULL=2
+*:HM_DEADFILL=2
+*:HM_PLUG_FAST=1
+*:HM_DRAW_SKIP=all
+*:HM_NOUC=1
+*:HM_XR_REUSE=1
 # 2026-11-26 (hm-perf switch stack, Gemini Phase 2 continued; each checked on the phone, see claude/redfin-status-2026-11-25-hm-switch-stack.md).
 # HM_FETCH_ORDER=2 caused the App Library / Control Center diagonal blur split (no barrier after a non-fetching draw): 1 only.
 *:HM_CACHE_VERIFY=0
 *:HM_BLEND_OPT=1
 backboardd:HM_RT_CACHE=96
 backboardd:HM_RT_CACHE_SLACK=100
+backboardd:HM_POOL_KEEP_MB=16
 HM_DEFER=1
 *:HM_PASS_FLUSH=lazy
 *:HM_PASS_STATIC=1
 *:HM_PASS_MERGE=1
 *:HM_FETCH_ORDER=1
-HM_GMEM=auto
+*:HM_GMEM=auto
 HM_GATE_FLAG=1
-# 2026-12-01 (GPU-01): memoryless attachments (MTLStorageModeMemoryless) kept in the tiles, never stored or made anew; pixel-identical (CC, App Library), v4 bench neutral to slightly better
-HM_MEMLESS=1
+# 2026-12-01 (GPU-01) & 2026-12-04 (GPU-11): memoryless attachments kept in tiles and UBWC-compressed globally (*:).
+*:HM_MEMLESS=1
+*:HM_UBWC_MEMLESS=1
 *:HM_SCRATCH_FOLD=1
 
-# 2026-11-26: Safari / WebKit.GPU smoothness (safari-nob3a8: bbd GPU 13.99->12.65 ms, mean interval 19.7->16.1 ms, swipe 4+v 15->10, 56-67 fps).
-# Keep HM_CA_B3A8=1 in backboardd/SpringBoard for App Library; disable in WebKit.GPU and set UBWC_RT=0 globally.
+# 2026-11-26 / 2026-12-04 (GPU-11): Safari / WebKit.GPU on native HakiosMetal.
+# Keep *:HM_CA_B3A8=1 in backboardd/SpringBoard for App Library; disable in Safari/WebKit (was documented earlier but omitted).
 *:HM_UBWC_RT=0
-com.apple.WebKit.GPU:HM_PLUG_FAST=1
-com.apple.WebKit.GPU:HM_NOUC=1
-com.apple.WebKit.GPU:HM_DEFER=1
-com.apple.WebKit.GPU:HM_XR_REUSE=1
+com.apple.WebKit.GPU:HM_CA_B3A8=0
+com.apple.WebKit.WebContent:HM_CA_B3A8=0
+MobileSafari:HM_CA_B3A8=0
 com.apple.WebKit.GPU:HM_RT_CACHE=24
 com.apple.WebKit.GPU:HM_RT_CACHE_SLACK=100
+com.apple.WebKit.GPU:HM_RT_CACHE_IDLE_S=10
 com.apple.WebKit.GPU:HM_POOL_KEEP_MB=8
 
-# ui90-xrenc: Maps all-texture recycling + lean CPU opts
+# ui90-xrenc + 2026-12-04 (GPU-11): Maps on native HakiosMetal (GMEM auto,128 + depth; RT_CACHE=64 fits the 42.2 MB MSAA + 14.1 MB depth targets to stop 1.5 GB/s pool thrash/OOM, IDLE_S=10 drops when backgrounded).
+Maps:HM_GMEM=auto,128
+Maps:HM_GMEM_DEPTH=1
 Maps:HM_TEX_CACHE_ALL=1
-Maps:HM_RT_CACHE=24
+Maps:HM_RT_CACHE=64
 Maps:HM_RT_CACHE_SLACK=100
+Maps:HM_RT_CACHE_IDLE_S=10
 Maps:HM_POOL_KEEP_MB=8
-Maps:HM_PLUG_FAST=1
-Maps:HM_NOUC=1
-Maps:HM_DEFER=1
-
+Maps:HM_BUF_CACHE=1
 
 HM_UBWC_DISPLAY=1
-# 2026-12-02 (GPU-05): memoryless colour attachments compressed (UBWC): CA's home pass draws into and fetches a
-# full-size memoryless BGRA8 attachment that sysmem keeps in memory; compressed: pass 6.87 -> 5.49 ms, pages on-time +3 pts
-HM_UBWC_MEMLESS=1
 
 # Fix CC slider striping + missing bottom + dock flicker: 0fc5f591 HM_TEX_CACHE omits width/height/rowBytes on fbTarget
 *:HM_TEX_CACHE=0
-
-# Phase 2.3: recycle Maps MTLBuffers safely in HM_RT_CACHE (zeroed on reuse)
-Maps:HM_BUF_CACHE=1
 
 # 2026-11-27 (Photos, p5-photos-gmemd128): its own full-screen 1125x2436 pass (depth/stencil, ~33 draws, 8.4 ms in
 # sysmem) into GMEM: pass GPU time 900 -> ~400 ms per 2 s, on-time frames 56% -> 74%, 4+-vsync frames 16 -> 0.
