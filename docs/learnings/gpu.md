@@ -17,3 +17,7 @@ Evidence: GPU-11 3x A/B fpsbench gpu11-dcvs1 + gpu11-dcvs1-pr vs gpu11-p54 + SWE
 ### L4 · 2026-12-04 23:57 · GPU-12/antigravity · rtel12d (8B44402C) · observed
 GPU-07 Phase 1 NO-GO: registering AppleM2ScalerCSCDriver globally is unsafe for partial offload because VideoToolbox unconditionally registers 19+ baseline format pairs on Create and neither VT nor AppleJPEG falls back to NEON on TransformSurface error; A620 has only single FIFO RB0 (no preemption) and SM7250 VIG0/VIG1 are occupied by DSP-01.
 Evidence: iOS 16.7.16 DSC disassembly + kernelcache + sweet_a6xx.c + SweetFramebuffer.cpp (tasks/GPU-07.md)
+
+### L5 · 2026-12-04 23:57 · GPU-12/antigravity · rtel12d (8B44402C) · observed
+GPU-08 Phase 1 audit: global Apple4+ breaks QuartzCore and CoreImage (_CIMetalDeviceGetFeatures reads supportsFamily:1004 directly and emits unimplemented tile shaders/imageblocks + Tier2 RW textures); HM_XR10=1 blows the 11.1 ms 90 Hz budget (uncompressed 8 Bpp RGBA16Float + 3.84 ms xr_encode). Safe positive-ROI paths are HM_NONUNIFORM_TG (compute) and selective HM_APPLE3 + quad_* (keeping HM_XR10=0, HM_VTMTS=0, Safari HM_CA_B3A8=0).
+Evidence: iOS 16.7 DSC Metal/QuartzCore/CoreImage/MPSCore/Espresso audit + phone/hmetal (tasks/GPU-08.md)
