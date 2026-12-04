@@ -494,6 +494,14 @@ mode = "755"
 owner = "0:0"
 
 [[file]]
+path = "/var/local/bin/ipainstall"
+source = "builds/userland/str07-ipainstall/ipainstall"
+sha256 = "0bf66c16a3995ad98a9999aaad653f7100d564d729958ebb861cef95b1636bcd"
+mode = "755"
+owner = "0:0"
+note = "STR-07: drive installd/LaunchServices (install/uninstall/path) with trimmed ipainstall-ents.plist; source phone/tools/ipainstall.m"
+
+[[file]]
 path = "/var/local/bin/lsreg"
 source = "ci:origin/builds-userland-ws-d-fastrpc@5a2e980a73:lsreg"
 sha256 = "af3f5837ef8fe7f3f603dd76aaac04a5d5a149a4a4de2567dd92b8c05ab51c77"
