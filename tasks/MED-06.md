@@ -2,8 +2,8 @@
 
 | | |
 |---|---|
-| State | todo |
-| Owner | unassigned |
+| State | doing |
+| Owner | MED-06/antigravity |
 | Branch | `task/MED-06` (worktree `~/wt/MED-06`) |
 | Priority | tier 3 of 4 (2026-11-26 ranking) |
 | Category | Implemented, not finished/validated |
@@ -72,3 +72,4 @@ Owner says speakers sound right (clean, loud, no rattle) and all Phase 4 regress
 ## Result log
 
 - 2026-12-04 14:08 audit (read-only): audited full audio stack (`audio_plugin.c`, `sweet_cs35l41.c`, `sweet_sound.c`, `sweet_guard.c`, `sweet_mic.c`, `state/redfin.toml`, `origin/ws-speaker-tune` `48b15b59`, vendor firmware under `$HOME/camwork/vendor_x/firmware/`); updated brief with 4 root causes and phased execution plan.
+- 2026-12-04 14:58 MED-06/antigravity [rstr07c (1C3955FB)]: starting: Phase 1 rebase ws-speaker-tune + live phone audio/D22 inspection
