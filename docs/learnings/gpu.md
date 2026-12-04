@@ -25,3 +25,7 @@ Evidence: iOS 16.7 DSC Metal/QuartzCore/CoreImage/MPSCore/Espresso audit + phone
 ### L6 · 2026-12-05 00:18 · GPU-12/antigravity · rtel12d (8B44402C) · observed
 Maps allocates a 44.3 MB 4x MSAA colour + 14.1 MB depth MTLStorageModeMemoryless pair every frame that is never bound in 2D panning. HM_MEMLESS_LAZY=1 (default) defers GPU BO creation until first bind (liveTex), cutting Maps kernel BO allocs 6.8x (1858->274), halving median GPU time (11.7->6.4 ms), and lifting Maps cold pacing to 68.0% on-time (gpu>vs 51.9%->31.1%).
 Evidence: GPU-12 HM_MEMLESS_LOG + Maps pacing dumps + mosaic 16/16 on rtel12d
+
+### L7 · 2026-12-05 00:18 · GPU-12/antigravity · rtel12d (8B44402C) · observed
+kern.sweet_gpu_slumber=1 (full GX+CX rail collapse on screen-off) only executes inside the DCVS thread (dcvs_on & 1). Pairing kern.sweet_gpu_dcvs=1 with kern.sweet_gpu_dcvs_floor=625 and kern.sweet_gpu_slumber=1 keeps GPU locked at 625 MHz with 0 switches while awake (eliminating GPU-11's -4.6 pt CC ramp regression) while collapsing GX+CX (cx=0 gx=0) 1 s after sleep (14/14 cycles 0 errs, 295-298 ms wake). v4 bench pages hit 83.9% (stalls 134->11, lost/s 348->247), open2 55.4% (+8.3 pts).
+Evidence: GPU-12 14-cycle slumber stress + 3x fpsbench gpu12-slumber vs gpu11-p54/gpu11-dcvs1-pr on rtel12d
