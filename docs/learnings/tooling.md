@@ -17,3 +17,7 @@ Evidence: STR-05/07 2026-12-04: class-dumped AppStoreDaemon + InstalledContentLi
 ### L4 · 2026-12-04 15:10 · STR-11/antigravity · rstr07c (1C3955FB) · observed
 Before scrubbing git secrets/PII, scan ALL local refs (git log --all -S) and raw objects in .git/objects, not just main: task branches can hold separate copies. Use python3 tools/agent/secret-scan.py [--staged] (auto-run by pa checkpoint and pa learn) to catch emails, altDSID, numeric DSIDs, and forbidden files before commit.
 Evidence: 2026-12-04 STR-11 audit: git log --all -S caught hardcoded value on task/STR-05 storeprobe.m; secret-scan.py wired into track.py
+
+### L5 · 2026-12-04 15:10 · STR-11/antigravity · rstr07c (1C3955FB) · observed
+pa shot cannot read UBWC-compressed display surfaces (HM_UBWC_DISPLAY=1 / sweetubwc=2); disabling UBWC requires editing /var/local/hmetal/env and restarting backboardd (losing current app UI). A future host-side Adreno UBWC 3.0 decoder in mdp-layers.py (which already reads SRC0 + SRC2 meta) would enable screenshots without toggling UBWC.
+Evidence: STR-08 on rstr07c 2026-12-04: pa shot returned UBWC NOT READ layers; mdp-layers.py lines 18, 105
