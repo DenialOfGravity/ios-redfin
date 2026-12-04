@@ -1082,15 +1082,15 @@ note = "STR-09/STR-11: SweetStore.app (charts/search/sources + on-device ipatool
 
 [[bundle]]
 path = "/System/Library/Audio/Plug-Ins/HAL/RedwoodAudio.driver"
-source = "builds/userland/wq_MED-u-1296c39dd6/RedwoodAudio.driver"
+source = "builds/userland/task_MED-06-cf5d592197/RedwoodAudio.driver"
 target = "userland"
-ref = "wq/MED-u"
-sha = "1296c39dd6"
-note = "2026-11-27 (KMV-05): camera/inject_media settings from kern.sweet_cam_* sysctls (flag files only as deprecated overrides); built from wq/KMV-05-u 7c2f8bb1 (redfin-int-audit1 line + 5f8738eb video60 fix + KMV-05). 2026-11-24 (audit1): fix IMX363 video60 advertised dimensions 4224x2376 -> 4032x2268 in camera_device.c (plus 53ab91e1 spk[] ring barriers & all redfin-int vtvenc/cam/video paths). Previous 50891bcf (31f3372311)."
+ref = "task/MED-06"
+sha = "cf5d592197"
+note = "2026-12-04 (MED-06): rebase ws-speaker-tune (48b15b59: /private/var/local/speaker-tune switches + per-run speaker level/clip/DC telemetry) onto current audio_plugin.c. Previous 1296c39dd6 (f009c13e96)."
 restart = "mediaserverd"
 CFBundleIdentifier = "com.redwood.audio"
 CFBundleVersion = "1"
-files = { "Info.plist" = "8737f502b722742a6a37bce8c512220fabc18add88717f4eb8fae5524a08d6fd", RedwoodAudio = "f009c13e96e02e73a38cd6daa49daadec8f6ebd645586ed3fe480a42337c38ea", "_CodeSignature/CodeResources" = "d2e2111153b1577826830721700db06230437bdd60d4373f633f81f227ab3155" }
+files = { "Info.plist" = "8737f502b722742a6a37bce8c512220fabc18add88717f4eb8fae5524a08d6fd", RedwoodAudio = "05f0833a800a2afd865c9bb85c67404c0142fe921bbe6d473e3ca95047a2e023", "_CodeSignature/CodeResources" = "d2e2111153b1577826830721700db06230437bdd60d4373f633f81f227ab3155" }
 
 [[bundle]]
 path = "/System/Library/Extensions/SweetMetal2.bundle"
