@@ -591,6 +591,28 @@ halo_load(struct amp *a)
 		}
 		pos += 20u + ((clen + 3u) & ~3u);
 	}
+	/* 3b. Inject per-unit factory calibration from /private/var/local/fw/cs35l41-audio.cal (2 x 24 B from persist) */
+	if (a->cspl_xm != 0) {
+		uint64_t cal_sz = 0;
+		const uint8_t *cal = redwood_adsp_fw_file("cs35l41-audio.cal", &cal_sz);
+
+		if (cal != NULL && cal_sz >= 48) {
+			const uint8_t *e = cal + (a->addr == AMP_L ? 0 : 24);
+			uint32_t cal_r = le32_at(e + 0), cal_st = le32_at(e + 4), cal_ck = le32_at(e + 8), cal_amb = le32_at(e + 12);
+
+			if (cal_st == 1 && cal_ck == cal_r + cal_st) {
+				(void)cs_write(a, CS_DSP1_XMEM_UNPACK24_0 + (a->cspl_xm + 7) * 4, cal_r);
+				(void)cs_write(a, CS_DSP1_XMEM_UNPACK24_0 + (a->cspl_xm + 8) * 4, cal_amb);
+				(void)cs_write(a, CS_DSP1_XMEM_UNPACK24_0 + (a->cspl_xm + 9) * 4, cal_st);
+				(void)cs_write(a, CS_DSP1_XMEM_UNPACK24_0 + (a->cspl_xm + 10) * 4, cal_ck);
+				(void)cs_write(a, CS_DSP1_XMEM_UNPACK24_0 + (a->cspl_xm + 12) * 4, 1);
+				SAY("%s: Halo cal applied (R=%#x amb=%u C ck=%#x)\n", a->name, cal_r, cal_amb, cal_ck);
+			}
+		}
+		if (cal != NULL) {
+			redwood_adsp_fw_free(cal, cal_sz);
+		}
+	}
 	/* 4. Lock MPU & route ASP + VMON/IMON -> DSP1 -> DAC */
 	err = halo_configure_mpu(a) ||
 	    cs_write(a, CS_DSP1_RX1_SRC, 0x08) || cs_write(a, CS_DSP1_RX2_SRC, 0x09) ||
