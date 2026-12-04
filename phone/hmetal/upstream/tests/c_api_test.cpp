@@ -8,6 +8,8 @@
 #include "hakios-metal/hakios_metal.h"
 #include "test.hpp"
 #include "hakios-metal/a6xx.hpp"
+#include <chrono>
+#include <thread>
 
 namespace {
 void counted(hakios_metal_cb* cb, void* context) {
