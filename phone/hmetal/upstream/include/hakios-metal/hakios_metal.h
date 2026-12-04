@@ -207,6 +207,13 @@ int hakios_metal_argument_buffer_layout(const void *bitcode, size_t size, unsign
 /* the bytes of GPU memory DEVICE has allocated and not given back: buffers, textures and the driver's own (command
  * streams, tables); not an IOSurface's, which is its owner's. MTLDevice's currentAllocatedSize. */
 uint64_t hakios_metal_device_allocated_bytes(hakios_metal_device *device);
+/* (GPU-11) MTLPurgeableState (1 KeepCurrent, 2 NonVolatile, 3 Volatile, 4 Empty) for buffers and textures, plus
+ * memory-pressure purge (discards idle sole-owner Volatile resources and trims cached BOs / empty heap slabs).
+ * Returns the previous MTLPurgeableState (2/3/4). HM_PURGE=0 keeps the legacy no-op NonVolatile behaviour. */
+unsigned hakios_metal_buffer_set_purgeable(hakios_metal_buffer *buffer, unsigned state);
+unsigned hakios_metal_texture_set_purgeable(hakios_metal_texture *texture, unsigned state);
+uint64_t hakios_metal_device_purge(hakios_metal_device *device, unsigned *purged_count, uint64_t *trimmed_bytes);
+uint64_t hakios_metal_device_trim(hakios_metal_device *device);
 unsigned hakios_metal_kernel_resource_count(hakios_metal_kernel *kernel);
 /* resource I: its kind, Metal index and declared size in bytes (0 when the metadata gives none); -1 past the count */
 int hakios_metal_kernel_resource(hakios_metal_kernel *kernel, unsigned i, unsigned *kind, unsigned *index, unsigned *size_bytes);

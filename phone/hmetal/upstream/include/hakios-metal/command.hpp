@@ -962,6 +962,13 @@ private:
     bool calibrated_ = false;
     std::atomic<uint64_t> faultsSeen_{0};   // (redfin) GET_PARAM FAULTS as the waiter read it last
     std::atomic<bool> faultsKnown_{false};
+#if defined(__APPLE__)
+    // (GPU-11) HM_WAITER_SCHED=follow (default 1): upgrade hakios.metal.waiter to match a higher-priority
+    // submitting thread (e.g. backboardd's policy 2 / prio 54, matching hakios.metal.defer & CA render-server).
+    // HM_WAITER_SCHED=0 or qos keeps QOS_CLASS_USER_INTERACTIVE (prio 37).
+    std::atomic<int> waiterWantPolicy_{-1};
+    std::atomic<int> waiterWantPrio_{0};
+#endif
     std::unique_ptr<Bo> takeCommandBo(size_t bytes, int* error);
     void recoverAfterReset(CommandBuffer& hung, uint64_t faults);   // (redfin hmv6) HM_RESET_RECOVER, lock_ held
     int64_t lastCompletedAt_ = 0;   // (redfin hm-cache) the waiter's last completion (CommandBuffer::startedAt_)

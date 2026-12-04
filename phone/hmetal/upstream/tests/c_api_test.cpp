@@ -978,3 +978,65 @@ TEST(c_api_a_queue_freed_inside_its_last_buffers_callback) {
     hakios_metal_buffer_free(b);
     hakios_metal_close(d);
 }
+
+TEST(c_api_purgeable_buffer_and_texture_lifecycle) {
+    hakios_metal_device* d = hakios_metal_open_fake();
+    // 1. Buffer >= 16 KiB: Volatile -> device_purge -> Empty -> NonVolatile returns Empty and re-allocates
+    hakios_metal_buffer* b = hakios_metal_buffer_new(d, 64 * 1024);
+    CHECK(b != nullptr);
+    CHECK_EQ(hakios_metal_buffer_set_purgeable(b, 1), 2u);   // KeepCurrent -> NonVolatile (2)
+    CHECK_EQ(hakios_metal_buffer_set_purgeable(b, 3), 2u);   // -> Volatile (3)
+    CHECK_EQ(hakios_metal_buffer_set_purgeable(b, 1), 3u);   // KeepCurrent -> Volatile (3)
+    unsigned purged = 0;
+    uint64_t trimmed = 0;
+    const uint64_t freed = hakios_metal_device_purge(d, &purged, &trimmed);
+    CHECK_EQ(purged, 1u);
+    CHECK(freed >= 64 * 1024);
+    CHECK_EQ(hakios_metal_buffer_set_purgeable(b, 1), 4u);   // now Empty (4)
+    CHECK_EQ(hakios_metal_buffer_length(b), uint64_t(64 * 1024));   // metadata still works while Empty
+    CHECK_EQ(hakios_metal_buffer_set_purgeable(b, 2), 4u);   // NonVolatile returns previous Empty (4) and re-allocates
+    CHECK_EQ(hakios_metal_buffer_set_purgeable(b, 1), 2u);
+    CHECK(hakios_metal_buffer_contents(b) != nullptr);       // marks exposed
+    // Exposed buffer is NOT auto-purged on Volatile pressure
+    CHECK_EQ(hakios_metal_buffer_set_purgeable(b, 3), 2u);
+    hakios_metal_device_purge(d, &purged, &trimmed);
+    CHECK_EQ(purged, 0u);
+    CHECK_EQ(hakios_metal_buffer_set_purgeable(b, 1), 3u);
+    // Explicit Empty still discards even after exposed
+    CHECK_EQ(hakios_metal_buffer_set_purgeable(b, 4), 3u);
+    CHECK_EQ(hakios_metal_buffer_set_purgeable(b, 1), 4u);
+
+    // 2. Texture >= 16 KiB: Empty discards immediately; metadata works; NonVolatile re-allocates
+    hakios_metal_texture* t = hakios_metal_texture_new(d, 2, 80, 128, 128, 1 | 4);
+    CHECK(t != nullptr);
+    CHECK_EQ(hakios_metal_texture_set_purgeable(t, 3), 2u);
+    const uint64_t tfreed = hakios_metal_device_purge(d, &purged, &trimmed);
+    CHECK_EQ(purged, 1u);
+    CHECK(tfreed >= 128 * 128 * 4);
+    CHECK_EQ(hakios_metal_texture_set_purgeable(t, 1), 4u);
+    CHECK_EQ(hakios_metal_texture_width(t), 128u);
+    CHECK_EQ(hakios_metal_texture_height(t), 128u);
+    CHECK_EQ(hakios_metal_texture_format(t), 80u);
+    CHECK_EQ(hakios_metal_texture_set_purgeable(t, 2), 4u);
+    CHECK_EQ(hakios_metal_texture_set_purgeable(t, 1), 2u);
+
+    // 3. Texture held by a command buffer is NOT discarded until the CB finishes
+    hakios_metal_queue* q = hakios_metal_queue_new(d);
+    hakios_metal_cb* cb = hakios_metal_cb_new(q);
+    hakios_metal_buffer* b2 = hakios_metal_buffer_new(d, 64 * 1024);
+    CHECK_EQ(hakios_metal_cb_fill(cb, b2, 0, 64, 0x5a), 0);
+    CHECK_EQ(hakios_metal_buffer_set_purgeable(b2, 3), 2u);
+    hakios_metal_device_purge(d, &purged, &trimmed);
+    CHECK_EQ(purged, 0u);   // held by uncommitted CB
+    hakios_metal_cb_commit(cb, nullptr, nullptr);
+    hakios_metal_cb_wait(cb);
+    hakios_metal_cb_free(cb);
+    hakios_metal_device_purge(d, &purged, &trimmed);
+    CHECK_EQ(purged, 1u);   // now idle and discarded!
+
+    hakios_metal_buffer_free(b2);
+    hakios_metal_queue_free(q);
+    hakios_metal_texture_free(t);
+    hakios_metal_buffer_free(b);
+    hakios_metal_close(d);
+}
