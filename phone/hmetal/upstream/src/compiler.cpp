@@ -547,10 +547,12 @@ struct FeInFlight {
         return hash == o.hash && size == o.size && flags == o.flags && constants == o.constants;
     }
 };
-std::mutex gFeMemoLock;
-std::condition_variable gFeMemoChanged;
-std::vector<FrontEndMemo*> gFeMemo;
-std::vector<FeInFlight> gFeTranslating;
+// (upstream 09c12530) never destroyed at process exit, as the kept NIR ralloc contexts are not: prevents exit-time
+// destruction races with background compilation threads and LeakSanitizer false positives.
+std::mutex& gFeMemoLock = *new std::mutex;
+std::condition_variable& gFeMemoChanged = *new std::condition_variable;
+std::vector<FrontEndMemo*>& gFeMemo = *new std::vector<FrontEndMemo*>;
+std::vector<FeInFlight>& gFeTranslating = *new std::vector<FeInFlight>;
 bool feMemoOn() { return envOn("HM_FE_MEMO", true); }
 // (redfin hm-int5) HM_FE_PRE=1 (default): the kept front-end NIR (HM_FE_MEMO) is first put through the passes every
 // specialisation of it runs before the known buffer can fold anything -- the variables' copies split and lowered, the

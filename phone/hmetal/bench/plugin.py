@@ -5835,6 +5835,64 @@ HM_GPU10_EDITS = [
 ]
 
 
+# (GPU-11) upstream 9fb61a08 zero ATX watermark + real MTLPurgeableStateVolatile/Empty discard + immortal
+# DISPATCH_SOURCE_TYPE_MEMORYPRESSURE handler (ref Droid-VM/NativeMetal 86fd95c / 46fdc91).
+HM_GPU11_EDITS = [
+    # 9fb61a08: plain ATX watermark {0, 0} so ASTC snapshots staged through -newTextureLayoutWithDescriptor: read in every process
+    ('\tstruct hm_watermark w;\n\n\tmemcpy(&w, "hakios-tight-v1", 16);\n\treturn w;\n',
+     '\tstruct hm_watermark w = { 0, 0 };   /* (upstream 9fb61a08) plain ATX watermark so every process reads it */\n\treturn w;\n'),
+    # HakiosMetalBuffer -setPurgeableState: -> hakios_metal_buffer_set_purgeable
+    ('- (MTLPurgeableState)setPurgeableState:(MTLPurgeableState)state\n'
+     '{\n'
+     '\tif (state == MTLPurgeableStateVolatile || state == MTLPurgeableStateEmpty) {\n'
+     '\t\tHM_ONCE("a buffer was asked to become purgeable; the kernel does not purge GPU memory here, so it stays non-volatile\\n");\n'
+     '\t}\n'
+     '\treturn MTLPurgeableStateNonVolatile;\n'
+     '}\n',
+     '- (MTLPurgeableState)setPurgeableState:(MTLPurgeableState)state\n'
+     '{\n'
+     '\treturn (MTLPurgeableState)hakios_metal_buffer_set_purgeable(_buffer, (unsigned)state);   /* (GPU-11) HM_PURGE */\n'
+     '}\n'),
+    # HakiosMetalTexture -setPurgeableState: -> hakios_metal_texture_set_purgeable
+    ('- (MTLPurgeableState)setPurgeableState:(MTLPurgeableState)state\n'
+     '{\n'
+     '\tif (state == MTLPurgeableStateVolatile || state == MTLPurgeableStateEmpty) {\n'
+     '\t\tHM_ONCE("a texture was asked to become purgeable; the kernel does not purge GPU memory here, so it stays non-volatile\\n");\n'
+     '\t}\n'
+     '\treturn MTLPurgeableStateNonVolatile;\n'
+     '}\n',
+     '- (MTLPurgeableState)setPurgeableState:(MTLPurgeableState)state\n'
+     '{\n'
+     '\treturn (MTLPurgeableState)hakios_metal_texture_set_purgeable(_texture, (unsigned)state);   /* (GPU-11) HM_PURGE */\n'
+     '}\n'),
+    # Immortal DISPATCH_SOURCE_TYPE_MEMORYPRESSURE handler (46fdc91: static dispatch_source_t so it stays alive)
+    ('\t_name = [[NSString alloc] initWithFormat:@"Adreno (hakios-metal, chip %#llx)", (unsigned long long)hakios_metal_gpu_id(_gpu)];\n',
+     '\t_name = [[NSString alloc] initWithFormat:@"Adreno (hakios-metal, chip %#llx)", (unsigned long long)hakios_metal_gpu_id(_gpu)];\n'
+     '\t{   /* (GPU-11, ref 46fdc91) immortal memory-pressure source: purge idle Volatile resources + trim BO caches/slabs */\n'
+     '\t\tstatic dispatch_once_t hmPressureOnce;\n'
+     '\t\tstatic dispatch_source_t hmPressureSrc;\n'
+     '\t\thakios_metal_device *gpuForPressure = _gpu;\n'
+     '\t\tdispatch_once(&hmPressureOnce, ^{\n'
+     '\t\t\thmPressureSrc = dispatch_source_create(DISPATCH_SOURCE_TYPE_MEMORYPRESSURE, 0,\n'
+     '\t\t\t    DISPATCH_MEMORYPRESSURE_WARN | DISPATCH_MEMORYPRESSURE_CRITICAL,\n'
+     '\t\t\t    dispatch_get_global_queue(QOS_CLASS_UTILITY, 0));\n'
+     '\t\t\tif (hmPressureSrc != NULL) {\n'
+     '\t\t\t\tdispatch_source_set_event_handler(hmPressureSrc, ^{\n'
+     '\t\t\t\t\tunsigned purged = 0;\n'
+     '\t\t\t\t\tuint64_t trimmed = 0;\n'
+     '\t\t\t\t\tuint64_t freed = hakios_metal_device_purge(gpuForPressure, &purged, &trimmed);\n'
+     '\t\t\t\t\tif (freed != 0 || trimmed != 0) {\n'
+     '\t\t\t\t\t\thm_print("HM_PURGE: memory pressure: purged %u resources (%.2f MiB), trimmed %.2f MiB\\n",\n'
+     '\t\t\t\t\t\t    purged, (double)freed / (1024.0 * 1024.0), (double)trimmed / (1024.0 * 1024.0));\n'
+     '\t\t\t\t\t}\n'
+     '\t\t\t\t});\n'
+     '\t\t\t\tdispatch_resume(hmPressureSrc);\n'
+     '\t\t\t}\n'
+     '\t\t});\n'
+     '\t}\n'),
+]
+
+
 def main():
     src = apply(open(sys.argv[1]).read())
     src, scopes = hmt_scopes(src)   # (redfin hm-trace)
@@ -5851,6 +5909,7 @@ def main():
     src = apply(src, HM_MEMLESS_EDITS)   # (redfin memless) HM_MEMLESS, HM_MEMLESS_LOG
     src = apply(src, HM_VTMTS_EDITS)   # (GPU-06) HM_VTMTS
     src = apply(src, HM_GPU10_EDITS)   # (GPU-10) upstream d7170b7f buffer_holds_region
+    src = apply(src, HM_GPU11_EDITS)   # (GPU-11) upstream 9fb61a08 ATX watermark + purgeable memory + memory-pressure source
     open(sys.argv[2], 'w').write(src)
     print('plugin.py: %d edits, %d hm-trace scopes, %d plug-fast edits, %d nouc edits, %d phase2 edits' % (
         len(EDITS), sum(scopes.values()), len(HM_PLUGCPU_EDITS), len(HM_NOUC_EDITS), len(PHASE2_EDITS)))

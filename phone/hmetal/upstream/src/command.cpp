@@ -1210,6 +1210,20 @@ bool CommandBuffer::gpuTimes(int64_t* startNs, int64_t* endNs) const {
 
 void CommandQueue::submit(std::shared_ptr<CommandBuffer> cb) {
     prof::Scope whole(prof::kSubmit);
+#if defined(__APPLE__)
+    static const bool waiterFollow = [] {
+        const char* e = getenv("HM_WAITER_SCHED");
+        return e == nullptr || e[0] == '\0' || (e[0] != '0' && strcmp(e, "qos") != 0);
+    }();
+    if (waiterFollow && waiterWantPrio_.load(std::memory_order_relaxed) == 0) {
+        int pol = 0;
+        sched_param sp{};
+        if (pthread_getschedparam(pthread_self(), &pol, &sp) == 0 && sp.sched_priority > 37) {
+            waiterWantPolicy_.store(pol, std::memory_order_relaxed);
+            waiterWantPrio_.store(sp.sched_priority, std::memory_order_release);
+        }
+    }
+#endif
     if (poolTrimOn()) maybeTrim();   // (redfin hm-int4) HM_POOL_TRIM
     cb->committedAt_ = gpu_.transport().nowNs();
     if (!cb->error_.empty()) {
@@ -1556,6 +1570,7 @@ void CommandQueue::waiter(const std::shared_ptr<bool>& orphaned) {
     // back buffer completions.
     pthread_setname_np("hakios.metal.waiter");
     pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
+    bool waiterSchedApplied = false;
 #endif
     std::unique_lock<std::mutex> g(lock_);
     for (;;) {
@@ -1565,6 +1580,17 @@ void CommandQueue::waiter(const std::shared_ptr<bool>& orphaned) {
         }
         std::shared_ptr<CommandBuffer> cb = inFlight_.front();
         g.unlock();
+#if defined(__APPLE__)
+        if (!waiterSchedApplied) {
+            const int wantPrio = waiterWantPrio_.load(std::memory_order_acquire);
+            if (wantPrio > 37) {
+                sched_param sp{};
+                sp.sched_priority = wantPrio;
+                pthread_setschedparam(pthread_self(), waiterWantPolicy_.load(std::memory_order_relaxed), &sp);
+                waiterSchedApplied = true;
+            }
+        }
+#endif
         if (cb->unsubmitted_) {
             // (the buffers before it have completed: it has nothing of its own to wait for)
             cb->completedAt_ = gpu_.transport().nowNs();
