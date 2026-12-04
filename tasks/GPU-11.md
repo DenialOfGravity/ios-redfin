@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| State | doing |
+| State | done |
 | Owner | antigravity |
 | Branch | `task/GPU-11` (worktree `~/wt/GPU-11`) |
 | Priority | P1 |
@@ -87,3 +87,4 @@
   - Cold-boot (`gpu11-dcvs1` vs `rgpu10a-smoke`): `cc` regressed **84.0% -> 79.8% (-4.2 pts)**, `lost/s 220.0 -> 250.3`.
   - Matched post-respring (`gpu11-dcvs1-pr` vs `gpu11-p54`, 3x each, same session): `cc` regressed **83.3% -> 78.7% (-4.6 pts)** (`v2 272 -> 351`, `lost/s 245.2 -> 264.3`), `open` regressed **86.6% -> 83.4% (-3.2 pts)** (`lost/s 139.1 -> 165.2`), `pages` **82.1% -> 81.3%**.
   - Cause (`SWEET GPU DCVS 5s:`): between gestures >1 s apart (`boost_ms=1000`), DCVS drops to 400 MHz and the initial frame(s) of the next gesture execute during the 400 -> 625 MHz transition. Since `kern.sweet_gpu_off_level=1` (GPU-10) already power-gates idle GX (275 MHz on sleep) with zero mid-gesture ramp penalty, `kern.sweet_gpu_dcvs` remains `0` by default.
+- 2026-12-04 22:15 GPU-11/antigravity [rgpu10a (E2610C69)]: merged (a2dcb4a4): HakiosMetal.bundle 9f46e6e16d (HM_PURGE=1 + immortal memory-pressure source, HM_WAITER_SCHED=follow prio 54/47, upstream 09c12530 + 9fb61a08), globalized safe *:/var/local/hmetal/env switches, Safari HM_CA_B3A8=0 (82.7%->90.9% on-time), Maps GMEM auto,128+depth+RT_CACHE=64/IDLE_S=10 (0 OOM refusals, hitches 112->77, p95 44.4->33.3 ms), mosaic 16/16 exact match, kern.sweet_gpu_dcvs=1 A/B-rejected (-4.6 pts CC, kept 0). Zero GPU-11 drift or temp overrides left on phone.
