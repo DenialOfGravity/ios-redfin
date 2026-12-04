@@ -450,8 +450,19 @@ class AppleBasebandPCIInterface : public IOService
 	OSDeclareDefaultStructors(AppleBasebandPCIInterface);
 public:
 	unsigned fPipe;
+	bool matchPropertyTable(OSDictionary *table) APPLE_KEXT_OVERRIDE;
 };
 OSDefineMetaClassAndStructors(AppleBasebandPCIInterface, IOService);
+
+bool
+AppleBasebandPCIInterface::matchPropertyTable(OSDictionary *table)
+{
+	if (!IOService::matchPropertyTable(table)) {
+		return false;
+	}
+	return compareProperty(table, "ABPInterfaceProtocol") &&
+	    compareProperty(table, "ABPInterfaceIndex");
+}
 
 /* ---------------- AppleBaseband user client ---------------- */
 
