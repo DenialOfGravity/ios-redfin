@@ -9,3 +9,7 @@ Evidence: GPU-11 klog pool trace + warm/cold Maps kernel pacing dumps on rgpu10a
 ### L2 · 2026-12-04 22:15 · GPU-11/antigravity · rgpu10a (E2610C69) · observed
 Promoting proven safe HakiosMetal switches globally (*:HM_CULL=2, HM_DEADFILL=2, HM_PLUG_FAST=1, HM_DRAW_SKIP=all, HM_NOUC=1, HM_XR_REUSE=1, HM_GMEM=auto, HM_MEMLESS=1, HM_UBWC_MEMLESS=1) and disabling HM_CA_B3A8=0 in WebKit.GPU/WebContent/MobileSafari raised native HakiosMetal Safari pacing from 82.7% to 90.9% on-time (lost/s 179.3->111.7, gpu>vs 25.0%->13.9%).
 Evidence: GPU-11 Safari kernel pacing dumps on rgpu10a
+
+### L3 · 2026-12-04 22:15 · GPU-11/antigravity · rgpu10a (E2610C69) · observed
+kern.sweet_gpu_dcvs=1 (floor 400 MHz, boost 1000 ms) regresses CC on-time by 4.2-4.6 pts (84.0%->79.8% cold boot; 83.3%->78.7% post-respring, v2 272->351) and open by 3.2 pts (86.6%->83.4%) because gestures >1s apart start at 400 MHz during the ramp to 625 MHz. Keep dcvs=0; kern.sweet_gpu_off_level=1 already power-gates idle GX (275 MHz on sleep) with zero ramp penalty.
+Evidence: GPU-11 3x A/B fpsbench gpu11-dcvs1 + gpu11-dcvs1-pr vs gpu11-p54 + SWEET GPU DCVS 5s klog
