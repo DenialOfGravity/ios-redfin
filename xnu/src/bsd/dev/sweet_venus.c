@@ -558,9 +558,7 @@ sv_sleep_ms(uint32_t ms)
 	if (!ms) {
 		return;
 	}
-	uint64_t dl = 0;
-	clock_interval_to_deadline(ms, NSEC_PER_MSEC, &dl);
-	(void)thread_sleep_deadline(&sv_initialized, dl, THREAD_UNINT);
+	delay_for_interval(ms, NSEC_PER_MSEC);
 }
 
 static uint32_t
@@ -1758,7 +1756,7 @@ struct sv_elf32_ph {
 	uint32_t type, off, vaddr, paddr, filesz, memsz, flags, align;
 };
 
-static uint16_t sv_u16(const uint8_t *p) { return (uint16_t)p[0] | ((uint16_t)p[1] << 8); }
+static uint16_t sv_u16(const uint8_t *p) { return (uint16_t)((unsigned)p[0] | ((unsigned)p[1] << 8)); }
 static uint32_t sv_u32(const uint8_t *p)
 {
 	return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
@@ -1881,9 +1879,9 @@ sv_fw_boot(void)
 		}
 	}
 
-	uint64_t base = reloc ? SV_FW_PA : lo;
-	if (base < SV_FW_PA || base + (hi - lo) > SV_FW_PA + SV_FW_SZ) {
-		SV_SAY("firmware base 0x%llx outside carve-out\n", base);
+	uint64_t fw_base = reloc ? SV_FW_PA : lo;
+	if (fw_base < SV_FW_PA || fw_base + (hi - lo) > SV_FW_PA + SV_FW_SZ) {
+		SV_SAY("firmware base 0x%llx outside carve-out\n", fw_base);
 		return -EINVAL;
 	}
 	uint64_t total = 0;
@@ -1891,7 +1889,7 @@ sv_fw_boot(void)
 		if ((int)i == hash_idx || ph[i].type != 1u || !ph[i].memsz) {
 			continue;
 		}
-		uint64_t off = (base - SV_FW_PA) + (ph[i].paddr - lo);
+		uint64_t off = (fw_base - SV_FW_PA) + (ph[i].paddr - lo);
 		volatile uint32_t *dst = (volatile uint32_t *)(sv.fw + off);
 		if (ph[i].filesz) {
 			snprintf(path, sizeof(path), "%s/venus.b%02u", fw_dir, i);
@@ -1903,9 +1901,10 @@ sv_fw_boot(void)
 				return -ENOENT;
 			}
 			uint32_t words = ph[i].filesz / 4u;
-			const uint32_t *src32 = (const uint32_t *)seg;
 			for (uint32_t k = 0; k < words; k++) {
-				dst[k] = src32[k];
+				uint32_t w32;
+				memcpy(&w32, seg + k * 4u, 4u);
+				dst[k] = w32;
 			}
 			if (ph[i].filesz & 3u) {
 				uint32_t tail = 0;
