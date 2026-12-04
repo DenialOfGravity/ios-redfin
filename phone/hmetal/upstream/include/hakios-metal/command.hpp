@@ -51,6 +51,11 @@ void poolStats(uint64_t out[kPoolKinds + 2]);
 // every queue's idle memory let go (CommandQueue::trim); FORCE: what is idle at all, not only what has been for HM_POOL_IDLE_S.
 // Returns the bytes freed. Called by newBuffer when the kernel refuses an allocation, and past HM_POOL_SOFT_MB.
 uint64_t trimAllQueues(bool force);
+// (GPU-12) Pool OOM purge hook: called by newBuffer() after trimAllQueues(true) when the kernel
+// still refuses an allocation, so C API devices can purge MTLPurgeableStateVolatile resources.
+using PoolPurgeHook = uint64_t (*)(Gpu&);
+void setPoolPurgeHook(PoolPurgeHook hook);
+uint64_t runPoolPurgeHook(Gpu& gpu);
 // (redfin hm-int4) HM_DEADFILL's draws taken back in this process, every command buffer (render.cpp)
 uint64_t fillsDropped();
 // (ws-hm-cull) HM_CULL / HM_DEADFILL=2 counts in this process (render.cpp cullResolve): OUT[0] draws culled, [1] their

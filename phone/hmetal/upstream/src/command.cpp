@@ -140,6 +140,16 @@ void poolStats(uint64_t out[kPoolKinds + 2]) {
     out[kPoolKinds + 1] = gpu != nullptr ? gpu->allocatedBytes() : 0;
 }
 
+namespace {
+std::atomic<PoolPurgeHook> gPoolPurgeHook{nullptr};
+}  // namespace
+
+void setPoolPurgeHook(PoolPurgeHook hook) { gPoolPurgeHook.store(hook, std::memory_order_release); }
+uint64_t runPoolPurgeHook(Gpu& gpu) {
+    const PoolPurgeHook fn = gPoolPurgeHook.load(std::memory_order_acquire);
+    return fn != nullptr ? fn(gpu) : 0;
+}
+
 uint64_t trimAllQueues(bool force) {
     uint64_t freed = 0;
     std::vector<Gpu*> gpus;
@@ -229,6 +239,16 @@ std::shared_ptr<Buffer> newBuffer(Gpu& gpu, uint64_t length, std::string* why, P
             bo = gpu.newBo(length, kBoWriteCombined, &error);
             render::notify("pool: the driver gave no buffer of " + std::to_string(length) + " bytes; " + std::to_string(freed >> 20) +
                            " MB of idle memory let go; " + (bo != nullptr ? "given then" : "refused again"));
+        }
+    }
+    if (bo == nullptr) {
+        // (GPU-12) still out of GPU pool: purge MTLPurgeableStateVolatile resources on this device and retry
+        const uint64_t purged = runPoolPurgeHook(gpu);
+        if (purged != 0) {
+            (void)trimAllQueues(true);
+            bo = gpu.newBo(length, kBoWriteCombined, &error);
+            render::notify("pool: the driver gave no buffer of " + std::to_string(length) + " bytes; " + std::to_string(purged >> 20) +
+                           " MB of volatile memory purged; " + (bo != nullptr ? "given then" : "refused again"));
         }
     }
     if (bo == nullptr) {
