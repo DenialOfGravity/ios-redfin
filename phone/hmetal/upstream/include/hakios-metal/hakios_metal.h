@@ -288,6 +288,11 @@ unsigned hakios_metal_texture_iosurface(hakios_metal_texture *texture);   /* its
 /* (redfin memless) TEXTURE was asked for with MTLStorageModeMemoryless (ON 1): its contents live only while a pass draws
  * into it (HM_MEMLESS, HM_MEMLESS_LOG) */
 void hakios_metal_texture_set_memoryless(hakios_metal_texture *texture, int on);
+/* (GPU-12) HM_MEMLESS_LAZY: create a MTLStorageModeMemoryless 2D or 2DMultisample texture without
+ * allocating a GPU BO until first bind (render pass / copy / view). Returns NULL on invalid shape/format. */
+hakios_metal_texture *hakios_metal_texture_new_memoryless(hakios_metal_device *d, unsigned type, unsigned pixelFormat,
+                                                          unsigned width, unsigned height, unsigned mipLevels,
+                                                          unsigned samples, unsigned usage, int compressed);
 int hakios_metal_texture_memoryless(hakios_metal_texture *texture);
 /* what an argument buffer holds for TEXTURE or SAMPLER (MTLTexture/MTLSamplerState.gpuResourceID): never 0, and found
  * again by a draw or dispatch reading the argument buffer while the object lives. A buffer's is its GPU address. */

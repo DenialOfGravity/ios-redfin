@@ -5893,6 +5893,31 @@ HM_GPU11_EDITS = [
 ]
 
 
+# (GPU-12) HM_MEMLESS_LAZY=1 (default): MTLStorageModeMemoryless 2D and 2DMultisample textures skip GPU BO
+# allocation until first bind (render pass / copy / view). Maps creates a 42.2 MB MSAA + 13.5 MB depth
+# memoryless pair every frame that is never bound in 2D panning; lazy creation costs 0 bytes and 0 us.
+HM_GPU12_EDITS = [
+    ('static int\nhm_memless_log_on(void)',
+     '/* (GPU-12) HM_MEMLESS_LAZY=1 (default): defer GPU BO allocation for MTLStorageModeMemoryless textures until first bind */\n'
+     'static int\nhm_memless_lazy_on(void)\n{\n\tstatic int on = -1;\n\n'
+     '\tif (on < 0) {\n\t\tconst char *e = getenv("HM_MEMLESS_LAZY");\n\n'
+     '\t\ton = e == NULL || e[0] == \'\\0\' || atoi(e) != 0;\n\t}\n\treturn on;\n}\n\n'
+     'static int\nhm_memless_log_on(void)'),
+    ('\tif ([descriptor textureType] == MTLTextureType2DMultisample) {\n',
+     '\tif ([descriptor storageMode] == MTLStorageModeMemoryless && hm_memless_lazy_on() &&\n'
+     '\t    ([descriptor textureType] == MTLTextureType2D ||\n'
+     '\t     ([descriptor textureType] == MTLTextureType2DMultisample && hm_msaa_fallback() < 2))) {\n'
+     '\t\tconst MTLTextureUsage mu = [descriptor textureType] == MTLTextureType2DMultisample\n'
+     '\t\t    ? (usage & ~(MTLTextureUsage)MTLTextureUsageShaderWrite) : usage;\n'
+     '\t\tconst int comp = [descriptor textureType] == MTLTextureType2D &&\n'
+     '\t\t    (hm_compress(descriptor, usage) || hm_ubwc_rt(descriptor, usage) || hm_ubwc_memless(descriptor, usage));\n'
+     '\t\ttexture = hakios_metal_texture_new_memoryless(_gpu, (unsigned)[descriptor textureType], (unsigned)[descriptor pixelFormat],\n'
+     '\t\t    (unsigned)[descriptor width], (unsigned)[descriptor height], (unsigned)[descriptor mipmapLevelCount],\n'
+     '\t\t    (unsigned)[descriptor sampleCount], (unsigned)mu, comp);\n'
+     '\t} else if ([descriptor textureType] == MTLTextureType2DMultisample) {\n'),
+]
+
+
 def main():
     src = apply(open(sys.argv[1]).read())
     src, scopes = hmt_scopes(src)   # (redfin hm-trace)
@@ -5910,6 +5935,7 @@ def main():
     src = apply(src, HM_VTMTS_EDITS)   # (GPU-06) HM_VTMTS
     src = apply(src, HM_GPU10_EDITS)   # (GPU-10) upstream d7170b7f buffer_holds_region
     src = apply(src, HM_GPU11_EDITS)   # (GPU-11) upstream 9fb61a08 ATX watermark + purgeable memory + memory-pressure source
+    src = apply(src, HM_GPU12_EDITS)   # (GPU-12) HM_MEMLESS_LAZY zero-allocation memoryless textures
     open(sys.argv[2], 'w').write(src)
     print('plugin.py: %d edits, %d hm-trace scopes, %d plug-fast edits, %d nouc edits, %d phase2 edits' % (
         len(EDITS), sum(scopes.values()), len(HM_PLUGCPU_EDITS), len(HM_NOUC_EDITS), len(PHASE2_EDITS)))

@@ -1040,3 +1040,42 @@ TEST(c_api_purgeable_buffer_and_texture_lifecycle) {
     hakios_metal_buffer_free(b);
     hakios_metal_close(d);
 }
+
+// (GPU-12) Lazy MTLStorageModeMemoryless textures allocate 0 bytes when unused and materialize transparently on bind
+TEST(c_api_memoryless_lazy_texture_lifecycle) {
+    hakios_metal_device* d = hakios_metal_open_fake();
+    // 1. Unused 4x MSAA memoryless texture (like Maps' 1125x2436 MSAA/depth pair): 0 bytes allocated
+    hakios_metal_texture* ms = hakios_metal_texture_new_memoryless(
+        d, 4 /* 2DMultisample */, 81 /* BGRA8Unorm_sRGB */, 256, 256, 1, 4, HAKIOS_METAL_TEXTURE_USAGE_RENDER_TARGET, 0);
+    CHECK(ms != nullptr);
+    CHECK(hakios_metal_texture_memoryless(ms) == 1);
+    CHECK(hakios_metal_texture_allocated_bytes(ms) == 0);
+    CHECK(hakios_metal_texture_width(ms) == 256);
+    CHECK(hakios_metal_texture_height(ms) == 256);
+    CHECK(hakios_metal_texture_samples(ms) == 4);
+    CHECK(hakios_metal_texture_format(ms) == 81);
+    hakios_metal_texture_set_memoryless(ms, 1);
+    CHECK(hakios_metal_texture_allocated_bytes(ms) == 0);
+    hakios_metal_texture_free(ms);
+
+    // 2. Lazy 2D memoryless texture: 0 bytes until bound to a render pass, then materializes cleanly
+    hakios_metal_texture* rt = hakios_metal_texture_new_memoryless(
+        d, 2 /* 2D */, 80 /* BGRA8Unorm */, 64, 64, 1, 1, HAKIOS_METAL_TEXTURE_USAGE_RENDER_TARGET, 0);
+    CHECK(rt != nullptr);
+    CHECK(hakios_metal_texture_memoryless(rt) == 1);
+    CHECK(hakios_metal_texture_allocated_bytes(rt) == 0);
+    hakios_metal_queue* q = hakios_metal_queue_new(d);
+    hakios_metal_cb* cb = hakios_metal_cb_new(q);
+    struct hakios_metal_render_pass pass = {rt, 2 /* Clear */, 1 /* Store */, {0.25f, 0.5f, 0.75f, 1.0f}, {0, 0, 0, 0},
+        nullptr, 0, 0, 1.0, 0, 7, 0, {}, 0, nullptr, 0, 0, 0, 0, {}, {}, 0, 0, nullptr, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
+    CHECK(hakios_metal_cb_clear(cb, &pass) == 0);
+    CHECK(hakios_metal_texture_allocated_bytes(rt) > 0);
+    CHECK(hakios_metal_texture_memoryless(rt) == 1);
+    hakios_metal_cb_commit(cb, nullptr, nullptr);
+    hakios_metal_cb_wait(cb);
+    CHECK(hakios_metal_cb_status(cb) == HAKIOS_METAL_COMPLETED);
+    hakios_metal_cb_free(cb);
+    hakios_metal_queue_free(q);
+    hakios_metal_texture_free(rt);
+    hakios_metal_close(d);
+}
