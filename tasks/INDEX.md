@@ -12,13 +12,12 @@ The task file is the truth. Live view with activity and STALE flags: `pa tasks` 
 | [STR-05](STR-05.md) | App Store Stage C — on-device encrypted IPA + SINF download | STR-05/claude | tier 4 of 4 | 3/5 / 3/5 | heavy | no (uses an owner-owned app under the already signed-in research Apple ID) | STR-04 |
 | [HK-03](HK-03.md) | Agent tooling: cut shell bypass and context use (redfin-mcp fixes, Claude ctx nudges) | HK-03/claude | - | 3/5 / 2/5 | none | restart of the running MCP server after merge | nothing |
 
-## blocked (3)
+## blocked (2)
 
 | Task | Title | Owner | Priority | Value / complexity | Phone | Owner needed | Depends on |
 |---|---|---|---|---|---|---|---|
 | [LOC-03](LOC-03.md) | Gyroscope and compass | unassigned | tier 2 of 4 | 3/5 / 3/5 | light | no | nothing |
 | [STR-03](STR-03.md) | App Store Stage A — com_apple_driver_FairPlayIOKit shim (fairplayd.H2 + adid) | STR-03/antigravity | tier 4 of 4 | 3/5 / 4/5 | heavy (RAM boots + interactive AppStore/Settings logs) | no (RAM boot only; never flash) | STR-01, STR-02 |
-| [TEL-12](TEL-12.md) | Eliminate in-kernel CommCenter binary patches (real ABM boot + native data-capable) | TEL-12/antigravity | P1 | 4/5 / 3/5 | heavy (CommCenter restarts + RAM-boots) | yes (SIM PIN unlock after RAM-boots; final call/SMS/data smoke confirmation if needed) | nothing |
 
 ## paused (3)
 
@@ -64,7 +63,7 @@ The task file is the truth. Live view with activity and STALE flags: `pa tasks` 
 | [TEL-10](TEL-10.md) | VoLTE / Wi-Fi calling research | unassigned | tier 4 of 4 | 2/5 / 5/5 | none | no | nothing |
 | [TEL-11](TEL-11.md) | Mobile data activation retry storm (CommCenter ~290 % CPU, phone at 75-78 °C) | unassigned | - | 5 / 3 | light (read-only diagnosis first; one owner action) | yes: toggle Cellular Data off/on once (step 1); confirm the SIM's data plan still has allowance | nothing |
 
-## done (42)
+## done (43)
 
 | Task | Title | Owner | Priority | Value / complexity | Phone | Owner needed | Depends on |
 |---|---|---|---|---|---|---|---|
@@ -110,3 +109,4 @@ The task file is the truth. Live view with activity and STALE flags: `pa tasks` 
 | [GPU-09](GPU-09.md) | GPU perf tooling: ir3sweep, mosaic gate, tprobe/tsample, and handbook guide | unassigned | - | ?/5 / ?/5 | none / light / heavy | no | nothing |
 | [GPU-11](GPU-11.md) | HakiosMetal Maps and Safari re-evaluation, global switches, purgeable memory, waiter QoS, upstream backports, and GPU DCVS | antigravity | P1 | 4/5 / 3/5 | heavy | no | GPU-10 |
 | [INT-01](INT-01.md) | One integration pass onto the rtel06b baseline, kernel as a git tree, camera 1257 as private overlay | HK-tools/claude | - | 5 / 5 | heavy at the end (boot + smoke test), owner call test | yes: the call test before main moves | nothing |
+| [TEL-12](TEL-12.md) | Eliminate in-kernel CommCenter binary patches (real ABM boot + native data-capable) | TEL-12/antigravity | P1 | 4/5 / 3/5 | heavy (CommCenter restarts + RAM-boots) | yes (SIM PIN unlock after RAM-boots; final call/SMS/data smoke confirmation if needed) | nothing |
