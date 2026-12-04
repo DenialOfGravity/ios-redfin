@@ -20,13 +20,13 @@ note_1116 = "Re-baselined from claude/redfin-handover-2026-11-16.md sections 1 a
 
 # What runs: image/kernel/cmdline. Never applied by state.py (no reboots): `cycle` / `boot` do that; diff checks kern.uuid and kern.bootargs.
 [boot]
-image = "rgpu10a"
+image = "rtel12d"
 base = "rstr07c"
-kernel_dir = "builds/xnu/task_GPU-10-eb335bd51f"
+kernel_dir = "builds/xnu/task_TEL-12-837d3ca1b4"
 kernel_branch = "main"
-kernel_sha = "eb335bd51f"
-kernel_uuid = "E2610C69-160F-31AF-A7E0-8A115E9951A8"
-cmdline_file = "rgpu10a/rgpu10a.cmdline"
+kernel_sha = "837d3ca1b4"
+kernel_uuid = "8B44402C-39D3-37DA-B171-588113F54FFB"
+cmdline_file = "rtel12d/rtel12d.cmdline"
 bootargs = "debug=0xc serial=3 cpus=8 rd=ufsroot0 ufsrw=1 rootrw=1 unentitled_ios_sim_launch=1 ignition_level=1 launchd_unsecure_cache=1 wdt=-1 sweetfb_noconsole=1 sweetfb_hz=90 sweetusb=2 sweetgpufreq=4 sweetbattery=1 sweetgpu=1 sweetmtl=2 sectouch=1 sweethaptic=2 sweetbl=1 sweetnull=backboardd sweettorch=2 sweetcam=2 sweetcamdev=1 flamecpufreq=2 sweetbig=2 adsp=2 adsp_sleep=1 sndgpio=1 sound=4 mic=1 micgain=51 sweetbtnub=7 btbridge=1 sweetfbx=263 sectouchx=0xd sweetfbflip=1 sweetgov=4060 sweetrtcoff=1792779327 xram=15 sweetabp=15 sweetbb=31 sweetufs=15 sweetubwc=2 sweettouchid=1 sweetui90=29"
 
 # The boot slot: what a power press or a reset brings back. Changes only when the owner flashes (`pa flashed NAME --manifest FILE`); diff reports it apart from [boot], never as drift.
@@ -134,7 +134,6 @@ scratch = "/var/local/scratch"
 
 # Applied at every boot: generated into /var/local/sweet-sysctl.conf (read by /var/local/bin/sweet-sysctl.sh, started from sensd-probe.sh = launchd job org.iosonpixel.sensdprobe). apply also sets the running value.
 [sysctl]
-"kern.sweet_cc_datacap" = 1
 "kern.sweet_data_fwd" = 1
 "kern.sweet_qmi_rules" = 1
 "kern.sweet_abp_readyms" = 2000
@@ -206,7 +205,8 @@ scratch = "/var/local/scratch"
 "kern.sweet_abm_upwait_ms" = 60000
 "kern.sweet_abp" = 15
 "kern.sweet_abp_publish" = 1
-"kern.sweet_bb" = 31
+"kern.sweet_bb" = 95
+"kern.sweet_cc_datacap" = 0
 "kern.sweet_bbv_service" = 0
 "kern.sweet_bl_fix" = 59
 "kern.sweet_bl_trace" = 3
