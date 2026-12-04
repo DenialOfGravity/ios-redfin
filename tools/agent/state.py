@@ -2,7 +2,7 @@
 """state.py: the redfin phone's desired state (state/redfin.toml, in git) against what is on the phone.
 
   state.py dump [OUT]                one phone dump (phone/tools/sweetstate.sh over ssh) -> OUT (default stdout summary)
-  state.py diff [--dump F] [--json]  drift report: missing / different / unexpected files, flags, sysctls, processes,
+  state.py diff [--dump F] [--json] [--verbose]  drift report (groups >12 temp/unexpected items by dir unless --verbose)
                                      boot (kernel UUID, boot-args), retired paths still present, temp overrides
   state.py apply [--dry-run] [--retire] [--yes-restart]
                                      install exactly the drifted files and flags, set drifted sysctls, restart only the
@@ -842,7 +842,7 @@ def save_last_diff(dr, d, m):
         pass
 
 
-def report(dr, d, m, as_json=False, out=sys.stdout):
+def report(dr, d, m, as_json=False, out=sys.stdout, verbose=False):
     if as_json:
         json.dump(dr.items, out, indent=1)
         out.write('\n')
@@ -856,6 +856,16 @@ def report(dr, d, m, as_json=False, out=sys.stdout):
         if not its:
             continue
         print(f'{k} ({len(its)}):', file=out)
+        if not verbose and k in ('temp', 'unexpected') and len(its) > 12:
+            by_dir = {}
+            for i in its:
+                p = i['path'][5:] if i['path'].startswith('file:') else i['path']
+                parent = (os.path.dirname(p) + '/') if '/' in p else '(non-file)'
+                by_dir[parent] = by_dir.get(parent, 0) + 1
+            for parent, cnt in sorted(by_dir.items(), key=lambda kv: (-kv[1], kv[0])):
+                print(f"  {parent}  ({cnt} item{'s' if cnt != 1 else ''})", file=out)
+            print('  (--verbose or --json for every item)', file=out)
+            continue
         lim = 25 if k in ('retired', 'unexpected') else 200
         for i in its[:lim]:
             print(f"  {i['path']}  {i['detail']}".rstrip(), file=out)
@@ -1724,6 +1734,7 @@ def main(argv):
     ap.add_argument('--via', choices=['agent', 'direct'])
     ap.add_argument('--dump', help='use this dump file instead of asking the phone')
     ap.add_argument('--json', action='store_true')
+    ap.add_argument('-v', '--verbose', action='store_true', help='diff: list every temp/unexpected item instead of grouping by dir')
     ap.add_argument('--dry-run', action='store_true')
     ap.add_argument('--retire', action='store_true')
     ap.add_argument('--only-new', action='store_true', help='apply: only paths that do not exist yet; no restarts')
@@ -1781,7 +1792,7 @@ def main(argv):
     if c == 'diff':
         d = read_dump(a.dump) or Dump(take_dump(m, tp))
         dr = compute_diff(m, d)
-        report(dr, d, m, as_json=a.json)
+        report(dr, d, m, as_json=a.json, verbose=a.verbose)
         save_last_diff(dr, d, m)
         return 1 if [i for i in dr.items if i['kind'] not in INFO_KINDS] else 0
     if c == 'apply':

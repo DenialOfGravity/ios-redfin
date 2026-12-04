@@ -155,6 +155,7 @@ Output over CTX_MAX (60) lines is cut; the full text goes to logs/ctx-out/ (path
 | `quickwins-launchd.py` | Optional boot-time tweaks for the iOS root: launchd.plist jobs and one SpringBoard default. |
 | `rd-summary.py` | rd-summary.py: one submission's command stream (an hm HM_RD_DUMP or Turnip FD_RD_DUMP .rd / .rd.gz), summarised per |
 | `redfin-fpsbench.sh` | redfin-fpsbench.sh LABEL [KLOG_PA]: fixed touch script over the kernel command server, then one row in |
+| `secret-scan.py` | secret-scan.py: scan repo text, staged changes, or checkpoint/learning text for accidental PII and secrets. |
 | `session-analyse.py` | session-analyse.py DIR [options]: slow-moment finder for a free-form UI session (pa session) or any sweettrace. |
 | `spindump-sym.py` | spindump-sym.py REPORT [-o OUT] [--kernel KDIR] [--top N]: symbolicate an on-phone spindump report. |
 | `state.py` | state.py: the redfin phone's desired state (state/redfin.toml, in git) against what is on the phone. |
