@@ -32,6 +32,7 @@ The task file is the truth. Live view with activity and STALE flags: `pa tasks` 
 
 | Task | Title | Owner | Priority | Value / complexity | Phone | Owner needed | Depends on |
 |---|---|---|---|---|---|---|---|
+| [GPU-16](GPU-16.md) | GPU pool exhaustion/fragmentation, 4K YCbCr copy OOM, Safari white-screen, Photos solid tiles, and mediaserverd refusal storm | unassigned | tier 1 of 4 | 5/5 (unblocks Gallery video playback, Safari YouTube rendering, Photos thumbnails, and eliminates 98% CPU `mediaserverd` OOM storms) / 3/5 | heavy (RAM boots + HakiosMetal / GPU pool testing with Photos, Gallery video, Safari YouTube, Camera) | yes (eyeball check on Photos grid tiles, Gallery video playback, Safari YouTube watch page) | GPU-12, GPU-13, DSP-06 |
 | [NET-04](NET-04.md) | Bluetooth on the kernel bridge: validation incl. LE | unassigned | tier 1 of 4 | 3/5 / 2/5 | light | Owner pairs headphones and an LE device (watch/tracker/keyboard) if available. | nothing |
 | [RES-01](RES-01.md) | Never-tried feature sweep | unassigned | tier 1 of 4 | 3/5 / 1/5 | heavy (interactive) | Some items need the owner (USB-C audio adapter, USB stick, BT LE device). | nothing |
 | [SEN-03](SEN-03.md) | Night Shift: validate the hardware matrix path | unassigned | tier 1 of 4 | 3/5 / 2/5 | light | Owner eyeballs the colour change. | nothing |
@@ -63,7 +64,6 @@ The task file is the truth. Live view with activity and STALE flags: `pa tasks` 
 | [SYS-07](SYS-07.md) | Research & design: Hardware-backed AppleKeyStore (SEP replacement) via QSEE / Titan M | unassigned | tier 4 of 4 | 3/5 (real hardware-sealed Keychain / Data Protection keys instead of stub keystore) / 5/5 | none for Phase 1 (research & security design); heavy for Phase 2 (QSEE/Titan M integration + boot/lock tests) | yes (sign-off on any key-wrapping / data-protection migration before touching persisted keychain data) | KMV-02 (kernel QSEECOM path makes QSEE Keymaster/Gatekeeper access much cleaner; helpful, not required for Phase 1) |
 | [TEL-09](TEL-09.md) | Visual Voicemail revisit | unassigned | tier 4 of 4 | 1/5 / 2/5 | light | no | nothing |
 | [TEL-10](TEL-10.md) | VoLTE / Wi-Fi calling research | unassigned | tier 4 of 4 | 2/5 / 5/5 | none | no | nothing |
-| [GPU-16](GPU-16.md) | GPU pool exhaustion/fragmentation, 4K YCbCr copy OOM, Safari white-screen, Photos solid tiles, and mediaserverd refusal storm | unassigned | - | ?/5 / ?/5 | none / light / heavy | no | nothing |
 | [TEL-11](TEL-11.md) | Mobile data activation retry storm (CommCenter ~290 % CPU, phone at 75-78 °C) | unassigned | - | 5 / 3 | light (read-only diagnosis first; one owner action) | yes: toggle Cellular Data off/on once (step 1); confirm the SIM's data plan still has allowance | nothing |
 | [TEL-13](TEL-13.md) | Status bar missing cellular item (cellularRadioCapabilityEnabled = NO) | unassigned | - | 3/5 / 3/5 | light (oslog CommCenter + SpringBoard, possible kernel/DT/baseband check) | no | nothing |
 
