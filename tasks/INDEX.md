@@ -28,7 +28,7 @@ The task file is the truth. Live view with activity and STALE flags: `pa tasks` 
 | [MED-02](MED-02.md) | Camera: Time-lapse crash loop | unassigned | tier 3 of 4 | 2/5 / 3/5 | light | no | nothing |
 | [TEL-06b](TEL-06b.md) | Bluetooth HFP call audio | unassigned | tier 4 of 4 | 3/5 / 5/5 | heavy | Several calls with a BT headset. | TEL-06a |
 
-## todo (31)
+## todo (30)
 
 | Task | Title | Owner | Priority | Value / complexity | Phone | Owner needed | Depends on |
 |---|---|---|---|---|---|---|---|
@@ -61,10 +61,9 @@ The task file is the truth. Live view with activity and STALE flags: `pa tasks` 
 | [SYS-07](SYS-07.md) | Research & design: Hardware-backed AppleKeyStore (SEP replacement) via QSEE / Titan M | unassigned | tier 4 of 4 | 3/5 (real hardware-sealed Keychain / Data Protection keys instead of stub keystore) / 5/5 | none for Phase 1 (research & security design); heavy for Phase 2 (QSEE/Titan M integration + boot/lock tests) | yes (sign-off on any key-wrapping / data-protection migration before touching persisted keychain data) | KMV-02 (kernel QSEECOM path makes QSEE Keymaster/Gatekeeper access much cleaner; helpful, not required for Phase 1) |
 | [TEL-09](TEL-09.md) | Visual Voicemail revisit | unassigned | tier 4 of 4 | 1/5 / 2/5 | light | no | nothing |
 | [TEL-10](TEL-10.md) | VoLTE / Wi-Fi calling research | unassigned | tier 4 of 4 | 2/5 / 5/5 | none | no | nothing |
-| [DSP-04](DSP-04.md) | Destination scalers (DS0/DS1) for a 375 pt canvas with both VIG pipes free | unassigned | - | ?/5 / ?/5 | none / light / heavy | no | nothing |
 | [TEL-11](TEL-11.md) | Mobile data activation retry storm (CommCenter ~290 % CPU, phone at 75-78 °C) | unassigned | - | 5 / 3 | light (read-only diagnosis first; one owner action) | yes: toggle Cellular Data off/on once (step 1); confirm the SIM's data plan still has allowance | nothing |
 
-## done (48)
+## done (49)
 
 | Task | Title | Owner | Priority | Value / complexity | Phone | Owner needed | Depends on |
 |---|---|---|---|---|---|---|---|
@@ -109,6 +108,7 @@ The task file is the truth. Live view with activity and STALE flags: `pa tasks` 
 | [STR-07](STR-07.md) | App Store Stage E — AMFI, installd, and LaunchServices acceptance | STR-07/antigravity | tier 4 of 4 | 3/5 / 3/5 | heavy | no | STR-06 |
 | [STR-09](STR-09.md) | App Store Stage G (research) - browse via proxy: feed App Store UI from Apple web storefront / 3rd-party store data instead of the attestation-gated apiToken | mcp | tier 4 of 4 | 2/5 / 3/5 | medium (on-device browse UI test) | no | nothing (pairs with STR-05 download / STR-06 decrypt for the run-the-app path) |
 | [STR-11](STR-11.md) | App Store Stage H - ipatool in SweetStore: on-phone Apple ID login + encrypted IPA download | STR-11/antigravity | tier 4 of 4 | 3/5 / 3/5 | medium (ipatool runs, SweetStore UI test) | yes: types their own Apple ID password and 2FA code on the phone (Step 3, Step 5) | STR-09 (SweetStore.app, done) |
+| [DSP-04](DSP-04.md) | Destination scalers (DS0/DS1) for a 375 pt canvas with both VIG pipes free | unassigned | - | ?/5 / ?/5 | none / light / heavy | no | nothing |
 | [GPU-02](GPU-02.md) | Bench v4: frame consistency during interaction (per-frame pacing ring) and app open/close animations, via pa and the MCP | GPU-02/claude | - | 4/5 / 2/5 | light (test runs) | no | nothing |
 | [GPU-09](GPU-09.md) | GPU perf tooling: ir3sweep, mosaic gate, tprobe/tsample, and handbook guide | unassigned | - | ?/5 / ?/5 | none / light / heavy | no | nothing |
 | [GPU-11](GPU-11.md) | HakiosMetal Maps and Safari re-evaluation, global switches, purgeable memory, waiter QoS, upstream backports, and GPU DCVS | antigravity | P1 | 4/5 / 3/5 | heavy | no | GPU-10 |
