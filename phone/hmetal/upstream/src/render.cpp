@@ -2847,6 +2847,11 @@ static bool gmemDepthOn() {
     static const bool on = [] { const char* e = getenv("HM_GMEM_DEPTH"); return e != nullptr && atoi(e) != 0; }();
     return on;
 }
+// (GPU-08) HM_GMEM_FBREAD=1 (default 0 for A/B): allow <=5-draw fbRead passes on small linear targets (<=8 tiles) into GMEM auto-tuner
+bool gmemFbreadOn() {
+    static const bool on = [] { const char* e = getenv("HM_GMEM_FBREAD"); return e != nullptr && atoi(e) != 0; }();
+    return on;
+}
 
 bool gmemPlan(const RenderPass& pass, GmemPlan* plan, std::string* why, uint32_t likely, uint32_t skip) {
     const bool hasZs = pass.depth != nullptr || pass.stencil != nullptr;
@@ -5299,7 +5304,9 @@ bool CommandBuffer::draw(const Program& program, const RenderPass& passGiven, co
         } else if (gmem && tuning_) {
             const uint32_t last = queue_.lastDraws(kind, ordinal);
             const uint32_t cls = last <= 1 ? 0 : last < 16 ? 1 : last < 64 ? 2 : last < 128 ? 3 : 4;
-            if (gmemAuto_ && last <= 5) {
+            const bool fbReadSmall = render::gmemFbreadOn() && program.fs.fbRead != 0 &&
+                                     pass.color0 != nullptr && !pass.color0->compressed() && plan.tiles() <= 8;
+            if (gmemAuto_ && last <= 5 && !fbReadSmall) {
                 gmem = false;
                 gmemWhy_ = "auto: its like had " + std::to_string(last) + " draws last time (5 or fewer: sysmem)";
             } else {

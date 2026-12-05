@@ -738,6 +738,11 @@ int hakios_metal_cb_dispatch2(hakios_metal_cb *cb, hakios_metal_kernel *kernel, 
     hakios_metal_buffer *const *buffers, const uint64_t *offsets, unsigned count,
     hakios_metal_texture *const *textures, unsigned texture_count,
     hakios_metal_sampler *const *samplers, unsigned sampler_count);
+/* (GPU-08) HM_NONUNIFORM_TG: dispatchThreads:threadsPerThreadgroup: supporting arbitrary non-multiple grid sizes. */
+int hakios_metal_cb_dispatch_threads(hakios_metal_cb *cb, hakios_metal_kernel *kernel, const unsigned grid_threads[3], const unsigned threads[3],
+    hakios_metal_buffer *const *buffers, const uint64_t *offsets, unsigned count,
+    hakios_metal_texture *const *textures, unsigned texture_count,
+    hakios_metal_sampler *const *samplers, unsigned sampler_count);
 /* dispatchThreadgroupsWithIndirectBuffer:indirectBufferOffset:threadsPerThreadgroup:: as hakios_metal_cb_dispatch2
  * with the group counts three 32-bit words in ARGS at ARGS_OFFSET (a multiple of 4), read by the GPU when the dispatch
  * runs -- an earlier dispatch on the queue may write them. -1 with the reason, as the direct form. */

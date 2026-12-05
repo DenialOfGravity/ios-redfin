@@ -1079,3 +1079,36 @@ TEST(c_api_memoryless_lazy_texture_lifecycle) {
     hakios_metal_texture_free(rt);
     hakios_metal_close(d);
 }
+
+// (GPU-08) HM_NONUNIFORM_TG: dispatchThreads with non-multiple grid compiles non-uniform variant and completes on fake GPU
+TEST(c_api_nonuniform_dispatch_threads) {
+    if (!hakios_metal_has_compiler()) {
+        std::printf("       (no compiler in this build: non-uniform dispatchThreads test skipped)\n");
+        return;
+    }
+    std::vector<uint8_t> bc = readFile("out/host/kernels/fill_id.bc");
+    hakios_metal_device* d = hakios_metal_open_fake();
+    hakios_metal_kernel* k = hakios_metal_kernel_compile_bitcode(bc.data(), bc.size());
+    CHECK(k != nullptr);
+    hakios_metal_buffer* buf = hakios_metal_buffer_new(d, 256 * sizeof(uint32_t));
+    hakios_metal_buffer* cbuf = hakios_metal_buffer_new(d, 64);
+    CHECK(buf != nullptr && cbuf != nullptr);
+    hakios_metal_queue* q = hakios_metal_queue_new(d);
+    hakios_metal_cb* cb = hakios_metal_cb_new(q);
+    const unsigned grid[3] = {13, 1, 1};
+    const unsigned local[3] = {8, 1, 1};
+    hakios_metal_buffer* bufs[2] = {buf, cbuf};
+    uint64_t offs[2] = {0, 0};
+    int rc = hakios_metal_cb_dispatch_threads(cb, k, grid, local, bufs, offs, 2, nullptr, 0, nullptr, 0);
+    if (rc != 0) std::fprintf(stderr, "  nonuniform err: %s\n", hakios_metal_error());
+    CHECK(rc == 0);
+    hakios_metal_cb_commit(cb, nullptr, nullptr);
+    hakios_metal_cb_wait(cb);
+    CHECK(hakios_metal_cb_status(cb) == HAKIOS_METAL_COMPLETED);
+    hakios_metal_cb_free(cb);
+    hakios_metal_queue_free(q);
+    hakios_metal_buffer_free(cbuf);
+    hakios_metal_buffer_free(buf);
+    hakios_metal_kernel_free(k);
+    hakios_metal_close(d);
+}

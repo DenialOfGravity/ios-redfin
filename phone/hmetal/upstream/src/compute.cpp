@@ -346,7 +346,7 @@ bool encodeAny(pm4::Stream& stream, const Kernel& k, const uint32_t groups[3], u
     }
     // struct ir3_driver_params_cs (Mesa ir3_shader.h), as Gallium's ir3_build_driver_params_cs fills it: a kernel whose
     // threadgroup size is a dispatch argument reads it from here, and reads garbage if this is left out
-    uint32_t params[16] = {groups[0], groups[1], groups[2], 3, 0, 0, 0, subgroup, local[0], local[1], local[2], log2u(subgroup), 0, 0, 0, 0};
+    uint32_t params[16] = {groups[0], groups[1], groups[2], 3, o.gridThreads[0], o.gridThreads[1], o.gridThreads[2], subgroup, local[0], local[1], local[2], log2u(subgroup), 0, 0, 0, 0};
     if (k.driverParamsOffsetVec4 >= 0 && uint32_t(k.driverParamsOffsetVec4) + 4 > k.constlen) {
         return refuse(why, std::string(k.name) + ": its driver params at vec4 " + n(uint32_t(k.driverParamsOffsetVec4)) + " run past its constlen of " + n(k.constlen));
     }

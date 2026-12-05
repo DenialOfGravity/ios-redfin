@@ -138,6 +138,9 @@ struct Options {
     // A cap below a6xx::kInstrCacheSize (Mesa's instr_cache_size for this chip) on the program units CP_LOAD_STATE6
     // preloads; 0 is none. For a probe that has the GPU fetch the rest past the preload of a program that would fit.
     uint32_t preloadCap = 0;
+    // (GPU-08) HM_NONUNIFORM_TG: exact threadsPerGrid for dispatchThreads:threadsPerThreadgroup: (placed in
+    // ir3_driver_params_cs.base_group_{x,y,z} = params[4..6]; {0,0,0} for uniform/indirect dispatches).
+    uint32_t gridThreads[3] = {0, 0, 0};
 };
 
 // The whole dispatch into STREAM: KERNEL over GROUPS work groups of LOCAL threads each, BUFFERS bound by index,
