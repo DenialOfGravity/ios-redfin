@@ -141,3 +141,4 @@ layer. Make the tooling and HakiosMetal follow the display mode on their own. Cl
 
 ## Result log
 - 2026-12-05 19:49 DSP-05/gemini [rdsp04b (C2A1817F)]: starting:
+- 2026-12-05 20:10 DSP-05/gemini [rdsp04b (C2A1817F)]: items 1, 6, 7, 8 done: (1) HakiosMetal d285922f13 reads IOMobileFramebuffer/disp0 canvas-width/height, HM_GATE_FLAG_SURF dropped from manifest, verified 748/748 (100%) flag display 0 unflagged 0 cs_invalid_page on rdsp04b (host 412+17+216 A635/A620); (6) mdp-layers.py/fb-shot.py/pa/prof/*.py fixed for DMA/DS full 1125x2436 width & dynamic geometry (8f48917b), verified live linear shots; (7) Control Center symmetric at 375pt (dsp05-cc-375pt-1205-200259.png), DSP-03 closed as superseded, UIKit.plist restored to .dsp02-orig; (8) split cellular status bar bug to TEL-13. Next: item 4 (DMA2 3rd 1:1 layer) + item 3 (IOMFBScalingLimits + VIG0 scaled/YUV).
