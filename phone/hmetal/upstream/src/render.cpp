@@ -253,6 +253,12 @@ int cbPad() {
     return mode;
 }
 bool cbPadOn() { return cbPad() != 0; }
+// (redfin GPU-14) HM_ZERO_UNBOUND (default 0 in core): tolerate unbound non-vertex constant/device buffer slots
+// (e.g. SceneKit commonprofile_vert optional lights/fog buffer 1) by pushing zeros or emitting a null descriptor.
+bool zeroUnboundOn() {
+    const char* e = getenv("HM_ZERO_UNBOUND");
+    return e != nullptr && e[0] != 0 && atoi(e) != 0;
+}
 
 // what a padding is told once per program, stage and buffer (render::setNotice; stderr without one)
 void (*gNotice)(const char*) = nullptr;
@@ -290,6 +296,12 @@ bool pushedRanges(const Stage& s, const Bindings& b, std::vector<PushedRange>* o
             continue;
         }
         if (r.block >= b.buffers.size() || b.buffers[r.block].buffer == nullptr) {
+            if (zeroUnboundOn() && r.sizeDwords != 0 && r.sizeDwords % 4 == 0 && r.offsetVec4 + r.sizeDwords / 4 <= k.constlen) {
+                noticeOnce(key, s.kind, r.block,
+                           std::string("zero-unbound: ") + name() + " pushes " + n(r.sizeDwords * 4) + " zero bytes for unbound constant buffer " + n(r.block));
+                out->push_back(PushedRange{r.offsetVec4, r.sizeDwords / 4, 0, std::vector<uint32_t>(r.sizeDwords, 0u)});
+                continue;
+            }
             return refuse(why, name() + ": no buffer bound at index " + n(r.block) + " (its constant buffer)");
         }
         const Binding& x = b.buffers[r.block];
@@ -842,7 +854,7 @@ bool uboDescriptors(const Stage& s, const Bindings& b, uint64_t program, std::ve
             continue;
         }
         if (u >= b.buffers.size() || b.buffers[u].buffer == nullptr) {
-            if (u + 1 == s.k.numUbos) {
+            if (u + 1 == s.k.numUbos && !zeroUnboundOn()) {
                 return refuse(why, name() + ": no buffer bound at index " + n(u) + " (a constant buffer it indexes)");
             }
             out->push_back(0);
@@ -892,7 +904,7 @@ bool gfxIbos(const Stage& vs, const Bindings& vsb, const Stage& fs, const Bindin
                 // 1 is. The one that cannot be told from a read is the highest, refused as before; one below it gets
                 // turnip's null descriptor (all zeros, tu_descriptor_set.cc's nullDescriptor), which a load reads as 0
                 // and a store leaves alone, never another binding's memory.
-                if (tableSlot + 1 == s->k.numSsbos) {
+                if (tableSlot + 1 == s->k.numSsbos && !zeroUnboundOn()) {
                     return refuse(why, std::string(stageName(*s)) + ": no buffer bound at index " + n(slot) + " (a device buffer it addresses)");
                 }
                 out->count = std::max(out->count, tableSlot + 1);

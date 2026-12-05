@@ -341,6 +341,7 @@ struct Translation {
     ir3_shader_variant* v = nullptr;
     uint32_t* bin = nullptr;              // the assembled binary (ralloc'd under the variant)
     uint8_t fbTargets[kMaxTextureSlots] = {};   // lowerFbRead's slots: n + 1 where colour attachment n is read
+    uint8_t fbElems[kMaxTextureSlots] = {};     // (GPU-14) element class per fbTarget slot (kElemFloat/kElemUint/kElemInt)
     Translation() = default;
     Translation(const Translation&) = delete;
     Translation& operator=(const Translation&) = delete;
@@ -1003,8 +1004,25 @@ bool lowerHalfDerivative(nir_builder* b, nir_intrinsic_instr* intr, void*) {
 // [[color(1)]] could not be told from one of [[color(0)]]; here two reads of a target share a slot and each target has
 // one, which the draw fills with that attachment's view (KernelTexture::fbTarget). FB_TARGETS: n + 1 at each such slot.
 // False with *WHY when the slots would run past the table.
-bool lowerFbRead(nir_shader* nir, uint8_t fbTargets[kMaxTextureSlots], std::string* why) {
+bool lowerFbRead(nir_shader* nir, uint8_t fbTargets[kMaxTextureSlots], uint8_t fbElems[kMaxTextureSlots], std::string* why) {
     if (nir->info.stage != MESA_SHADER_FRAGMENT || !nir->info.fs.uses_fbfetch_output) return true;
+    // (GPU-14) record each target's dest_type before nir_lower_fb_read overwrites it with nir_type_float32
+    nir_alu_type targetType[kMaxTextureSlots];
+    for (nir_alu_type& t : targetType) t = nir_type_float32;
+    nir_foreach_function_impl(impl, nir) {
+        nir_foreach_block(block, impl) {
+            nir_foreach_instr(instr, block) {
+                if (instr->type != nir_instr_type_intrinsic) continue;
+                nir_intrinsic_instr* in = nir_instr_as_intrinsic(instr);
+                if (in->intrinsic != nir_intrinsic_load_output) continue;
+                const nir_io_semantics io = nir_intrinsic_io_semantics(in);
+                if (io.location >= FRAG_RESULT_DATA0 && uint32_t(io.location - FRAG_RESULT_DATA0) < kMaxTextureSlots) {
+                    const nir_alu_type dt = nir_intrinsic_dest_type(in);
+                    if (dt != nir_type_invalid) targetType[io.location - FRAG_RESULT_DATA0] = dt;
+                }
+            }
+        }
+    }
     FbReadCounts own;
     nir_shader_intrinsics_pass(nir, countLayerSample, nir_metadata_all, &own);
     nir_lower_fb_read(nir);
@@ -1035,13 +1053,14 @@ bool lowerFbRead(nir_shader* nir, uint8_t fbTargets[kMaxTextureSlots], std::stri
                     slotOf[target] = int(nextFree++);
                 }
                 const unsigned slot = unsigned(slotOf[target]);
+                const nir_alu_type dtype = targetType[target];
                 b.cursor = nir_before_instr(instr);
                 nir_def* coord = fb->src[c].src.ssa;
                 nir_tex_instr* tx = nir_tex_instr_create(nir, 2);
                 tx->op = nir_texop_txf;
                 tx->sampler_dim = GLSL_SAMPLER_DIM_2D;
                 tx->coord_components = 2;
-                tx->dest_type = nir_type_float32;
+                tx->dest_type = dtype;
                 tx->texture_index = slot;
                 tx->sampler_index = 0;
                 tx->src[0] = nir_tex_src_for_ssa(nir_tex_src_coord, nir_trim_vector(&b, coord, 2));
@@ -1052,6 +1071,7 @@ bool lowerFbRead(nir_shader* nir, uint8_t fbTargets[kMaxTextureSlots], std::stri
                 nir_instr_remove(instr);
                 BITSET_SET(nir->info.textures_used, slot);
                 fbTargets[slot] = uint8_t(target + 1);
+                fbElems[slot] = elementOf(dtype);
             }
         }
         nir_metadata_preserve(impl, nir_metadata_control_flow);
@@ -1256,7 +1276,7 @@ bool compileVariant(Translation& t, PassOrder order, std::string* why, bool nonU
     clock.mark("lower_io_to_temporaries", nir);
     ir3_finalize_nir(compiler, &nirOptions, nir);
     clock.mark("ir3_finalize_nir", nir);
-    if (!lowerFbRead(nir, t.fbTargets, why)) return false;
+    if (!lowerFbRead(nir, t.fbTargets, t.fbElems, why)) return false;
 
     t.shader = static_cast<ir3_shader*>(rzalloc_size(nullptr, sizeof(ir3_shader)));
     t.shader->compiler = compiler;
@@ -3118,7 +3138,7 @@ std::unique_ptr<CompiledStage> compileStageOnce(const void* bitcode, size_t size
         kt = KernelTexture{};
         kt.kind = kTexSampled;
         kt.dim = kTexDim2D;
-        kt.element = kElemFloat;
+        kt.element = t.fbElems[i];
         kt.read = 1;
         kt.fbTarget = t.fbTargets[i];
         out->stage.k.numTextureSlots = std::max(out->stage.k.numTextureSlots, i + 1);

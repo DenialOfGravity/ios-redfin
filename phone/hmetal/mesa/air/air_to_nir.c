@@ -2499,18 +2499,24 @@ translate_input(struct air_ctx *c, const struct air_md *node, unsigned *next_var
          return air_error(c, "interface: an air.render_target input without a target");
       if (n >= MAX_DRAW_BUFFERS)
          return air_error(c, "interface: air.render_target input %u", (unsigned)n);
-      /* Only a float target. The lowering hands back floats converted from the
-       * attachment's format, so an int4 or uint4 `[[color(n)]]` would arrive as the
-       * wrong value rather than the wrong type -- and nothing would say so. The corpus
-       * declares float4, half4 and float and nothing else, so the refusal is a guard on
-       * a case not yet seen rather than a gap with modules behind it.
+      /* Float or integer render-target fetch (GPU-14: Rive Metal PLS reads uint
+       * [[color(1..3)]] alongside half4 [[color(0)]]). dest_type carries the signed/
+       * unsigned/float class so compiler.cpp's lowerFbRead emits isam with the
+       * matching type instead of float-converting integer attachment bits.
        */
+      const struct air_type *sc = air_type_scalar(t);
+      bool is_flt = air_type_is_float(sc);
+      bool is_int = sc->kind == AIR_TYPE_INT;
       unsigned bits = air_nir_bit_size(c, t);
-      if (!air_type_is_float(air_type_scalar(t)) || (bits != 16 && bits != 32)) {
-         const char *tn = md_key_str(node, "air.arg_type_name");
+      const char *tn = md_key_str(node, "air.arg_type_name");
+      if ((!is_flt && !is_int) ||
+          (is_flt && bits != 16 && bits != 32) ||
+          (is_int && bits != 8 && bits != 16 && bits != 32)) {
          return air_error(c, "interface: an air.render_target input of type %s",
                           tn ? tn : "?");
       }
+      nir_alu_type dtype = is_flt ? nir_type_float32
+                                  : (tn && tn[0] == 'u') ? nir_type_uint32 : nir_type_int32;
 
       nir_io_semantics sem = {
          .location = FRAG_RESULT_DATA0 + n,
@@ -2525,13 +2531,18 @@ translate_input(struct air_ctx *c, const struct air_md *node, unsigned *next_var
          .fb_fetch_output_coherent = true,
       };
       nir_def *fetched = nir_load_output(&c->b, 4, 32, nir_imm_int(&c->b, 0),
-                                         .dest_type = nir_type_float32,
+                                         .dest_type = dtype,
                                          .io_semantics = sem);
       unsigned want = air_nir_components(t);
       if (want < 4)
          fetched = nir_trim_vector(&c->b, fetched, want);
       if (bits == 16)
-         fetched = nir_f2f16(&c->b, fetched);
+         fetched = is_flt ? nir_f2f16(&c->b, fetched)
+                          : (dtype == nir_type_uint32 ? nir_u2u16(&c->b, fetched)
+                                                      : nir_i2i16(&c->b, fetched));
+      else if (bits == 8)
+         fetched = dtype == nir_type_uint32 ? nir_u2u8(&c->b, fetched)
+                                            : nir_i2i8(&c->b, fetched);
 
       /* nir_shader_gather_info does not run on this path -- ir3 calls it only for a
        * binning variant -- so what it would have set from the intrinsic
