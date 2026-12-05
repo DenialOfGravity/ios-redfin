@@ -1156,3 +1156,56 @@ TEST(c_api_known_mask_fast_path) {
     CHECK(std::memcmp(r1, r2, sizeof(r1)) == 0);
     CHECK_EQ(after[1] - before[1], 0.0);
 }
+TEST(c_api_zero_unbound) {
+    if (!hakios_metal_has_compiler()) return;
+    hakios_metal_device* d = hakios_metal_open_fake();
+    hakios_metal_queue* q = hakios_metal_queue_new(d);
+    std::vector<uint8_t> vsBc = readFile("out/host/kernels/tri_flat_vs.bc");
+    std::vector<uint8_t> fsBc = readFile("out/host/kernels/tri_cflat_fs.bc");
+    hakios_metal_program* p = hakios_metal_program_new_bitcode(vsBc.data(), vsBc.size(), fsBc.data(), fsBc.size(), 70);
+    CHECK(p != nullptr);
+    hakios_metal_texture* rt = hakios_metal_texture_new(d, 2, 70, 64, 64, HAKIOS_METAL_TEXTURE_USAGE_RENDER_TARGET);
+    CHECK(rt != nullptr);
+    struct hakios_metal_render_pass pass = {rt, 2, 1, {0, 0, 0, 0}, {0, 0, 0, 0}, nullptr, 0, 0, 1.0, 0, 7, 0, {}, 0, nullptr, 0, 0, 0, 0, {}, {}, 0, 0, nullptr, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
+    // Strict default (HM_ZERO_UNBOUND unset): unbound fragment constant buffer 0 is refused
+    unsetenv("HM_ZERO_UNBOUND");
+    {
+        hakios_metal_cb* cb = hakios_metal_cb_new(q);
+        CHECK_EQ(hakios_metal_cb_draw(cb, p, &pass, nullptr, nullptr, 3, 0, 3, 1, nullptr, nullptr, 0, nullptr, nullptr, 0), -1);
+        hakios_metal_cb_free(cb);
+    }
+    // With HM_ZERO_UNBOUND=1: unbound constant buffer 0 pushes zeros and completes cleanly
+    setenv("HM_ZERO_UNBOUND", "1", 1);
+    {
+        hakios_metal_cb* cb = hakios_metal_cb_new(q);
+        CHECK_EQ(hakios_metal_cb_draw(cb, p, &pass, nullptr, nullptr, 3, 0, 3, 1, nullptr, nullptr, 0, nullptr, nullptr, 0), 0);
+        hakios_metal_cb_commit(cb, nullptr, nullptr);
+        hakios_metal_cb_wait(cb);
+        CHECK(hakios_metal_cb_status(cb) == HAKIOS_METAL_COMPLETED);
+        hakios_metal_cb_free(cb);
+    }
+    // Compute: fill_id with unbound buffer 1 (constant) completes under HM_ZERO_UNBOUND=1
+    std::vector<uint8_t> csBc = readFile("out/host/kernels/fill_id.bc");
+    hakios_metal_kernel* k = hakios_metal_kernel_compile_bitcode(csBc.data(), csBc.size());
+    CHECK(k != nullptr);
+    hakios_metal_buffer* outBuf = hakios_metal_buffer_new(d, 256 * sizeof(uint32_t));
+    {
+        hakios_metal_cb* cb = hakios_metal_cb_new(q);
+        const unsigned grid[3] = {16, 1, 1}, local[3] = {8, 1, 1};
+        hakios_metal_buffer* bufs[1] = {outBuf};
+        uint64_t offs[1] = {0};
+        int rc = hakios_metal_cb_dispatch_threads(cb, k, grid, local, bufs, offs, 1, nullptr, 0, nullptr, 0);
+        CHECK_EQ(rc, 0);
+        hakios_metal_cb_commit(cb, nullptr, nullptr);
+        hakios_metal_cb_wait(cb);
+        CHECK(hakios_metal_cb_status(cb) == HAKIOS_METAL_COMPLETED);
+        hakios_metal_cb_free(cb);
+    }
+    unsetenv("HM_ZERO_UNBOUND");
+    hakios_metal_buffer_free(outBuf);
+    hakios_metal_kernel_free(k);
+    hakios_metal_texture_free(rt);
+    hakios_metal_program_free(p);
+    hakios_metal_queue_free(q);
+    hakios_metal_close(d);
+}
