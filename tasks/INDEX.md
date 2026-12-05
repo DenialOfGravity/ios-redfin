@@ -39,7 +39,6 @@ The task file is the truth. Live view with activity and STALE flags: `pa tasks` 
 | [MED-05](MED-05.md) | Camera: ultra-wide, flash and anti-banding validation | unassigned | tier 2 of 4 | 3/5 / 2/5 | heavy | Owner: one bright-light anti-banding check and a flash photo in a dim room. | nothing |
 | [PWR-04](PWR-04.md) | Charging: charger detection and fast-charge policy | unassigned | tier 2 of 4 | 3/5 / 3/5 | light | Owner plugs a wall charger (and USB-PD charger if available). | nothing |
 | [TEL-05](TEL-05.md) | Proximity: on during calls, off otherwise | unassigned | tier 2 of 4 | 3/5 / 3/5 | heavy (calls) | One test call. | nothing |
-| [GPU-15](GPU-15.md) | Owner decision on `GPU-03` `HM_PREFIX_CACHE` policy & residual `Measure` depth-clear store action | unassigned | tier 4 of 4 | 2/5 / 2/5 | light | yes (decision on `GPU-03` `HM_PREFIX_CACHE` stale-pixel / parallax policy) | GPU-14 |
 | [KMV-02](KMV-02.md) | Move the fingerprint / QSEECOM path into the kernel | unassigned | tier 3 of 4 | 3/5 / 4/5 | heavy | Re-enrol a finger at the end if the template store has to move. | nothing |
 | [KMV-03](KMV-03.md) | fastrpcd audit (ADSP FastRPC) | unassigned | tier 3 of 4 | 2/5 / 2/5 | light | no | nothing |
 | [KMV-06](KMV-06.md) | Camera sensor control and 3A timing in the kernel | unassigned | tier 3 of 4 | 3/5 / 4/5 | heavy | no | nothing |
@@ -52,6 +51,7 @@ The task file is the truth. Live view with activity and STALE flags: `pa tasks` 
 | [SYS-06](SYS-06.md) | Give iOS all 8 GB of RAM | unassigned | tier 3 of 4 | 3/5 / 4/5 | heavy (boots) | no | nothing |
 | [TEL-07](TEL-07.md) | MMS send and receive | unassigned | tier 3 of 4 | 3/5 / 3/5 | heavy | Owner sends an MMS to the port and receives one (SFR data cap: tiny images). | nothing |
 | [TEL-08](TEL-08.md) | Personal Hotspot | unassigned | tier 3 of 4 | 3/5 / 4/5 | heavy | Owner connects a second device to the hotspot. | NET-02 (helps) |
+| [GPU-15](GPU-15.md) | Owner decision on `GPU-03` `HM_PREFIX_CACHE` policy & residual `Measure` depth-clear store action | unassigned | tier 4 of 4 | 2/5 / 2/5 | light | yes (decision on `GPU-03` `HM_PREFIX_CACHE` stale-pixel / parallax policy) | GPU-14 |
 | [MED-07](MED-07.md) | Research & design: AppleJPEGDriver hardware JPEG codec backed by SM7250 cam_jpeg | unassigned | tier 4 of 4 | 2/5 (hardware JPEG offload for 12 MP Camera bursts & Photos; Kryo 475 NEON CPU JPEG is already fast) / 4/5 | none for Phase 1 (research & benchmark planning); heavy for Phase 2 (SM7250 cam_jpeg bring-up + tests) | no | nothing |
 | [NET-05](NET-05.md) | AirDrop / AWDL research | unassigned | tier 4 of 4 | 2/5 / 5/5 | none | no | nothing |
 | [PWR-05](PWR-05.md) | Wireless and reverse charging research | unassigned | tier 4 of 4 | 1/5 / 4/5 | none | no | PWR-04 |
@@ -63,7 +63,7 @@ The task file is the truth. Live view with activity and STALE flags: `pa tasks` 
 | [TEL-10](TEL-10.md) | VoLTE / Wi-Fi calling research | unassigned | tier 4 of 4 | 2/5 / 5/5 | none | no | nothing |
 | [TEL-11](TEL-11.md) | Mobile data activation retry storm (CommCenter ~290 % CPU, phone at 75-78 °C) | unassigned | - | 5 / 3 | light (read-only diagnosis first; one owner action) | yes: toggle Cellular Data off/on once (step 1); confirm the SIM's data plan still has allowance | nothing |
 
-## done (46)
+## done (47)
 
 | Task | Title | Owner | Priority | Value / complexity | Phone | Owner needed | Depends on |
 |---|---|---|---|---|---|---|---|
@@ -96,6 +96,7 @@ The task file is the truth. Live view with activity and STALE flags: `pa tasks` 
 | [TEL-02](TEL-02.md) | Native SOS / baseband node in the device tree | unassigned | tier 2 of 4 | 4/5 / 3/5 | heavy (boots) | no | nothing |
 | [TEL-03](TEL-03.md) | Signal bars on home and lock screen | unassigned | tier 2 of 4 | 3/5 / 3/5 | light | no | TEL-02 (do after; may fix this) |
 | [GPU-08](GPU-08.md) | Research & design: Metal Apple4+ / GMEM framebuffer fetch and XR10 10-bit support in HakiosMetal | antigravity | tier 3 of 4 | 3/5 (faster CoreImage/MPS/Metal apps via GMEM programmable blending + optional true 10-bit P3/XR10) / 4/5 | none for Phase 1 (research & audit); heavy for Phase 2 (HakiosMetal + hmbench + v4 bench + visual diffs) | no (optional visual check if 10-bit P3/XR10 is enabled) | GPU-06 (baseline `HakiosMetal` `fc166227a3`) |
+| [GPU-14](GPU-14.md) | Integer framebuffer fetch (Spotify/Rive PLS), optional unbound buffer tolerance (`HM_ZERO_UNBOUND`), and A620 `W5`/`W8` colour-shader root cause | antigravity | tier 3 of 4 | 4/5 / 3/5 | medium | no (remaining `GPU-03` `HM_PREFIX_CACHE` owner decision moved to `tasks/GPU-15.md`) | GPU-13 |
 | [MED-06](MED-06.md) | Speaker sound quality (tuning / CS35L41 DSP) | antigravity | tier 3 of 4 | 3/5 / 4/5 | light | Owner listening tests (Phase 1 A/B sweep + Phase 3/4 sign-off). | nothing |
 | [SEN-02](SEN-02.md) | True Tone feasibility | unassigned | tier 3 of 4 | 2/5 / 3/5 | light | no | SEN-01 |
 | [SYS-05](SYS-05.md) | Design: booting the kernel without the PC | unassigned | tier 3 of 4 | 4/5 / 4/5 | none | Owner decision required before ANY implementation (safety rule: boot images RAM-only). | nothing |
@@ -111,6 +112,5 @@ The task file is the truth. Live view with activity and STALE flags: `pa tasks` 
 | [GPU-11](GPU-11.md) | HakiosMetal Maps and Safari re-evaluation, global switches, purgeable memory, waiter QoS, upstream backports, and GPU DCVS | antigravity | P1 | 4/5 / 3/5 | heavy | no | GPU-10 |
 | [GPU-12](GPU-12.md) | HakiosMetal OOM purge recovery, memoryless MSAA/depth, dormant switch A/B, GMU slumber and DCVS v2 | antigravity | P1 | 5/5 / 2/5 | heavy | no | GPU-11 |
 | [GPU-13](GPU-13.md) | Fix Maps lazy memoryless MSAA stencil regression, eliminate HM_SPEC mask NIR-clone stalls, and add missing device capability queries | antigravity | P1 | 5/5 / 2/5 | heavy | no | GPU-08, GPU-12 |
-| [GPU-14](GPU-14.md) | Integer framebuffer fetch (Spotify/Rive PLS), optional unbound buffer tolerance (`HM_ZERO_UNBOUND`), and A620 `W5`/`W8` colour-shader root cause | antigravity | tier 3 of 4 | 4/5 / 3/5 | medium | no | GPU-13 |
 | [INT-01](INT-01.md) | One integration pass onto the rtel06b baseline, kernel as a git tree, camera 1257 as private overlay | HK-tools/claude | - | 5 / 5 | heavy at the end (boot + smoke test), owner call test | yes: the call test before main moves | nothing |
 | [TEL-12](TEL-12.md) | Eliminate in-kernel CommCenter binary patches (real ABM boot + native data-capable) | TEL-12/antigravity | P1 | 4/5 / 3/5 | heavy (CommCenter restarts + RAM-boots) | yes (SIM PIN unlock after RAM-boots; final call/SMS/data smoke confirmation if needed) | nothing |
