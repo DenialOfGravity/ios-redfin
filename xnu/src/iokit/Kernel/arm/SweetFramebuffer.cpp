@@ -3939,6 +3939,8 @@ sweet_mdp_ds_check(AppleCLCD *fb)
 }
 
 /* DSP-04: DS0/DS1 + LM sizes on (the canvas mixed as two sweet_mdp_lm_half halves) or back to ABL's. Caller flushes LM0|LM1|CTL. */
+static uint32_t sweet_mdp_ds_phase = 0; /* DSP-05 item 2: 1 = LM0 562 | LM1 563 + DS1 init_x +0.5 px */
+
 static void
 sweet_mdp_ds_set(bool on)
 {
@@ -3950,15 +3952,18 @@ sweet_mdp_ds_set(bool on)
 		uint32_t lw = SWEET_FB_LOGICAL_W, lh = SWEET_FB_LOGICAL_H;
 		uint32_t step_x = (uint32_t)(((1ULL << 21) * lw + dw) / (2u * dw));     /* 2^21 x 1125 / 1080 */
 		uint32_t step_y = (uint32_t)(((1ULL << 21) * lh + dh / 2) / dh);        /* 2^21 x 2436 / 2340 */
-		uint32_t src = lh << 16 | sweet_mdp_lm_half, dst = dh << 16 | dw;
+		uint32_t dst = dh << 16 | dw;
 		for (uint32_t n = 0; n < 2; n++) {
 			uint32_t b = MDP_DS(n);
+			uint32_t lmw = (sweet_mdp_ds_phase != 0 && (lw & 1u)) ? (n == 0 ? (lw >> 1) : ((lw + 1u) >> 1)) : sweet_mdp_lm_half;
+			uint32_t init_x = (sweet_mdp_ds_phase != 0 && (lw & 1u) && n == 1) ? (1u << 20) : 0u; /* +0.5 px in 21-bit frac */
+			uint32_t src = (lh << 16) | lmw;
 			sweet_mdp_wr(b + DS_QS(QS_STEP_Y_H), step_x & 0xffffff);
 			sweet_mdp_wr(b + DS_QS(QS_STEP_UV_H), step_x & 0xffffff);
 			sweet_mdp_wr(b + DS_QS(QS_STEP_Y_V), step_y & 0xffffff);
 			sweet_mdp_wr(b + DS_QS(QS_STEP_UV_V), step_y & 0xffffff);
-			sweet_mdp_wr(b + DS_QS(QS_INIT_Y_H), 0);
-			sweet_mdp_wr(b + DS_QS(QS_INIT_UV_H), 0);
+			sweet_mdp_wr(b + DS_QS(QS_INIT_Y_H), init_x);
+			sweet_mdp_wr(b + DS_QS(QS_INIT_UV_H), init_x);
 			sweet_mdp_wr(b + DS_QS(QS_INIT_Y_V), 0);
 			sweet_mdp_wr(b + DS_QS(QS_INIT_UV_V), 0);
 			sweet_mdp_wr(b + DS_QS(QS_PRELOAD), 0x03040304u);       /* as the VIG bilinear set-up */
@@ -4792,6 +4797,333 @@ sweet_mdp_ca(uint32_t slot)
 	return ok;
 }
 
+
+/*
+ * DSP-05 Item 5: M2Scaler hardware proof (VIG1 -> LM2 -> PP2 -> CTL1 -> WB2, plus CDM0 for RGB->NV12).
+ * Runs completely on CTL1 + LM2 + PP2 + WB2 + VIG1 so CTL0 (live panel) is never touched.
+ * Allocates two 64 KiB 32-bit physically contiguous buffers inside MDP SMMU's RW identity map (0x80000000..0xffffffff),
+ * executes 3 one-shot writeback tests:
+ *   1) BGRA 64x64 -> 32x32 scaled via VIG1 QSEED3LITE -> WB2
+ *   2) NV12 ('420v' BT.709 limited) 64x64 -> 32x32 BGRA via VIG1 CSC_10BIT + QSEED3LITE -> WB2
+ *   3) BGRA 64x64 -> 32x32 NV12 via VIG1 QSEED3LITE -> CDM0 (CSC_10BIT + CDWN2 4:2:0) -> WB2
+ * Saves and restores all touched VIG1 / LM2 / WB2 / CDM0 / CTL1 registers on exit.
+ */
+#define MDP_WB2                 0x66000u
+#define MDP_CDM0                0x7a200u
+#define WB_DST_FORMAT           0x000u
+#define WB_DST_OP_MODE          0x004u
+#define WB_DST_PACK_PATTERN     0x008u
+#define WB_DST0_ADDR            0x00cu
+#define WB_DST1_ADDR            0x010u
+#define WB_DST2_ADDR            0x014u
+#define WB_DST3_ADDR            0x018u
+#define WB_DST_YSTRIDE0         0x01cu
+#define WB_DST_YSTRIDE1         0x020u
+#define WB_DST_WRITE_CONFIG     0x048u
+#define WB_OUT_SIZE             0x074u
+#define WB_ALPHA_X_VALUE        0x078u
+#define WB_MUX                  0x150u
+#define WB_CLK_CTRL             0x178u
+#define WB_DST_ADDR_SW_STATUS   0x2b0u
+#define WB_OUT_IMAGE_SIZE       0x2c0u
+#define WB_OUT_XY               0x2c4u
+#define CTL_TOP                 0x014u
+#define CTL_START               0x01cu
+#define CTL_WB_ACTIVE           0x0ecu
+#define CTL_CDM_ACTIVE          0x0f8u
+#define CTL_WB_FLUSH            0x108u
+#define CTL_CDM_FLUSH           0x114u
+#define CDM_CSC_10_OPMODE       0x000u
+#define CDM_CDWN2_OP_MODE       0x100u
+#define CDM_CDWN2_CLAMP_OUT     0x104u
+#define CDM_CDWN2_OUT_SIZE      0x130u
+#define CDM_HDMI_PACK_OP_MODE   0x200u
+#define CDM_MUX                 0x224u
+
+static uint32_t
+sweet_wb_run_once(uint32_t srcPa, uint32_t srcUvPa, uint32_t srcStride, uint32_t srcUvStride,
+    bool srcYuv, uint32_t dstPa, uint32_t dstUvPa, uint32_t dstStride, uint32_t dstUvStride,
+    bool dstYuv, uint32_t sw, uint32_t sh, uint32_t dw, uint32_t dh, uint32_t *usOut)
+{
+	uint32_t v = MDP_VIG(1), lm = MDP_LM(2), c = MDP_CTL(1), wb = MDP_WB2, cdm = MDP_CDM0;
+	uint32_t src_sz = (sh << 16) | sw, uv_sz = ((sh >> 1) << 16) | (sw >> 1), dst_sz = (dh << 16) | dw;
+
+	/* Program VIG1 */
+	sweet_mdp_wr(v + SSPP_SRC_IMG, src_sz);
+	sweet_mdp_wr(v + SSPP_SRC_SIZE, src_sz);
+	sweet_mdp_wr(v + SSPP_SRC_XY, 0);
+	sweet_mdp_wr(v + SSPP_OUT_SIZE, dst_sz);
+	sweet_mdp_wr(v + SSPP_OUT_XY, 0);
+	sweet_mdp_wr(v + SSPP_SRC0, srcPa);
+	sweet_mdp_wr(v + SSPP_SRC1, srcYuv ? srcUvPa : 0u);
+	sweet_mdp_wr(v + SSPP_SRC2, 0);
+	sweet_mdp_wr(v + SSPP_YSTRIDE0, srcYuv ? ((srcUvStride << 16) | srcStride) : srcStride);
+	sweet_mdp_wr(v + SSPP_YSTRIDE1, 0);
+	sweet_mdp_wr(v + SSPP_FORMAT, srcYuv ? SSPP_FMT_NV12 : 0x000237ffu);
+	sweet_mdp_wr(v + SSPP_UNPACK, srcYuv ? SSPP_UNPACK_NV12 : 0x03020001u);
+	sweet_mdp_wr(v + SSPP_OP_MODE, 0);
+	for (uint32_t k = 0; k < 3; k++) {
+		sweet_mdp_wr(v + SSPP_PE(k, 0), 0);
+		sweet_mdp_wr(v + SSPP_PE(k, 1), 0);
+		sweet_mdp_wr(v + SSPP_PE(k, 2), (srcYuv && k == 1) ? uv_sz : src_sz);
+	}
+	sweet_mdp_vig_csc10(v, srcYuv, false);
+
+	/* QSEED3LITE on VIG1 */
+	uint64_t step_x = ((1ULL << 21) * sw + dw / 2) / dw;
+	uint64_t step_y = ((1ULL << 21) * sh + dh / 2) / dh;
+	uint32_t qop = 1u | (3u << 16) | (1u << 31);
+	if (srcYuv) {
+		qop |= (1u << 12) | (3u << 24);
+	} else {
+		qop |= (1u << 14) | (1u << 10) | (1u << 29);
+	}
+	sweet_mdp_wr(v + QS_STEP_Y_H, (uint32_t)step_x & 0xffffffu);
+	sweet_mdp_wr(v + QS_STEP_UV_H, (uint32_t)(srcYuv ? (step_x >> 1) : step_x) & 0xffffffu);
+	sweet_mdp_wr(v + QS_STEP_Y_V, (uint32_t)step_y & 0xffffffu);
+	sweet_mdp_wr(v + QS_STEP_UV_V, (uint32_t)(srcYuv ? (step_y >> 1) : step_y) & 0xffffffu);
+	sweet_mdp_wr(v + QS_INIT_Y_H, 0);
+	sweet_mdp_wr(v + QS_INIT_UV_H, 0);
+	sweet_mdp_wr(v + QS_INIT_Y_V, 0);
+	sweet_mdp_wr(v + QS_INIT_UV_V, 0);
+	sweet_mdp_wr(v + QS_PRELOAD, 0x03040304u);
+	sweet_mdp_wr(v + QS_SRC_SIZE, src_sz);
+	sweet_mdp_wr(v + QS_SRC_SIZE_UV, srcYuv ? uv_sz : src_sz);
+	sweet_mdp_wr(v + QS_DST_SIZE, dst_sz);
+	sweet_mdp_wr(v + QS_OP_MODE, qop);
+
+	/* LM2: single stage VIG1 opaque */
+	sweet_mdp_wr(lm + 0x00u, 0);
+	sweet_mdp_wr(lm + MDP_LM_OUT_SIZE, dst_sz);
+	sweet_mdp_wr(lm + MDP_LM_BLEND0_OP, MDP_BLEND_OPAQUE);
+	sweet_mdp_wr(lm + MDP_LM_BLEND0_ALPHA, 0x00ff0000u);
+
+	/* CDM0 (optional RGB -> NV12 4:2:0) */
+	if (dstYuv) {
+		/* Keep hardware reset BT.601 limited CSC_10BIT matrix (0x01020083..) or enable EN|DST_YUV */
+		sweet_mdp_wr(cdm + CDM_CDWN2_OUT_SIZE, dst_sz);
+		sweet_mdp_wr(cdm + CDM_CDWN2_CLAMP_OUT, 0x03ff0000u);
+		/* EN(0) | H(1) | V(2) | H_AVG(1<<3) | V_AVG(1<<5) | 8BIT(7) = 0xaf */
+		sweet_mdp_wr(cdm + CDM_CDWN2_OP_MODE, 0xafu);
+		sweet_mdp_wr(cdm + CDM_HDMI_PACK_OP_MODE, 0u);
+		sweet_mdp_wr(cdm + CDM_MUX, (sweet_mdp_rd(cdm + CDM_MUX) & ~0xfu) | 2u); /* PP2 */
+		sweet_mdp_wr(cdm + CDM_CSC_10_OPMODE, 0x5u); /* EN | DST_FMT_YUV */
+	} else {
+		sweet_mdp_wr(cdm + CDM_CSC_10_OPMODE, 0u);
+		sweet_mdp_wr(cdm + CDM_CDWN2_OP_MODE, 0u);
+		sweet_mdp_wr(cdm + CDM_MUX, (sweet_mdp_rd(cdm + CDM_MUX) & ~0xfu) | 0xfu);
+	}
+
+	/* WB2 bound to PP2 */
+	sweet_mdp_wr(wb + WB_CLK_CTRL, 1u);
+	sweet_mdp_wr(wb + WB_MUX, (sweet_mdp_rd(wb + WB_MUX) & ~0xfu) | 2u); /* PP2 */
+	sweet_mdp_wr(wb + WB_ALPHA_X_VALUE, 0xffu);
+	sweet_mdp_wr(wb + WB_DST_FORMAT, dstYuv ? SSPP_FMT_NV12 : 0x000237ffu);
+	sweet_mdp_wr(wb + WB_DST_OP_MODE, 0u);
+	sweet_mdp_wr(wb + WB_DST_PACK_PATTERN, dstYuv ? SSPP_UNPACK_NV12 : 0x03020001u);
+	sweet_mdp_wr(wb + WB_DST0_ADDR, dstPa);
+	sweet_mdp_wr(wb + WB_DST1_ADDR, dstYuv ? dstUvPa : 0u);
+	sweet_mdp_wr(wb + WB_DST2_ADDR, 0u);
+	sweet_mdp_wr(wb + WB_DST3_ADDR, 0u);
+	sweet_mdp_wr(wb + WB_DST_YSTRIDE0, dstYuv ? ((dstUvStride << 16) | dstStride) : dstStride);
+	sweet_mdp_wr(wb + WB_DST_YSTRIDE1, 0u);
+	sweet_mdp_wr(wb + WB_DST_WRITE_CONFIG, 0u);
+	sweet_mdp_wr(wb + WB_DST_ADDR_SW_STATUS, 0u);
+	sweet_mdp_wr(wb + WB_OUT_IMAGE_SIZE, dst_sz);
+	sweet_mdp_wr(wb + WB_OUT_XY, 0u);
+	sweet_mdp_wr(wb + WB_OUT_SIZE, dst_sz);
+
+	/* CTL1: stage VIG1@STAGE_0 on LM2, active WB2 (+ CDM0 if dstYuv), CMD mode, flush & start */
+	sweet_mdp_wr(c + 0x00u, 0u);
+	sweet_mdp_wr(c + 0x04u, 0u);
+	sweet_mdp_wr(c + 0x08u, 0x01000010u); /* BORDER_OUT | VIG1(bits 5:3 = 2 = STAGE_0) */
+	sweet_mdp_wr(c + 0x48u, 0u);
+	sweet_mdp_wr(c + 0x78u, 0u);
+	sweet_mdp_wr(c + CTL_TOP, (1u << 17)); /* CMD mode for one-shot WB */
+	sweet_mdp_wr(c + CTL_WB_ACTIVE, (1u << 2)); /* WB2 */
+	sweet_mdp_wr(c + CTL_CDM_ACTIVE, dstYuv ? 1u : 0u);
+	sweet_mdp_wr(c + CTL_WB_FLUSH, (1u << 2));
+	if (dstYuv) {
+		sweet_mdp_wr(c + CTL_CDM_FLUSH, 1u);
+	}
+	uint32_t flush = (1u << 1) | (1u << 8) | (1u << 16) | (1u << 17) | (dstYuv ? (1u << 26) : 0u);
+	uint64_t t0 = mach_absolute_time();
+	sweet_mdp_wr(c + MDP_CTL_FLUSH, flush);
+	sweet_mdp_wr(c + CTL_START, 1u);
+
+	/* Wait for CTL1_FLUSH to clear (up to 50 ms) */
+	uint32_t rem = flush;
+	for (uint32_t i = 0; i < 5000; i++) {
+		rem = sweet_mdp_rd(c + MDP_CTL_FLUSH);
+		if (rem == 0) {
+			break;
+		}
+		IODelay(10);
+	}
+	/* Brief settle for WB2 DMA write drain (2 ms) */
+	IODelay(2000);
+	uint64_t t1 = mach_absolute_time();
+	uint64_t ns = 0;
+	absolutetime_to_nanoseconds(t1 - t0, &ns);
+	*usOut = (uint32_t)(ns / 1000ULL);
+	return rem;
+}
+
+static void
+sweet_mdp_wb_proof(void)
+{
+	if ((sweet_mdp_rd(MDP_CTL(0) + 0x00u) & (0x7u << 3)) ||
+	    (sweet_mdp_rd(MDP_CTL(0) + 0x04u) & (0x7u << 3))) {
+		IOLog("SWEET MDP WB: VIG1 is staged on CTL0, aborting\n");
+		return;
+	}
+	const size_t bufsz = 65536;
+	IOBufferMemoryDescriptor *srcMd = IOBufferMemoryDescriptor::inTaskWithPhysicalMask(
+	    kernel_task, kIOMemoryPhysicallyContiguous, bufsz, 0xFFFFF000ULL);
+	IOBufferMemoryDescriptor *dstMd = IOBufferMemoryDescriptor::inTaskWithPhysicalMask(
+	    kernel_task, kIOMemoryPhysicallyContiguous, bufsz, 0xFFFFF000ULL);
+	if (srcMd == NULL || dstMd == NULL) {
+		IOLog("SWEET MDP WB: alloc failed\n");
+		OSSafeReleaseNULL(srcMd);
+		OSSafeReleaseNULL(dstMd);
+		return;
+	}
+	IOByteCount slen = 0, dlen = 0;
+	addr64_t srcPa64 = srcMd->getPhysicalSegment(0, &slen, kIOMemoryMapperNone);
+	addr64_t dstPa64 = dstMd->getPhysicalSegment(0, &dlen, kIOMemoryMapperNone);
+	if (srcPa64 < 0x80000000ULL || srcPa64 >= 0x100000000ULL || slen < bufsz ||
+	    dstPa64 < 0x80000000ULL || dstPa64 >= 0x100000000ULL || dlen < bufsz) {
+		IOLog("SWEET MDP WB: bad PA src=%#llx(%lu) dst=%#llx(%lu)\n",
+		    srcPa64, (unsigned long)slen, dstPa64, (unsigned long)dlen);
+		srcMd->release();
+		dstMd->release();
+		return;
+	}
+	uint32_t srcPa = (uint32_t)srcPa64, dstPa = (uint32_t)dstPa64;
+	uint8_t *srcVa = (uint8_t *)srcMd->getBytesNoCopy();
+	uint8_t *dstVa = (uint8_t *)dstMd->getBytesNoCopy();
+	IOLog("SWEET MDP WB: starting M2Scaler proof (VIG1->LM2->PP2->CTL1->WB2) srcPA=%#x dstPA=%#x\n", srcPa, dstPa);
+
+	/* Save touched VIG1 / LM2 / WB2 / CDM0 / CTL1 state */
+	uint32_t v = MDP_VIG(1), lm = MDP_LM(2), c = MDP_CTL(1), wb = MDP_WB2, cdm = MDP_CDM0;
+	uint32_t sv_src_sz = sweet_mdp_rd(v + SSPP_SRC_SIZE), sv_src_img = sweet_mdp_rd(v + SSPP_SRC_IMG);
+	uint32_t sv_src_xy = sweet_mdp_rd(v + SSPP_SRC_XY), sv_out_sz = sweet_mdp_rd(v + SSPP_OUT_SIZE);
+	uint32_t sv_out_xy = sweet_mdp_rd(v + SSPP_OUT_XY), sv_src0 = sweet_mdp_rd(v + SSPP_SRC0);
+	uint32_t sv_src1 = sweet_mdp_rd(v + SSPP_SRC1), sv_ystr0 = sweet_mdp_rd(v + SSPP_YSTRIDE0);
+	uint32_t sv_fmt = sweet_mdp_rd(v + SSPP_FORMAT), sv_unp = sweet_mdp_rd(v + SSPP_UNPACK);
+	uint32_t sv_op = sweet_mdp_rd(v + SSPP_OP_MODE), sv_qsop = sweet_mdp_rd(v + QS_OP_MODE);
+	uint32_t sv_csc = sweet_mdp_rd(v + VIG_CSC_10_BASE);
+	uint32_t sv_lm_op = sweet_mdp_rd(lm + 0x00u), sv_lm_sz = sweet_mdp_rd(lm + MDP_LM_OUT_SIZE);
+	uint32_t sv_lm_b0 = sweet_mdp_rd(lm + MDP_LM_BLEND0_OP), sv_lm_a0 = sweet_mdp_rd(lm + MDP_LM_BLEND0_ALPHA);
+	uint32_t sv_wb_mux = sweet_mdp_rd(wb + WB_MUX), sv_wb_clk = sweet_mdp_rd(wb + WB_CLK_CTRL);
+	uint32_t sv_cdm_op = sweet_mdp_rd(cdm + CDM_CSC_10_OPMODE), sv_cdm_cdwn = sweet_mdp_rd(cdm + CDM_CDWN2_OP_MODE);
+	uint32_t sv_cdm_mux = sweet_mdp_rd(cdm + CDM_MUX);
+	uint32_t sv_c_top = sweet_mdp_rd(c + CTL_TOP), sv_c_l2 = sweet_mdp_rd(c + 0x08u);
+	uint32_t sv_c_wb = sweet_mdp_rd(c + CTL_WB_ACTIVE), sv_c_cdm = sweet_mdp_rd(c + CTL_CDM_ACTIVE);
+
+	/* Test 1: BGRA 64x64 -> 32x32 (4 quadrants: TL=Red, TR=Green, BL=Blue, BR=White in BGRA) */
+	memset(srcVa, 0, bufsz);
+	memset(dstVa, 0x5a, bufsz);
+	uint32_t *sp32 = (uint32_t *)srcVa;
+	for (uint32_t y = 0; y < 64; y++) {
+		for (uint32_t x = 0; x < 64; x++) {
+			uint32_t px = (y < 32) ? (x < 32 ? 0xffff0000u : 0xff00ff00u)
+			                       : (x < 32 ? 0xff0000ffu : 0xffffffffu);
+			sp32[y * 64 + x] = px; /* BGRA in memory: B=low byte, R=byte 2, A=byte 3 -> 0xAARRGGBB */
+		}
+	}
+	flush_dcache64((addr64_t)(uintptr_t)srcVa, bufsz, FALSE);
+	flush_dcache64((addr64_t)(uintptr_t)dstVa, bufsz, FALSE);
+	uint32_t us1 = 0;
+	uint32_t rem1 = sweet_wb_run_once(srcPa, 0, 64 * 4, 0, false,
+	    dstPa, 0, 32 * 4, 0, false, 64, 64, 32, 32, &us1);
+	flush_dcache64((addr64_t)(uintptr_t)dstVa, bufsz, FALSE);
+	uint32_t *dp32 = (uint32_t *)dstVa;
+	IOLog("SWEET MDP WB T1 (BGRA 64->32): flush_rem=%#x us=%u | TL=%#010x TR=%#010x BL=%#010x BR=%#010x (exp ff0000,00ff00,0000ff,ffffff)\n",
+	    rem1, us1, dp32[4 * 32 + 4], dp32[4 * 32 + 28], dp32[28 * 32 + 4], dp32[28 * 32 + 28]);
+
+	/* Test 2: NV12 '420v' (BT.709 limited) 64x64 -> 32x32 BGRA via VIG1 CSC_10BIT + QSEED3LITE */
+	/* BT.709 limited: Red=(Y=63,Cb=102,Cr=240), Green=(Y=173,Cb=42,Cr=26), Blue=(Y=32,Cb=240,Cr=118), White=(Y=235,Cb=128,Cr=128) */
+	memset(srcVa, 0, bufsz);
+	memset(dstVa, 0x5a, bufsz);
+	uint8_t *ypl = srcVa, *uvpl = srcVa + 4096;
+	for (uint32_t y = 0; y < 64; y++) {
+		for (uint32_t x = 0; x < 64; x++) {
+			ypl[y * 64 + x] = (y < 32) ? (x < 32 ? 63u : 173u) : (x < 32 ? 32u : 235u);
+		}
+	}
+	for (uint32_t y = 0; y < 32; y++) {
+		for (uint32_t x = 0; x < 32; x++) {
+			uint8_t cb = (y < 16) ? (x < 16 ? 102u : 42u) : (x < 16 ? 240u : 128u);
+			uint8_t cr = (y < 16) ? (x < 16 ? 240u : 26u) : (x < 16 ? 118u : 128u);
+			uvpl[y * 64 + x * 2 + 0] = cb;
+			uvpl[y * 64 + x * 2 + 1] = cr;
+		}
+	}
+	flush_dcache64((addr64_t)(uintptr_t)srcVa, bufsz, FALSE);
+	flush_dcache64((addr64_t)(uintptr_t)dstVa, bufsz, FALSE);
+	uint32_t us2 = 0;
+	uint32_t rem2 = sweet_wb_run_once(srcPa, srcPa + 4096, 64, 64, true,
+	    dstPa, 0, 32 * 4, 0, false, 64, 64, 32, 32, &us2);
+	flush_dcache64((addr64_t)(uintptr_t)dstVa, bufsz, FALSE);
+	IOLog("SWEET MDP WB T2 (NV12 64->32 BGRA): flush_rem=%#x us=%u | TL=%#010x TR=%#010x BL=%#010x BR=%#010x (exp ~ff0000,~00ff00,~0000ff,~ffffff)\n",
+	    rem2, us2, dp32[4 * 32 + 4], dp32[4 * 32 + 28], dp32[28 * 32 + 4], dp32[28 * 32 + 28]);
+
+	/* Test 3: BGRA 64x64 -> 32x32 NV12 via VIG1 + CDM0 (CSC_10BIT + CDWN2) -> WB2 */
+	memset(srcVa, 0, bufsz);
+	memset(dstVa, 0x5a, bufsz);
+	for (uint32_t y = 0; y < 64; y++) {
+		for (uint32_t x = 0; x < 64; x++) {
+			sp32[y * 64 + x] = (y < 32) ? (x < 32 ? 0xffff0000u : 0xff00ff00u)
+			                            : (x < 32 ? 0xff0000ffu : 0xffffffffu);
+		}
+	}
+	flush_dcache64((addr64_t)(uintptr_t)srcVa, bufsz, FALSE);
+	flush_dcache64((addr64_t)(uintptr_t)dstVa, bufsz, FALSE);
+	uint32_t us3 = 0;
+	uint32_t rem3 = sweet_wb_run_once(srcPa, 0, 64 * 4, 0, false,
+	    dstPa, dstPa + 4096, 64, 64, true, 64, 64, 32, 32, &us3);
+	flush_dcache64((addr64_t)(uintptr_t)dstVa, bufsz, FALSE);
+	uint8_t *dy = dstVa, *duv = dstVa + 4096;
+	IOLog("SWEET MDP WB T3 (BGRA 64->32 NV12 CDM): flush_rem=%#x us=%u | TL=(Y=%u,Cb=%u,Cr=%u) TR=(Y=%u,Cb=%u,Cr=%u) BL=(Y=%u,Cb=%u,Cr=%u) BR=(Y=%u,Cb=%u,Cr=%u)\n",
+	    rem3, us3,
+	    dy[4 * 64 + 4], duv[2 * 64 + 4], duv[2 * 64 + 5],
+	    dy[4 * 64 + 28], duv[2 * 64 + 28], duv[2 * 64 + 29],
+	    dy[28 * 64 + 4], duv[14 * 64 + 4], duv[14 * 64 + 5],
+	    dy[28 * 64 + 28], duv[14 * 64 + 28], duv[14 * 64 + 29]);
+
+	/* Restore all touched registers cleanly */
+	sweet_mdp_wr(c + CTL_WB_ACTIVE, sv_c_wb);
+	sweet_mdp_wr(c + CTL_CDM_ACTIVE, sv_c_cdm);
+	sweet_mdp_wr(c + 0x08u, sv_c_l2);
+	sweet_mdp_wr(c + CTL_TOP, sv_c_top);
+	sweet_mdp_wr(wb + WB_MUX, sv_wb_mux);
+	sweet_mdp_wr(wb + WB_CLK_CTRL, sv_wb_clk);
+	sweet_mdp_wr(cdm + CDM_CSC_10_OPMODE, sv_cdm_op);
+	sweet_mdp_wr(cdm + CDM_CDWN2_OP_MODE, sv_cdm_cdwn);
+	sweet_mdp_wr(cdm + CDM_MUX, sv_cdm_mux);
+	sweet_mdp_wr(lm + 0x00u, sv_lm_op);
+	sweet_mdp_wr(lm + MDP_LM_OUT_SIZE, sv_lm_sz);
+	sweet_mdp_wr(lm + MDP_LM_BLEND0_OP, sv_lm_b0);
+	sweet_mdp_wr(lm + MDP_LM_BLEND0_ALPHA, sv_lm_a0);
+	sweet_mdp_wr(v + SSPP_SRC_SIZE, sv_src_sz);
+	sweet_mdp_wr(v + SSPP_SRC_IMG, sv_src_img);
+	sweet_mdp_wr(v + SSPP_SRC_XY, sv_src_xy);
+	sweet_mdp_wr(v + SSPP_OUT_SIZE, sv_out_sz);
+	sweet_mdp_wr(v + SSPP_OUT_XY, sv_out_xy);
+	sweet_mdp_wr(v + SSPP_SRC0, sv_src0);
+	sweet_mdp_wr(v + SSPP_SRC1, sv_src1);
+	sweet_mdp_wr(v + SSPP_YSTRIDE0, sv_ystr0);
+	sweet_mdp_wr(v + SSPP_FORMAT, sv_fmt);
+	sweet_mdp_wr(v + SSPP_UNPACK, sv_unp);
+	sweet_mdp_wr(v + SSPP_OP_MODE, sv_op);
+	sweet_mdp_wr(v + QS_OP_MODE, sv_qsop);
+	sweet_mdp_wr(v + VIG_CSC_10_BASE, sv_csc);
+
+	srcMd->release();
+	dstMd->release();
+}
+
 void
 AppleCLCD::mdpCmd(const char *s, const char *end)
 {
@@ -4879,6 +5211,18 @@ AppleCLCD::mdpCmd(const char *s, const char *end)
 				IOLog("SWEET MDP: %s on screen until p mdp restore\n", what);
 			}
 		}
+	} else if (wl == 2 && !strncmp(w, "wb", 2)) {
+		sweet_mdp_wb_proof();
+	} else if (wl == 7 && !strncmp(w, "dsphase", 7)) {
+		if (nums >= 1) {
+			sweet_mdp_ds_phase = num[0] ? 1u : 0u;
+			if (sweet_mdp.ds_on) {
+				sweet_mdp.ds_on = false;
+				sweet_mdp_ds_set(true);
+				sweet_mdp_wr(MDP_CTL(0) + MDP_CTL_FLUSH, MDP_FLUSH_LM01_CTL);
+			}
+		}
+		IOLog("SWEET MDP: dsphase=%u (ds_on=%u)\n", sweet_mdp_ds_phase, sweet_mdp.ds_on ? 1u : 0u);
 	} else if (wl == 7 && !strncmp(w, "restore", 7)) {
 		if (sweet_mdp.scan) {
 			IOLog("SWEET MDP: restore: the direct scanout owns the pipes (p scanout 0)\n");
@@ -4886,7 +5230,7 @@ AppleCLCD::mdpCmd(const char *s, const char *end)
 			sweet_mdp_restore_locked(this, "poke");
 		}
 	} else {
-		IOLog("SWEET MDP: p mdp dump | smmu [walk] | mmu [0|1] | test [SECS] | scale [SECS] | ssplit [SECS] | dma [SECS] | dmalin [SECS] | ca [SLOT [SECS]] | restore\n");
+		IOLog("SWEET MDP: p mdp dump | smmu [walk] | mmu [0|1] | wb | dsphase [0|1] | test [SECS] | scale [SECS] | ssplit [SECS] | dma [SECS] | dmalin [SECS] | ca [SLOT [SECS]] | restore\n");
 	}
 	IOLockUnlock(sweet_mdp.lock);
 }
@@ -6019,7 +6363,7 @@ sweet_scan_swap(AppleCLCD *fb, const uint8_t *rec, uint64_t now, uint32_t fence)
 					bool is1to1 = !aux.ly[0].isYuv && aux.ly[0].sw == aux.ly[0].dw && aux.ly[0].sh == aux.ly[0].dh;
 					if ((sweet_mdp_layers & 8u) && is1to1) {
 						aux.nl = 1;
-						aux.pipe[0] = (sweet_mdp_layers & 64u) ? MDP_PIPE_DMA2 : MDP_PIPE_DMA0;
+						aux.pipe[0] = MDP_PIPE_DMA0;
 					} else if (sweet_mdp_layers & (2u | 32u)) {
 						aux.nl = 1;
 						aux.pipe[0] = MDP_PIPE_VIG0;
@@ -6031,9 +6375,7 @@ sweet_scan_swap(AppleCLCD *fb, const uint8_t *rec, uint64_t now, uint32_t fence)
 			if (sweet_scan_prep_layer(fb, rec, l, s, &aux.ly[0], &why)) {
 				bool is1to1 = !aux.ly[0].isYuv && aux.ly[0].sw == aux.ly[0].dw && aux.ly[0].sh == aux.ly[0].dh;
 				aux.nl = 1;
-				aux.pipe[0] = ((sweet_mdp_layers & 8u) && is1to1)
-				    ? ((sweet_mdp_layers & 64u) ? MDP_PIPE_DMA2 : MDP_PIPE_DMA0)
-				    : MDP_PIPE_VIG0;
+				aux.pipe[0] = ((sweet_mdp_layers & 8u) && is1to1) ? MDP_PIPE_DMA0 : MDP_PIPE_VIG0;
 				ok = true;
 			}
 		}
@@ -6063,8 +6405,7 @@ sweet_scan_swap(AppleCLCD *fb, const uint8_t *rec, uint64_t now, uint32_t fence)
 				for (uint32_t i = 0; i < nbits; i++) {
 					bool is1to1 = !aux.ly[i].isYuv && aux.ly[i].sw == aux.ly[i].dw && aux.ly[i].sh == aux.ly[i].dh;
 					if (is1to1 && nextDma <= MDP_PIPE_DMA2) {
-						aux.pipe[i] = (sweet_mdp_layers & 64u) && nextDma == MDP_PIPE_DMA0 ? MDP_PIPE_DMA2 : nextDma;
-						nextDma++;
+						aux.pipe[i] = nextDma++;
 					} else if (nextVig <= maxVig) {
 						aux.pipe[i] = nextVig++;
 					} else {
