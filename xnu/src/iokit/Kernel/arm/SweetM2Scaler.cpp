@@ -86,17 +86,17 @@ void proc_selfname(char *buf, int size);
 #define M2_QS_BASE              0x00a00u
 #define M2_QS_OP_MODE           (M2_QS_BASE + 0x004u)
 #define M2_QS_STEP_Y_H          (M2_QS_BASE + 0x010u)
-#define M2_QS_STEP_UV_H         (M2_QS_BASE + 0x014u)
-#define M2_QS_STEP_Y_V          (M2_QS_BASE + 0x018u)
+#define M2_QS_STEP_Y_V          (M2_QS_BASE + 0x014u)
+#define M2_QS_STEP_UV_H         (M2_QS_BASE + 0x018u)
 #define M2_QS_STEP_UV_V         (M2_QS_BASE + 0x01cu)
-#define M2_QS_INIT_Y_H          (M2_QS_BASE + 0x040u)
-#define M2_QS_INIT_UV_H         (M2_QS_BASE + 0x044u)
-#define M2_QS_INIT_Y_V          (M2_QS_BASE + 0x048u)
-#define M2_QS_INIT_UV_V         (M2_QS_BASE + 0x04cu)
-#define M2_QS_PRELOAD           (M2_QS_BASE + 0x060u)
-#define M2_QS_SRC_SIZE          (M2_QS_BASE + 0x068u)
-#define M2_QS_SRC_SIZE_UV       (M2_QS_BASE + 0x06cu)
-#define M2_QS_DST_SIZE          (M2_QS_BASE + 0x074u)
+#define M2_QS_PRELOAD           (M2_QS_BASE + 0x020u)
+#define M2_QS_SRC_SIZE          (M2_QS_BASE + 0x040u)
+#define M2_QS_SRC_SIZE_UV       (M2_QS_BASE + 0x044u)
+#define M2_QS_DST_SIZE          (M2_QS_BASE + 0x048u)
+#define M2_QS_INIT_Y_H          (M2_QS_BASE + 0x090u)
+#define M2_QS_INIT_Y_V          (M2_QS_BASE + 0x094u)
+#define M2_QS_INIT_UV_H         (M2_QS_BASE + 0x098u)
+#define M2_QS_INIT_UV_V         (M2_QS_BASE + 0x09cu)
 #define M2_VIG_CSC_10           0x01a00u
 
 #define M2_LM2                  0x47000u
@@ -509,13 +509,16 @@ m2_hw_run_stripe(uint32_t srcIova, const struct m2_surf_geom *sg,
 	}
 	m2_write_vig_csc(srcYuv, srcCsc);
 
-	/* QSEED3LITE on VIG1 */
-	uint32_t y_filt = nearest ? 1u : 3u;
-	uint32_t qop = 1u | (y_filt << 16) | (1u << 31);
-	if (srcYuv) {
-		qop |= (1u << 12) | (y_filt << 24);
-	} else {
-		qop |= (1u << 14) | (1u << 10) | (1u << 29);
+	/* QSEED3LITE on VIG1 (bypass only on exact 1:1 RGB without subpixel phase) */
+	uint32_t qop = 0u;
+	if (srcYuv || srcCropW != dstW || srcCropH != dstH || initX != 0 || initY != 0) {
+		uint32_t y_filt = nearest ? 1u : 3u;
+		qop = 1u | (y_filt << 16) | (1u << 31);
+		if (srcYuv) {
+			qop |= (1u << 12) | (y_filt << 24);
+		} else {
+			qop |= (1u << 14) | (1u << 10) | (1u << 29);
+		}
 	}
 	sweet_mdp_wr(v + M2_QS_STEP_Y_H, stepX & 0xffffffu);
 	sweet_mdp_wr(v + M2_QS_STEP_UV_H, (srcYuv ? (stepX >> 1) : stepX) & 0xffffffu);
