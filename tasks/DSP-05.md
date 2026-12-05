@@ -140,3 +140,4 @@ layer. Make the tooling and HakiosMetal follow the display mode on their own. Cl
 - M2Scaler would need any Apple binary patched or a fallback that VideoToolbox doesn't have.
 
 ## Result log
+- 2026-12-05 19:49 DSP-05/gemini [rdsp04b (C2A1817F)]: starting:
