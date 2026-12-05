@@ -412,6 +412,7 @@ public:
 	uint64_t      fVidleKickAbs;  /* 1310: last restart (an idle period counts from the later of it and the last swap) */
 	static IOReturn vidleResumeAction(OSObject *target, void *arg0, void *arg1, void *arg2, void *arg3);
 	void          vidleKick(void);        /* 1310: restart the ticks if fVsyncIdle (without the fLock held) */
+	bool          fWantGPU;       /* sweetgpu=1 boot-arg parsed at start */
 	bool          fGPU;           /* panel switched to the GPU's stride; frames scaled to fit */
 	uint32_t      fFadeStep;      /* fade-out steps done while off */
 	bool          fPresentReq;    /* 0149: vsync asked the present thread for the latest frame */
@@ -1574,6 +1575,7 @@ AppleCLCD::start(IOService *provider)
 	/* With the GPU (sweetgpu=1) the panel later switches to 4352-byte rows: map that much. */
 	int gpu = 0;
 	PE_parse_boot_argn("sweetgpu", &gpu, sizeof(gpu));
+	fWantGPU = gpu != 0;
 	uint32_t mapRowBytes = gpu && fRowBytes < SWEET_FB_GPU_ROWBYTES ? SWEET_FB_GPU_ROWBYTES : fRowBytes;
 	fSurface = sweet_surface_create_physical(fPhys, fWidth, fHeight, mapRowBytes, SWEET_FB_FORMAT_BGRA);
 	fPixels = fSurface != NULL ? fSurface->kernelAddress() : 0;
@@ -9028,6 +9030,17 @@ IOMobileFramebufferUserClient::externalMethod(uint32_t selector, IOExternalMetho
 
 	switch (selector) {
 	case kSweetFBGetLayerDefaultSurface:
+		if (fFB->fWantGPU || sweet_surface_scan_mode() != 0) {
+			/*
+			 * DSP-02: never hand the live linear panel buffer (fSurface) back
+			 * to CoreAnimation as a default framebuffer when GPU present or
+			 * direct scanout is enabled. At 1125x2436 CA ignored it for size
+			 * mismatch; at native 1080x2340 it matches, making CA alternate
+			 * between the panel buffer and a UBWC scanSlot surface.
+			 */
+			ret = kIOReturnUnsupported;
+			break;
+		}
 		out[0] = sweet_surface_port_in_task(fFB->fSurface, fTask);
 		outCount = 1;
 		break;
