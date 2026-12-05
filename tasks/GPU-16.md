@@ -1,4 +1,4 @@
-# GPU-16: GPU pool exhaustion/fragmentation, 4K YCbCr copy OOM, Safari white-screen, Photos solid tiles, and mediaserverd refusal storm
+# GPU-16: GPU pool exhaustion/fragmentation, 4K YCbCr copy OOM, Safari white-screen, Photos thumbnail pop-in flash, and mediaserverd refusal storm
 
 | | |
 |---|---|
@@ -41,15 +41,16 @@ Owner eyeball testing on `rdsp06g` and `rdsp06h` (`kern.uuid C2481E92`, 2026-12-
    - At `00:14:24–00:14:33`, the GPU pool sat at **738–759 / 920 MB** (within 1 MB of the `160 MB` reserve ceiling!) with `backboardd` holding 235–385 MB (many `>8 MB` full-screen / `BGR10_XR` companion surfaces) and `WebKit.GPU` holding 168 MB. At `00:14:45` pool abruptly dropped `734 → 541 MB` (`-193 MB`).
    - Also check whether the blue-grey box / white screen is caused solely by GPU pool exhaustion/purging or also by WebKit `BGR10_XR` / video-layer compositing in `HakiosMetal` (check with pool headroom and with `M2Scaler` off/on).
 
-4. **Photos grid shows solid purple / solid blue thumbnail squares:**
-   - Recorded in `logs/eyeball-rdsp06h/PXL_20261205_231340933-photos-grid.mp4` (`00:13:40`) and `logs/eyeball-rdsp06h/PXL_20261205_231357080-photos-switch.mp4` (`00:13:57`): several grid tiles render as **solid purple or solid blue blocks** (and more tiles turn solid purple/blue after opening & closing a photo). Tapping a solid blue tile opens the real photo cleanly (`00:03`), proving the underlying image is intact and only the Photos thumbnail atlas/cache texture is affected.
-   - Check whether this is caused by (a) `MobileSlideShow` Metal texture allocation/upload/format or `HM_GMEM`/`HM_UBWC_MEMLESS` in HakiosMetal, (b) `AppleM2ScalerCSCDriver` `420f -> 420f` thumbnail calls (`opt=0x3040` — test A/B `kern.sweet_m2scaler=0` vs `1` vs `2`!), or (c) GPU pool pressure / tile eviction.
+4. **Photos grid thumbnails flash once when loading in / reloading (and blank tiles pop in late):**
+   - Recorded in `logs/eyeball-rdsp06h/PXL_20261205_231340933-photos-grid.mp4` (`00:13:40`) and `logs/eyeball-rdsp06h/PXL_20261205_231357080-photos-switch.mp4` (`00:13:57`): *(note: the solid purple/blue squares in the grid are actual solid-colour screenshots and display correctly once settled)*. The bug is that thumbnails **flash once when loading in or reloading** (e.g. blank white tiles popping in late on app switch / scroll, then flashing).
+   - Seen previously (pre-`DSP-06`) and still present on `rdsp06h` even after gating `MobileSlideShow`'s `DMA0` swapchain writes (`aux 50/55/8/9, to 0`).
+   - Check: (a) `MobileSlideShow` Metal texture upload (`replaceRegion:`) / CPU-to-GPU cache flush timing or mipmap/atlas staging in HakiosMetal, (b) `HM_PURGE` / GPU pool eviction forcing thumbnail reloads when `MobileSlideShow` hits `191–195 MB` (`68` `<8M` allocs = `167 MB`).
 
 ## Evidence & Artifacts (untracked in `logs/`)
 
 - Videos (copied to `logs/eyeball-rdsp06h/`):
-  - `logs/eyeball-rdsp06h/PXL_20261205_231340933-photos-grid.mp4` — Photos grid solid purple/blue tiles; tapping a blue tile opens the real photo cleanly
-  - `logs/eyeball-rdsp06h/PXL_20261205_231357080-photos-switch.mp4` — App switcher into Photos grid showing solid purple/blue tiles
+  - `logs/eyeball-rdsp06h/PXL_20261205_231340933-photos-grid.mp4` — Photos grid thumbnails flashing when loading/reloading (solid purple/blue squares are real screenshots)
+  - `logs/eyeball-rdsp06h/PXL_20261205_231357080-photos-switch.mp4` — App switcher into Photos showing blank tiles popping in late and flashing
   - `logs/eyeball-rdsp06h/PXL_20261205_231432362-safari-youtube.mp4` — Safari YouTube search OK → video page solid white + blue-grey video box while audio plays
 - Kernel logs from the exact same `rdsp06h` (`C2481E92`) boot:
   - `logs/netlog-20261206-000910.txt` (186 MB; covers `00:09–00:17` including all 3 videos, pool client dumps at `00:15:36–00:15:38`, and 997,130 `mediaserverd` refusals)
@@ -65,8 +66,8 @@ Owner eyeball testing on `rdsp06g` and `rdsp06h` (`kern.uuid C2481E92`, 2026-12-
    - Why does `mediaserverd` allocate ~252–256 MB at boot and then spin infinitely on `294,912 B` refusals? Check `kern.sweet_gpu_cap_mb` (256 MB), `kern.sweet_gpu_reserve_mb` (160 MB), reuse-cache drain, and rate-limiting / backpressure on repeated `HakiosMetal` buffer refusals so `mediaserverd` can never flood klog at 908 KB/s or peg CPU at 98%.
 3. **Root-cause Safari YouTube white screen & blue-grey player box:**
    - Reproduce YouTube search → video watch page while logging `WebKit.GPU` / `backboardd` allocations, `HM_PURGE`, `BGR10_XR`, and `VIG0` NV12 / video layer state; test A/B with larger pool headroom and with `kern.sweet_m2scaler=0` vs `1`.
-4. **Root-cause Photos solid purple / solid blue thumbnail squares:**
-   - A/B test Photos grid with `kern.sweet_m2scaler=0` vs `1` vs `2` (rules in/out `M2Scaler` `420f->420f` `opt=0x3040` thumbnails!), and check `MobileSlideShow` HakiosMetal texture uploads/formats/refusals.
+4. **Root-cause Photos thumbnail pop-in / reload flash:**
+   - Trace `MobileSlideShow` thumbnail texture uploads (`replaceRegion:` / `IOSurface` cache sync / mipmaps / `HM_PURGE` reloads) in HakiosMetal to eliminate the one-frame flash when tiles load or reload.
 5. **Verify Gallery video playback end-to-end:**
    - Verify both 1080p (`IMG_0308.MOV`, `IMG_0303.MOV`) and 4K (`IMG_0309.MOV`) playback inside Photos (`MobileSlideShow`) with zero `33177600 B` refusals and zero `mediaserverd` OOM storms.
 
@@ -74,7 +75,7 @@ Owner eyeball testing on `rdsp06g` and `rdsp06h` (`kern.uuid C2481E92`, 2026-12-
 
 - Gallery 1080p and 4K video playback works cleanly in Photos with zero `HakiosMetal: refused` / `SWEET GPU: pool: no ...` errors.
 - Safari YouTube search → video watch page renders video and page UI reliably (no white screen or solid blue-grey player box).
-- Photos grid shows real thumbnails with zero solid purple/blue tiles across scrolling and opening/closing photos.
+- Photos grid thumbnails load/reload cleanly without flashing on pop-in or scroll.
 - `mediaserverd` never enters a GPU refusal spin loop under Photos + Safari + Camera multi-app load.
 - Owner eyeball verification passes.
 
