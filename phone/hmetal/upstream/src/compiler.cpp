@@ -24,6 +24,7 @@
 // Mesa's headers carry their own C++ guards (and templates behind them: no extern "C" around these) and are not clean
 // under -Wextra, so the Makefile hands them in as system headers (tools/compiler.mk)
 #include "nir.h"
+#include "nir_control_flow.h"
 #include "nir_air.h"
 #include "ir3/ir3_compiler.h"
 #include "ir3/ir3_nir.h"
@@ -52,7 +53,7 @@ bool compileManifestEntry(const void*, size_t, std::string* why, const FunctionC
     return false;
 }
 
-std::unique_ptr<CompiledKernel> compileAir(const void*, size_t, std::string* why, const FunctionConstants&) {
+std::unique_ptr<CompiledKernel> compileAir(const void*, size_t, std::string* why, const FunctionConstants&, bool) {
     *why = "no compiler in this build: it is linked in with MESA_BUILD= (tools/compiler.mk), and was not";
     return nullptr;
 }
@@ -1118,14 +1119,124 @@ struct PhaseClock {
     }
 };
 
-bool compileVariant(Translation& t, PassOrder order, std::string* why) {
+
+// (GPU-08) HM_NONUNIFORM_TG: lower non-uniform compute dispatchThreads:threadsPerThreadgroup:.
+// Runs right after nir_lower_compute_system_values(nir, {.has_base_workgroup_id = false}) so
+// global_invocation_id is already (wg_id * wg_size + local_id) without base_workgroup_id, leaving
+// ir3_driver_params_cs.base_group_{x,y,z} (params[4..6]) free to carry exact threadsPerGrid.
+bool isNumWgOrWgSize(const nir_def* d, nir_intrinsic_op op) {
+    if (d == nullptr || d->parent_instr->type != nir_instr_type_intrinsic) return false;
+    return nir_instr_as_intrinsic(d->parent_instr)->intrinsic == op;
+}
+
+bool isSideEffectWrite(nir_intrinsic_op op) {
+    switch (op) {
+    case nir_intrinsic_store_ssbo:
+    case nir_intrinsic_ssbo_atomic:
+    case nir_intrinsic_ssbo_atomic_swap:
+    case nir_intrinsic_store_global:
+    case nir_intrinsic_global_atomic:
+    case nir_intrinsic_global_atomic_swap:
+    case nir_intrinsic_image_store:
+    case nir_intrinsic_image_atomic:
+    case nir_intrinsic_image_atomic_swap:
+    case nir_intrinsic_bindless_image_store:
+    case nir_intrinsic_bindless_image_atomic:
+    case nir_intrinsic_bindless_image_atomic_swap:
+        return true;
+    default:
+        return false;
+    }
+}
+
+void lowerNonUniformGrid(nir_shader* nir) {
+    nir_function_impl* impl = nir_shader_get_entrypoint(nir);
+    if (impl == nullptr) return;
+
+    nir_builder b = nir_builder_at(nir_before_impl(impl));
+    nir_def* tpg = nir_load_base_workgroup_id(&b, 32);
+
+    // 1. Replace AIR_SV_THREADS_PER_GRID (emitted by air_to_nir as imul(load_num_workgroups, load_workgroup_size))
+    bool hasBarrier = usesSubgroup(nir);
+    std::vector<nir_intrinsic_instr*> writes;
+    nir_foreach_block(block, impl) {
+        nir_foreach_instr_safe(instr, block) {
+            if (instr->type == nir_instr_type_alu) {
+                nir_alu_instr* alu = nir_instr_as_alu(instr);
+                if (alu->op == nir_op_imul && alu->def.num_components == 3 && alu->def.bit_size == 32) {
+                    nir_def* s0 = alu->src[0].src.ssa;
+                    nir_def* s1 = alu->src[1].src.ssa;
+                    if ((isNumWgOrWgSize(s0, nir_intrinsic_load_num_workgroups) && isNumWgOrWgSize(s1, nir_intrinsic_load_workgroup_size)) ||
+                        (isNumWgOrWgSize(s1, nir_intrinsic_load_num_workgroups) && isNumWgOrWgSize(s0, nir_intrinsic_load_workgroup_size))) {
+                        nir_def_rewrite_uses(&alu->def, tpg);
+                        nir_instr_remove(instr);
+                        continue;
+                    }
+                }
+            } else if (instr->type == nir_instr_type_intrinsic) {
+                nir_intrinsic_instr* intr = nir_instr_as_intrinsic(instr);
+                if (intr->intrinsic == nir_intrinsic_barrier && nir_intrinsic_execution_scope(intr) != SCOPE_NONE) {
+                    hasBarrier = true;
+                } else if (isSideEffectWrite(intr->intrinsic)) {
+                    writes.push_back(intr);
+                }
+            }
+        }
+    }
+
+    // 2. Compute inBounds = gid.x < tpg.x && gid.y < tpg.y && gid.z < tpg.z
+    nir_def* gid = nir_iadd(&b, nir_imul(&b, nir_load_workgroup_id(&b), nir_load_workgroup_size(&b)), nir_load_local_invocation_id(&b));
+    nir_def* inX = nir_ult(&b, nir_channel(&b, gid, 0), nir_channel(&b, tpg, 0));
+    nir_def* inY = nir_ult(&b, nir_channel(&b, gid, 1), nir_channel(&b, tpg, 1));
+    nir_def* inZ = nir_ult(&b, nir_channel(&b, gid, 2), nir_channel(&b, tpg, 2));
+    nir_def* inBounds = nir_iand(&b, nir_iand(&b, inX, inY), inZ);
+
+    if (!hasBarrier) {
+        // Barrier-free kernel: wrap the entire body in if (inBounds) so OOB lanes skip all loads & stores cleanly
+        nir_cf_list body;
+        nir_cf_extract(&body, nir_after_instr(inBounds->parent_instr), nir_after_impl(impl));
+        b.cursor = nir_after_instr(inBounds->parent_instr);
+        nir_if* nif = nir_push_if(&b, inBounds);
+        nir_cf_reinsert(&body, nir_before_cf_list(&nif->then_list));
+        nir_pop_if(&b, nif);
+    } else {
+        // Barrier-bearing or subgroup kernel: keep barriers uniform across all lanes; guard only side-effecting writes/atomics
+        for (nir_intrinsic_instr* intr : writes) {
+            const bool hasDest = nir_intrinsic_infos[intr->intrinsic].has_dest;
+            nir_cf_list one;
+            nir_cursor after = nir_cf_extract(&one, nir_before_instr(&intr->instr), nir_after_instr(&intr->instr));
+            b.cursor = after;
+            nir_if* nif = nir_push_if(&b, inBounds);
+            nir_cf_reinsert(&one, nir_before_cf_list(&nif->then_list));
+            if (hasDest) {
+                nir_push_else(&b, nif);
+                nir_def* zero = nir_imm_zero(&b, intr->def.num_components, intr->def.bit_size);
+                nir_pop_if(&b, nif);
+                nir_def* phi = nir_if_phi(&b, &intr->def, zero);
+                nir_def_rewrite_uses_after(&intr->def, phi, phi->parent_instr);
+            } else {
+                nir_pop_if(&b, nif);
+            }
+        }
+    }
+    nir_metadata_preserve(impl, nir_metadata_none);
+}
+
+bool compileVariant(Translation& t, PassOrder order, std::string* why, bool nonUniform = false) {
     ir3_compiler* compiler = theCompiler();
     nir_shader* nir = t.nir;
     PhaseClock clock;
     clock.mark("(start)", nir);
     // what the consumer owes before ir3: the front end emits NIR's own system values, as the SPIR-V one does
     nir_lower_system_values(nir);
-    nir_lower_compute_system_values(nir, nullptr);   // a no-op outside compute, run for every stage as ir3_cmdline.c runs it
+    if (order == PassOrder::kCompute && nonUniform) {
+        nir_lower_compute_system_values_options csOpts{};
+        csOpts.has_base_workgroup_id = false;
+        nir_lower_compute_system_values(nir, &csOpts);
+        lowerNonUniformGrid(nir);
+    } else {
+        nir_lower_compute_system_values(nir, nullptr);   // a no-op outside compute, run for every stage as ir3_cmdline.c runs it
+    }
     // [[point_coord]] is a varying the hardware fills for a point sprite (VPC_VARYING_PS_REPL_MODE), not a system value
     // ir3 knows: left as load_point_coord, ir3 reports "Unhandled intrinsic" and then reaches unreachable(), which a
     // release build turns into a trap in the application -- backboardd, for CoreAnimation's fixed_frag_lph_cpf. turnip
@@ -1574,7 +1685,7 @@ std::string noCompilerText() {
 
 namespace {
 // (redfin hm-int3) one compile of a kernel, no cache; the caller holds the compiler (compileAirFresh's CompileTurn)
-std::unique_ptr<CompiledKernel> compileAirOnce(const void* bitcode, size_t size, std::string* why, const FunctionConstants& constants) {
+std::unique_ptr<CompiledKernel> compileAirOnce(const void* bitcode, size_t size, std::string* why, const FunctionConstants& constants, bool nonUniform = false) {
     if (theCompiler() == nullptr) {
         refuse(why, noCompilerText());
         return nullptr;
@@ -1592,7 +1703,7 @@ std::unique_ptr<CompiledKernel> compileAirOnce(const void* bitcode, size_t size,
     if (!walkTextures(t.nir, out->kernel, &highestSampler, why)) return nullptr;
     if (!nullTextures(t, out->kernel, false, why)) return nullptr;
     if (!inlineSamplersOf(t, &out->inlineSamplers, why)) return nullptr;
-    if (!compileVariant(t, PassOrder::kCompute, why)) return nullptr;
+    if (!compileVariant(t, PassOrder::kCompute, why, nonUniform)) return nullptr;
     KernelHome home{out->kernel, out->words, out->immediates, out->resources, out->name, out->listing};
     if (!fillKernel(t, home, highestSampler, why)) return nullptr;
     out->ir3 = ir3StatsOf(t.v);   // (ws-hm-perf)
@@ -2648,10 +2759,10 @@ std::unique_ptr<CompiledKernel> kernelMemoFind(const std::string& key) {
     return kernelCacheParse(*blob);
 }
 // a compile, no cache, counted as compileStageFresh counts one
-std::unique_ptr<CompiledKernel> compileAirFresh(const void* bitcode, size_t size, std::string* why, const FunctionConstants& constants) {
+std::unique_ptr<CompiledKernel> compileAirFresh(const void* bitcode, size_t size, std::string* why, const FunctionConstants& constants, bool nonUniform = false) {
     CompileTurn turn;
     const uint64_t began = nowNs(), cpu0 = threadCpuNs();
-    std::unique_ptr<CompiledKernel> k = compileAirOnce(bitcode, size, why, constants);
+    std::unique_ptr<CompiledKernel> k = compileAirOnce(bitcode, size, why, constants, nonUniform);
     tStats.compileNs += nowNs() - began;
     tStats.cpuNs += threadCpuNs() - cpu0;
     tStats.misses++;
@@ -2659,7 +2770,7 @@ std::unique_ptr<CompiledKernel> compileAirFresh(const void* bitcode, size_t size
 }
 // HM_CACHE_VERIFY for a kernel read from the memo, the cache or a seed (verifyLater's counters and words)
 void verifyKernelLater(const std::string& name, const std::string& where, const CompiledKernel& cached, const void* bitcode, size_t size,
-                       const FunctionConstants& constants) {
+                       const FunctionConstants& constants, bool nonUniform = false) {
     const unsigned every = verifyEvery();
     if (every == 0 || gVerifyHits.fetch_add(1) % every != 0) return;
     auto bc = std::make_shared<std::string>(static_cast<const char*>(bitcode), size);
@@ -2670,7 +2781,7 @@ void verifyKernelLater(const std::string& name, const std::string& where, const 
     runDetached([=] {
         tBackground = true;
         std::string why;
-        std::unique_ptr<CompiledKernel> fresh = compileAirFresh(bc->data(), bc->size(), &why, constants);
+        std::unique_ptr<CompiledKernel> fresh = compileAirFresh(bc->data(), bc->size(), &why, constants, nonUniform);
         const unsigned checked = gVerifyChecked.fetch_add(1) + 1;
         if (fresh == nullptr) {
             render::notify("hm-cache: verify " + shown + " (" + where + ", kernel): compiles no more: " + why);
@@ -2691,12 +2802,15 @@ void verifyKernelLater(const std::string& name, const std::string& where, const 
 }
 }  // namespace
 
-std::unique_ptr<CompiledKernel> compileAirImpl(const void* bitcode, size_t size, std::string* why, const FunctionConstants& constants) {   // (ws-hm-perf: compileAir below)
-    const std::string name = stageCacheName(bitcode, size, constants, kKernelCacheTag, nullptr);
+constexpr uint32_t kKernelNonUniformCacheTag = kKernelCacheTag - 1u;
+
+std::unique_ptr<CompiledKernel> compileAirImpl(const void* bitcode, size_t size, std::string* why, const FunctionConstants& constants, bool nonUniform = false) {   // (ws-hm-perf: compileAir below)
+    const uint32_t cacheTag = nonUniform ? kKernelNonUniformCacheTag : kKernelCacheTag;
+    const std::string name = stageCacheName(bitcode, size, constants, cacheTag, nullptr);
     std::string memoKey = name;
     if (memoKey.empty() && memoOn()) {
         Hash128 h;
-        const uint32_t chip[3] = {a6xx::chip().chipId, codegenFlags(), kKernelCacheTag};
+        const uint32_t chip[3] = {a6xx::chip().chipId, codegenFlags(), cacheTag};
         h.mix(chip, sizeof(chip));
         h.mix(bitcode, size);
         for (const FunctionConstant& c : constants) {
@@ -2709,7 +2823,7 @@ std::unique_ptr<CompiledKernel> compileAirImpl(const void* bitcode, size_t size,
         tStats.hits++;
         tStats.memoHits++;
         totalsAdd(6, 1);   // (redfin hm-trace)
-        verifyKernelLater(name, "memo", *k, bitcode, size, constants);
+        verifyKernelLater(name, "memo", *k, bitcode, size, constants, nonUniform);
         return k;
     }
     const std::string cached = stageCacheWritable(name);
@@ -2722,7 +2836,7 @@ std::unique_ptr<CompiledKernel> compileAirImpl(const void* bitcode, size_t size,
             totalsAdd(2, 1), totalsAdd(3, uint64_t(d));
             if (hakios::trace::on()) hakios::trace::event("kernel-disk", k->name + " " + traceStageName(name), trT0, d, blob.size());
             memoKeep(memoKey, std::move(blob));
-            verifyKernelLater(name, "cache", *k, bitcode, size, constants);
+            verifyKernelLater(name, "cache", *k, bitcode, size, constants, nonUniform);
             return k;
         }
     }
@@ -2741,12 +2855,12 @@ std::unique_ptr<CompiledKernel> compileAirImpl(const void* bitcode, size_t size,
                 totalsAdd(4, 1), totalsAdd(5, uint64_t(d));
                 if (hakios::trace::on()) hakios::trace::event("kernel-seed", k->name + " " + traceStageName(name), trT0, d, blob.size());
                 memoKeep(memoKey, std::move(blob));
-                verifyKernelLater(name, "seed " + dir, *k, bitcode, size, constants);
+                verifyKernelLater(name, "seed " + dir, *k, bitcode, size, constants, nonUniform);
                 return k;
             }
         }
     }
-    std::unique_ptr<CompiledKernel> k = compileAirFresh(bitcode, size, why, constants);
+    std::unique_ptr<CompiledKernel> k = compileAirFresh(bitcode, size, why, constants, nonUniform);
     {   // (redfin hm-trace)
         const int64_t d = hakios::trace::nowNs() - trT0;
         totalsAdd(0, 1), totalsAdd(1, uint64_t(d));
@@ -2756,7 +2870,7 @@ std::unique_ptr<CompiledKernel> compileAirImpl(const void* bitcode, size_t size,
     }
     if (k != nullptr) {
         std::string blob = kernelCacheBlob(*k);
-        if (!cached.empty() && writeFileAtomically(cached, blob)) stageManifestSave(name, bitcode, size, constants, kKernelCacheTag, nullptr);
+        if (!cached.empty() && writeFileAtomically(cached, blob)) stageManifestSave(name, bitcode, size, constants, cacheTag, nullptr);
         memoKeep(memoKey, std::move(blob));
     }
     return k;
@@ -2764,7 +2878,8 @@ std::unique_ptr<CompiledKernel> compileAirImpl(const void* bitcode, size_t size,
 
 bool compileManifestEntry(const void* bitcode, size_t size, std::string* why, const FunctionConstants& constants, uint32_t iboBase,
                           const KnownBuffer* known) {
-    if (iboBase == kKernelCacheTag) return compileAir(bitcode, size, why, constants) != nullptr;
+    if (iboBase == kKernelCacheTag) return compileAir(bitcode, size, why, constants, false) != nullptr;
+    if (iboBase == kKernelNonUniformCacheTag) return compileAir(bitcode, size, why, constants, true) != nullptr;
     return compileStage(bitcode, size, why, constants, iboBase, known) != nullptr;
 }
 
@@ -3176,10 +3291,10 @@ std::unique_ptr<CompiledStage> compileStage(const void* bitcode, size_t size, st
     return s;
 }
 
-std::unique_ptr<CompiledKernel> compileAir(const void* bitcode, size_t size, std::string* why, const FunctionConstants& constants) {
-    if (!perf::on(perf::kShaders)) return compileAirImpl(bitcode, size, why, constants);
+std::unique_ptr<CompiledKernel> compileAir(const void* bitcode, size_t size, std::string* why, const FunctionConstants& constants, bool nonUniform) {
+    if (!perf::on(perf::kShaders)) return compileAirImpl(bitcode, size, why, constants, nonUniform);
     const int64_t t0 = hakios::trace::nowNs();
-    std::unique_ptr<CompiledKernel> k = compileAirImpl(bitcode, size, why, constants);
+    std::unique_ptr<CompiledKernel> k = compileAirImpl(bitcode, size, why, constants, nonUniform);
     if (k != nullptr) perfShader(k->name, k->kernel, k->ir3, 2, hakios::trace::nowNs() - t0);
     return k;
 }

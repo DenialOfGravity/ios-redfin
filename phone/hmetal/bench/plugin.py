@@ -5918,6 +5918,131 @@ HM_GPU12_EDITS = [
 ]
 
 
+# (GPU-08 Phase 2) HM_NONUNIFORM_TG (default 1), HM_APPLE3 (default 0 for A/B), HM_QUAD_OPS (default 0 for A/B).
+HM_GPU08_EDITS = [
+    ('static int\nhm_memless_lazy_on(void)',
+     '/* (GPU-08) HM_NONUNIFORM_TG=1 (default): support dispatchThreads:threadsPerThreadgroup: with arbitrary grid sizes */\n'
+     'static int\nhm_nonuniform_tg_on(void)\n{\n\tstatic int on = -1;\n\n'
+     '\tif (on < 0) {\n\t\tconst char *e = getenv("HM_NONUNIFORM_TG");\n\n'
+     '\t\ton = e == NULL || e[0] == \'\\0\' || atoi(e) != 0;\n\t}\n\treturn on;\n}\n\n'
+     '/* (GPU-08) HM_APPLE3=1 (default 0 for A/B): expose MTLGPUFamilyApple3/Common2 & FeatureSet3_v1..v4 (keeping HM_XR10=0, HM_VTMTS=0, Safari HM_CA_B3A8=0) */\n'
+     'static int\nhm_apple3_on(void)\n{\n\tstatic int on = -1;\n\n'
+     '\tif (on < 0) {\n\t\tconst char *e = getenv("HM_APPLE3");\n\n'
+     '\t\ton = e != NULL && atoi(e) != 0;\n\t}\n\treturn on;\n}\n\n'
+     '/* (GPU-08) HM_QUAD_OPS=1 (default 0 for A/B): expose exact 4-lane quad shuffle/broadcast queries */\n'
+     'static int\nhm_quad_ops_on(void)\n{\n\tstatic int on = -1;\n\n'
+     '\tif (on < 0) {\n\t\tconst char *e = getenv("HM_QUAD_OPS");\n\n'
+     '\t\ton = e != NULL && atoi(e) != 0;\n\t}\n\treturn on;\n}\n\n'
+     'static int\nhm_memless_lazy_on(void)'),
+    ('\tstruct objc_super sup = { self, class_getSuperclass([HakiosMetalDevice class]) };\n'
+     '\treturn ((BOOL (*)(struct objc_super *, SEL, MTLFeatureSet))objc_msgSendSuper)(&sup, _cmd, featureSet);\n'
+     '}\n',
+     '\tif (hm_apple3_on() && (featureSet == (MTLFeatureSet)4 || featureSet == (MTLFeatureSet)7 ||\n'
+     '\t    featureSet == (MTLFeatureSet)10 || featureSet == (MTLFeatureSet)14)) {\n'
+     '\t\tHM_ONCE("HM_APPLE3=1: answered YES to iOS_GPUFamily3 feature set\\n");\n'
+     '\t\treturn YES;\n'
+     '\t}\n'
+     '\tstruct objc_super sup = { self, class_getSuperclass([HakiosMetalDevice class]) };\n'
+     '\treturn ((BOOL (*)(struct objc_super *, SEL, MTLFeatureSet))objc_msgSendSuper)(&sup, _cmd, featureSet);\n'
+     '}\n'),
+    ('\tstruct objc_super sup = { self, class_getSuperclass([HakiosMetalDevice class]) };\n'
+     '\treturn ((BOOL (*)(struct objc_super *, SEL, MTLGPUFamily))objc_msgSendSuper)(&sup, _cmd, family);\n'
+     '}\n',
+     '\tif (hm_apple3_on() && (family == (MTLGPUFamily)1003 || family == (MTLGPUFamily)3002)) {\n'
+     '\t\tif (family == (MTLGPUFamily)1003 && !hm_ca_b3a8_on() && hm_caller_is_quartzcore(__builtin_return_address(0))) {\n'
+     '\t\t\treturn NO;   /* preserve Safari/WebKit HM_CA_B3A8=0 */\n'
+     '\t\t}\n'
+     '\t\tHM_ONCE("HM_APPLE3=1: answered YES to MTLGPUFamilyApple3/Common2\\n");\n'
+     '\t\treturn YES;\n'
+     '\t}\n'
+     '\tstruct objc_super sup = { self, class_getSuperclass([HakiosMetalDevice class]) };\n'
+     '\treturn ((BOOL (*)(struct objc_super *, SEL, MTLGPUFamily))objc_msgSendSuper)(&sup, _cmd, family);\n'
+     '}\n\n'
+     '/* (GPU-08) Non-uniform threadgroups & optional 4-lane quad ops */\n'
+     '- (BOOL)supportsNonUniformThreadgroupSize { return hm_nonuniform_tg_on() ? YES : NO; }\n'
+     '- (BOOL)supportsQuadGroup { return hm_quad_ops_on() ? YES : NO; }\n'
+     '- (BOOL)isQuadDataSharingSupported { return hm_quad_ops_on() ? YES : NO; }\n'
+     '- (BOOL)supportsQuadShufflesAndBroadcast { return hm_quad_ops_on() ? YES : NO; }\n'),
+    ('- (void)dispatchThreads:(MTLSize)threads threadsPerThreadgroup:(MTLSize)size\n'
+     '{\n'
+     '\tHMT(HMT_COMPUTE, _commandBuffer);   /* (redfin hm-trace) */\n'
+     '\tMTLSize groups;\n\n'
+     '\tif (size.width == 0 || size.height == 0 || size.depth == 0 || threads.width % size.width != 0 ||\n'
+     '\t    threads.height % size.height != 0 || threads.depth % size.depth != 0) {\n'
+     '\t\thm_print("refused: %lux%lux%lu threads do not divide into groups of %lux%lux%lu; the command buffer is failed\\n",\n'
+     '\t\t\t (unsigned long)threads.width, (unsigned long)threads.height, (unsigned long)threads.depth,\n'
+     '\t\t\t (unsigned long)size.width, (unsigned long)size.height, (unsigned long)size.depth);\n'
+     '\t\thakios_metal_cb_refuse([_commandBuffer hakiosCommandBuffer], "a thread grid that does not divide into its threadgroups");\n'
+     '\t\treturn;\n'
+     '\t}\n'
+     '\tgroups = MTLSizeMake(threads.width / size.width, threads.height / size.height, threads.depth / size.depth);\n'
+     '\t[self dispatchThreadgroups:groups threadsPerThreadgroup:size];\n'
+     '}\n',
+     '- (void)hakiosDispatchThreads:(MTLSize)grid threadsPerThreadgroup:(MTLSize)threads\n'
+     '{\n'
+     '\thakios_metal_cb *cb = [_commandBuffer hakiosCommandBuffer];\n'
+     '\thakios_metal_buffer *buffers[HM_MAX_BUFFERS];\n'
+     '\tuint64_t offsets[HM_MAX_BUFFERS];\n'
+     '\thakios_metal_texture *textures[HM_MAX_TEXTURES];\n'
+     '\thakios_metal_sampler *samplers[HM_MAX_SAMPLERS];\n'
+     '\tconst unsigned g[3] = { (unsigned)grid.width, (unsigned)grid.height, (unsigned)grid.depth };\n'
+     '\tconst unsigned t[3] = { (unsigned)threads.width, (unsigned)threads.height, (unsigned)threads.depth };\n\n'
+     '\tif (_pipeline == nil) {\n'
+     '\t\thm_print("refused: a dispatch with no pipeline state; the command buffer is failed\\n");\n'
+     '\t\thakios_metal_cb_refuse(cb, "a dispatch with no pipeline state");\n'
+     '\t\treturn;\n'
+     '\t}\n'
+     '\tif (_refused[0] != \'\\0\') {\n'
+     '\t\thm_print("refused: this dispatch, because %s; the command buffer is failed\\n", _refused);\n'
+     '\t\thakios_metal_cb_refuse(cb, _refused);\n'
+     '\t\treturn;\n'
+     '\t}\n'
+     '\tfor (unsigned i = 0; i < _highest; i++) {\n'
+     '\t\tbuffers[i] = _buffers[i] != nil ? [_buffers[i] hakiosBuffer] : NULL;\n'
+     '\t\toffsets[i] = _offsets[i];\n'
+     '\t}\n'
+     '\tfor (unsigned i = 0; i < _highestTexture; i++) {\n'
+     '\t\ttextures[i] = _textures[i] != nil ? [_textures[i] hakiosTexture] : NULL;\n'
+     '\t}\n'
+     '\tfor (unsigned i = 0; i < _highestSampler; i++) {\n'
+     '\t\tsamplers[i] = _samplers[i] != nil ? [_samplers[i] hakiosSampler] : NULL;\n'
+     '\t}\n'
+     '\thakios_metal_cb_set_threadgroup_length(cb, (unsigned)_threadgroupLength);\n'
+     '\tif (hakios_metal_cb_dispatch_threads(cb, [_pipeline hakiosKernel], g, t, buffers, offsets, _highest,\n'
+     '\t    textures, _highestTexture, samplers, _highestSampler) != 0) {\n'
+     '\t\thm_print("refused: a non-uniform dispatch of %s over %ux%ux%u threads (group %ux%ux%u): %s\\n",\n'
+     '\t\t\t hakios_metal_kernel_name([_pipeline hakiosKernel]), g[0], g[1], g[2], t[0], t[1], t[2], hakios_metal_error());\n'
+     '\t\thakios_metal_cb_refuse(cb, hakios_metal_error());\n'
+     '\t}\n'
+     '}\n\n'
+     '- (void)dispatchThreads:(MTLSize)threads threadsPerThreadgroup:(MTLSize)size\n'
+     '{\n'
+     '\tHMT(HMT_COMPUTE, _commandBuffer);   /* (redfin hm-trace) */\n'
+     '\tMTLSize groups;\n\n'
+     '\tif (size.width == 0 || size.height == 0 || size.depth == 0) {\n'
+     '\t\thm_print("refused: zero threadgroup size %lux%lux%lu in dispatchThreads\\n",\n'
+     '\t\t\t (unsigned long)size.width, (unsigned long)size.height, (unsigned long)size.depth);\n'
+     '\t\thakios_metal_cb_refuse([_commandBuffer hakiosCommandBuffer], "zero threadgroup size in dispatchThreads");\n'
+     '\t\treturn;\n'
+     '\t}\n'
+     '\tif (threads.width == 0 || threads.height == 0 || threads.depth == 0) return;\n'
+     '\tif (threads.width % size.width == 0 && threads.height % size.height == 0 && threads.depth % size.depth == 0) {\n'
+     '\t\tgroups = MTLSizeMake(threads.width / size.width, threads.height / size.height, threads.depth / size.depth);\n'
+     '\t\t[self dispatchThreadgroups:groups threadsPerThreadgroup:size];\n'
+     '\t\treturn;\n'
+     '\t}\n'
+     '\tif (!hm_nonuniform_tg_on()) {\n'
+     '\t\thm_print("refused: %lux%lux%lu threads do not divide into groups of %lux%lux%lu; the command buffer is failed\\n",\n'
+     '\t\t\t (unsigned long)threads.width, (unsigned long)threads.height, (unsigned long)threads.depth,\n'
+     '\t\t\t (unsigned long)size.width, (unsigned long)size.height, (unsigned long)size.depth);\n'
+     '\t\thakios_metal_cb_refuse([_commandBuffer hakiosCommandBuffer], "a thread grid that does not divide into its threadgroups");\n'
+     '\t\treturn;\n'
+     '\t}\n'
+     '\t[self hakiosDispatchThreads:threads threadsPerThreadgroup:size];\n'
+     '}\n'),
+]
+
+
 def main():
     src = apply(open(sys.argv[1]).read())
     src, scopes = hmt_scopes(src)   # (redfin hm-trace)
@@ -5936,6 +6061,7 @@ def main():
     src = apply(src, HM_GPU10_EDITS)   # (GPU-10) upstream d7170b7f buffer_holds_region
     src = apply(src, HM_GPU11_EDITS)   # (GPU-11) upstream 9fb61a08 ATX watermark + purgeable memory + memory-pressure source
     src = apply(src, HM_GPU12_EDITS)   # (GPU-12) HM_MEMLESS_LAZY zero-allocation memoryless textures
+    src = apply(src, HM_GPU08_EDITS)   # (GPU-08) HM_NONUNIFORM_TG, HM_APPLE3, HM_QUAD_OPS
     open(sys.argv[2], 'w').write(src)
     print('plugin.py: %d edits, %d hm-trace scopes, %d plug-fast edits, %d nouc edits, %d phase2 edits' % (
         len(EDITS), sum(scopes.values()), len(HM_PLUGCPU_EDITS), len(HM_NOUC_EDITS), len(PHASE2_EDITS)))

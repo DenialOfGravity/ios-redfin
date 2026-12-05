@@ -339,7 +339,11 @@ struct hakios_metal_library {
     MetalLibrary lib;
 };
 struct hakios_metal_kernel {
-    std::shared_ptr<CompiledKernel> kernel;   // shared with every command buffer that dispatched it and has not completed
+    std::shared_ptr<CompiledKernel> kernel;       // uniform kernel (shared with every command buffer that dispatched it)
+    std::vector<uint8_t> bitcode;                 // (GPU-08) saved for lazy non-uniform variant compilation
+    FunctionConstants constants;
+    std::mutex nuLock;
+    std::shared_ptr<CompiledKernel> nonUniform;   // compiled lazily on first non-multiple dispatchThreads
 };
 struct hakios_metal_queue {
     std::shared_ptr<CommandQueue> queue;
@@ -841,6 +845,11 @@ hakios_metal_kernel* hakios_metal_kernel_compile_bitcode_constants(const void* b
     }
     auto* r = new hakios_metal_kernel;
     r->kernel = std::move(k);
+    if (bitcode != nullptr && size != 0) {
+        const auto* bp = static_cast<const uint8_t*>(bitcode);
+        r->bitcode.assign(bp, bp + size);
+    }
+    r->constants = constantsOf(constants, count);
     return r;
 }
 
@@ -2090,7 +2099,7 @@ int hakios_metal_cb_generate_mipmaps(hakios_metal_cb* cb, hakios_metal_texture* 
 namespace {
 // the dispatches' shared half: the bindings from the C tables, the dispatch itself (DO), and what has to live until
 // the GPU is done with it
-int dispatchWith(hakios_metal_cb* cb, hakios_metal_kernel* k, hakios_metal_buffer* const* buffers, const uint64_t* offsets, unsigned count,
+int dispatchWith(hakios_metal_cb* cb, const std::shared_ptr<CompiledKernel>& ck, hakios_metal_buffer* const* buffers, const uint64_t* offsets, unsigned count,
                  hakios_metal_texture* const* textures, unsigned textureCount, hakios_metal_sampler* const* samplers, unsigned samplerCount,
                  const std::function<bool(const Bindings&)>& dispatch) {
     Bindings b;
@@ -2110,16 +2119,16 @@ int dispatchWith(hakios_metal_cb* cb, hakios_metal_kernel* k, hakios_metal_buffe
         if (samplers[i] != nullptr) b.samplers[i] = &samplers[i]->sampler;
     }
     // the kernel's own constexpr samplers at the indices the front end gave them (past the API's)
-    for (const auto& [index, sampler] : k->kernel->inlineSamplers) {
+    for (const auto& [index, sampler] : ck->inlineSamplers) {
         if (b.samplers.size() <= index) b.samplers.resize(index + 1, nullptr);
         b.samplers[index] = &sampler;
     }
     // the encoder's threadgroup memory goes past the kernel's static arrays, where the front end put the argument
-    if (k->kernel->hasThreadgroupArg) b.sharedBytes = k->kernel->threadgroupArgBase + cb->threadgroupLength;
+    if (ck->hasThreadgroupArg) b.sharedBytes = ck->threadgroupArgBase + cb->threadgroupLength;
     // the members of its argument buffers, from what the sets hold, at the indices the front end gave them
     std::vector<std::shared_ptr<const void>> members;
     std::string whyMembers;
-    if (!bindArgumentBuffers(k->kernel->resources, &b, &members, &whyMembers)) {
+    if (!bindArgumentBuffers(ck->resources, &b, &members, &whyMembers)) {
         failed(whyMembers);
         cb->cb->refuse(whyMembers);
         return -1;
@@ -2143,7 +2152,7 @@ int dispatchWith(hakios_metal_cb* cb, hakios_metal_kernel* k, hakios_metal_buffe
             }
         }
     }
-    cb->cb->keepAlive(k->kernel);   // the words the dispatch names live until the GPU is done with them
+    cb->cb->keepAlive(ck);   // the words the dispatch names live until the GPU is done with them
     return 0;
 }
 }  // namespace
@@ -2154,8 +2163,55 @@ int hakios_metal_cb_dispatch2(hakios_metal_cb* cb, hakios_metal_kernel* k, const
                               hakios_metal_sampler* const* samplers, unsigned samplerCount) {
     syncAll(cb);
     const uint32_t g[3] = {groups[0], groups[1], groups[2]}, t[3] = {threads[0], threads[1], threads[2]};
-    return dispatchWith(cb, k, buffers, offsets, count, textures, textureCount, samplers, samplerCount,
+    return dispatchWith(cb, k->kernel, buffers, offsets, count, textures, textureCount, samplers, samplerCount,
                         [&](const Bindings& b) { return cb->cb->dispatch(k->kernel->kernel, g, t, b); });
+}
+
+int hakios_metal_cb_dispatch_threads(hakios_metal_cb* cb, hakios_metal_kernel* k, const unsigned gridThreads[3], const unsigned threads[3],
+                                     hakios_metal_buffer* const* buffers, const uint64_t* offsets, unsigned count,
+                                     hakios_metal_texture* const* textures, unsigned textureCount,
+                                     hakios_metal_sampler* const* samplers, unsigned samplerCount) {
+    syncAll(cb);
+    if (threads[0] == 0 || threads[1] == 0 || threads[2] == 0) {
+        failed("zero threadgroup dimension in dispatchThreads");
+        return -1;
+    }
+    if (gridThreads[0] == 0 || gridThreads[1] == 0 || gridThreads[2] == 0) return 0;
+    const bool even = (gridThreads[0] % threads[0] == 0) && (gridThreads[1] % threads[1] == 0) && (gridThreads[2] % threads[2] == 0);
+    if (even) {
+        const unsigned g[3] = {gridThreads[0] / threads[0], gridThreads[1] / threads[1], gridThreads[2] / threads[2]};
+        return hakios_metal_cb_dispatch2(cb, k, g, threads, buffers, offsets, count, textures, textureCount, samplers, samplerCount);
+    }
+    std::shared_ptr<CompiledKernel> nu;
+    {
+        std::lock_guard<std::mutex> lg(k->nuLock);
+        if (k->nonUniform == nullptr) {
+            if (k->bitcode.empty()) {
+                failed("non-uniform dispatchThreads requires AIR bitcode");
+                return -1;
+            }
+            std::string why;
+            std::unique_ptr<CompiledKernel> compiled = compileAir(k->bitcode.data(), k->bitcode.size(), &why, k->constants, true);
+            if (compiled == nullptr) {
+                failed(why);
+                return -1;
+            }
+            k->nonUniform = std::move(compiled);
+        }
+        nu = k->nonUniform;
+    }
+    const uint32_t g[3] = {
+        (gridThreads[0] + threads[0] - 1u) / threads[0],
+        (gridThreads[1] + threads[1] - 1u) / threads[1],
+        (gridThreads[2] + threads[2] - 1u) / threads[2],
+    };
+    const uint32_t t[3] = {threads[0], threads[1], threads[2]};
+    compute::Options opts;
+    opts.gridThreads[0] = gridThreads[0];
+    opts.gridThreads[1] = gridThreads[1];
+    opts.gridThreads[2] = gridThreads[2];
+    return dispatchWith(cb, nu, buffers, offsets, count, textures, textureCount, samplers, samplerCount,
+                        [&](const Bindings& b) { return cb->cb->dispatch(nu->kernel, g, t, b, nullptr, opts); });
 }
 
 int hakios_metal_cb_dispatch_indirect(hakios_metal_cb* cb, hakios_metal_kernel* k, hakios_metal_buffer* args, uint64_t argsOffset, const unsigned threads[3],
@@ -2164,7 +2220,7 @@ int hakios_metal_cb_dispatch_indirect(hakios_metal_cb* cb, hakios_metal_kernel* 
                                       hakios_metal_sampler* const* samplers, unsigned samplerCount) {
     syncAll(cb);
     const uint32_t t[3] = {threads[0], threads[1], threads[2]};
-    const int r = dispatchWith(cb, k, buffers, offsets, count, textures, textureCount, samplers, samplerCount,
+    const int r = dispatchWith(cb, k->kernel, buffers, offsets, count, textures, textureCount, samplers, samplerCount,
                                [&](const Bindings& b) { return cb->cb->dispatchIndirect(k->kernel->kernel, *args->buffer, argsOffset, t, b); });
     if (r == 0) cb->cb->keep(args->buffer);   // the GPU reads the counts out of it as it runs
     return r;
