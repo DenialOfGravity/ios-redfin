@@ -94,6 +94,8 @@ void sweet_cpufreq_boost(int why);              /* 0970: bsd/dev/sweet_cpufreq.c
 void sweet_cpufreq_frame(void);                 /* 1037: kern.sweet_gov_framehold */
 extern int sweet_fb_early_retire;               /* 1035: bsd/dev/sweet_gpu.c, kern.sweet_fb_early_retire */
 void flush_dcache64(addr64_t addr, unsigned count, int phys);
+int sweet_gpu_pool_alloc(uint64_t bytes, uint64_t *pa);
+void sweet_gpu_pool_free(uint64_t pa, uint64_t bytes);
 /* DSP-01: MDP SMMU bank-2 stage-1 (bsd/dev/sweet_vmmu.c) */
 int sweet_mdpmmu_enable(void);
 int sweet_mdpmmu_disable(void);
@@ -4978,30 +4980,26 @@ sweet_mdp_wb_proof(void)
 		return;
 	}
 	const size_t bufsz = 65536;
-	IOBufferMemoryDescriptor *srcMd = IOBufferMemoryDescriptor::inTaskWithPhysicalMask(
-	    kernel_task, kIOMemoryPhysicallyContiguous, bufsz, 0xFFFFF000ULL);
-	IOBufferMemoryDescriptor *dstMd = IOBufferMemoryDescriptor::inTaskWithPhysicalMask(
-	    kernel_task, kIOMemoryPhysicallyContiguous, bufsz, 0xFFFFF000ULL);
-	if (srcMd == NULL || dstMd == NULL) {
-		IOLog("SWEET MDP WB: alloc failed\n");
-		OSSafeReleaseNULL(srcMd);
-		OSSafeReleaseNULL(dstMd);
+	const size_t totalsz = bufsz * 2;
+	uint64_t poolPa = 0;
+	if (sweet_gpu_pool_alloc(totalsz, &poolPa) != 0 || poolPa < 0x80000000ULL || poolPa + totalsz > 0x100000000ULL) {
+		IOLog("SWEET MDP WB: gpu pool alloc failed (pa=%#llx)\n", poolPa);
+		if (poolPa != 0) {
+			sweet_gpu_pool_free(poolPa, totalsz);
+		}
 		return;
 	}
-	IOByteCount slen = 0, dlen = 0;
-	addr64_t srcPa64 = srcMd->getPhysicalSegment(0, &slen, kIOMemoryMapperNone);
-	addr64_t dstPa64 = dstMd->getPhysicalSegment(0, &dlen, kIOMemoryMapperNone);
-	if (srcPa64 < 0x80000000ULL || srcPa64 >= 0x100000000ULL || slen < bufsz ||
-	    dstPa64 < 0x80000000ULL || dstPa64 >= 0x100000000ULL || dlen < bufsz) {
-		IOLog("SWEET MDP WB: bad PA src=%#llx(%lu) dst=%#llx(%lu)\n",
-		    srcPa64, (unsigned long)slen, dstPa64, (unsigned long)dlen);
-		srcMd->release();
-		dstMd->release();
+	IOMemoryDescriptor *md = IOMemoryDescriptor::withPhysicalAddress(poolPa, totalsz, kIODirectionInOut);
+	IOMemoryMap *map = md != NULL ? md->map(kIOMapWriteCombineCache) : NULL;
+	if (map == NULL) {
+		IOLog("SWEET MDP WB: map failed (pa=%#llx)\n", poolPa);
+		OSSafeReleaseNULL(md);
+		sweet_gpu_pool_free(poolPa, totalsz);
 		return;
 	}
-	uint32_t srcPa = (uint32_t)srcPa64, dstPa = (uint32_t)dstPa64;
-	uint8_t *srcVa = (uint8_t *)srcMd->getBytesNoCopy();
-	uint8_t *dstVa = (uint8_t *)dstMd->getBytesNoCopy();
+	uint32_t srcPa = (uint32_t)poolPa, dstPa = (uint32_t)(poolPa + bufsz);
+	uint8_t *srcVa = (uint8_t *)map->getVirtualAddress();
+	uint8_t *dstVa = srcVa + bufsz;
 	IOLog("SWEET MDP WB: starting M2Scaler proof (VIG1->LM2->PP2->CTL1->WB2) srcPA=%#x dstPA=%#x\n", srcPa, dstPa);
 
 	/* Save touched VIG1 / LM2 / WB2 / CDM0 / CTL1 state */
@@ -5032,12 +5030,11 @@ sweet_mdp_wb_proof(void)
 			sp32[y * 64 + x] = px; /* BGRA in memory: B=low byte, R=byte 2, A=byte 3 -> 0xAARRGGBB */
 		}
 	}
-	flush_dcache64((addr64_t)(uintptr_t)srcVa, bufsz, FALSE);
-	flush_dcache64((addr64_t)(uintptr_t)dstVa, bufsz, FALSE);
+	__asm__ volatile ("dsb sy" ::: "memory");
 	uint32_t us1 = 0;
 	uint32_t rem1 = sweet_wb_run_once(srcPa, 0, 64 * 4, 0, false,
 	    dstPa, 0, 32 * 4, 0, false, 64, 64, 32, 32, &us1);
-	flush_dcache64((addr64_t)(uintptr_t)dstVa, bufsz, FALSE);
+	__asm__ volatile ("dsb sy" ::: "memory");
 	uint32_t *dp32 = (uint32_t *)dstVa;
 	IOLog("SWEET MDP WB T1 (BGRA 64->32): flush_rem=%#x us=%u | TL=%#010x TR=%#010x BL=%#010x BR=%#010x (exp ff0000,00ff00,0000ff,ffffff)\n",
 	    rem1, us1, dp32[4 * 32 + 4], dp32[4 * 32 + 28], dp32[28 * 32 + 4], dp32[28 * 32 + 28]);
@@ -5060,12 +5057,11 @@ sweet_mdp_wb_proof(void)
 			uvpl[y * 64 + x * 2 + 1] = cr;
 		}
 	}
-	flush_dcache64((addr64_t)(uintptr_t)srcVa, bufsz, FALSE);
-	flush_dcache64((addr64_t)(uintptr_t)dstVa, bufsz, FALSE);
+	__asm__ volatile ("dsb sy" ::: "memory");
 	uint32_t us2 = 0;
 	uint32_t rem2 = sweet_wb_run_once(srcPa, srcPa + 4096, 64, 64, true,
 	    dstPa, 0, 32 * 4, 0, false, 64, 64, 32, 32, &us2);
-	flush_dcache64((addr64_t)(uintptr_t)dstVa, bufsz, FALSE);
+	__asm__ volatile ("dsb sy" ::: "memory");
 	IOLog("SWEET MDP WB T2 (NV12 64->32 BGRA): flush_rem=%#x us=%u | TL=%#010x TR=%#010x BL=%#010x BR=%#010x (exp ~ff0000,~00ff00,~0000ff,~ffffff)\n",
 	    rem2, us2, dp32[4 * 32 + 4], dp32[4 * 32 + 28], dp32[28 * 32 + 4], dp32[28 * 32 + 28]);
 
@@ -5078,12 +5074,11 @@ sweet_mdp_wb_proof(void)
 			                            : (x < 32 ? 0xff0000ffu : 0xffffffffu);
 		}
 	}
-	flush_dcache64((addr64_t)(uintptr_t)srcVa, bufsz, FALSE);
-	flush_dcache64((addr64_t)(uintptr_t)dstVa, bufsz, FALSE);
+	__asm__ volatile ("dsb sy" ::: "memory");
 	uint32_t us3 = 0;
 	uint32_t rem3 = sweet_wb_run_once(srcPa, 0, 64 * 4, 0, false,
 	    dstPa, dstPa + 4096, 64, 64, true, 64, 64, 32, 32, &us3);
-	flush_dcache64((addr64_t)(uintptr_t)dstVa, bufsz, FALSE);
+	__asm__ volatile ("dsb sy" ::: "memory");
 	uint8_t *dy = dstVa, *duv = dstVa + 4096;
 	IOLog("SWEET MDP WB T3 (BGRA 64->32 NV12 CDM): flush_rem=%#x us=%u | TL=(Y=%u,Cb=%u,Cr=%u) TR=(Y=%u,Cb=%u,Cr=%u) BL=(Y=%u,Cb=%u,Cr=%u) BR=(Y=%u,Cb=%u,Cr=%u)\n",
 	    rem3, us3,
@@ -5120,8 +5115,9 @@ sweet_mdp_wb_proof(void)
 	sweet_mdp_wr(v + QS_OP_MODE, sv_qsop);
 	sweet_mdp_wr(v + VIG_CSC_10_BASE, sv_csc);
 
-	srcMd->release();
-	dstMd->release();
+	map->release();
+	md->release();
+	sweet_gpu_pool_free(poolPa, totalsz);
 }
 
 void
