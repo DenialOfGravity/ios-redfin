@@ -25,3 +25,7 @@ Evidence: rdsp05d p mdp wb T1/T2/T3 pixel-exact
 ### L6 · 2026-12-05 23:31 · DSP-06/gemini · rdsp06g (E155B2F2) · observed
 SM7250 DPU 6.2 CDM0 ON->OFF on CTL1 requires flushing CTL_CDM_FLUSH=1 + CTL_FLUSH BIT(26) when clearing CTL_CDM_ACTIVE=0; otherwise CDM0 stays shadow-active while CDM_MUX=0xf deadlocks WB2_DONE on subsequent non-YUV frames
 Evidence: rdsp06d/rdsp06f klog + rdsp06g 159/159 HW frames to=0 across p mdp wb <-> m2test transitions
+
+### L7 · 2026-12-05 23:31 · DSP-06/gemini · rdsp06g (E155B2F2) · observed
+IOSurfaceAccelerator TransformSurfaceData (sel 1, 0x170B): +0x08..0x1f is {callback, refCon1, refCon2} delivered via sendAsyncResult64(arg0=refCon2); +0x28..0x47 are 4x uint64 16.16 srcRect; +0x20 options has bit0=FlipV, bit1=FlipH, bit2=RotCW90, bit30=ZeroFill (border zero-fill outside dstRect, NOT skip-copy); IOSurfaceAcceleratorCapabilitiesDict entries must all be OSNumber (64-bit)
+Evidence: iOS 16.7.16 IOSurfaceAccelerator/VideoToolbox/AppleJPEG/QuartzCore disasm + verified live on rdsp06g
