@@ -55,3 +55,4 @@ Ship a complete, zero-regression `AppleM2ScalerCSCDriver` (`IOSurfaceAccelerator
 
 ## Result log
 - 2026-12-05 22:07 DSP-06/gemini [rdsp05d (60B407F9)]: starting: auditing IOSurfaceAccelerator ABI, RW MDP SMMU slots, and WB2_DONE completion
+- 2026-12-05 22:31 DSP-06/gemini [rdsp06a1 (94802A4F)]: Step 2 verified on rdsp06a1: WB2_DONE completion 34-68us (was 2.3ms), DST_ALPHA_X=0xff exact on T1/T2, T3 CDM NV12 exact, 64MB RW MDP SMMU slots at 0x40000000 ready
