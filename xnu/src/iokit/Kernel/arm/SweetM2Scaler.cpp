@@ -193,9 +193,9 @@ struct __attribute__((packed)) m2_transform_req {
 	uint16_t writeOnlyBlueCr;       /* +0x92 */
 };
 
-#define M2_OPT_FLIP_H           (1ULL << 0)
-#define M2_OPT_FLIP_V           (1ULL << 1)
-#define M2_OPT_ROT_MASK         (0x3cULL)       /* bits 2..5: rotation */
+#define M2_OPT_FLIP_V           (1ULL << 0)     /* verified VT 0x194ccdc48: FlipVerticalOrientation */
+#define M2_OPT_FLIP_H           (1ULL << 1)     /* verified VT 0x194ccdc50: FlipHorizontalOrientation */
+#define M2_OPT_ROT_MASK         (0x3cULL)       /* bit 2 (0x4) = RotationCW90; 180 = 0x3; 270CW = 0x7 */
 #define M2_OPT_NEAREST          (1ULL << 7)
 #define M2_OPT_SKIP_ASYNC       (1ULL << 10)
 #define M2_OPT_ALPHA_OVERRIDE   (1ULL << 18)
@@ -709,20 +709,28 @@ static void
 m2_apply_border_fill(uint8_t *dstBase, const struct m2_surf_geom *dg, const struct m2_transform_req *req,
     uint32_t dstX, uint32_t dstY, uint32_t dstW, uint32_t dstH)
 {
-	if (!(req->options & M2_OPT_BORDER_FILL)) {
+	bool doBorder = (req->options & M2_OPT_BORDER_FILL) != 0;
+	bool doZero = (req->options & M2_OPT_ZERO_FILL) != 0;
+	if (!doBorder && !doZero) {
 		return;
 	}
-	uint32_t bx = req->borderX, by = req->borderY, bw = req->borderW, bh = req->borderH;
+	if (!doBorder && dstX == 0 && dstY == 0 && dstW == dg->w && dstH == dg->h) {
+		return; /* ZeroFill outside dstRect is a no-op when dstRect covers full surface */
+	}
+	uint32_t bx = doBorder ? req->borderX : 0u;
+	uint32_t by = doBorder ? req->borderY : 0u;
+	uint32_t bw = doBorder ? req->borderW : dg->w;
+	uint32_t bh = doBorder ? req->borderH : dg->h;
 	if (bw == 0 || bh == 0) {
 		bx = 0;
 		by = 0;
 		bw = dg->w;
 		bh = dg->h;
 	}
-	uint8_t rY = (uint8_t)(req->borderRedY & 0xffu);
-	uint8_t gCb = (uint8_t)(req->borderGreenCb & 0xffu);
-	uint8_t bCr = (uint8_t)(req->borderBlueCr & 0xffu);
-	uint8_t a = (uint8_t)(req->borderAlpha & 0xffu);
+	uint8_t rY = doBorder ? (uint8_t)(req->borderRedY & 0xffu) : (dg->isNv12 ? 16u : 0u);
+	uint8_t gCb = doBorder ? (uint8_t)(req->borderGreenCb & 0xffu) : (dg->isNv12 ? 128u : 0u);
+	uint8_t bCr = doBorder ? (uint8_t)(req->borderBlueCr & 0xffu) : (dg->isNv12 ? 128u : 0u);
+	uint8_t a = doBorder ? (uint8_t)(req->borderAlpha & 0xffu) : 0u;
 	if (dstY > by) {
 		m2_fill_rect_cpu(dstBase, dg, bx, by, bw, dstY - by, rY, gCb, bCr, a);
 	}
@@ -758,7 +766,7 @@ m2_try_hw(SweetSurface *src, const struct m2_surf_geom *sg,
 		__atomic_fetch_add(&m2_st.fb_fmt, 1, __ATOMIC_RELAXED);
 		return false;
 	}
-	if ((req->options & (M2_OPT_FLIP_H | M2_OPT_FLIP_V | M2_OPT_ROT_MASK | M2_OPT_ZERO_FILL | M2_OPT_WRITE_ONLY)) != 0) {
+	if ((req->options & (M2_OPT_FLIP_H | M2_OPT_FLIP_V | M2_OPT_ROT_MASK | M2_OPT_WRITE_ONLY)) != 0) {
 		__atomic_fetch_add(&m2_st.fb_opts, 1, __ATOMIC_RELAXED);
 		return false;
 	}
@@ -936,7 +944,7 @@ m2_try_hw(SweetSurface *src, const struct m2_surf_geom *sg,
 
 	m2_flush_surface_poc(dst);
 
-	if (req->options & M2_OPT_BORDER_FILL) {
+	if ((req->options & (M2_OPT_BORDER_FILL | M2_OPT_ZERO_FILL)) != 0 && ((req->options & M2_OPT_BORDER_FILL) || dstX != 0 || dstY != 0 || dstW != dg->w || dstH != dg->h)) {
 		uint8_t *dstVa = (uint8_t *)dst->kernelAddress();
 		if (dstVa != NULL) {
 			m2_apply_border_fill(dstVa, dg, req, dstX, dstY, dstW, dstH);
@@ -1105,13 +1113,6 @@ m2_cpu_fallback(SweetSurface *src, const struct m2_surf_geom *sg,
 		return kIOReturnNoMemory;
 	}
 
-	if (req->options & M2_OPT_ZERO_FILL) {
-		m2_fill_rect_cpu(dstBase, dg, dstX, dstY, dstW, dstH, 0, 128, 128, 0);
-		m2_flush_surface_poc(dst);
-		__atomic_store_n(&dst->cohClean, 1, __ATOMIC_RELEASE);
-		__atomic_fetch_add(&m2_st.cpu_calls, 1, __ATOMIC_RELAXED);
-		return kIOReturnSuccess;
-	}
 	if (req->options & M2_OPT_WRITE_ONLY) {
 		m2_fill_rect_cpu(dstBase, dg, dstX, dstY, dstW, dstH,
 		    (uint8_t)(req->writeOnlyRedY & 0xffu),
@@ -1136,24 +1137,105 @@ m2_cpu_fallback(SweetSurface *src, const struct m2_surf_geom *sg,
 	enum m2_csc_kind dstCsc = m2_pick_csc(dg->fmt, dg->w, dg->h);
 	bool alphaOvr = (req->options & M2_OPT_ALPHA_OVERRIDE) != 0;
 	uint8_t alphaVal = (uint8_t)(req->alphaOverride & 0xffu);
-	bool flipH = (req->options & M2_OPT_FLIP_H) != 0;
 	bool flipV = (req->options & M2_OPT_FLIP_V) != 0;
-	uint32_t rot = (uint32_t)((req->options & M2_OPT_ROT_MASK) >> 2);
+	bool flipH = (req->options & M2_OPT_FLIP_H) != 0;
+	bool rot90 = (req->options & (1ULL << 2)) != 0; /* 0x4 = CW90; 0x7 = CCW90 (CW90 + flipH + flipV) */
+
+	/* Fast cache-tiled direct plane transpose for 1:1 NV12->NV12 rotation/flip (e.g. Camera 30fps preview!) */
+	uint32_t sxi = (uint32_t)(srcX16 >> 16), syi = (uint32_t)(srcY16 >> 16);
+	uint32_t swi = (uint32_t)(srcW16 >> 16), shi = (uint32_t)(srcH16 >> 16);
+	if (sg->isNv12 && dg->isNv12 && sg->fmt == dg->fmt &&
+	    (srcX16 & 0xffffULL) == 0 && (srcY16 & 0xffffULL) == 0 &&
+	    (srcW16 & 0xffffULL) == 0 && (srcH16 & 0xffffULL) == 0 &&
+	    ((rot90 && swi == dstH && shi == dstW) || (!rot90 && swi == dstW && shi == dstH)) &&
+	    ((sxi | syi | dstX | dstY | dstW | dstH) & 1u) == 0u &&
+	    sxi + swi <= sg->w && syi + shi <= sg->h) {
+		const uint8_t *sy0 = srcBase + sg->off0;
+		uint8_t *dy0 = dstBase + dg->off0;
+		const uint8_t *suv0 = srcBase + sg->off1;
+		uint8_t *duv0 = dstBase + dg->off1;
+		uint32_t ssy = sg->stride0, dsy = dg->stride0;
+		uint32_t ssuv = sg->stride1, dsuv = dg->stride1;
+		if (rot90) {
+			/* 16x16 tiled Y transpose: dst(dx, dy) = src(sxi + uy, syi + (dstW-1-ux)) */
+			for (uint32_t ty = 0; ty < dstH; ty += 16u) {
+				uint32_t tyEnd = (ty + 16u < dstH) ? (ty + 16u) : dstH;
+				for (uint32_t tx = 0; tx < dstW; tx += 16u) {
+					uint32_t txEnd = (tx + 16u < dstW) ? (tx + 16u) : dstW;
+					for (uint32_t dy = ty; dy < tyEnd; dy++) {
+						uint32_t sx = sxi + (flipV ? (dstH - 1u - dy) : dy);
+						uint8_t *drow = dy0 + (dstY + dy) * dsy + dstX;
+						for (uint32_t dx = tx; dx < txEnd; dx++) {
+							uint32_t sy = syi + (flipH ? dx : (dstW - 1u - dx));
+							drow[dx] = sy0[sy * ssy + sx];
+						}
+					}
+				}
+			}
+			/* 8x8 tiled UV (uint16_t CbCr pair) transpose */
+			uint32_t cdw = dstW >> 1, cdh = dstH >> 1;
+			uint32_t csxi = sxi >> 1, csyi = syi >> 1, cdx0 = dstX >> 1, cdy0 = dstY >> 1;
+			for (uint32_t ty = 0; ty < cdh; ty += 8u) {
+				uint32_t tyEnd = (ty + 8u < cdh) ? (ty + 8u) : cdh;
+				for (uint32_t tx = 0; tx < cdw; tx += 8u) {
+					uint32_t txEnd = (tx + 8u < cdw) ? (tx + 8u) : cdw;
+					for (uint32_t dy = ty; dy < tyEnd; dy++) {
+						uint32_t sx = csxi + (flipV ? (cdh - 1u - dy) : dy);
+						uint16_t *drow = (uint16_t *)(duv0 + (cdy0 + dy) * dsuv) + cdx0;
+						for (uint32_t dx = tx; dx < txEnd; dx++) {
+							uint32_t sy = csyi + (flipH ? dx : (cdw - 1u - dx));
+							drow[dx] = ((const uint16_t *)(suv0 + sy * ssuv))[sx];
+						}
+					}
+				}
+			}
+		} else {
+			/* Direct flipH/flipV/180/copy on Y + UV planes */
+			for (uint32_t dy = 0; dy < dstH; dy++) {
+				uint32_t sy = syi + (flipV ? (dstH - 1u - dy) : dy);
+				const uint8_t *srow = sy0 + sy * ssy + sxi;
+				uint8_t *drow = dy0 + (dstY + dy) * dsy + dstX;
+				if (!flipH) {
+					memcpy(drow, srow, dstW);
+				} else {
+					for (uint32_t dx = 0; dx < dstW; dx++) {
+						drow[dx] = srow[dstW - 1u - dx];
+					}
+				}
+			}
+			uint32_t cdw = dstW >> 1, cdh = dstH >> 1;
+			uint32_t csxi = sxi >> 1, csyi = syi >> 1, cdx0 = dstX >> 1, cdy0 = dstY >> 1;
+			for (uint32_t dy = 0; dy < cdh; dy++) {
+				uint32_t sy = csyi + (flipV ? (cdh - 1u - dy) : dy);
+				const uint16_t *srow = (const uint16_t *)(suv0 + sy * ssuv) + csxi;
+				uint16_t *drow = (uint16_t *)(duv0 + (cdy0 + dy) * dsuv) + cdx0;
+				if (!flipH) {
+					memcpy(drow, srow, cdw * 2u);
+				} else {
+					for (uint32_t dx = 0; dx < cdw; dx++) {
+						drow[dx] = srow[cdw - 1u - dx];
+					}
+				}
+			}
+		}
+		m2_apply_border_fill(dstBase, dg, req, dstX, dstY, dstW, dstH);
+		m2_flush_surface_poc(dst);
+		__atomic_store_n(&dst->cohClean, 1, __ATOMIC_RELEASE);
+		uint64_t ns = 0;
+		absolutetime_to_nanoseconds(mach_absolute_time() - t0, &ns);
+		__atomic_fetch_add(&m2_st.cpu_calls, 1, __ATOMIC_RELAXED);
+		__atomic_fetch_add(&m2_st.cpu_us_total, ns / 1000ULL, __ATOMIC_RELAXED);
+		return kIOReturnSuccess;
+	}
 
 	for (uint32_t dy = 0; dy < dstH; dy++) {
 		for (uint32_t dx = 0; dx < dstW; dx++) {
 			uint32_t ux = flipH ? (dstW - 1u - dx) : dx;
 			uint32_t uy = flipV ? (dstH - 1u - dy) : dy;
 			uint64_t fx, fy;
-			if (rot == 1u) {
+			if (rot90) {
 				fx = srcX16 + ((uint64_t)uy * srcW16) / dstH;
 				fy = srcY16 + ((uint64_t)(dstW - 1u - ux) * srcH16) / dstW;
-			} else if (rot == 2u) {
-				fx = srcX16 + ((uint64_t)(dstW - 1u - ux) * srcW16) / dstW;
-				fy = srcY16 + ((uint64_t)(dstH - 1u - uy) * srcH16) / dstH;
-			} else if (rot == 4u) {
-				fx = srcX16 + ((uint64_t)(dstH - 1u - uy) * srcW16) / dstH;
-				fy = srcY16 + ((uint64_t)ux * srcH16) / dstW;
 			} else {
 				fx = srcX16 + ((uint64_t)ux * srcW16) / dstW;
 				fy = srcY16 + ((uint64_t)uy * srcH16) / dstH;
