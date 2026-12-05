@@ -21,3 +21,7 @@ Evidence: 2026-12-04 STR-11 audit: git log --all -S caught hardcoded value on ta
 ### L5 · 2026-12-04 15:10 · STR-11/antigravity · rstr07c (1C3955FB) · observed
 pa shot cannot read UBWC-compressed display surfaces (HM_UBWC_DISPLAY=1 / sweetubwc=2); disabling UBWC requires editing /var/local/hmetal/env and restarting backboardd (losing current app UI). A future host-side Adreno UBWC 3.0 decoder in mdp-layers.py (which already reads SRC0 + SRC2 meta) would enable screenshots without toggling UBWC.
 Evidence: STR-08 on rstr07c 2026-12-04: pa shot returned UBWC NOT READ layers; mdp-layers.py lines 18, 105
+
+### L6 · 2026-12-05 18:17 · DSP-04/claude · rdsp04b (C2A1817F) · observed
+Since DSP-02 the scanout runs on DMA0 and VIG0 keeps ABL stale panel-buffer address, so fpsbench shot() (reads VIG0 SRC0) grabbed a black panel buffer for every page check; and pa shot composes only LM0 width (563 of 1125 cols under DS). To see a UBWC-less frame: state set kern.sweet_ubwc_disp 0 --temp, restart backboardd, read DMA0 SRC0 (0x0ae25014) and fb-shot.py RAW PNG 1 1125x2436:4608.
+Evidence: logs/bench/dsp02-dma-*.png all ~1 KB black; DSP-04 rdsp04b canvas shots via DMA0 SRC0
