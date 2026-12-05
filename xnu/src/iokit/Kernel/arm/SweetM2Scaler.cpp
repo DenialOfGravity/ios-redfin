@@ -207,7 +207,7 @@ struct __attribute__((packed)) m2_transform_req {
 static int sweet_m2_mode = 1;           /* 0=off, 1=hw+cpu, 2=cpu-only; bit2(4)=verbose */
 static bool sweet_m2_published = false;
 static IOLock *sweet_m2_hw_lock = NULL;
-static bool m2_cdm_was_active = false;
+static bool m2_cdm_was_active = true;
 
 static struct {
 	volatile uint64_t hw_calls;
@@ -642,7 +642,7 @@ m2_hw_run_stripe(uint32_t srcIova, const struct m2_surf_geom *sg,
 		for (uint32_t i = 0; i < 200 && (sweet_mdp_rd(c + M2_CTL_SW_RESET) & 1u); i++) {
 			IODelay(10);
 		}
-		m2_cdm_was_active = false;
+		m2_cdm_was_active = true;
 	}
 	return done;
 }
@@ -1674,6 +1674,7 @@ sweet_m2scaler_hw_lock(void)
 extern "C" void
 sweet_m2scaler_hw_unlock(void)
 {
+	m2_cdm_was_active = true;       /* force CDM0 flush after any external VIG1/WB2/CDM0 user (e.g. p mdp wb) */
 	if (sweet_m2_hw_lock != NULL) {
 		IOLockUnlock(sweet_m2_hw_lock);
 	}
