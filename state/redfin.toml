@@ -18,17 +18,18 @@ Handover doc: claude/redfin-handover-2026-11-14.md
 updated = "2026-11-16 baseline (written 2026-11-17)"
 note_1116 = "Re-baselined from claude/redfin-handover-2026-11-16.md sections 1 and 1b: kernel ws-int-k20 e4856b8fe4 (image rk20a, cmdline bb19u15-ubwc2-xr13), not the live diagnostic k23. Updated entries taken from a phone adopt on 2026-11-17 06:30Z (state/snapshots/2026-11-17T0630Z-adopt.dump): venusctl/venusd, sweetlocd(.i), qseeprobe, oslogshow, gnss scripts, vtvenus.dylib, testclip, xtra3.bin, hmetal env/env.default/m2-procs, both Metal bundles (hm-int14), sweetctl boot.conf/knobs.json, sysctl_expect from the running kernel. Not managed here (outside roots): launchd disabled.plist (9 keys), data_ark.plist (ticket-free), modem RFC files (firmware)."
 note_dsp02 = "2026-12-05 (DSP-02): native 1080x2340 (sweetfbx=775, auto DMA0/DMA1 1:1 scanout, HM_GATE_FLAG_SURF=1080x2340). Outside roots: /var/mobile/Library/Preferences/com.apple.UIKit.plist sets UIStatusBarVisualProviderClassName=_UIStatusBarVisualProvider_Split1125 (orig backed up at .dsp02-orig; harmless no-op on 1125x2436)."
+note_dsp04 = "2026-12-05 (DSP-04): 375 pt iPhone X canvas again (sweetfbx=263, 1125x2436 presented) with the panel kept 1:1 on DMA0/DMA1 and the LM-output destination scalers DS0/DS1 doing 1125x2436 -> 1080x2340 (VIG0/VIG1 stay free). HM_GATE_FLAG_SURF follows the presented size: 1125x2436. sweetmdpds=0 falls back to the VIG scaler."
 
 # What runs: image/kernel/cmdline. Never applied by state.py (no reboots): `cycle` / `boot` do that; diff checks kern.uuid and kern.bootargs.
 [boot]
-image = "rdsp02d"
+image = "rdsp04b"
 base = "rstr07c"
-kernel_dir = "builds/xnu/task_DSP-02-582935964b"
+kernel_dir = "builds/xnu/task_DSP-04-3e9c7ed6d7"
 kernel_branch = "main"
-kernel_sha = "582935964b"
-kernel_uuid = "218D689C-3055-3D95-8805-8010C41656F6"
-cmdline_file = "rdsp02d/rdsp02d.cmdline"
-bootargs = "debug=0xc serial=3 cpus=8 rd=ufsroot0 ufsrw=1 rootrw=1 unentitled_ios_sim_launch=1 ignition_level=1 launchd_unsecure_cache=1 wdt=-1 sweetfb_noconsole=1 sweetfb_hz=90 sweetusb=2 sweetgpufreq=4 sweetbattery=1 sweetgpu=1 sweetmtl=2 sectouch=1 sweethaptic=2 sweetbl=1 sweetnull=backboardd sweettorch=2 sweetcam=2 sweetcamdev=1 flamecpufreq=2 sweetbig=2 adsp=2 adsp_sleep=1 sndgpio=1 sound=4 mic=1 micgain=51 sweetbtnub=7 btbridge=1 sweetfbx=775 sectouchx=0xd sweetfbflip=1 sweetgov=4060 sweetrtcoff=1792779327 xram=15 sweetabp=15 sweetbb=31 sweetufs=15 sweetubwc=2 sweettouchid=1 sweetui90=29"
+kernel_sha = "3e9c7ed6d7"
+kernel_uuid = "C2A1817F-D528-3CB8-BBD0-2280CF9FF344"
+cmdline_file = "rdsp04b/rdsp04b.cmdline"
+bootargs = "debug=0xc serial=3 cpus=8 rd=ufsroot0 ufsrw=1 rootrw=1 unentitled_ios_sim_launch=1 ignition_level=1 launchd_unsecure_cache=1 wdt=-1 sweetfb_noconsole=1 sweetfb_hz=90 sweetusb=2 sweetgpufreq=4 sweetbattery=1 sweetgpu=1 sweetmtl=2 sectouch=1 sweethaptic=2 sweetbl=1 sweetnull=backboardd sweettorch=2 sweetcam=2 sweetcamdev=1 flamecpufreq=2 sweetbig=2 adsp=2 adsp_sleep=1 sndgpio=1 sound=4 mic=1 micgain=51 sweetbtnub=7 btbridge=1 sweetfbx=263 sectouchx=0xd sweetfbflip=1 sweetgov=4060 sweetrtcoff=1792779327 xram=15 sweetabp=15 sweetbb=31 sweetufs=15 sweetubwc=2 sweettouchid=1 sweetui90=29"
 
 # The boot slot: what a power press or a reset brings back. Changes only when the owner flashes (`pa flashed NAME --manifest FILE`); diff reports it apart from [boot], never as drift.
 [flashed]
@@ -1499,7 +1500,7 @@ HM_DEFER=1
 *:HM_FETCH_ORDER=1
 *:HM_GMEM=auto
 HM_GATE_FLAG=1
-HM_GATE_FLAG_SURF=1080x2340
+HM_GATE_FLAG_SURF=1125x2436
 # 2026-12-01 (GPU-01) & 2026-12-04 (GPU-11): memoryless attachments kept in tiles and UBWC-compressed globally (*:).
 *:HM_MEMLESS=1
 *:HM_UBWC_MEMLESS=1
