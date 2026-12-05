@@ -1535,6 +1535,9 @@ AppleCLCD::start(IOService *provider)
 	fDotPitch = (fLogicalW == 1080u && fLogicalH == 2340u) ? 476u : SWEET_FB_DOT_PITCH;
 	fOffX = (int32_t)(fLogicalW - fWidth) / 2;
 	fOffY = (int32_t)(fLogicalH - fHeight) / 2;
+	if (native) {
+		sweet_mdp_layers |= 8u; /* DSP-02: route 1:1 layers to DMA0/DMA1, freeing VIG0/VIG1 */
+	}
 	if (native && provider != NULL) {
 		/*
 		 * DSP-02: IOMobileFramebuffer reads canvas-width/canvas-height from /arm-io/disp0
