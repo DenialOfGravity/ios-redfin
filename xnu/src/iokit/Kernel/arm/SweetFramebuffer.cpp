@@ -4810,6 +4810,10 @@ sweet_mdp_ca(uint32_t slot)
  *   3) BGRA 64x64 -> 32x32 NV12 via VIG1 QSEED3LITE -> CDM0 (CSC_10BIT + CDWN2 4:2:0) -> WB2
  * Saves and restores all touched VIG1 / LM2 / WB2 / CDM0 / CTL1 registers on exit.
  */
+#define MDP_INTR_EN             0x01010u
+#define MDP_INTR_STATUS         0x01014u
+#define MDP_INTR_CLEAR          0x01018u
+#define MDP_INTR_WB2_DONE       (1u << 4)
 #define MDP_WB2                 0x66000u
 #define MDP_CDM0                0x7a200u
 #define WB_DST_FORMAT           0x000u
@@ -4920,7 +4924,7 @@ sweet_wb_run_once(uint32_t srcPa, uint32_t srcUvPa, uint32_t srcStride, uint32_t
 	sweet_mdp_wr(wb + WB_CLK_CTRL, 1u);
 	sweet_mdp_wr(wb + WB_MUX, (sweet_mdp_rd(wb + WB_MUX) & ~0xfu) | 2u); /* PP2 */
 	sweet_mdp_wr(wb + WB_ALPHA_X_VALUE, 0xffu);
-	sweet_mdp_wr(wb + WB_DST_FORMAT, dstYuv ? SSPP_FMT_NV12 : 0x000237ffu);
+	sweet_mdp_wr(wb + WB_DST_FORMAT, dstYuv ? SSPP_FMT_NV12 : (0x000237ffu | (1u << 14)));
 	sweet_mdp_wr(wb + WB_DST_OP_MODE, 0u);
 	sweet_mdp_wr(wb + WB_DST_PACK_PATTERN, dstYuv ? SSPP_UNPACK_NV12 : 0x03020001u);
 	sweet_mdp_wr(wb + WB_DST0_ADDR, dstPa);
@@ -4949,21 +4953,28 @@ sweet_wb_run_once(uint32_t srcPa, uint32_t srcUvPa, uint32_t srcStride, uint32_t
 		sweet_mdp_wr(c + CTL_CDM_FLUSH, 1u);
 	}
 	uint32_t flush = (1u << 1) | (1u << 8) | (1u << 16) | (1u << 17) | (dstYuv ? (1u << 26) : 0u);
+	sweet_mdp_wr(MDP_INTR_CLEAR, MDP_INTR_WB2_DONE);
 	uint64_t t0 = mach_absolute_time();
 	sweet_mdp_wr(c + MDP_CTL_FLUSH, flush);
 	sweet_mdp_wr(c + CTL_START, 1u);
 
-	/* Wait for CTL1_FLUSH to clear (up to 50 ms) */
+	/* DSP-06: Wait for real WB2_DONE (MDP_SSPP_TOP0_INTR bit 4) + CTL1_FLUSH clear (up to 50 ms) */
 	uint32_t rem = flush;
+	bool wb_done = false;
 	for (uint32_t i = 0; i < 5000; i++) {
+		uint32_t ist = sweet_mdp_rd(MDP_INTR_STATUS);
 		rem = sweet_mdp_rd(c + MDP_CTL_FLUSH);
-		if (rem == 0) {
+		if ((ist & MDP_INTR_WB2_DONE) != 0 && rem == 0) {
+			wb_done = true;
 			break;
 		}
 		IODelay(10);
 	}
-	/* Brief settle for WB2 DMA write drain (2 ms) */
-	IODelay(2000);
+	if (wb_done) {
+		sweet_mdp_wr(MDP_INTR_CLEAR, MDP_INTR_WB2_DONE);
+	} else {
+		rem |= 0x80000000u; /* mark WB2_DONE timeout */
+	}
 	uint64_t t1 = mach_absolute_time();
 	uint64_t ns = 0;
 	absolutetime_to_nanoseconds(t1 - t0, &ns);
