@@ -28,13 +28,14 @@ The task file is the truth. Live view with activity and STALE flags: `pa tasks` 
 | [MED-02](MED-02.md) | Camera: Time-lapse crash loop | unassigned | tier 3 of 4 | 2/5 / 3/5 | light | no | nothing |
 | [TEL-06b](TEL-06b.md) | Bluetooth HFP call audio | unassigned | tier 4 of 4 | 3/5 / 5/5 | heavy | Several calls with a BT headset. | TEL-06a |
 
-## todo (30)
+## todo (31)
 
 | Task | Title | Owner | Priority | Value / complexity | Phone | Owner needed | Depends on |
 |---|---|---|---|---|---|---|---|
 | [NET-04](NET-04.md) | Bluetooth on the kernel bridge: validation incl. LE | unassigned | tier 1 of 4 | 3/5 / 2/5 | light | Owner pairs headphones and an LE device (watch/tracker/keyboard) if available. | nothing |
 | [RES-01](RES-01.md) | Never-tried feature sweep | unassigned | tier 1 of 4 | 3/5 / 1/5 | heavy (interactive) | Some items need the owner (USB-C audio adapter, USB stick, BT LE device). | nothing |
 | [SEN-03](SEN-03.md) | Night Shift: validate the hardware matrix path | unassigned | tier 1 of 4 | 3/5 / 2/5 | light | Owner eyeballs the colour change. | nothing |
+| [DSP-02](DSP-02.md) | Native 1080×2340 (iPhone mini) display resolution — 1:1 DMA scanout & freeing VIG scaler pipes | unassigned | tier 2 of 4 | 4/5 (frees VIG0/VIG1 scaler pipes via 1:1 DMA scanout, -7.8% GPU pixels/frame, sharper native 1:1 text) / 3/5 | medium–heavy (RAM boot with `sweetfb_native=1`, UIKit/SpringBoard/MDP DMA verification, v4 fpsbench A/B) | optional (eyeball check of status bar, notch/corner layout, and app UI scaling at 360×780 pt) | DSP-01 (done: Source Split + MDP SMMU bank-2 stage-1) |
 | [MED-04a](MED-04a.md) | Camera back end M0: ICP/BPS/IPE desk work | unassigned | tier 2 of 4 | 4/5 / 4/5 | none | no | nothing |
 | [MED-05](MED-05.md) | Camera: ultra-wide, flash and anti-banding validation | unassigned | tier 2 of 4 | 3/5 / 2/5 | heavy | Owner: one bright-light anti-banding check and a flash photo in a dim room. | nothing |
 | [PWR-04](PWR-04.md) | Charging: charger detection and fast-charge policy | unassigned | tier 2 of 4 | 3/5 / 3/5 | light | Owner plugs a wall charger (and USB-PD charger if available). | nothing |
