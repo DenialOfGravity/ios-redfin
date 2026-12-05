@@ -96,12 +96,19 @@ RAW=/tmp/fpsbench-$$.raw
 # shot [NAME]: the buffer on screen -> class word (fb-shot.py CLASS:DIST:LUM, or noshot); NAME: also logs/bench/RUN-NAME.png
 # sc1: VIG0's SRC0_ADDR (64 bytes of /dev/pmem 0x0ae05000, read-only) + fb-shot.py --where: in direct scanout the latched
 # slot surface (1125x2436, rows = YSTRIDE0), else the old panel buffer at 0xa0000000. SHOTSRC = last source used.
+# DSP-02/04: when CTL0 stages DMA0 (1:1 scanout; VIG0 then still holds ABL's stale panel-buffer address) DMA0's
+# registers are read instead (same SSPP layout). A UBWC scanout gives "ubwc": no raw shot, page checks are blind.
 shot() {
 	[ "${SHOTS:-1}" = 0 ] && { echo off; return; }
 	local png=/tmp/fpsbench-$$.png rg=/tmp/fpsbench-$$.vig0 kind=blit pa=0xa0000000 len=10183680 geo=- w
 	[ -n "${1:-}" ] && png=$P/logs/bench/$RUN-$1.png
 	rm -f "$RAW" "$rg"
-	(cd "$REPO" && timeout 20 python3 -I tools/flame-files.py read /dev/pmem 0x0ae05000 64 "$rg") >/dev/null 2>&1
+	local sspp=0x0ae05000 ctl
+	(cd "$REPO" && timeout 20 python3 -I tools/flame-files.py read /dev/pmem 0x0ae02000 4 "$rg") >/dev/null 2>&1
+	ctl=$(od -An -tu4 -N4 "$rg" 2>/dev/null | tr -d ' ')
+	[ -n "$ctl" ] && (( (ctl >> 18) & 7 )) && sspp=0x0ae25000
+	rm -f "$rg"
+	(cd "$REPO" && timeout 20 python3 -I tools/flame-files.py read /dev/pmem "$sspp" 64 "$rg") >/dev/null 2>&1
 	w=$(python3 -I "$T/fb-shot.py" --where "$rg" "${KF:-}" 2>/dev/null)
 	[[ $w =~ ^ubwc\  ]] && { SHOTSRC=ubwc; rm -f "$rg"; echo ubwc; return; }	# xnu 1111: compressed scanout, no raw shot
 	[[ $w =~ ^(direct|blit)\ 0x[0-9a-f]+\ [0-9]+\  ]] && read -r kind pa len geo _ <<<"$w"
@@ -121,7 +128,7 @@ page1() {
 		page1:*) echo "$i $k"; return;;
 		page2:*) c swipe 180 1200 900 1200 250 >&2; s 1.2;;
 		ccopen:*) c swipe 540 2335 540 1200 150 >&2; s 1.5;;
-		noshot|off) { home; home; } >&2; echo "- $k"; return;;
+		noshot|off|ubwc) { home; home; } >&2; echo "- $k"; return;;
 		*) home >&2; s 0.5;;
 		esac
 	done
