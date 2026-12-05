@@ -76,9 +76,12 @@ def layers(r):
                     v = 0
                 if not v:
                     continue
-                if any(o['pipe'] == name for o in out):	# one pipe staged on both mixers: once
+                prev = next((o for o in out if o['pipe'] == name), None)
+                if prev is not None:	# source split: one pipe staged on both mixers; record all LMs it feeds
+                    if lm not in prev['lms']:
+                        prev['lms'].append(lm)
                     continue
-                L = {'pipe': name, 'ctl': ci, 'lm': lm, 'stage': v - 1, 'base': base}
+                L = {'pipe': name, 'ctl': ci, 'lm': lm, 'lms': [lm], 'stage': v - 1, 'base': base}
                 sw, sh = wh(need(r, base + 0x00))
                 sx, sy = wh(need(r, base + 0x08))
                 dw, dh = wh(need(r, base + 0x0c))
@@ -119,9 +122,18 @@ def layers(r):
 
 def panel(r, ls):
     w = h = 0
-    for lm in sorted({o['lm'] for o in ls} | {0}):
+    active_lms = sorted({lm for o in ls for lm in o.get('lms', [o['lm']])} | {0})
+    for lm in active_lms:
         lw, lh = wh(r.get(LMS[lm] + 0x04, 0))
         w, h = w + lw, max(h, lh)
+    if ls:
+        max_x2 = max(o['dst'][0] + o['dst'][2] for o in ls)
+        max_y2 = max(o['dst'][1] + o['dst'][3] for o in ls)
+        # DSP-04 odd-width Source Split (563 + 563 = 1126 for a 1125-wide canvas): trim the 1-px padding column
+        if max_x2 > 0 and (max_x2 > w or w - max_x2 == 1):
+            w = max_x2
+        if max_y2 > h:
+            h = max_y2
     if not w or not h:
         w, h = 1080, 2340
     return w, h
@@ -141,8 +153,9 @@ def blend_desc(b):
 
 def line(o):
     s, d = o['src'], o['dst']
-    t = '%s lm%d stage %d: %#x stride %d fmt %#x %s %s src %d,%d %dx%d -> dst %d,%d %dx%d%s | %s' % (
-        o['pipe'], o['lm'], o['stage'], o['addr'], o['stride'], o['fmt'], o['order'],
+    lms = '+'.join(str(m) for m in o.get('lms', [o['lm']]))
+    t = '%s lm%s stage %d: %#x stride %d fmt %#x %s %s src %d,%d %dx%d -> dst %d,%d %dx%d%s | %s' % (
+        o['pipe'], lms, o['stage'], o['addr'], o['stride'], o['fmt'], o['order'],
         {0: 'linear', 1: 'tiled', 2: 'UBWC'}.get(o['fetch'], 'fetch%d' % o['fetch']),
         s[0], s[1], s[2], s[3], d[0], d[1], d[2], d[3], (' flip ' + o['flip']) if o['flip'] else '', blend_desc(o['blend']))
     if o['skip']:
@@ -165,6 +178,7 @@ def plan(r):
                 reads[a] = (o['len'], o['pipe'], o['stride'])
     for a, (n, p, st) in sorted(reads.items(), key=lambda kv: kv[1][1] != 'vig0'):
         print('read %#x %d %s %d' % (a, n, p, st))
+    print('pipes ' + ' '.join(sorted({o['pipe'] for o in ls})))
 
 
 def hatch(size, label):

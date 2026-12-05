@@ -48,6 +48,9 @@ constexpr uint64_t kMaxFrequencyHz = 625000000;
 // Test hook: called with every range the transport cleans/invalidates (BEFORE: before a submission; else after a
 // fence). On arm64 the dc civac is done as well; elsewhere only the hook runs.
 extern void (*gCacheHook)(const void* address, size_t bytes, bool beforeSubmit);
+
+// Test hook: overrides the system display canvas query (IOMobileFramebuffer / disp0 canvas-width/height).
+extern bool (*gDisplaySizeHook)(uint32_t* w, uint32_t* h);
 }  // namespace nativeadreno
 
 }  // namespace hakios::metal
