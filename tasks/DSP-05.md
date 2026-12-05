@@ -2,8 +2,8 @@
 
 | | |
 |---|---|
-| State | todo |
-| Owner | unassigned |
+| State | doing |
+| Owner | DSP-05/gemini |
 | Branch | `task/DSP-05` (worktree `~/wt/DSP-05`) |
 | Priority | - |
 | Value / complexity | 4/5 / 4/5 (per item below; take them one at a time) |
@@ -142,3 +142,4 @@ layer. Make the tooling and HakiosMetal follow the display mode on their own. Cl
 ## Result log
 - 2026-12-05 19:49 DSP-05/gemini [rdsp04b (C2A1817F)]: starting:
 - 2026-12-05 20:10 DSP-05/gemini [rdsp04b (C2A1817F)]: items 1, 6, 7, 8 done: (1) HakiosMetal d285922f13 reads IOMobileFramebuffer/disp0 canvas-width/height, HM_GATE_FLAG_SURF dropped from manifest, verified 748/748 (100%) flag display 0 unflagged 0 cs_invalid_page on rdsp04b (host 412+17+216 A635/A620); (6) mdp-layers.py/fb-shot.py/pa/prof/*.py fixed for DMA/DS full 1125x2436 width & dynamic geometry (8f48917b), verified live linear shots; (7) Control Center symmetric at 375pt (dsp05-cc-375pt-1205-200259.png), DSP-03 closed as superseded, UIKit.plist restored to .dsp02-orig; (8) split cellular status bar bug to TEL-13. Next: item 4 (DMA2 3rd 1:1 layer) + item 3 (IOMFBScalingLimits + VIG0 scaled/YUV).
+- 2026-12-05 21:23 DSP-05/gemini [rdsp05d (60B407F9)]: Items 2-5 hw-proven on rdsp05b/c/d: DMA2 3rd layer (458 UBWC frames, 0 err; IOMFBDisplay 1-detached-layer cap noted), IOMFBScalingLimits + VIG0 scaled RGB (22 live Photos frames, 0 fail) + NV12 CSC_10BIT/QSEED3LITE verified pixel-exact, M2Scaler WB2+CDM0 GO (T1 BGRA 64->32, T2 NV12->BGRA, T3 BGRA->NV12 CDM all exact, ~0.27ms HW, CTL0 untouched; stopping before IOKit driver per Step 5), DS1 +0.5px phase toggle verified (LM0 562 / LM1 563 / DS1 init 0x100000). Next: fpsbench + smoke.
