@@ -1318,17 +1318,26 @@ SYSCTL_PROC(_kern, OID_AUTO, sweet_gpu_tlb, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_L
 
 #define MDP             0x0ae00000ULL
 #define SSPP_VIG(n)     (MDP + 0x5000 + 0x2000ULL * (n))
+#define SSPP_DMA0       (MDP + 0x25000ULL)
 #define SSPP_YSTRIDE0   0x24
 #define CTL0_FLUSH      (MDP + 0x2000 + 0x18)
+#define CTL0_FLUSH_DMA0 (1u << 11)
 
-/* ABL scans out through VIG0 + VIG1 (540 columns each); autorefresh picks a flushed change up. */
+static int panel_on_dma;                /* DSP-07 A.1: 1 when CTL0 panel fallback scans on DMA0 (VIG1 permanently free) */
+
+/* ABL scans out through VIG0 + VIG1 (540 columns each); after DSP-07 A.1 restore uses DMA0 Source Split. */
 void
 sweet_gpu_panel_stride(uint32_t stride)
 {
-	a6_wr(SSPP_VIG(0) + SSPP_YSTRIDE0, stride);
-	a6_wr(SSPP_VIG(1) + SSPP_YSTRIDE0, stride);
-	a6_wr(CTL0_FLUSH, 0x3);
-	a6_log("panel stride %u\n", stride);
+	if (panel_on_dma) {
+		a6_wr(SSPP_DMA0 + SSPP_YSTRIDE0, stride);
+		a6_wr(CTL0_FLUSH, CTL0_FLUSH_DMA0);
+	} else {
+		a6_wr(SSPP_VIG(0) + SSPP_YSTRIDE0, stride);
+		a6_wr(SSPP_VIG(1) + SSPP_YSTRIDE0, stride);
+		a6_wr(CTL0_FLUSH, 0x3);
+	}
+	a6_log("panel stride %u%s\n", stride, panel_on_dma ? " (dma0)" : "");
 }
 
 /*
@@ -1438,7 +1447,8 @@ fb_flip_on(void)
 static bool
 flip_latched_locked(void)
 {
-	if (!flip_abs || !(a6_rd(CTL0_FLUSH) & 0x3)) {
+	uint32_t fbit = panel_on_dma ? CTL0_FLUSH_DMA0 : 0x3u;
+	if (!flip_abs || !(a6_rd(CTL0_FLUSH) & fbit)) {
 		return true;
 	}
 	uint64_t ns;
@@ -1458,11 +1468,16 @@ flip_to_locked(uint32_t buf)
 		return;         /* 0948: the pipes show a test pattern; p mdp restore puts this buffer back */
 	}
 	uint64_t from = buf_pa(scan_buf), to = buf_pa(buf);    /* 1263: buffer 2 too */
-	for (uint32_t p = 0; p < 2; p++) {
-		uint32_t a = a6_rd(SSPP_VIG(p) + SSPP_SRC0_ADDR);
-		a6_wr(SSPP_VIG(p) + SSPP_SRC0_ADDR, (uint32_t)(a - (uint32_t)from + (uint32_t)to));
+	if (panel_on_dma) {
+		a6_wr(SSPP_DMA0 + SSPP_SRC0_ADDR, (uint32_t)to);
+		a6_wr(CTL0_FLUSH, CTL0_FLUSH_DMA0);
+	} else {
+		for (uint32_t p = 0; p < 2; p++) {
+			uint32_t a = a6_rd(SSPP_VIG(p) + SSPP_SRC0_ADDR);
+			a6_wr(SSPP_VIG(p) + SSPP_SRC0_ADDR, (uint32_t)(a - (uint32_t)from + (uint32_t)to));
+		}
+		a6_wr(CTL0_FLUSH, 0x3);
 	}
-	a6_wr(CTL0_FLUSH, 0x3);
 	flip_abs = mach_absolute_time();
 	prev_buf = scan_buf;    /* 1263 */
 	scan_buf = buf;
@@ -1604,6 +1619,23 @@ sweet_mdp_wr(uint32_t off, uint32_t v)
  * 0948: the poke p mdp test/scale (SweetFramebuffer.cpp) takes VIG0/VIG1 over: no flip touches them until it gives
  * them back. Under sweet_gpu_lock, so a flip in progress finishes first.
  */
+void sweet_gpu_panel_dma(int on);
+void
+sweet_gpu_panel_dma(int on)
+{
+	lck_mtx_lock(&sweet_gpu_lock);
+	panel_on_dma = on ? 1 : 0;
+	flip_abs = 0;
+	lck_mtx_unlock(&sweet_gpu_lock);
+}
+
+uint32_t sweet_gpu_scan_pa(void);
+uint32_t
+sweet_gpu_scan_pa(void)
+{
+	return (uint32_t)buf_pa(scan_buf);
+}
+
 void sweet_gpu_mdp_own(int on);
 void
 sweet_gpu_mdp_own(int on)
