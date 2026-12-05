@@ -9,3 +9,7 @@ Evidence: rdsp02c/rdsp02d klog: dma1 204/99/144 + dma2 110/110 (Camera/Photos), 
 ### L2 · 2026-12-05 16:51 · DSP-04/claude · rdsp02d (218D689C) · observed
 SM7250 MDP destination scalers DS0/DS1 (dtsi qcom,sde-has-dest-scaler; top 0x0ae61000, blocks +0x800/+0x1000) are clocked and readable under ABL but off (DS_TOP OP_MODE 0); each is a QSEED3LITE v0x3000 block with the same register layout as VIG+0xa00. Reading them via /dev/pmem is safe with the display on.
 Evidence: rdsp02d 218D689C 2026-12-05: DS_TOP+0x10=0x10000000, DS0/DS1+0x0=0x3000, phone healthy after (logs/ds-probe-1205)
+
+### L3 · 2026-12-05 17:00 · DSP-04/claude · rdsp02d (218D689C) · observed
+SM7250 dest scalers DS0/DS1 downscale the LM output: DS_TOP(0x0ae61000) op=3, per-DS QSEED3LITE at 0x0ae61800/0x0ae62000 (same regs as VIG+0xa00; QS_OP_MODE bit 31 read-only, write 0xe1030001 -> 0x61030001), LM OUT_SIZE = canvas half, CTL0 flush LM0|LM1|CTL (0x200c0) latches DS changes; a source-split DMA pipe staged on both LMs follows the LM width as the right-mixer offset. 562x2436 -> 540x2340 per LM worked live.
+Evidence: rdsp02d 218D689C 2026-12-05 poke test, owner saw shrink+border, no seam; klog dropped 0 ubwc err 0
