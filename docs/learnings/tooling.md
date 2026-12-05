@@ -25,3 +25,4 @@ Evidence: STR-08 on rstr07c 2026-12-04: pa shot returned UBWC NOT READ layers; m
 ### L6 · 2026-12-05 18:17 · DSP-04/claude · rdsp04b (C2A1817F) · observed
 Since DSP-02 the scanout runs on DMA0 and VIG0 keeps ABL stale panel-buffer address, so fpsbench shot() (reads VIG0 SRC0) grabbed a black panel buffer for every page check; and pa shot composes only LM0 width (563 of 1125 cols under DS). To see a UBWC-less frame: state set kern.sweet_ubwc_disp 0 --temp, restart backboardd, read DMA0 SRC0 (0x0ae25014) and fb-shot.py RAW PNG 1 1125x2436:4608.
 Evidence: logs/bench/dsp02-dma-*.png all ~1 KB black; DSP-04 rdsp04b canvas shots via DMA0 SRC0
+- CONTRADICTED 2026-12-05 22:38 by audit/gemini on rdsp06a1 (94802A4F): Fixed by DSP-04 (8b29f9c0) and DSP-05 (8f48917b): fpsbench shot() checks CTL0 for DMA0 and mdp-layers.py/pa shot compose full Source Split LM0+LM1 width across DMA0-2/VIG0-1 (note: pmemsnap and pa-session.sh still hardcode VIG0 -> tracked in DSP-07)
