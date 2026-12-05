@@ -2368,8 +2368,73 @@ void cacheTotals(uint64_t out[12]) {
     for (int i = 0; i < 12; i++) out[i] = gTotals[i].load(std::memory_order_relaxed);
 }
 
+// (GPU-13) Immortal in-memory mask cache checked BEFORE CompileTurn/translate() so repeated knownReadMask /
+// knownControlMask calls (e.g. hakios_metal_program_specialize) return in <5 us without cloning a 32K-word NIR uber-shader.
+namespace {
+struct MaskMemoEntry {
+    uint64_t hash = 0;
+    size_t size = 0;
+    uint32_t flags = 0;
+    uint32_t binding = 0;
+    size_t length = 0;
+    bool ctrl = false;
+    std::vector<std::pair<uint32_t, uint64_t>> constants;
+    std::vector<uint8_t> mask;
+};
+std::vector<MaskMemoEntry>& gMaskMemo = *new std::vector<MaskMemoEntry>;
+
+int maskMemoFind(const void* bitcode, size_t size, const FunctionConstants& constants, uint32_t binding, size_t length, bool ctrl,
+                 std::vector<uint8_t>* mask) {
+    const uint64_t h = feHash(bitcode, size);
+    const uint32_t flags = codegenFlags() | (fePreOn() ? 4u : 0u);
+    const auto fc = feConstants(constants);
+    std::lock_guard<std::mutex> g(gFeMemoLock);
+    for (const auto& e : gMaskMemo) {
+        if (e.hash == h && e.size == size && e.flags == flags && e.binding == binding && e.length == length &&
+            e.ctrl == ctrl && e.constants == fc) {
+            *mask = e.mask;
+            return int(std::count(mask->begin(), mask->end(), uint8_t(1)));
+        }
+    }
+    if (FrontEndMemo* m = feMemoFind(h, size, fc)) {
+        const auto& vec = ctrl ? m->controlMasks : m->readMasks;
+        for (const auto& r : vec) {
+            if (r.first == binding && r.second.size() == length) {
+                *mask = r.second;
+                return int(std::count(mask->begin(), mask->end(), uint8_t(1)));
+            }
+        }
+    }
+    return -2;
+}
+
+void maskMemoPut(const void* bitcode, size_t size, const FunctionConstants& constants, uint32_t binding, size_t length, bool ctrl,
+                 const std::vector<uint8_t>& mask) {
+    const uint64_t h = feHash(bitcode, size);
+    const uint32_t flags = codegenFlags() | (fePreOn() ? 4u : 0u);
+    const auto fc = feConstants(constants);
+    std::lock_guard<std::mutex> g(gFeMemoLock);
+    for (const auto& e : gMaskMemo) {
+        if (e.hash == h && e.size == size && e.flags == flags && e.binding == binding && e.length == length &&
+            e.ctrl == ctrl && e.constants == fc) {
+            return;
+        }
+    }
+    if (gMaskMemo.size() >= 128) gMaskMemo.erase(gMaskMemo.begin());
+    gMaskMemo.push_back(MaskMemoEntry{h, size, flags, binding, length, ctrl, fc, mask});
+}
+}  // namespace
+
 int knownReadMask(const void* bitcode, size_t size, const FunctionConstants& constants, uint32_t binding, size_t length,
                   std::vector<uint8_t>* mask, std::string* why) {
+    if (const int n = maskMemoFind(bitcode, size, constants, binding, length, false, mask); n >= 0) {
+        if (maskDiskOn()) maskSave(maskFileName(bitcode, size, constants, binding, length), length, *mask, n);
+        return n;
+    }
+    if (const int n = knownReadMaskCached(bitcode, size, constants, binding, length, mask); n >= 0) {
+        maskMemoPut(bitcode, size, constants, binding, length, false, *mask);
+        return n;
+    }
     const int64_t trT0 = hakios::trace::nowNs();   // (redfin hm-trace)
     CompileTurn turn;
     Translation t;
@@ -2411,6 +2476,7 @@ int knownReadMask(const void* bitcode, size_t size, const FunctionConstants& con
         std::lock_guard<std::mutex> g(gFeMemoLock);
         m->readMasks.emplace_back(binding, r);
     }
+    maskMemoPut(bitcode, size, constants, binding, length, false, r);
     *mask = r;
     const int count = int(std::count(r.begin(), r.end(), uint8_t(1)));
     {   // (redfin hm-trace) counted, traced, and filed for the next process (HM_SPEC_MASK_DISK)
@@ -2446,6 +2512,7 @@ int knownControlMaskCached(const void* bitcode, size_t size, const FunctionConst
         if (d.empty() || !readFile(d + file, &data)) continue;
         const int n = maskParse(data, length, mask);
         if (n < 0) continue;
+        maskMemoPut(bitcode, size, constants, binding, length, true, *mask);
         totalsAdd(9, 1);
         if (hakios::trace::on()) hakios::trace::event("ctrl-mask-disk", file.substr(6, 12), t0, hakios::trace::nowNs() - t0, length);
         return n;
@@ -2456,6 +2523,11 @@ int knownControlMaskCached(const void* bitcode, size_t size, const FunctionConst
 int knownControlMask(const void* bitcode, size_t size, const FunctionConstants& constants, uint32_t binding, size_t length,
                      std::vector<uint8_t>* mask, std::string* why) {
     if (!specCtrlOnly()) return knownReadMask(bitcode, size, constants, binding, length, mask, why);
+    if (const int n = maskMemoFind(bitcode, size, constants, binding, length, true, mask); n >= 0) {
+        if (maskDiskOn()) maskSave(maskFileName(bitcode, size, constants, binding, length, "ctrl-mask"), length, *mask, n);
+        return n;
+    }
+    if (const int n = knownControlMaskCached(bitcode, size, constants, binding, length, mask); n >= 0) return n;
     const int64_t trT0 = hakios::trace::nowNs();
     CompileTurn turn;
     Translation t;
@@ -2534,6 +2606,7 @@ int knownControlMask(const void* bitcode, size_t size, const FunctionConstants& 
         std::lock_guard<std::mutex> g(gFeMemoLock);
         m->controlMasks.emplace_back(binding, r);
     }
+    maskMemoPut(bitcode, size, constants, binding, length, true, r);
     *mask = r;
     const int count = int(std::count(r.begin(), r.end(), uint8_t(1)));
     {

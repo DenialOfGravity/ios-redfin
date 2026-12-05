@@ -5914,6 +5914,26 @@ HM_GPU12_EDITS = [
      '\t\ttexture = hakios_metal_texture_new_memoryless(_gpu, (unsigned)[descriptor textureType], (unsigned)[descriptor pixelFormat],\n'
      '\t\t    (unsigned)[descriptor width], (unsigned)[descriptor height], (unsigned)[descriptor mipmapLevelCount],\n'
      '\t\t    (unsigned)[descriptor sampleCount], (unsigned)mu, comp);\n'
+     '\t\tif (texture == NULL && [descriptor textureType] == MTLTextureType2DMultisample && hm_msaa_fallback() >= 1) {   /* (GPU-13) HM_MSAA_FALLBACK for memoryless MSAA (e.g. Maps Depth32Float_Stencil8) */\n'
+     '\t\t\tstatic int toldMl;\n'
+     '\t\t\tchar was[200];\n'
+     '\t\t\tsnprintf(was, sizeof(was), "%s", hakios_metal_error());\n'
+     '\t\t\ttexture = hakios_metal_texture_new_memoryless(_gpu, (unsigned)MTLTextureType2D, (unsigned)[descriptor pixelFormat],\n'
+     '\t\t\t    (unsigned)[descriptor width], (unsigned)[descriptor height], 1, 1, (unsigned)mu, 0);\n'
+     '\t\t\tif (texture == NULL && mu != MTLTextureUsageRenderTarget) {\n'
+     '\t\t\t\ttexture = hakios_metal_texture_new_memoryless(_gpu, (unsigned)MTLTextureType2D, (unsigned)[descriptor pixelFormat],\n'
+     '\t\t\t\t    (unsigned)[descriptor width], (unsigned)[descriptor height], 1, 1, (unsigned)MTLTextureUsageRenderTarget, 0);\n'
+     '\t\t\t}\n'
+     '\t\t\tif (texture != NULL) {\n'
+     '\t\t\t\thmMsDown = [descriptor sampleCount];\n'
+     '\t\t\t\tif (toldMl++ < 8) {\n'
+     '\t\t\t\t\thm_print("msaa fallback: a %lu-sample memoryless texture %lux%lu, pixel format %lu, usage %#lx made with one sample "\n'
+     '\t\t\t\t\t\t "(HM_MSAA_FALLBACK=%d; multisample: %s)\\n", (unsigned long)hmMsDown, (unsigned long)[descriptor width],\n'
+     '\t\t\t\t\t\t (unsigned long)[descriptor height], (unsigned long)[descriptor pixelFormat], (unsigned long)usage,\n'
+     '\t\t\t\t\t\t hm_msaa_fallback(), was);\n'
+     '\t\t\t\t}\n'
+     '\t\t\t}\n'
+     '\t\t}\n'
      '\t} else if ([descriptor textureType] == MTLTextureType2DMultisample) {\n'),
 ]
 
@@ -6043,6 +6063,17 @@ HM_GPU08_EDITS = [
 ]
 
 
+# (GPU-13) Device capability queries asked by PhotosUICore, SceneKit/Measure, and compute callers:
+#   - supportsSampleCount: -> YES for 1, 2, 4 (matches texture.cpp:1020)
+#   - maxThreadgroupMemoryLength -> 32 KiB (matches compute.hpp:72 kMaxSharedBytes)
+HM_GPU13_EDITS = [
+    ('- (uint64_t)maxBufferLength { return 256ULL << 20; }\n',
+     '- (uint64_t)maxBufferLength { return 256ULL << 20; }\n'
+     '- (NSUInteger)maxThreadgroupMemoryLength { return 32U * 1024U; }   /* (GPU-13) compute.hpp kMaxSharedBytes */\n'
+     '- (BOOL)supportsSampleCount:(NSUInteger)sampleCount { return sampleCount == 1 || sampleCount == 2 || sampleCount == 4; }   /* (GPU-13) texture.cpp */\n'),
+]
+
+
 def main():
     src = apply(open(sys.argv[1]).read())
     src, scopes = hmt_scopes(src)   # (redfin hm-trace)
@@ -6062,6 +6093,7 @@ def main():
     src = apply(src, HM_GPU11_EDITS)   # (GPU-11) upstream 9fb61a08 ATX watermark + purgeable memory + memory-pressure source
     src = apply(src, HM_GPU12_EDITS)   # (GPU-12) HM_MEMLESS_LAZY zero-allocation memoryless textures
     src = apply(src, HM_GPU08_EDITS)   # (GPU-08) HM_NONUNIFORM_TG, HM_APPLE3, HM_QUAD_OPS
+    src = apply(src, HM_GPU13_EDITS)   # (GPU-13) supportsSampleCount: and maxThreadgroupMemoryLength
     open(sys.argv[2], 'w').write(src)
     print('plugin.py: %d edits, %d hm-trace scopes, %d plug-fast edits, %d nouc edits, %d phase2 edits' % (
         len(EDITS), sum(scopes.values()), len(HM_PLUGCPU_EDITS), len(HM_NOUC_EDITS), len(PHASE2_EDITS)))
