@@ -18,3 +18,6 @@ Small SpringBoard `DYLD_INSERT_LIBRARIES` ObjC swizzle shim (installed under `/v
 ## Verification
 - Visual `pa shot` of Control Center in portrait on native `1080x2340` confirming symmetric left/right margins (`~105 px` each side) and responsive touch targets on all tiles/sliders.
 - Confirm no regressions on `1125x2436` fallback and 0 SpringBoard crashes.
+
+## Result log
+- 2026-12-05 20:03 DSP-05/gemini [rdsp04b (C2A1817F)]: superseded at 375 pt (DSP-04 rdsp04b): Control Center grid has symmetric left/right margins natively (logs/shots/dsp05-cc-375pt-1205-200259.png); proposed SpringBoard swizzle also breaks AGENTS.md rule against patching Apple binaries; /var/mobile/Library/Preferences/com.apple.UIKit.plist restored from .dsp02-orig

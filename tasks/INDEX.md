@@ -63,7 +63,7 @@ The task file is the truth. Live view with activity and STALE flags: `pa tasks` 
 | [TEL-10](TEL-10.md) | VoLTE / Wi-Fi calling research | unassigned | tier 4 of 4 | 2/5 / 5/5 | none | no | nothing |
 | [DSP-05](DSP-05.md) | DSP-04 follow-ups: scaler features, DMA2, M2Scaler, tooling, status bar | unassigned | - | 4/5 / 4/5 (per item below; take them one at a time) | heavy (RAM boots, fpsbench, poke reads/writes of MDP registers) | yes: eyeball checks for items 2, 3, 4 and 7; item 5 needs a video/JPEG test pass | DSP-04 (merged 4d1b9652, baseline rdsp04b, kern.uuid C2A1817F) |
 | [TEL-11](TEL-11.md) | Mobile data activation retry storm (CommCenter ~290 % CPU, phone at 75-78 °C) | unassigned | - | 5 / 3 | light (read-only diagnosis first; one owner action) | yes: toggle Cellular Data off/on once (step 1); confirm the SIM's data plan still has allowance | nothing |
-| [TEL-13](TEL-13.md) | Status bar missing cellular item (cellularRadioCapabilityEnabled = NO) | unassigned | - | ?/5 / ?/5 | none / light / heavy | no | nothing |
+| [TEL-13](TEL-13.md) | Status bar missing cellular item (cellularRadioCapabilityEnabled = NO) | unassigned | - | 3/5 / 3/5 | light (oslog CommCenter + SpringBoard, possible kernel/DT/baseband check) | no | nothing |
 
 ## done (49)
 
