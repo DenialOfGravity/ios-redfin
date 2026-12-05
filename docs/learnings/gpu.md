@@ -50,3 +50,7 @@ Evidence: task/GPU-14 e8ad0d55c3 (merge 790d79af): 59/59 fixtures bit-identical,
 ### L12 · 2026-12-05 11:35 · GPU-14/owner · rtel12d (8B44402C) · observed
 GPU-14: A620 W5/W8 colour-only slowdown root cause: hardware counters prove W5/W8/W9/W10/W12 all run THREAD128 and match Mesa 25.0.7 A620 regs bit-exact. W5 (2 instr) and W8 (5 instr) serialize to 1.04-1.57 concurrent waves (HLSQ_STALL_CYCLES_SP_FS_STAGE 75-82%, SP_STARVE_CYCLES_HLSQ 100%, SP_FS_STAGE_WAVE_CYCLES=0). Enabling blending on identical W8->W9 raises concurrency to 8.77 waves and speeds up 1.65x (15.10->9.13 ms); texturing (W10/W12) reaches 13.6 waves / 8 px/cycle peak (6.39 ms). Also wait for backboardd prewarm (~10 min) after an hmesa Mesa ID change before running fpsbench, and clear kern.sweet_gpuperf_sel after perfrun.sh.
 Evidence: tools/agent/prof/perfrun.sh on A620 (HM_GMEM=0): W5 20.04 ms (1.04 waves), W8 15.10 ms (1.57 waves), W9 9.13 ms (8.77 waves), W10/W12 6.39-6.40 ms (13.2-13.6 waves); tasks/GPU-14.md
+
+### L13 · 2026-12-05 16:17 · DSP-02/gemini · rdsp02d (218D689C) · observed
+HM_GATE_FLAG_SURF (and HM_FLUSH_AFTER_SURF) in phone/hmetal/redfin/native_adreno_transport.cpp default to 1125x2436; under native 1080x2340 display, /var/local/hmetal/env MUST set HM_GATE_FLAG_SURF=1080x2340 or backboardd submits unflagged, leaving scangate_flag_pid==0 and causing sweet_app_gpu_gate to throttle backboardd itself.
+Evidence: rdsp02c fpsbench2.tsv (dsp02-dma-gate2) + rdsp02d klog: flag display 200/98/144 unflagged 0; open2 on-time 35.3%->73.6%, GPU ms/fr 5.30->4.42 (-16.6%)
