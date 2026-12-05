@@ -73,3 +73,4 @@ Sweeping all per-app `/var/local/hmetal/log/*.log` files and live kernel logs on
 - `metal: all on hm` (`HakiosMetal.bundle` `sha 13cafafb5c07541c`), `0` `cs_invalid_page`, `0` panics/GPU faults, `kern.sweet_gpu_dcvs=1` + `kern.sweet_gpu_slumber=1`, `backboardd`/`SpringBoard`/`CommCenter` running, `nettest` HTTPS 200 (289 ms).
 
 ## Result log
+- 2026-12-05 05:18 GPU-13/owner [rtel12d (8B44402C)]: merged (ccb93171): HakiosMetal.bundle 1b215b0681 (sha 13cafafb5c07541c) — Maps stencil refusals 21,765->0 (15.8 MB pool), fast RAM/disk mask cache eliminating 20-45 ms HM_SPEC NIR clones, supportsSampleCount:/maxThreadgroupMemoryLength; Safari 95.8%, v4 open 90.6% / open2 73.0% (+17.6pp) / close 96.9% / settings 98.9% / pages p95 33.3 ms; follow-ups filed in GPU-14
