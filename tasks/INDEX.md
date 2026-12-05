@@ -28,14 +28,13 @@ The task file is the truth. Live view with activity and STALE flags: `pa tasks` 
 | [MED-02](MED-02.md) | Camera: Time-lapse crash loop | unassigned | tier 3 of 4 | 2/5 / 3/5 | light | no | nothing |
 | [TEL-06b](TEL-06b.md) | Bluetooth HFP call audio | unassigned | tier 4 of 4 | 3/5 / 5/5 | heavy | Several calls with a BT headset. | TEL-06a |
 
-## todo (32)
+## todo (30)
 
 | Task | Title | Owner | Priority | Value / complexity | Phone | Owner needed | Depends on |
 |---|---|---|---|---|---|---|---|
 | [NET-04](NET-04.md) | Bluetooth on the kernel bridge: validation incl. LE | unassigned | tier 1 of 4 | 3/5 / 2/5 | light | Owner pairs headphones and an LE device (watch/tracker/keyboard) if available. | nothing |
 | [RES-01](RES-01.md) | Never-tried feature sweep | unassigned | tier 1 of 4 | 3/5 / 1/5 | heavy (interactive) | Some items need the owner (USB-C audio adapter, USB stick, BT LE device). | nothing |
 | [SEN-03](SEN-03.md) | Night Shift: validate the hardware matrix path | unassigned | tier 1 of 4 | 3/5 / 2/5 | light | Owner eyeballs the colour change. | nothing |
-| [DSP-02](DSP-02.md) | Native 1080×2340 (iPhone mini) display resolution — 1:1 DMA scanout & freeing VIG scaler pipes | unassigned | tier 2 of 4 | 4/5 (frees VIG0/VIG1 scaler pipes via 1:1 DMA scanout, -7.8% GPU pixels/frame, sharper native 1:1 text) / 3/5 | medium–heavy (RAM boot with `sweetfb_native=1`, UIKit/SpringBoard/MDP DMA verification, v4 fpsbench A/B) | optional (eyeball check of status bar, notch/corner layout, and app UI scaling at 360×780 pt) | DSP-01 (done: Source Split + MDP SMMU bank-2 stage-1) |
 | [MED-04a](MED-04a.md) | Camera back end M0: ICP/BPS/IPE desk work | unassigned | tier 2 of 4 | 4/5 / 4/5 | none | no | nothing |
 | [MED-05](MED-05.md) | Camera: ultra-wide, flash and anti-banding validation | unassigned | tier 2 of 4 | 3/5 / 2/5 | heavy | Owner: one bright-light anti-banding check and a flash photo in a dim room. | nothing |
 | [PWR-04](PWR-04.md) | Charging: charger detection and fast-charge policy | unassigned | tier 2 of 4 | 3/5 / 3/5 | light | Owner plugs a wall charger (and USB-PD charger if available). | nothing |
@@ -62,10 +61,9 @@ The task file is the truth. Live view with activity and STALE flags: `pa tasks` 
 | [SYS-07](SYS-07.md) | Research & design: Hardware-backed AppleKeyStore (SEP replacement) via QSEE / Titan M | unassigned | tier 4 of 4 | 3/5 (real hardware-sealed Keychain / Data Protection keys instead of stub keystore) / 5/5 | none for Phase 1 (research & security design); heavy for Phase 2 (QSEE/Titan M integration + boot/lock tests) | yes (sign-off on any key-wrapping / data-protection migration before touching persisted keychain data) | KMV-02 (kernel QSEECOM path makes QSEE Keymaster/Gatekeeper access much cleaner; helpful, not required for Phase 1) |
 | [TEL-09](TEL-09.md) | Visual Voicemail revisit | unassigned | tier 4 of 4 | 1/5 / 2/5 | light | no | nothing |
 | [TEL-10](TEL-10.md) | VoLTE / Wi-Fi calling research | unassigned | tier 4 of 4 | 2/5 / 5/5 | none | no | nothing |
-| [DSP-03](DSP-03.md) | Center Control Center portrait grid at native 1080x2340 (360 pt) | unassigned | - | ?/5 / ?/5 | none / light / heavy | no | nothing |
 | [TEL-11](TEL-11.md) | Mobile data activation retry storm (CommCenter ~290 % CPU, phone at 75-78 °C) | unassigned | - | 5 / 3 | light (read-only diagnosis first; one owner action) | yes: toggle Cellular Data off/on once (step 1); confirm the SIM's data plan still has allowance | nothing |
 
-## done (47)
+## done (48)
 
 | Task | Title | Owner | Priority | Value / complexity | Phone | Owner needed | Depends on |
 |---|---|---|---|---|---|---|---|
@@ -83,6 +81,7 @@ The task file is the truth. Live view with activity and STALE flags: `pa tasks` 
 | [TEL-04](TEL-04.md) | Call audio polish and validation | unassigned | tier 1 of 4 | 4/5 / 2/5 | heavy (calls) | Owner places/answers test calls and reports what they hear. | nothing |
 | [TEL-06a](TEL-06a.md) | Bluetooth during calls: safe refusal + chip recovery | unassigned | tier 1 of 4 | 4/5 / 2/5 | heavy | One call with BT headphones connected. | nothing |
 | [DSP-01](DSP-01.md) | Display-plane composition: CoreAnimation's 2-layer swaps on MDP pipes (Source Split + MDP SMMU) | DSP-01/gemini | tier 2 of 4 | 4/5 (zero-copy Photos/Camera/Video 2-layer scanout + MDP SMMU) / 4/5 | heavy (display engine work, SMMU bank 2, scanout tests, visual diff) | no | nothing |
+| [DSP-02](DSP-02.md) | Native 1080×2340 (iPhone mini) display resolution — 1:1 DMA scanout & freeing VIG scaler pipes | unassigned | tier 2 of 4 | 4/5 (frees VIG0/VIG1 scaler pipes via 1:1 DMA scanout, -7.8% GPU pixels/frame, sharper native 1:1 text) / 3/5 | medium–heavy (RAM boot with `sweetfb_native=1`, UIKit/SpringBoard/MDP DMA verification, v4 fpsbench A/B) | optional (eyeball check of status bar, notch/corner layout, and app UI scaling at 360×780 pt) | DSP-01 (done: Source Split + MDP SMMU bank-2 stage-1) |
 | [GPU-05](GPU-05.md) | Why CoreAnimation's full-screen image layers cost 2-3 ms: texture size/format and the UBWC target (hmbench) | GPU-05/claude | tier 2 of 4 | 4/5 (image layers are the heaviest draws left after GPU-03's cull fix) / 2/5 (a microbenchmark first) | light (hmbench runs in `/var/local/scratch`, GPU counters) | no | GPU-04 merged (hmbench W8-W12, `tools/agent/prof/perfrun.sh`, `stagedis.cpp`) |
 | [GPU-06](GPU-06.md) | Fix graphical artefacts on app launch and app switcher preview edges | GPU-06/gemini | tier 2 of 4 | 4/5 (eliminates two long-standing visible UI artefacts + removes ~40 ms app-close GPU stall) / 2/5 | light (snapshot inspection, repro tools, v4 bench, smoke test) | no | GPU-05 merged (`HakiosMetal` `f7f37f0357`, `HM_UBWC_MEMLESS=1`) |
 | [HK-04](HK-04.md) | Manifest: [boot] (baseline) and [flashed] (boot slot) as separate sections | HK-04/claude | tier 2 of 4 | 3/5 / 2/5 | light (state diff reads) | no | nothing |
