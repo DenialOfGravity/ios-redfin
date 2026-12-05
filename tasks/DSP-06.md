@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| State | doing |
+| State | done |
 | Owner | DSP-06/gemini |
 | Branch | `task/DSP-06` (worktree `~/wt/DSP-06`) |
 | Priority | - |
@@ -58,3 +58,4 @@ Ship a complete, zero-regression `AppleM2ScalerCSCDriver` (`IOSurfaceAccelerator
 - 2026-12-05 22:31 DSP-06/gemini [rdsp06a1 (94802A4F)]: Step 2 verified on rdsp06a1: WB2_DONE completion 34-68us (was 2.3ms), DST_ALPHA_X=0xff exact on T1/T2, T3 CDM NV12 exact, 64MB RW MDP SMMU slots at 0x40000000 ready
 - 2026-12-05 23:31 DSP-06/gemini [rdsp06g (E155B2F2)]: rdsp06g verified: AppleM2ScalerCSCDriver live on SM7250 VIG1+LM2+PP2+[CDM0]+CTL1+WB2 with 64MB RW MDP SMMU slots + WB2_DONE IRQ; 159 HW frames (181 stripes) 0 timeouts 0 errors 0 SMMU faults; 1125x2436->787x1705 4.38ms (7.27x vs 31.86ms CPU), 4K->1080p striped 6.92ms, 1080p 420v<->BGRA 6.42-6.68ms; Camera 30fps rot90, Photos, Safari, vtdecode 60/60, vtenc_test 300/300, p mdp wb 34-88us all pass; DSP-07 Part A.1/A.2 + B.1/B.3 folded in; ready for owner eyeball
 - 2026-12-06 00:12 DSP-06/gemini [rdsp06h (C2481E92)]: rdsp06h (C2481E92, 4a0a4bf0) verified: non-spinning WB2 wait (300us spin + 1ms IOSleep, 0 to), fast CPU fallback (1080p NV12->BGRA 9.3->26.3 fps, 32.7ms), permanent VIG1 isolation via restore-dma0 (vtdecode under p scanout 0: 75.0 fps HW, fb:vig1=0, CTL0 stays 0x01080000), dst->scanSlot RO fix, Photos DMA0 aux surface gate, DSP-07 B.4/B.5/B.6; m2test<->mdp wb 100% pass (446 HW / 468 stripes / 0 err / 0 smmu_flt)
+- 2026-12-06 00:45 DSP-06/gemini [rdsp06h (C2481E92)]: Merged to main (47eba40b) and baselined to rdsp06h (949d2f28, kern.uuid C2481E92); removed /var/local/bin/m2test; STR-12 and GPU-16 spun off; DSP-07 Part A.1/A.2/B.1(IGC)/B.3-B.6 folded in.

@@ -3,14 +3,13 @@
 Generated from the task files by `pa tasks` tooling (track.py index) on every state change: do not edit it.
 The task file is the truth. Live view with activity and STALE flags: `pa tasks` (`--all` for done ones).
 
-## doing (5)
+## doing (4)
 
 | Task | Title | Owner | Priority | Value / complexity | Phone | Owner needed | Depends on |
 |---|---|---|---|---|---|---|---|
 | [GPU-03](GPU-03.md) | Static-prefix reuse and hidden-draw removal for CoreAnimation's full-screen passes (the wallpaper stack) | GPU-03/claude | tier 1 of 4 | 5/5 / 4/5 | heavy (profiles, v4 bench A/B, pixel diffs) | no | GPU-01 merged (its result is the baseline: HakiosMetal `188fa00d` + `HM_MEMLESS=1`) |
 | [SYS-02](SYS-02.md) | Root-cause the spontaneous resets | mcp | tier 2 of 4 | 5/5 / 4/5 | light | no | SYS-01 (helps, not required) |
 | [STR-05](STR-05.md) | App Store Stage C — on-device encrypted IPA + SINF download | STR-05/claude | tier 4 of 4 | 3/5 / 3/5 | heavy | no (uses an owner-owned app under the already signed-in research Apple ID) | STR-04 |
-| [DSP-06](DSP-06.md) | AppleM2ScalerCSCDriver on SM7250 VIG1 + WB2 + CDM0 | DSP-06/gemini | - | 4/5 / 4/5 | heavy (RAM boots, VideoToolbox / AppleJPEG / Photos / Camera test passes) | yes: video/JPEG/Camera eyeball test pass | DSP-05 (M2Scaler WB2+CDM0 hardware proof GO on `rdsp05d`, `b768c290`) |
 | [HK-03](HK-03.md) | Agent tooling: cut shell bypass and context use (redfin-mcp fixes, Claude ctx nudges) | HK-03/claude | - | 3/5 / 2/5 | none | restart of the running MCP server after merge | nothing |
 
 ## blocked (2)
@@ -67,7 +66,7 @@ The task file is the truth. Live view with activity and STALE flags: `pa tasks` 
 | [TEL-11](TEL-11.md) | Mobile data activation retry storm (CommCenter ~290 % CPU, phone at 75-78 °C) | unassigned | - | 5 / 3 | light (read-only diagnosis first; one owner action) | yes: toggle Cellular Data off/on once (step 1); confirm the SIM's data plan still has allowance | nothing |
 | [TEL-13](TEL-13.md) | Status bar missing cellular item (cellularRadioCapabilityEnabled = NO) | unassigned | - | 3/5 / 3/5 | light (oslog CommCenter + SpringBoard, possible kernel/DT/baseband check) | no | nothing |
 
-## done (52)
+## done (53)
 
 | Task | Title | Owner | Priority | Value / complexity | Phone | Owner needed | Depends on |
 |---|---|---|---|---|---|---|---|
@@ -116,6 +115,7 @@ The task file is the truth. Live view with activity and STALE flags: `pa tasks` 
 | [STR-11](STR-11.md) | App Store Stage H - ipatool in SweetStore: on-phone Apple ID login + encrypted IPA download | STR-11/antigravity | tier 4 of 4 | 3/5 / 3/5 | medium (ipatool runs, SweetStore UI test) | yes: types their own Apple ID password and 2FA code on the phone (Step 3, Step 5) | STR-09 (SweetStore.app, done) |
 | [DSP-03](DSP-03.md) | Center Control Center portrait grid at native 1080x2340 (360 pt) | unassigned | - | 1/5 (superseded at 375 pt) / 1/5 | none | no | DSP-02 |
 | [DSP-05](DSP-05.md) | DSP-04 follow-ups: scaler features, DMA2, M2Scaler, tooling, status bar | DSP-05/gemini | - | 4/5 / 4/5 (per item below; take them one at a time) | heavy (RAM boots, fpsbench, poke reads/writes of MDP registers) | yes: eyeball checks for items 2, 3, 4 and 7; item 5 needs a video/JPEG test pass | DSP-04 (merged 4d1b9652, baseline rdsp04b, kern.uuid C2A1817F) |
+| [DSP-06](DSP-06.md) | AppleM2ScalerCSCDriver on SM7250 VIG1 + WB2 + CDM0 | DSP-06/gemini | - | 4/5 / 4/5 | heavy (RAM boots, VideoToolbox / AppleJPEG / Photos / Camera test passes) | yes: video/JPEG/Camera eyeball test pass | DSP-05 (M2Scaler WB2+CDM0 hardware proof GO on `rdsp05d`, `b768c290`) |
 | [GPU-02](GPU-02.md) | Bench v4: frame consistency during interaction (per-frame pacing ring) and app open/close animations, via pa and the MCP | GPU-02/claude | - | 4/5 / 2/5 | light (test runs) | no | nothing |
 | [GPU-09](GPU-09.md) | GPU perf tooling: ir3sweep, mosaic gate, tprobe/tsample, and handbook guide | unassigned | - | ?/5 / ?/5 | none / light / heavy | no | nothing |
 | [GPU-11](GPU-11.md) | HakiosMetal Maps and Safari re-evaluation, global switches, purgeable memory, waiter QoS, upstream backports, and GPU DCVS | antigravity | P1 | 4/5 / 3/5 | heavy | no | GPU-10 |
