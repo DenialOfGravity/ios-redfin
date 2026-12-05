@@ -21,3 +21,7 @@ Evidence: QuartzCore IOMFBDisplay::detach_layer @0x18830efd0 + rdsp05b 458 DMA2 
 ### L5 · 2026-12-05 21:23 · DSP-05/gemini · rdsp05d (60B407F9) · observed
 SM7250 M2Scaler writeback path VIG1->LM2->PP2->CTL1->WB2 (+CDM0 at 0x0ae7a200 for RGB->NV12) works independently of panel CTL0 (~0.27ms HW for 64->32 BGRA, NV12->BGRA CSC_10BIT, and BGRA->NV12 CDM0). Note: CDM0 ends at 0x0ae7a428 (len 0x228); reading past it triggers an AXI reset. For a future IOKit driver, sweet_vmmu dynamic slots need RW PTEs (currently VM_PTE_RO) and WB_DST_FORMAT needs BIT(14) for opaque XRGB alpha.
 Evidence: rdsp05d p mdp wb T1/T2/T3 pixel-exact
+
+### L6 · 2026-12-05 23:31 · DSP-06/gemini · rdsp06g (E155B2F2) · observed
+SM7250 DPU 6.2 CDM0 ON->OFF on CTL1 requires flushing CTL_CDM_FLUSH=1 + CTL_FLUSH BIT(26) when clearing CTL_CDM_ACTIVE=0; otherwise CDM0 stays shadow-active while CDM_MUX=0xf deadlocks WB2_DONE on subsequent non-YUV frames
+Evidence: rdsp06d/rdsp06f klog + rdsp06g 159/159 HW frames to=0 across p mdp wb <-> m2test transitions
