@@ -1,31 +1,20 @@
 # DSP-03: Center Control Center portrait grid at native 1080x2340 (360 pt)
 
-| | |
-|---|---|
-| State | todo |
-| Owner | unassigned |
-| Branch | `task/DSP-03` (worktree `~/wt/DSP-03`) |
-| Priority | - |
-| Value / complexity | ?/5 / ?/5 |
-| Phone use | none / light / heavy |
-| Owner needed | no |
-| Depends on | nothing |
-| Related | - |
-| Kernel changes | commits on `task/DSP-03` in `xnu/src` |
+- **State:** todo
+- **Spawned from:** DSP-02 (2026-12-05)
 
 ## Problem
+Under native `1080x2340 @3x` (`360x780 pt`), `ControlCenterUI` hits its `< 375 pt` (iPhone SE `320 pt`) layout bucket:
+- `_CCUIPortraitGridLayoutSideMargin` returns `16 pt` (`48 px`) instead of `27 pt`.
+- `_CCUIItemEdgeSize` / spacing produce a `290 pt` (`870 px`) wide grid.
+- In portrait mode (`orientation` 1 or 2), `-[CCUIOverlayStatusBarPresentationProvider _edgeInsetsForContentSize:withinBounds:contentEdgeInsets:orientation:]` anchors directly to `contentEdgeInsets.left = 16 pt` instead of horizontally centering (unlike landscape, which computes `0.5 * (boundsWidth - contentWidth)`), leaving `54 pt` (`162 px`) blank on the right.
 
-(what is wrong or missing, with the evidence)
+## Proposed Fix (Zero Apple Binary Patching)
+Small SpringBoard `DYLD_INSERT_LIBRARIES` ObjC swizzle shim (installed under `/var/local` and managed via `state/redfin.toml`):
+- Swizzle `-[CCUIOverlayStatusBarPresentationProvider _edgeInsetsForContentSize:withinBounds:contentEdgeInsets:orientation:]`.
+- When `bounds.size.width == 360.0` (native `1080x2340 @3x`) and portrait (`orientation == 1 || orientation == 2`), compute symmetric horizontal inset `floor((bounds.size.width - contentSize.width) * 0.5)` (`~35 pt`) so the Control Center grid centers cleanly.
+- No-op on `375 pt` (`1125x2436`) fallback.
 
-## Goal
-
-## Steps
-
-1. 
-
-## Done when
-
-## Stop and report if
-
-## Result log
-
+## Verification
+- Visual `pa shot` of Control Center in portrait on native `1080x2340` confirming symmetric left/right margins (`~105 px` each side) and responsive touch targets on all tiles/sliders.
+- Confirm no regressions on `1125x2436` fallback and 0 SpringBoard crashes.
