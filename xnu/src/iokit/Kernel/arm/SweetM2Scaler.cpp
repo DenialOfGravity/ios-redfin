@@ -202,7 +202,7 @@ struct __attribute__((packed)) m2_transform_req {
 #define M2_OPT_WRITE_ONLY       (1ULL << 48)
 
 /* ---- Runtime state & stats ---- */
-static int sweet_m2_mode = 0;           /* 0=off, 1=hw+cpu, 2=cpu-only; bit2(4)=verbose */
+static int sweet_m2_mode = 1;           /* 0=off, 1=hw+cpu, 2=cpu-only; bit2(4)=verbose */
 static bool sweet_m2_published = false;
 static IOLock *sweet_m2_hw_lock = NULL;
 
@@ -1556,8 +1556,8 @@ sweet_m2scaler_publish_now(void)
 extern "C" void
 sweet_m2scaler_publish(void)
 {
-	int v = 0;
-	if (PE_parse_boot_argn("sweetm2scaler", &v, sizeof(v))) {
+	int v = sweet_m2_mode;
+	if (PE_parse_boot_argn("sweetm2scaler", &v, sizeof(v)) || PE_parse_boot_argn("sweetm2", &v, sizeof(v))) {
 		sweet_m2_mode = v;
 	}
 	if (sweet_m2_hw_lock == NULL) {
