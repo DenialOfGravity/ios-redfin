@@ -3268,6 +3268,10 @@ static struct {
 	uint32_t            old_lm[2][4];   /* BLEND0_OP, BLEND0_ALPHA, BLEND1_OP, BLEND1_ALPHA */
 	uint32_t            ssplit_mode;
 	bool                pipe_ubwc[MDP_PIPE_COUNT];  /* DSP-01/02: per-pipe UBWC state (VIG0..1, DMA0..2) */
+	struct {
+		bool     valid, ubwc, alpha;
+		uint32_t sx, sy, sw, sh, dx, dy, dw, dh, surf_w, surf_h, stride, meta;
+	}                   pipe_cfg[MDP_PIPE_COUNT];   /* DSP-02: fast steady-state SRC0/SRC2-only flip cache */
 	bool                dma_inited[3];  /* DSP-02: QoS LUTs copied from VIG0 on first DMA use */
 	bool                dma_used;       /* DSP-02: at least one DMA pipe was staged since take */
 	vm_offset_t         smmu_va[6];
@@ -3880,6 +3884,7 @@ sweet_mdp_take(AppleCLCD *fb, const char *what)
 	sweet_mdp.ssplit_mode = 0;
 	for (uint32_t i = 0; i < MDP_PIPE_COUNT; i++) {
 		sweet_mdp.pipe_ubwc[i] = false;
+		sweet_mdp.pipe_cfg[i].valid = false;
 	}
 	sweet_mdp.dma_used = false;
 	sweet_mdp.active = true;
@@ -3926,6 +3931,7 @@ sweet_mdp_restore_locked(AppleCLCD *fb, const char *why)
 		sweet_mdp.ssplit_mode = 0;
 		for (uint32_t i = 0; i < MDP_PIPE_COUNT; i++) {
 			sweet_mdp.pipe_ubwc[i] = false;
+			sweet_mdp.pipe_cfg[i].valid = false;
 		}
 		sweet_mdp.cur_ctl[0] = sweet_mdp.old_ctl[0];
 		sweet_mdp.cur_ctl[1] = sweet_mdp.old_ctl[1];
@@ -4173,6 +4179,7 @@ sweet_mdp_ssplit_exit_to_dual(SweetSurface *s)
 	sweet_mdp.ufmt = false;
 	for (uint32_t i = 0; i < MDP_PIPE_COUNT; i++) {
 		sweet_mdp.pipe_ubwc[i] = false;
+		sweet_mdp.pipe_cfg[i].valid = false;
 	}
 	(void)sweet_mdp_scale_regs((uint32_t)s->scanPA, s->bytesPerRow, true, s->width, s->height);
 	if (s->ubwcLive) {
@@ -4224,6 +4231,28 @@ sweet_mdp_pipe_cfg(uint32_t p, const sweet_scan_ly *ly, bool alpha)
 		sweet_mdp.dma_used = true;
 	}
 	bool ubwc = s->ubwcLive != 0;
+	uint32_t stride = ubwc ? s->ubwcDataPitch : s->bytesPerRow;
+	uint32_t meta = ubwc ? s->ubwcMetaPitch : 0u;
+	auto &pc = sweet_mdp.pipe_cfg[p];
+	if (pc.valid && pc.ubwc == ubwc && pc.alpha == alpha &&
+	    pc.sx == ly->sx && pc.sy == ly->sy && pc.sw == ly->sw && pc.sh == ly->sh &&
+	    pc.dx == ly->dx && pc.dy == ly->dy && pc.dw == ly->dw && pc.dh == ly->dh &&
+	    pc.surf_w == s->width && pc.surf_h == s->height && pc.stride == stride && pc.meta == meta) {
+		if (ubwc) {
+			sweet_mdp_wr(b + SSPP_SRC0, ly->iova + s->ubwcData);
+			sweet_mdp_wr(b + SSPP_SRC2, ly->iova + s->ubwcMeta);
+			sweet_ubwc_st.frames++;
+		} else {
+			sweet_mdp_wr(b + SSPP_SRC0, ly->iova + s->offset);
+		}
+		return;
+	}
+	pc.valid = true;
+	pc.ubwc = ubwc;
+	pc.alpha = alpha;
+	pc.sx = ly->sx; pc.sy = ly->sy; pc.sw = ly->sw; pc.sh = ly->sh;
+	pc.dx = ly->dx; pc.dy = ly->dy; pc.dw = ly->dw; pc.dh = ly->dh;
+	pc.surf_w = s->width; pc.surf_h = s->height; pc.stride = stride; pc.meta = meta;
 	uint32_t base_fmt = (sweet_mdp.uold[ref][2] & ~(3u << 30)) | (alpha ? (1u << 8) : 0u);
 	if (ubwc) {
 		uint32_t ver = 0, st = sweet_ubwc_sspp_static(base_fmt, &ver);
