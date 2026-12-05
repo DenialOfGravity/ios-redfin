@@ -1538,15 +1538,24 @@ hakios_metal_texture* hakios_metal_texture_new_memoryless(hakios_metal_device* d
         if (r != nullptr) r->canPurge = false;
         return r;
     }
-    const FormatInfo* fi = formatInfo(desc.format);
-    if (fi == nullptr) {
-        failed("pixel format " + std::to_string(pixelFormat) + ": not one of the formats served");
+    // (GPU-13) Validate with Texture::plan (exact parity with Texture::make: e.g. multisample Depth32Float_Stencil8
+    // must fail here so HM_MSAA_FALLBACK downgrades it to 1-sample instead of failing later in liveTex and dropping draws).
+    const FormatInfo* fi = nullptr;
+    uint64_t pitch = 0, plannedBytes = 0;
+    std::string why;
+    if (!Texture::plan(desc, &fi, &pitch, &plannedBytes, &why)) {
+        failed(why);
+        return nullptr;
+    }
+    if (desc.compressed &&
+        (desc.type != TextureType::k2D || desc.mipLevels != 1 || desc.samples != 1 || (desc.usage & kTextureUsageWrite) != 0 ||
+         (desc.format != PixelFormat::kRGBA8Unorm && desc.format != PixelFormat::kBGRA8Unorm &&
+          desc.format != PixelFormat::kRGBA8UnormSrgb && desc.format != PixelFormat::kBGRA8UnormSrgb))) {
+        failed(std::string("a compressed ") + fi->name + " texture: one level of 2D, single-sampled RGBA8Unorm or BGRA8Unorm (or sRGB), not shader-written, is what is served");
         return nullptr;
     }
     const bool ms = desc.type == TextureType::k2DMultisample;
-    if ((desc.type != TextureType::k2D && !ms) || width == 0 || height == 0 || width > 32767 || height > 32767 ||
-        mipLevels == 0 || (ms && (mipLevels != 1 || (samples != 2 && samples != 4))) || (!ms && samples != 1)) {
-        std::string why;
+    if (desc.type != TextureType::k2D && !ms) {
         std::shared_ptr<Texture> t = Texture::make(*d->gpu, desc, &why);
         if (t == nullptr) { failed(why); return nullptr; }
         t->setMemoryless(true);
@@ -1558,7 +1567,7 @@ hakios_metal_texture* hakios_metal_texture_new_memoryless(hakios_metal_device* d
     r->dev = d;
     r->desc = desc;
     r->bpp = fi->bytesPerPixel;
-    r->bytesPerRow = (uint64_t(width) * fi->bytesPerPixel * samples + 63ull) & ~63ull;
+    r->bytesPerRow = pitch;
     r->allocBytes = 0;
     r->resId = gLazyTexResId.fetch_add(1, std::memory_order_relaxed);
     r->origin = desc.compressed ? 3u : 0u;

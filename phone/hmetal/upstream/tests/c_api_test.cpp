@@ -1112,3 +1112,47 @@ TEST(c_api_nonuniform_dispatch_threads) {
     hakios_metal_kernel_free(k);
     hakios_metal_close(d);
 }
+
+TEST(c_api_memless_lazy_validates_msaa_stencil) {
+    hakios_metal_device* d = hakios_metal_open_fake();
+    // 4x MSAA Depth32Float_Stencil8 (260) must be refused at creation so HM_MSAA_FALLBACK can downgrade it
+    hakios_metal_texture* bad = hakios_metal_texture_new_memoryless(d, 4 /* 2DMultisample */, 260 /* Depth32Float_Stencil8 */, 128, 128, 1, 4, 4, 0);
+    CHECK(bad == nullptr);
+    // 4x MSAA BGRA8Unorm_sRGB (81) is valid and stays 0 bytes until bound
+    hakios_metal_texture* msCol = hakios_metal_texture_new_memoryless(d, 4 /* 2DMultisample */, 81 /* BGRA8Unorm_sRGB */, 128, 128, 1, 4, 4, 0);
+    CHECK(msCol != nullptr);
+    CHECK_EQ(hakios_metal_texture_allocated_bytes(msCol), 0ull);
+    // 1x Depth32Float_Stencil8 (260) is valid and stays 0 bytes until bound
+    hakios_metal_texture* ds1 = hakios_metal_texture_new_memoryless(d, 2 /* 2D */, 260 /* Depth32Float_Stencil8 */, 128, 128, 1, 1, 4, 0);
+    CHECK(ds1 != nullptr);
+    CHECK_EQ(hakios_metal_texture_allocated_bytes(ds1), 0ull);
+    hakios_metal_texture_free(ds1);
+    hakios_metal_texture_free(msCol);
+    hakios_metal_close(d);
+}
+
+TEST(c_api_known_mask_fast_path) {
+    if (!hakios_metal_has_compiler()) {
+        std::printf("       (no compiler in this build: known mask fast-path test skipped)\n");
+        return;
+    }
+    std::vector<uint8_t> bc = readFile("out/host/kernels/tri_cflat_fs.bc");
+    unsigned char m1[16] = {}, m2[16] = {}, r1[16] = {}, r2[16] = {};
+    int c1 = hakios_metal_known_control_mask(bc.data(), bc.size(), nullptr, 0, 0, m1, sizeof(m1));
+    CHECK(c1 >= 0);
+    double before[5] = {}, after[5] = {};
+    hakios_metal_compile_stats_more(before, 5);
+    int c2 = hakios_metal_known_control_mask(bc.data(), bc.size(), nullptr, 0, 0, m2, sizeof(m2));
+    hakios_metal_compile_stats_more(after, 5);
+    CHECK_EQ(c1, c2);
+    CHECK(std::memcmp(m1, m2, sizeof(m1)) == 0);
+    CHECK_EQ(after[1] - before[1], 0.0);  // zero front-end translate time on repeat call
+    int rc1 = hakios_metal_known_read_mask(bc.data(), bc.size(), nullptr, 0, 0, r1, sizeof(r1));
+    CHECK(rc1 == 16);
+    hakios_metal_compile_stats_more(before, 5);
+    int rc2 = hakios_metal_known_read_mask(bc.data(), bc.size(), nullptr, 0, 0, r2, sizeof(r2));
+    hakios_metal_compile_stats_more(after, 5);
+    CHECK_EQ(rc1, rc2);
+    CHECK(std::memcmp(r1, r2, sizeof(r1)) == 0);
+    CHECK_EQ(after[1] - before[1], 0.0);
+}
