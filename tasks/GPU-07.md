@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| State | paused |
+| State | done |
 | Owner | unassigned |
 | Branch | `task/GPU-07` (worktree `~/wt/GPU-07`) |
 | Priority | tier 3 of 4 |
@@ -104,3 +104,4 @@ Conduct a disciplined **Phase 1 research & design study** (desk work first) to d
 #### 3. Reopen Conditions
 Keep GPU-06 (`HM_VTMTS=0` + `kern.sweet_surf_coh=2`) + DSP-01 (`kern.sweet_mdp_layers=1`) as the permanent design. Reopen only if (1) profiling of 4K30/4K60 Camera (`MED-01`) or 4K video export proves NEON CPU CSC/scaling is a real >10 ms/fr bottleneck, AND (2) either a narrow userspace offload is used (preferred) or Adreno 620 hardware multi-ring preemption (`RB0` high-priority UI + `RB1` preemptible background) is built first.
 - 2026-12-04 23:57 GPU-12/antigravity [rtel12d (8B44402C)]: Phase 1 complete (NO-GO / DEFER): full IOSurfaceAccelerator/M2Scaler ABI + SM7250 DPU/A620 audit recorded. All 3 stop conditions hit (VT/AppleJPEG hard-fail on partial errors, A620 single-ring RB0 would undo GPU-06, SM7250 VIG0/VIG1 occupied by DSP-01 + 2560px max linewidth). Stopped at Phase 1 gate.
+- 2026-12-05 22:38 audit/gemini [rdsp06a1 (94802A4F)]: Phase 1 research complete (NO-GO under DSP-01); Phase 2 unblocked by DSP-04/DSP-05 (VIG1 free, WB2+CDM0 proven) and spun out to DSP-06
