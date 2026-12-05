@@ -1502,6 +1502,8 @@ AppleARMBacklight::setProperties(OSObject *properties)
 	return kIOReturnSuccess;
 }
 
+extern "C" uint32_t sweet_mdp_layers;
+
 bool
 AppleCLCD::start(IOService *provider)
 {
