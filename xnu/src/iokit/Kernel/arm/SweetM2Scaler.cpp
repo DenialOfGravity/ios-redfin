@@ -137,12 +137,12 @@ void proc_selfname(char *buf, int size);
 /* DPU pixel format registers (verified on SM7250 DPU 6.2) */
 #define M2_FMT_RGBA8            0x000237ffu     /* 8888 4bpp */
 #define M2_FMT_RGBA8_ALPHAX     (0x000237ffu | (1u << 14)) /* WB2 DST_ALPHA_X fill */
-#define M2_FMT_NV12             0x0042123fu     /* 2-plane 4:2:0 Y + interleaved CbCr */
+#define M2_FMT_NV12             0x0192923fu     /* 2-plane 4:2:0 Y + interleaved CbCr */
 #define M2_UNPACK_BGRA          0x03020001u     /* mem B,G,R,A -> C1=B,C0=G,C2=R,C3=A */
 #define M2_UNPACK_RGBA          0x03010002u     /* mem R,G,B,A -> C2=R,C0=G,C1=B,C3=A */
 #define M2_UNPACK_ARGB          0x02000103u     /* mem A,R,G,B */
 #define M2_UNPACK_ABGR          0x01000203u     /* mem A,B,G,R */
-#define M2_UNPACK_NV12          0x00000102u     /* Cb, Cr interleaved (NV12) */
+#define M2_UNPACK_NV12          0x00000201u     /* Cb, Cr interleaved (NV12) */
 
 /* Apple FourCC pixel formats */
 #define FOURCC_BGRA             0x42475241u     /* 'BGRA' */
