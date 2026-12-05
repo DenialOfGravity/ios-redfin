@@ -4,7 +4,7 @@
 |---|---|
 | State | done |
 | Owner | unassigned |
-| Branch | `task/DSP-02` (not yet created) |
+| Branch | `task/DSP-02` (merged `90e2022b`) |
 | Priority | tier 2 of 4 |
 | Value / complexity | 4/5 (frees VIG0/VIG1 scaler pipes via 1:1 DMA scanout, -7.8% GPU pixels/frame, sharper native 1:1 text) / 3/5 |
 | Phone use | medium–heavy (RAM boot with `sweetfb_native=1`, UIKit/SpringBoard/MDP DMA verification, v4 fpsbench A/B) |

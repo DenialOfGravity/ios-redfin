@@ -3,29 +3,38 @@
 | | |
 |---|---|
 | State | done |
-| Owner | unassigned |
-| Branch | `task/DSP-04` (worktree `~/wt/DSP-04`) |
-| Priority | - |
-| Value / complexity | ?/5 / ?/5 |
-| Phone use | none / light / heavy |
-| Owner needed | no |
-| Depends on | nothing |
-| Related | - |
-| Kernel changes | commits on `task/DSP-04` in `xnu/src` |
+| Owner | DSP-04/claude |
+| Branch | `task/DSP-04` (merged `4d1b9652`) |
+| Priority | tier 2 of 4 |
+| Value / complexity | 5/5 (375 pt iPhone X canvas with 1:1 DMA scanout & both VIG pipes free) / 3/5 |
+| Phone use | heavy (pmem DS0/DS1 probe, live write test, RAM boots, fpsbench) |
+| Owner needed | yes (eyeball check of centre seam & scaling artefacts) |
+| Depends on | DSP-02 (DMA0/DMA1 Source Split) |
+| Related | DSP-01, DSP-02, DSP-03, DSP-05, DSP-06 |
+| Kernel changes | `xnu/src/iokit/Kernel/arm/SweetFramebuffer.cpp` (`3e9c7ed6`), `tools/agent/redfin-fpsbench.sh` (`8b29f9c0`) |
 
 ## Problem
 
-(what is wrong or missing, with the evidence)
+DSP-02 freed VIG0/VIG1 by running 1:1 DMA0/DMA1 scanout at native 1080x2340 (360 pt), but iOS 16.7.16 iPhone X userland hits 320 pt/SE layout fallbacks (Control Center off-centre, UIKit status-bar override needed). Returning to the stock 375 pt 1125x2436 canvas via VIG scaling would consume VIG0/VIG1 again.
 
 ## Goal
 
+Use SM7250's LM-output destination scalers (`DS0`/`DS1`, QSEED3LITE v0x3000 at `0x0ae61000`/`0x0ae61800`/`0x0ae62000`) to downscale the `1125x2436` canvas mixed by `LM0`/`LM1` (`563x2436` each) to the `1080x2340` panel while keeping full-canvas UI layers 1:1 on `DMA0`/`DMA1` and leaving both `VIG0` and `VIG1` free.
+
 ## Steps
 
-1. 
+1. Read-only `/dev/pmem` probe of `DS_TOP`/`DS0`/`DS1` to verify clocking and QSEED3LITE version.
+2. Live poke write test downscaling `LM0`/`LM1` output through `DS0`/`DS1`.
+3. Wire `sweet_mdp_ds_mode` (`sweetmdpds=0` A/B fallback) in `SweetFramebuffer.cpp`, verify on RAM boot (`rdsp04b`), run fpsbench + smoke test + owner eyeball check, and merge to `main`.
 
 ## Done when
 
+- `1125x2436` canvas scans out 1:1 on `DMA0`/`DMA1` and downscales via `DS0`/`DS1` with `VIG0`/`VIG1` free.
+- Owner confirms no centre seam or scaling artefacts, 30+ min smoke test passes, and merged to `main` (`4d1b9652`).
+
 ## Stop and report if
+
+- `DS0`/`DS1` hardware cannot downscale `LM0`/`LM1` output or hangs `CTL0`.
 
 ## Result log
 - 2026-12-05 16:51 DSP-04/claude [rdsp02d (218D689C)]: Read-only probe on rdsp02d (218D689C) via /dev/pmem, screen on, no faults after: MDP dest-scaler top 0x0ae61000 HW_VERSION(+0x10)=0x10000000, OP_MODE(+0x00)=0 (DS0/DS1 off, unused by ABL). DS0 0x0ae61800 and DS1 0x0ae62000 each hold a QSEED block identical in layout to VIG0+0xa00: version 0x3000 (QSEED3LITE, same as VIG), reset defaults (steps 0x200000, enable bit clear, +0x04=0x61000000). So: present, clocked, readable, same scaler type our kernel already programs on VIG. Not yet shown: that DS downscale works on the LM output path (needs a write test: DS_TOP op-mode + per-LM QS steps 563->540 / 2436->2340 with LM width = canvas half). Dumps: logs/ds-probe-1205/. Next: owner go for the write test (p mdp take/restore, display may blank until restore).

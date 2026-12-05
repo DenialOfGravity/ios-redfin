@@ -1,7 +1,17 @@
 # DSP-03: Center Control Center portrait grid at native 1080x2340 (360 pt)
 
-- **State:** todo
-- **Spawned from:** DSP-02 (2026-12-05)
+| | |
+|---|---|
+| State | done |
+| Owner | unassigned |
+| Branch | none (superseded by DSP-04) |
+| Priority | - |
+| Value / complexity | 1/5 (superseded at 375 pt) / 1/5 |
+| Phone use | none |
+| Owner needed | no |
+| Depends on | DSP-02 |
+| Related | DSP-02, DSP-04, DSP-05 |
+| Kernel changes | none |
 
 ## Problem
 Under native `1080x2340 @3x` (`360x780 pt`), `ControlCenterUI` hits its `< 375 pt` (iPhone SE `320 pt`) layout bucket:
