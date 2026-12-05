@@ -104,6 +104,8 @@ void sweet_mdpmmu_status(void);
 int sweet_mdpmmu_acquire(uint32_t surf_id, uint64_t mem_key, uint32_t *iova_out, int *slot_out);
 void sweet_mdpmmu_release(int slot);
 void sweet_mdpmmu_reap(bool all_idle);
+void sweet_m2scaler_hw_lock(void);
+void sweet_m2scaler_hw_unlock(void);
 uint32_t sweet_gpu_fence_submitted(void);       /* 0949: CPU present after the GPU has drawn the frame */
 int sweet_gpu_fence_wait_soft(uint32_t fence, unsigned ms);
 bool sweet_gpu_fence_done(uint32_t fence);      /* 1113: look once */
@@ -4078,6 +4080,7 @@ sweet_mdp_restore_locked(AppleCLCD *fb, const char *why)
 	if (sweet_mdp.timer != NULL) {
 		sweet_mdp.timer->cancelTimeout();
 	}
+	sweet_m2scaler_hw_lock();       /* DSP-07 A.1: serialize VIG1 reclaim with AppleM2ScalerCSCDriver */
 	for (uint32_t p = 0; p < 2; p++) {
 		for (uint32_t i = 0; i < SWEET_MDP_NREGS; i++) {
 			sweet_mdp_wr(MDP_VIG(p) + sweet_mdp_regs[i], sweet_mdp.old[p][i]);
@@ -4133,6 +4136,7 @@ sweet_mdp_restore_locked(AppleCLCD *fb, const char *why)
 	}
 	sweet_mdp_ubwc_restore();       /* 1111: nothing unless a UBWC surface was scanned */
 	sweet_mdp_flush("restore", fmask);
+	sweet_m2scaler_hw_unlock();
 	sweet_mdp_pipes("restored");
 	sweet_mdp.active = false;
 	sweet_mdp.scan = false;
@@ -4513,7 +4517,7 @@ sweet_mdp_pipe_cfg(uint32_t p, const sweet_scan_ly *ly, bool alpha)
 		sweet_mdp_wr(b + SSPP_SRC2, 0);
 		sweet_mdp_wr(b + SSPP_FORMAT, SSPP_FMT_NV12);
 		sweet_mdp_wr(b + SSPP_UNPACK, SSPP_UNPACK_NV12);
-		sweet_mdp_wr(b + SSPP_OP_MODE, (sweet_mdp.uold[ref][4] & ~1u) | (1u << 16));
+		sweet_mdp_wr(b + SSPP_OP_MODE, sweet_mdp.uold[ref][4] & ~1u); /* DSP-07 B.1: CSC_10BIT is at +0x1a00, bit 16 is IGC_EN */
 		sweet_mdp_wr(b + SSPP_UBWC_STATIC, sweet_mdp.uold[ref][5]);
 		sweet_mdp_wr(b + SSPP_FETCH_CONFIG, sweet_mdp.uold[ref][6]);
 		sweet_mdp.pipe_ubwc[p] = false;
@@ -5011,6 +5015,16 @@ sweet_mdp_wb_proof(void)
 	uint32_t srcPa = (uint32_t)poolPa, dstPa = (uint32_t)(poolPa + bufsz);
 	uint8_t *srcVa = (uint8_t *)map->getVirtualAddress();
 	uint8_t *dstVa = srcVa + bufsz;
+	sweet_m2scaler_hw_lock();
+	if ((sweet_mdp_rd(MDP_CTL(0) + 0x00u) & (0x7u << 3)) ||
+	    (sweet_mdp_rd(MDP_CTL(0) + 0x04u) & (0x7u << 3))) {
+		sweet_m2scaler_hw_unlock();
+		map->release();
+		md->release();
+		sweet_gpu_pool_free(poolPa, totalsz);
+		IOLog("SWEET MDP WB: VIG1 is staged on CTL0, aborting\n");
+		return;
+	}
 	IOLog("SWEET MDP WB: starting M2Scaler proof (VIG1->LM2->PP2->CTL1->WB2) srcPA=%#x dstPA=%#x\n", srcPa, dstPa);
 
 	/* Save touched VIG1 / LM2 / WB2 / CDM0 / CTL1 state */
@@ -5125,6 +5139,8 @@ sweet_mdp_wb_proof(void)
 	sweet_mdp_wr(v + SSPP_OP_MODE, sv_op);
 	sweet_mdp_wr(v + QS_OP_MODE, sv_qsop);
 	sweet_mdp_wr(v + VIG_CSC_10_BASE, sv_csc);
+	sweet_mdp.pipe_cfg[MDP_PIPE_VIG1].valid = false;
+	sweet_m2scaler_hw_unlock();
 
 	map->release();
 	md->release();
@@ -8032,7 +8048,7 @@ sweet_scan_step_locked(AppleCLCD *fb, uint64_t now)
 			}
 		}
 	}
-	if (sweet_scan.corners && sAux.nl <= 1) {
+	if (sweet_scan.corners && sAux.nl <= 1 && !sAux.ly[0].isYuv && s->pixelFormat == 0x42475241u) {
 		if (s->ubwcLive) {
 			sweet_ubwc_st.corners++;        /* 1111: CPU writes into compressed planes would show as garbage */
 		} else {

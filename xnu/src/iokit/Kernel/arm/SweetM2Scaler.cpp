@@ -47,6 +47,7 @@ void sweet_mdpmmu_release(int slot);
 uint32_t sweet_mdpmmu_faults(void);
 bool sweet_gpu_fence_done(uint32_t fence);
 int sweet_gpu_wait_fence_ns(uint32_t fence, uint64_t timeout_ns);
+void CleanPoC_DcacheRegion(vm_offset_t va, unsigned length);
 void FlushPoC_DcacheRegion(vm_offset_t va, unsigned length);
 void proc_selfname(char *buf, int size);
 }
@@ -62,6 +63,7 @@ void proc_selfname(char *buf, int size);
 #define M2_CTL_TOP              0x014u
 #define M2_CTL_FLUSH            0x018u
 #define M2_CTL_START            0x01cu
+#define M2_CTL_SW_RESET         0x030u
 #define M2_CTL_WB_ACTIVE        0x0ecu
 #define M2_CTL_CDM_ACTIVE       0x0f8u
 #define M2_CTL_WB_FLUSH         0x108u
@@ -205,6 +207,7 @@ struct __attribute__((packed)) m2_transform_req {
 static int sweet_m2_mode = 1;           /* 0=off, 1=hw+cpu, 2=cpu-only; bit2(4)=verbose */
 static bool sweet_m2_published = false;
 static IOLock *sweet_m2_hw_lock = NULL;
+static bool m2_cdm_was_active = false;
 
 static struct {
 	volatile uint64_t hw_calls;
@@ -294,7 +297,7 @@ m2_write_vig_csc(bool enable, enum m2_csc_kind kind)
 	sweet_mdp_wr(c + 0x3cu, 0u);
 	sweet_mdp_wr(c + 0x40u, 0u);
 	sweet_mdp_wr(c + 0x44u, 0u);
-	sweet_mdp_wr(c + 0x00u, 0x19u); /* CSC_10BIT EN | SRC_YUV | DST_RGB */
+	sweet_mdp_wr(c + 0x00u, 3u); /* VIG_CSC_10_EN (bit 0) | SRC_DATAFMT_YUV (bit 1) */
 }
 
 static void
@@ -349,6 +352,21 @@ m2_wait_gpu_fence(SweetSurface *s)
 	uint32_t gf = __atomic_load_n(&s->gpuWriteFence, __ATOMIC_ACQUIRE);
 	if (gf != 0 && gf != f && !sweet_gpu_fence_done(gf)) {
 		(void)sweet_gpu_wait_fence_ns(gf, 500000000ULL);
+	}
+}
+
+static void
+m2_clean_surface_poc(SweetSurface *s)
+{
+	uintptr_t va = s->kernelAddress();
+	uint64_t len = s->memory != NULL ? s->memory->getLength() : 0;
+	if (va == 0 || len == 0) {
+		return;
+	}
+	for (uint64_t off = 0; off < len;) {
+		uint64_t n = (len - off > (1ULL << 30)) ? (1ULL << 30) : (len - off);
+		CleanPoC_DcacheRegion((vm_offset_t)(va + off), (unsigned)n);
+		off += n;
 	}
 }
 
@@ -587,12 +605,13 @@ m2_hw_run_stripe(uint32_t srcIova, const struct m2_surf_geom *sg,
 	sweet_mdp_wr(c + 0x78u, 0u);
 	sweet_mdp_wr(c + M2_CTL_TOP, (1u << 17));
 	sweet_mdp_wr(c + M2_CTL_WB_ACTIVE, (1u << 2));
+	bool needCdmFlush = dstYuv || m2_cdm_was_active;
 	sweet_mdp_wr(c + M2_CTL_CDM_ACTIVE, dstYuv ? 1u : 0u);
 	sweet_mdp_wr(c + M2_CTL_WB_FLUSH, (1u << 2));
-	if (dstYuv) {
+	if (needCdmFlush) {
 		sweet_mdp_wr(c + M2_CTL_CDM_FLUSH, 1u);
 	}
-	uint32_t flush = (1u << 1) | (1u << 8) | (1u << 16) | (1u << 17) | (dstYuv ? (1u << 26) : 0u);
+	uint32_t flush = (1u << 1) | (1u << 8) | (1u << 16) | (1u << 17) | (needCdmFlush ? (1u << 26) : 0u);
 	sweet_mdp_wr(M2_INTR_CLEAR, M2_INTR_WB2_DONE);
 	__asm__ volatile ("dsb sy" ::: "memory");
 	sweet_mdp_wr(c + M2_CTL_FLUSH, flush);
@@ -611,12 +630,19 @@ m2_hw_run_stripe(uint32_t srcIova, const struct m2_surf_geom *sg,
 	}
 	if (done) {
 		sweet_mdp_wr(M2_INTR_CLEAR, M2_INTR_WB2_DONE);
+		m2_cdm_was_active = dstYuv;
 		__asm__ volatile ("dsb sy" ::: "memory");
 	} else {
 		__atomic_fetch_add(&m2_st.hw_timeouts, 1, __ATOMIC_RELAXED);
-		IOLog("SWEET M2: WB2_DONE timeout! ctl1_flush=%#x intr=%#x faults=%u (%ux%u->%ux%u)\n",
+		IOLog("SWEET M2: WB2_DONE timeout! ctl1_flush=%#x intr=%#x faults=%u (%ux%u->%ux%u dstYuv=%d prevCdm=%d)\n",
 		    sweet_mdp_rd(c + M2_CTL_FLUSH), sweet_mdp_rd(M2_INTR_STATUS), sweet_mdpmmu_faults(),
-		    srcCropW, srcCropH, dstW, dstH);
+		    srcCropW, srcCropH, dstW, dstH, dstYuv ? 1 : 0, m2_cdm_was_active ? 1 : 0);
+		/* Reset CTL1 so one hung transfer cannot wedge subsequent WB2 frames */
+		sweet_mdp_wr(c + M2_CTL_SW_RESET, 1u);
+		for (uint32_t i = 0; i < 200 && (sweet_mdp_rd(c + M2_CTL_SW_RESET) & 1u); i++) {
+			IODelay(10);
+		}
+		m2_cdm_was_active = false;
 	}
 	return done;
 }
@@ -787,9 +813,11 @@ m2_try_hw(SweetSurface *src, const struct m2_surf_geom *sg,
 	m2_wait_gpu_fence(src);
 	m2_wait_gpu_fence(dst);
 	if (__atomic_exchange_n(&src->cohClean, 1, __ATOMIC_ACQ_REL) == 0) {
-		m2_flush_surface_poc(src);
+		m2_clean_surface_poc(src);
 	}
-	m2_flush_surface_poc(dst);
+	if (__atomic_exchange_n(&dst->cohClean, 1, __ATOMIC_ACQ_REL) == 0) {
+		m2_flush_surface_poc(dst);
+	}
 
 	uint64_t t0 = mach_absolute_time();
 	IOLockLock(sweet_m2_hw_lock);
@@ -1551,6 +1579,22 @@ sweet_m2scaler_publish_now(void)
 	sweet_m2_published = true;
 	IOLog("SWEET M2: AppleM2ScalerCSCDriver published (mode=%d, VIG1->LM2->PP2->[CDM0]->CTL1->WB2)\n",
 	    sweet_m2_mode);
+}
+
+extern "C" void
+sweet_m2scaler_hw_lock(void)
+{
+	if (sweet_m2_hw_lock != NULL) {
+		IOLockLock(sweet_m2_hw_lock);
+	}
+}
+
+extern "C" void
+sweet_m2scaler_hw_unlock(void)
+{
+	if (sweet_m2_hw_lock != NULL) {
+		IOLockUnlock(sweet_m2_hw_lock);
+	}
 }
 
 extern "C" void
