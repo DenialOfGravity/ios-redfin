@@ -90,6 +90,7 @@ SweetSurface *sweet_surface_copy(uint32_t id);
  */
 #define SWEET_SCAN_SLOT_LEN_UBWC        0xad8000ULL
 uint64_t sweet_surface_scan_len(void);
+extern "C" void sweet_fb_logical_size(uint32_t *w, uint32_t *h);
 /* 1111: boot-arg sweetubwc (0 default: as 1110; 1 UBWC-sized slots, kern.sweet_ubwc_disp 0; 2 also kern.sweet_ubwc_disp 1) */
 uint32_t sweet_surface_ubwc_boot(void);
 extern "C" int sweet_ubwc_disp;       /* 1111: kern.sweet_ubwc_disp (bsd/dev/sweet_gpu.c) */
