@@ -17,3 +17,7 @@ Evidence: rdsp02d 218D689C 2026-12-05 poke test, owner saw shrink+border, no sea
 ### L4 · 2026-12-05 21:23 · DSP-05/gemini · rdsp05d (60B407F9) · observed
 IOMFBDisplay on iOS 16.7.16 only has a single detached-layer slot (+0x4a8), capping normal UI at 2 SwapSetLayer layers even though _kern_SwapSetLayer accepts 3; DMA2 is still wired on CTL_LAYER_EXT2 bits 3:0 (flush BIT(24)) for any 3-layer case.
 Evidence: QuartzCore IOMFBDisplay::detach_layer @0x18830efd0 + rdsp05b 458 DMA2 UBWC frames
+
+### L5 · 2026-12-05 21:23 · DSP-05/gemini · rdsp05d (60B407F9) · observed
+SM7250 M2Scaler writeback path VIG1->LM2->PP2->CTL1->WB2 (+CDM0 at 0x0ae7a200 for RGB->NV12) works independently of panel CTL0 (~0.27ms HW for 64->32 BGRA, NV12->BGRA CSC_10BIT, and BGRA->NV12 CDM0). Note: CDM0 ends at 0x0ae7a428 (len 0x228); reading past it triggers an AXI reset. For a future IOKit driver, sweet_vmmu dynamic slots need RW PTEs (currently VM_PTE_RO) and WB_DST_FORMAT needs BIT(14) for opaque XRGB alpha.
+Evidence: rdsp05d p mdp wb T1/T2/T3 pixel-exact
