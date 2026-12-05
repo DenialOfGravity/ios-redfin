@@ -2,8 +2,8 @@
 
 | | |
 |---|---|
-| State | todo |
-| Owner | unassigned |
+| State | doing |
+| Owner | DSP-06/gemini |
 | Branch | `task/DSP-06` (worktree `~/wt/DSP-06`) |
 | Priority | - |
 | Value / complexity | 4/5 / 4/5 |
@@ -54,3 +54,4 @@ Ship a complete, zero-regression `AppleM2ScalerCSCDriver` (`IOSurfaceAccelerator
 - `fpsbench` shows no regression vs `rdsp05d` baseline and 10-min smoke test passes.
 
 ## Result log
+- 2026-12-05 22:07 DSP-06/gemini [rdsp05d (60B407F9)]: starting: auditing IOSurfaceAccelerator ABI, RW MDP SMMU slots, and WB2_DONE completion
