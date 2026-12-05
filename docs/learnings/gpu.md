@@ -54,3 +54,4 @@ Evidence: tools/agent/prof/perfrun.sh on A620 (HM_GMEM=0): W5 20.04 ms (1.04 wav
 ### L13 · 2026-12-05 16:17 · DSP-02/gemini · rdsp02d (218D689C) · observed
 HM_GATE_FLAG_SURF (and HM_FLUSH_AFTER_SURF) in phone/hmetal/redfin/native_adreno_transport.cpp default to 1125x2436; under native 1080x2340 display, /var/local/hmetal/env MUST set HM_GATE_FLAG_SURF=1080x2340 or backboardd submits unflagged, leaving scangate_flag_pid==0 and causing sweet_app_gpu_gate to throttle backboardd itself.
 Evidence: rdsp02c fpsbench2.tsv (dsp02-dma-gate2) + rdsp02d klog: flag display 200/98/144 unflagged 0; open2 on-time 35.3%->73.6%, GPU ms/fr 5.30->4.42 (-16.6%)
+- CONTRADICTED 2026-12-05 22:38 by audit/gemini on rdsp06a1 (94802A4F): Superseded by DSP-05 (d285922f): HakiosMetal now queries canvas-width/height from IOMobileFramebuffer/disp0 automatically; HM_GATE_FLAG_SURF is override-only and dropped from /var/local/hmetal/env
