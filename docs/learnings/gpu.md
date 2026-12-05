@@ -29,3 +29,7 @@ Evidence: GPU-12 HM_MEMLESS_LOG + Maps pacing dumps + mosaic 16/16 on rtel12d
 ### L7 · 2026-12-05 00:18 · GPU-12/antigravity · rtel12d (8B44402C) · observed
 kern.sweet_gpu_slumber=1 (full GX+CX rail collapse on screen-off) only executes inside the DCVS thread (dcvs_on & 1). Pairing kern.sweet_gpu_dcvs=1 with kern.sweet_gpu_dcvs_floor=625 and kern.sweet_gpu_slumber=1 keeps GPU locked at 625 MHz with 0 switches while awake (eliminating GPU-11's -4.6 pt CC ramp regression) while collapsing GX+CX (cx=0 gx=0) 1 s after sleep (14/14 cycles 0 errs, 295-298 ms wake). v4 bench pages hit 83.9% (stalls 134->11, lost/s 348->247), open2 55.4% (+8.3 pts).
 Evidence: GPU-12 14-cycle slumber stress + 3x fpsbench gpu12-slumber vs gpu11-p54/gpu11-dcvs1-pr on rtel12d
+
+### L8 · 2026-12-05 01:39 · GPU-08/antigravity · rtel12d (8B44402C) · observed
+GPU-08 Phase 2: HM_NONUNIFORM_TG=1 (true non-uniform compute dispatchThreads:threadsPerThreadgroup: via lazy NIR variant using params[4..6] for exact threadsPerGrid + barrier-safe OOB guard + supportsNonUniformThreadgroupSize) works cleanly on Adreno 620. Opt-in HM_APPLE3=0, HM_QUAD_OPS=0, HM_GMEM_FBREAD=0 all A/B-rejected for default: HM_APPLE3+HM_QUAD_OPS regressed v4 open2 55.4->38.8% and pages stalls 11->21 with zero CoreImage/MPS speedup; HM_GMEM_FBREAD slowed CoreImage +15.8% (9.88->11.44 ms).
+Evidence: tasks/GPU-08.md (host 408/408+216/216 A635/A620, mosaic 16/16, on-device gpu08bench NU 13x7 PASS 0/91 bad 0/165 OOB, 3x interleaved gpu08bench, pa benchsum gpu12-slumber gpu08-apple3-quad)
