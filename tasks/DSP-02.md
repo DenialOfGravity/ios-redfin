@@ -1,0 +1,56 @@
+# DSP-02: Native 1080×2340 (iPhone mini) display resolution — 1:1 DMA scanout & freeing VIG scaler pipes
+
+| | |
+|---|---|
+| State | todo |
+| Owner | unassigned |
+| Branch | `task/DSP-02` (not yet created) |
+| Priority | tier 2 of 4 |
+| Value / complexity | 4/5 (frees VIG0/VIG1 scaler pipes via 1:1 DMA scanout, -7.8% GPU pixels/frame, sharper native 1:1 text) / 3/5 |
+| Phone use | medium–heavy (RAM boot with `sweetfb_native=1`, UIKit/SpringBoard/MDP DMA verification, v4 fpsbench A/B) |
+| Owner needed | optional (eyeball check of status bar, notch/corner layout, and app UI scaling at 360×780 pt) |
+| Depends on | DSP-01 (done: Source Split + MDP SMMU bank-2 stage-1) |
+| Related | DSP-01, GPU-07, GPU-01, GPU-03 |
+| Kernel changes | yes (RAM-boot tested on `task/DSP-02`: `SweetFramebuffer.cpp` 1080×2340 native / DMA 1:1 scanout, `SweetHID.cpp` touch coordinates, optional `SweetSurface` slot sizes) |
+
+## Motivation
+
+Today `SweetFramebuffer` (`AppleCLCD`) advertises the iPhone X logical resolution (**1125×2436**, `375×812 pt @3x`) and uses SM7250's **QSEED3LITE** scalers (`VIG0`, and `VIG1` for 2-layer swaps under `DSP-01`) to downscale every display layer to the Pixel 5's physical **1080×2340** OLED panel. Because SM7250 only has 2 `VIG` pipes (`VIG0`/`VIG1`) and 3 non-scaling `DMA` pipes (`DMA0–DMA2`), scaling every layer consumes both `VIG` pipes during 2-layer media/Photos/Camera swaps (blocking `VIG1` reuse in `GPU-07` and limiting multi-layer scanout).
+
+If iOS renders directly at the panel's native **1080×2340** (`360×780 pt @3x` — the iPhone 12 mini / 13 mini physical resolution):
+1. **Free scaler pipes (`VIG0` + `VIG1`):** Unscaled 1:1 RGB/BGRA UI layers (`1080×2340 → 1080×2340`) can be scanned out on **`DMA0–DMA2`** (3 non-scaling DMA pipes, or up to 6 planes with `smart_dma` multirect), leaving **`VIG0`/`VIG1` free** for YUV video underlays, scaled layers, or writeback (`WB2` / `GPU-07`).
+2. **7.8% fewer GPU pixels every frame:** `1080×2340` (`2.527 Mpx`) vs `1125×2436` (`2.741 Mpx`), reducing fragment/fill/bandwidth cost across `backboardd`, `SpringBoard`, and every app.
+3. **1:1 pixel sharpness:** Eliminates the `1125→1080` horizontal / `2436→2340` vertical QSEED3LITE resampling blur on text and hairline UI.
+
+## Prior Attempt & Why Retrying Now Is Much Cleaner
+
+- **October 2026 (`r3`, `docs/history/redfin/port-plan.md:172-181`):** `r3` booted with `sweetfb_native=1` (from patch `0061`) before USB Ethernet, live logs, GPU, or `DSP-01` existed. `backboardd`/`SpringBoard` hung and the kernel log was overwritten before inspection.
+- **What is different now:**
+  - Live USB SSH, crash logs, kernel logs, and `pa` tooling make any `backboardd`/`SpringBoard`/UIKit failure immediately diagnosable.
+  - `DSP-01` added **Source Split** and **MDP SMMU Bank-2 stage-1**, so `SweetFramebuffer` no longer depends on the `1125×2436` carve-out slot geometry alone and can scan out arbitrary `1080×2340` IOSurfaces directly on `DMA0–DMA2` (or `VIG0`/`VIG1` with scaler bypassed).
+
+## Investigation & Implementation Plan
+
+### Phase 1 — Desk Audit (no phone needed)
+1. **Audit iOS 16.7.16 UIKit / SpringBoard / QuartzCore support for `1080×2340` (`360×780 pt @3x`):**
+   - Check `UIKitCore` (`_UIStatusBarVisualProvider*`), `SpringBoard`, `FrontBoard`, and `MobileGestalt` in `apple-ref/16.7/dsc` for how iOS 16.7 handles `1080×2340 @3x` (`360×780 pt`) vs iPhone 12/13 mini (`ArtworkDeviceSubType` / `MainScreenWidth` / `MainScreenHeight` / `MainScreenScale` / `MainScreenPitch` / `DisplayCanvasSize`).
+   - Verify whether iPhone X userland (`16.7.16`) has a valid status bar visual provider and safe-area insets for `360×780 @3x` (remember patch `0061` hit `rdar:45025538 "No status bar visual provider for screen"` on `360×800`, which is NOT an iPhone size, whereas `1080×2340` IS iPhone 12/13 mini's native panel size — check whether `16.7.16` expects `375×812` with `nativeScale=2.88` or supports true `360×780 @3x` directly).
+2. **Audit hardcoded `1125×2436` assumptions in XNU & userland:**
+   - `xnu/src/iokit/Kernel/arm/SweetFramebuffer.cpp`: `SWEET_FB_LOGICAL_W/H`, `sweetfb_native=1`, `SweetSurface` scanout carve-out matching (`s->width == SWEET_FB_LOGICAL_W`), `MaxSrcRectTotal`, corner mask geometry, GPU present fallback, and `DSP-01` Source Split pipe allocation.
+   - `xnu/src/iokit/Kernel/arm/hid/SweetHID.cpp`: touch coordinate mapping under `sweetfb_native=1`.
+   - `tools/agent/redfin-fpsbench.sh` / scripts: verify tap/swipe coordinates (`540,2335`, `914,290`, etc.) or parameterize if logical points change.
+
+### Phase 2 — RAM-Boot Bring-Up & Root-Cause `sweetfb_native=1`
+1. RAM-boot a test kernel with `sweetfb_native=1` (never flash) and capture live kernel + `backboardd`/`SpringBoard` crash/system logs to see the exact failure mode from `r3`.
+2. Fix any `SweetFramebuffer` / `IOMFB` / `MobileGestalt` / `SweetHID` mismatches so `backboardd`, `SpringBoard`, status bar, Control Center, App Switcher, keyboard, Settings, Safari, Maps, Photos, and Camera all render and respond to touch cleanly at `1080×2340`.
+
+### Phase 3 — 1:1 `DMA` Pipe Scanout & Benchmarks
+1. Update `DSP-01`'s MDP pipe allocator in `SweetFramebuffer.cpp` so unscaled 1:1 RGB/BGRA layers (`src == dst`, `1080×2340` or 1:1 sub-rects) bind to **`DMA0`/`DMA1`/`DMA2`** via Source Split instead of `VIG0`/`VIG1`, keeping `VIG` pipes strictly for scaled/YUV layers (or free for future multi-layer / `WB2` use).
+2. Verify visually (`pa shot` + eyeball check of status bar, corners, touch accuracy, 2-layer Photos/Camera/Video).
+3. Run 3× `v4` `fpsbench` A/B (`1125×2436` vs native `1080×2340`) to measure the GPU frame time and on-time % win, plus full smoke test.
+
+## Done when
+
+- Either:
+  - **Go:** Native `1080×2340` (`sweetfb_native=1` + any required `MobileGestalt`/`SweetFramebuffer`/`SweetHID` updates) boots cleanly with valid status bar, layout, and touch across core apps, unscaled display layers scan out on `DMA` pipes freeing `VIG0`/`VIG1`, `v4` `fpsbench` + smoke test pass, and changes are merged to local `main` (with `DSP-01`/`GPU-07` updated), **or**
+  - **Clean stop:** Exact blocker in iOS 16.7.16 iPhone X userland (e.g. missing `360×780` UIKit provider or unfixable layout/notch mismatch) is documented with DSC/log proof so it isn't retried blindly again.
