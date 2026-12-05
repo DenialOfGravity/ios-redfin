@@ -65,6 +65,7 @@ void sweet_gpu_window_free(uint64_t base);
 int sweet_gpu_map_at(uint64_t iova, const uint64_t *pages, uint32_t npages);
 void sweet_gpu_unmap_at(uint64_t iova, uint64_t len);
 uint32_t sweet_gpu_submit_v2(const uint64_t *iova, const uint32_t *dwords, unsigned n, uint32_t flags, bool *busy);  /* 1104: flags */
+void sweet_scan_wait_surfaces(const uint32_t *ids, const uint8_t *writes, uint32_t n);
 unsigned sweet_gpu_ibmax(void);         /* 1038: kern.sweet_gpu_ibmax */
 int sweet_gpu_wait_fence_ns(uint32_t fence, uint64_t timeout_ns);
 bool sweet_gpu_lost(uint64_t *epoch, uint32_t last_fence);
@@ -1281,6 +1282,9 @@ SweetAcceleratorUserClient::v2Method(uint32_t method, const void *in, uint32_t i
 		}
 		if (coh) {
 			sweet_surface_coh_before(hids, hpas, nhold);    /* 1314: CPU-written surfaces cleaned before the job */
+		}
+		if (nhold > 0) {
+			sweet_scan_wait_surfaces(hids, hwr, nhold);     /* gate writes to live detached scanout layers (e.g. Photos DMA0) */
 		}
 		bool busy = false;
 		uint32_t fence = sweet_gpu_submit_v2(iova, dw, nbuf,

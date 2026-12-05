@@ -617,16 +617,27 @@ m2_hw_run_stripe(uint32_t srcIova, const struct m2_surf_geom *sg,
 	sweet_mdp_wr(c + M2_CTL_FLUSH, flush);
 	sweet_mdp_wr(c + M2_CTL_START, 1u);
 
-	/* Poll real WB2_DONE (MDP_INTR_STATUS bit 4) + CTL1_FLUSH == 0 (up to 50 ms) */
+	/* Poll real WB2_DONE (MDP_INTR_STATUS bit 4) + CTL1_FLUSH == 0 (up to 50 ms).
+	 * Short spin (300 us) keeps small thumbnails at 35-300 us; multi-ms 1080p/4K
+	 * frames yield via IOSleep(1) instead of burning 100% CPU while DMA runs. */
 	bool done = false;
-	for (uint32_t i = 0; i < 5000; i++) {
+	uint64_t deadline = 0;
+	clock_interval_to_deadline(50, kMillisecondScale, &deadline);
+	for (uint32_t i = 0; ; i++) {
 		uint32_t ist = sweet_mdp_rd(M2_INTR_STATUS);
 		uint32_t rem = sweet_mdp_rd(c + M2_CTL_FLUSH);
 		if ((ist & M2_INTR_WB2_DONE) != 0 && rem == 0) {
 			done = true;
 			break;
 		}
-		IODelay(10);
+		if (mach_absolute_time() >= deadline) {
+			break;
+		}
+		if (i < 30u) {
+			IODelay(10);
+		} else {
+			IOSleep(1);
+		}
 	}
 	if (done) {
 		sweet_mdp_wr(M2_INTR_CLEAR, M2_INTR_WB2_DONE);
@@ -805,16 +816,13 @@ m2_try_hw(SweetSurface *src, const struct m2_surf_geom *sg,
 			return false;
 		}
 	}
-	if (dst->scanSlot != 0 && dst->scanPA != 0 && dst->scanPA < 0x100000000ULL) {
-		dstIova = (uint32_t)dst->scanPA;
-	} else {
-		if (sweet_mdpmmu_acquire_rw(dst->id, (uint64_t)(uintptr_t)dst->memory, &dstIova, &dstSlot) != 0) {
-			if (srcSlot >= 0) {
-				sweet_mdpmmu_release(srcSlot);
-			}
-			__atomic_fetch_add(&m2_st.fb_mmu, 1, __ATOMIC_RELAXED);
-			return false;
+	/* Always map dst RW via dynamic CB2 slot (scanSlot PAs are mapped RO!). */
+	if (sweet_mdpmmu_acquire_rw(dst->id, (uint64_t)(uintptr_t)dst->memory, &dstIova, &dstSlot) != 0) {
+		if (srcSlot >= 0) {
+			sweet_mdpmmu_release(srcSlot);
 		}
+		__atomic_fetch_add(&m2_st.fb_mmu, 1, __ATOMIC_RELAXED);
+		return false;
 	}
 
 	/* Wait for any in-flight GPU writes and synchronize CPU caches */
@@ -1129,7 +1137,9 @@ m2_cpu_fallback(SweetSurface *src, const struct m2_surf_geom *sg,
 	if (srcBase == NULL) {
 		return kIOReturnNoMemory;
 	}
-	if (__atomic_load_n(&src->cohWriteFence, __ATOMIC_ACQUIRE) != 0) {
+	/* Flush/invalidate src if written by GPU or non-coherent DMA (Venus/ISP/WB2). */
+	if (__atomic_load_n(&src->cohWriteFence, __ATOMIC_ACQUIRE) != 0 ||
+	    __atomic_load_n(&src->cohClean, __ATOMIC_ACQUIRE) != 0) {
 		m2_flush_surface_poc(src);
 	}
 
@@ -1228,17 +1238,70 @@ m2_cpu_fallback(SweetSurface *src, const struct m2_surf_geom *sg,
 		return kIOReturnSuccess;
 	}
 
+	/* Fast row-hoisted NV12 -> BGRA/RGBA without rotation (e.g. VideoToolbox fallback) */
+	if (!rot90 && sg->isNv12 && (dg->fmt == FOURCC_BGRA || dg->fmt == FOURCC_RGBA)) {
+		int32_t cY = (srcCsc == CSC_601_FULL || srcCsc == CSC_709_FULL) ? 256 : 298;
+		int32_t yOffC = (srcCsc == CSC_601_FULL || srcCsc == CSC_709_FULL) ? 0 : 16;
+		int32_t cRV = (srcCsc == CSC_601_FULL) ? 359 : (srcCsc == CSC_709_FULL) ? 403 : (srcCsc == CSC_709_LIM) ? 459 : 409;
+		int32_t cGU = (srcCsc == CSC_601_FULL) ? -88 : (srcCsc == CSC_709_FULL) ? -48 : (srcCsc == CSC_709_LIM) ? -55 : -100;
+		int32_t cGV = (srcCsc == CSC_601_FULL) ? -183 : (srcCsc == CSC_709_FULL) ? -120 : (srcCsc == CSC_709_LIM) ? -136 : -208;
+		int32_t cBU = (srcCsc == CSC_601_FULL) ? 454 : (srcCsc == CSC_709_FULL) ? 475 : (srcCsc == CSC_709_LIM) ? 541 : 516;
+		uint32_t aShift = ((uint32_t)(alphaOvr ? alphaVal : 0xffu)) << 24;
+		bool isBgra = (dg->fmt == FOURCC_BGRA);
+		uint64_t stepX = srcW16 / dstW;
+		uint64_t stepY = srcH16 / dstH;
+		const uint8_t *syBase = srcBase + sg->off0;
+		const uint8_t *suvBase = srcBase + sg->off1;
+		uint32_t maxSx = sg->w - 1u, maxSy = sg->h - 1u;
+		for (uint32_t dy = 0; dy < dstH; dy++) {
+			uint32_t uy = flipV ? (dstH - 1u - dy) : dy;
+			uint32_t sy = (uint32_t)((srcY16 + (uint64_t)uy * stepY) >> 16);
+			if (sy > maxSy) sy = maxSy;
+			const uint8_t *yRow = syBase + sy * sg->stride0;
+			const uint8_t *uvRow = suvBase + (sy >> 1) * sg->stride1;
+			uint32_t *dRow = (uint32_t *)(dstBase + dg->off0 + (dstY + dy) * dg->stride0) + dstX;
+			int64_t fx = flipH ? (int64_t)(srcX16 + (uint64_t)(dstW - 1u) * stepX) : (int64_t)srcX16;
+			int64_t dxStep = flipH ? -(int64_t)stepX : (int64_t)stepX;
+			for (uint32_t dx = 0; dx < dstW; dx++, fx += dxStep) {
+				uint32_t sx = (uint32_t)((uint64_t)fx >> 16);
+				if (sx > maxSx) sx = maxSx;
+				int32_t c = cY * ((int32_t)yRow[sx] - yOffC) + 128;
+				uint32_t uvx = sx & ~1u;
+				int32_t d = (int32_t)uvRow[uvx] - 128;
+				int32_t e = (int32_t)uvRow[uvx + 1u] - 128;
+				uint8_t r = m2_clamp8((c + cRV * e) >> 8);
+				uint8_t g = m2_clamp8((c + cGU * d + cGV * e) >> 8);
+				uint8_t b = m2_clamp8((c + cBU * d) >> 8);
+				dRow[dx] = isBgra
+				    ? (aShift | ((uint32_t)r << 16) | ((uint32_t)g << 8) | b)
+				    : (aShift | ((uint32_t)b << 16) | ((uint32_t)g << 8) | r);
+			}
+		}
+		m2_apply_border_fill(dstBase, dg, req, dstX, dstY, dstW, dstH);
+		m2_flush_surface_poc(dst);
+		__atomic_store_n(&dst->cohClean, 1, __ATOMIC_RELEASE);
+		uint64_t ns = 0;
+		absolutetime_to_nanoseconds(mach_absolute_time() - t0, &ns);
+		__atomic_fetch_add(&m2_st.cpu_calls, 1, __ATOMIC_RELAXED);
+		__atomic_fetch_add(&m2_st.cpu_us_total, ns / 1000ULL, __ATOMIC_RELAXED);
+		return kIOReturnSuccess;
+	}
+
+	/* Precompute 16.16 step increments outside the inner loop (eliminates 2x 64-bit divs/pixel) */
+	uint64_t stepU = rot90 ? (srcH16 / dstW) : (srcW16 / dstW);
+	uint64_t stepV = rot90 ? (srcW16 / dstH) : (srcH16 / dstH);
 	for (uint32_t dy = 0; dy < dstH; dy++) {
+		uint32_t uy = flipV ? (dstH - 1u - dy) : dy;
+		uint64_t rowCoord = (rot90 ? srcX16 : srcY16) + (uint64_t)uy * stepV;
 		for (uint32_t dx = 0; dx < dstW; dx++) {
 			uint32_t ux = flipH ? (dstW - 1u - dx) : dx;
-			uint32_t uy = flipV ? (dstH - 1u - dy) : dy;
 			uint64_t fx, fy;
 			if (rot90) {
-				fx = srcX16 + ((uint64_t)uy * srcW16) / dstH;
-				fy = srcY16 + ((uint64_t)(dstW - 1u - ux) * srcH16) / dstW;
+				fx = rowCoord;
+				fy = srcY16 + (uint64_t)(dstW - 1u - ux) * stepU;
 			} else {
-				fx = srcX16 + ((uint64_t)ux * srcW16) / dstW;
-				fy = srcY16 + ((uint64_t)uy * srcH16) / dstH;
+				fx = srcX16 + (uint64_t)ux * stepU;
+				fy = rowCoord;
 			}
 			uint32_t sx = (uint32_t)(fx >> 16);
 			uint32_t sy = (uint32_t)(fy >> 16);
