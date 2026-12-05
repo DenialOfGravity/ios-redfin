@@ -33,3 +33,7 @@ Evidence: GPU-12 14-cycle slumber stress + 3x fpsbench gpu12-slumber vs gpu11-p5
 ### L8 · 2026-12-05 01:39 · GPU-08/antigravity · rtel12d (8B44402C) · observed
 GPU-08 Phase 2: HM_NONUNIFORM_TG=1 (true non-uniform compute dispatchThreads:threadsPerThreadgroup: via lazy NIR variant using params[4..6] for exact threadsPerGrid + barrier-safe OOB guard + supportsNonUniformThreadgroupSize) works cleanly on Adreno 620. Opt-in HM_APPLE3=0, HM_QUAD_OPS=0, HM_GMEM_FBREAD=0 all A/B-rejected for default: HM_APPLE3+HM_QUAD_OPS regressed v4 open2 55.4->38.8% and pages stalls 11->21 with zero CoreImage/MPS speedup; HM_GMEM_FBREAD slowed CoreImage +15.8% (9.88->11.44 ms).
 Evidence: tasks/GPU-08.md (host 408/408+216/216 A635/A620, mosaic 16/16, on-device gpu08bench NU 13x7 PASS 0/91 bad 0/165 OOB, 3x interleaved gpu08bench, pa benchsum gpu12-slumber gpu08-apple3-quad)
+
+### L9 · 2026-12-05 01:39 · GPU-08/antigravity · rtel12d (8B44402C) · observed
+Maps (VectorKit) binds a stencil-enabled MTLDepthStencilState even on passes with no stencil attachment, hitting HakiosMetal 'refused: ... a stencil test with no stencil attachment' (~7,145 refusals in 11s on both HM_APPLE3=0 and HM_APPLE3=1). Metal treats stencil test without a stencil attachment as a no-op; future GPU work can relax this refusal to a no-op instead of dropping Maps Glow/PolygonFill/DaVinci draws.
+Evidence: klog.txt on rtel12d (8B44402C): Maps 4915 (HM_APPLE3=1) and Maps 5480 (HM_APPLE3=0, 7145 refusals in 11s)
