@@ -167,6 +167,7 @@ enum {
 #define SWEET_FBX_REFRESH       0x20    /* 0995: = sweetfb_refresh=1 (IOMFBDisplayRefresh from the measured period) */
 #define SWEET_FBX_TRIBUF        0x40    /* 0996: = p scanout tribuf 1 at boot (SwapWait polls answer Busy, gate by depth) */
 #define SWEET_FBX_VRR           0x80    /* 0998: IOMFBDisplayRefresh with max interval and step (p vsync vrr N [STEP_NS]) */
+#define SWEET_FBX_NATIVE        0x200   /* DSP-02: = sweetfb_native=1 (native 1080x2340 panel size, 0 extra cmdline bytes) */
 static uint32_t sweet_fbx;
 
 /*
@@ -1518,7 +1519,12 @@ AppleCLCD::start(IOService *provider)
 		return false;
 	}
 	int native = 0;
+	uint32_t fbx0 = 0;
 	PE_parse_boot_argn("sweetfb_native", &native, sizeof(native));
+	PE_parse_boot_argn("sweetfbx", &fbx0, sizeof(fbx0));
+	if (fbx0 & SWEET_FBX_NATIVE) {
+		native = 1;
+	}
 	fLogicalW = fWidth;
 	fLogicalH = fHeight;
 	if (!native && fWidth <= SWEET_FB_LOGICAL_W && fHeight <= SWEET_FB_LOGICAL_H) {

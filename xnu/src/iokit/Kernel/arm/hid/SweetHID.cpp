@@ -443,7 +443,12 @@ SweetHIDTouch::start(IOService *provider)
 		return false;
 	}
 	int native = 0;
+	uint32_t fbx0 = 0;
 	PE_parse_boot_argn("sweetfb_native", &native, sizeof(native));
+	PE_parse_boot_argn("sweetfbx", &fbx0, sizeof(fbx0));
+	if (fbx0 & 0x200u) {
+		native = 1;
+	}
 	fLogicalW = native ? 1080 : 1125;
 	fLogicalH = native ? SWEET_PANEL_H : 2436;
 	fOffX = (fLogicalW - SWEET_PANEL_W) / 2;
