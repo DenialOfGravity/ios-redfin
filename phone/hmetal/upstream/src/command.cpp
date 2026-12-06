@@ -359,23 +359,23 @@ void CommandQueue::maybeTrim() {
     if (poolTrimOn() && idle != 0 && now - lastPoolUseNs_.load() > idle) {
         gpu_.heapTrim(false);   // (redfin ui90) HM_HEAP: idle, its empty slabs but HM_HEAP_KEEP
         if (now - lastPoolUseNs_.load() > 2 * idle) {
-            if (Texture::purgeDecodedCopies(0) != 0) gpu_.cacheDrop(0);   // (GPU-16) drop stale XR/YCbCr copies after 2x idle
+            (void)Texture::purgeDecodedCopies(0);
+            gpu_.cacheDrop(0);   // (GPU-16) drop stale XR/YCbCr copies + RT cache after 2x idle
         }
-#if defined(__APPLE__)
-        static std::atomic<int64_t> lastAvailCheckNs{0};
-        if (now - lastAvailCheckNs.load(std::memory_order_relaxed) >= 5000000000ll) {
-            lastAvailCheckNs.store(now, std::memory_order_relaxed);
-            int availMb = 9999;
-            size_t sz = sizeof(availMb);
-            if (sysctlbyname("kern.sweet_gpu_pool_avail_mb", &availMb, &sz, nullptr, 0) == 0 && availMb < 320) {
-                if (runPoolPurgeHook(gpu_) != 0) {
-                    gpu_.cacheDrop(0);
-                    gpu_.heapTrim(true);
-                }
-            }
-        }
-#endif
     }
+#if defined(__APPLE__)
+    static std::atomic<int64_t> lastAvailCheckNs{0};
+    if (now - lastAvailCheckNs.load(std::memory_order_relaxed) >= 2000000000ll) {
+        lastAvailCheckNs.store(now, std::memory_order_relaxed);
+        int availMb = 9999;
+        size_t sz = sizeof(availMb);
+        if (sysctlbyname("kern.sweet_gpu_pool_avail_mb", &availMb, &sz, nullptr, 0) == 0 && availMb < 320) {
+            (void)runPoolPurgeHook(gpu_);
+            gpu_.cacheDrop(availMb < 192 ? 0 : 2000000000ll);
+            gpu_.heapTrim(availMb < 192);
+        }
+    }
+#endif
 }
 
 uint64_t CommandQueue::trim(bool force) {

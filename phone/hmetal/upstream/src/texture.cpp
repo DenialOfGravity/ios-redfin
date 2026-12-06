@@ -1497,7 +1497,14 @@ bool Texture::replace(uint32_t level, uint32_t x, uint32_t y, uint32_t w, uint32
         memcpy(dst + uint64_t(r) * L.pitch, src + uint64_t(r) * bytesPerRow, row);
     }
 #if defined(__aarch64__)
-    __asm__ volatile("dsb sy" ::: "memory");   // (GPU-16) drain CPU WC store buffer before cross-thread GPU submit
+    if (surface_ != 0) {
+        for (uint32_t r = 0; r < blocksDown(*info_, h); r++) {
+            uintptr_t a = reinterpret_cast<uintptr_t>(dst + uint64_t(r) * L.pitch) & ~uintptr_t(63);
+            const uintptr_t end = reinterpret_cast<uintptr_t>(dst + uint64_t(r) * L.pitch) + row;
+            for (; a < end; a += 64) __asm__ volatile("dc cvac, %0" ::"r"(a) : "memory");
+        }
+    }
+    __asm__ volatile("dsb sy" ::: "memory");   // (GPU-16) drain CPU WC store buffer / dc cvac before cross-thread GPU submit
 #endif
     if (buffer_ != nullptr) buffer_->bumpWriteGen();
     return true;
@@ -1571,10 +1578,19 @@ bool Texture::replaceSlices(uint32_t level, uint32_t x, uint32_t y, uint32_t z, 
     for (uint32_t s = 0; s < d; s++) {
         auto* dst = static_cast<uint8_t*>(contents()) + L.offset + (uint64_t(z) + s) * sliceBytes() + uint64_t(y) * L.pitch + uint64_t(x) * info_->bytesPerPixel;
         auto* src = static_cast<const uint8_t*>(bytes) + uint64_t(s) * bytesPerImage;
-        for (uint32_t r = 0; r < h; r++) memcpy(dst + uint64_t(r) * L.pitch, src + uint64_t(r) * bytesPerRow, row);
+        for (uint32_t r = 0; r < h; r++) {
+            memcpy(dst + uint64_t(r) * L.pitch, src + uint64_t(r) * bytesPerRow, row);
+#if defined(__aarch64__)
+            if (surface_ != 0) {
+                uintptr_t a = reinterpret_cast<uintptr_t>(dst + uint64_t(r) * L.pitch) & ~uintptr_t(63);
+                const uintptr_t end = reinterpret_cast<uintptr_t>(dst + uint64_t(r) * L.pitch) + row;
+                for (; a < end; a += 64) __asm__ volatile("dc cvac, %0" ::"r"(a) : "memory");
+            }
+#endif
+        }
     }
 #if defined(__aarch64__)
-    __asm__ volatile("dsb sy" ::: "memory");   // (GPU-16) drain CPU WC store buffer before cross-thread GPU submit
+    __asm__ volatile("dsb sy" ::: "memory");   // (GPU-16) drain CPU WC store buffer / dc cvac before cross-thread GPU submit
 #endif
     if (buffer_ != nullptr) buffer_->bumpWriteGen();
     return true;

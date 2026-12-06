@@ -1077,6 +1077,7 @@ uint64_t poolPurgeForGpu(Gpu& gpu) {
     }
     uint64_t freed = target != nullptr ? purgeVolatileOnly(target, nullptr) : 0;
     freed += Texture::purgeDecodedCopies(0);   // (GPU-16) drop all idle XR/YCbCr copies on OOM
+    freed += gpu.cacheDrop(0) + gpu.heapTrim(true);
     return freed;
 }
 }  // namespace

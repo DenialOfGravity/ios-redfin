@@ -3529,6 +3529,7 @@ EDITS += HM_BLIT_WB_EDITS   # (ws-hm-alib) HM_BLIT_WB
 #   - plane 1 of a 'b3a8' surface (its A8 plane) is a texture of its own of the asked format (drawn into, never read
 #     back into the surface), not a refusal that would fail the whole snapshot.
 HM_B3A8_HELPERS = r"""/* (ws-hm-alib) HM_CA_B3A8: see bench/plugin.py */
+static uint64_t hmGpu16LastCommitStep = 0;
 static int
 hm_ca_b3a8_on(void)
 {
@@ -3600,6 +3601,13 @@ HM_B3A8_EDITS = [
      '\treturn ((BOOL (*)(struct objc_super *, SEL, MTLGPUFamily))objc_msgSendSuper)(&sup, _cmd, family);\n}\n\n'
      '/* (redfin hmv4) HM_XR10 (see hm_xr10_on) */\n- (BOOL)supportsExtendedXR10Formats\n'),
     ('\tdescriptor = hm_xr10_descriptor(descriptor);   /* (redfin hmv4) HM_XR10=0: 550/551 (a b3a8 surface) as BGRA8 over its first plane */\n',
+     '\tif (surface != NULL && descriptor != nil && IOSurfaceGetPixelFormat(surface) == 0x42475241u) {   /* (GPU-16) sweetsurf10 BGRA remap guard */\n'
+     '\t\tconst MTLPixelFormat f = [descriptor pixelFormat];\n'
+     '\t\tif (f == (MTLPixelFormat)550 || f == (MTLPixelFormat)551 || f == (MTLPixelFormat)554 || f == (MTLPixelFormat)555) {\n'
+     '\t\t\tdescriptor = [[descriptor copy] autorelease];\n'
+     '\t\t\t[descriptor setPixelFormat:(f == (MTLPixelFormat)551 || f == (MTLPixelFormat)555) ? MTLPixelFormatBGRA8Unorm_sRGB : MTLPixelFormatBGRA8Unorm];\n'
+     '\t\t}\n'
+     '\t}\n'
      '\tBOOL hm_b3a8_keep = NO;\n'
      '\tif (hm_ca_b3a8_on() && hm_b3a8_surface(surface) && descriptor != nil) {   /* (ws-hm-alib) HM_CA_B3A8 */\n'
      '\t\tconst MTLPixelFormat f = [descriptor pixelFormat];\n'
@@ -5045,7 +5053,7 @@ HM_CAMFIX_EDITS = [
      '- (void)commit\n{\n'
      '\t/* (ws-hm-camfix) alive until -commit returns, whatever its completion and the handlers it runs release (Metal\'s\n'
      '\t * guarantee; mediaserverd\'s Espresso crashed in -hakiosDeliverScheduled on a buffer freed during the commit) */\n'
-     '\t[self retain];\n\t[self hmCommitBody];\n\t[self release];\n}\n\n'
+     '\t__atomic_add_fetch(&hmGpu16LastCommitStep, 1, __ATOMIC_RELAXED);\n\t[self retain];\n\t[self hmCommitBody];\n\t[self release];\n}\n\n'
      '- (void)hmCommitBody\n{\n\tBOOL met = YES;\n'),
     # --- F6: the texture's asked-for count ---
     ('\tMTLTextureUsage _usage;             /* what hakios-metal was given: ShaderRead, ShaderWrite, or both */\n',
@@ -5138,6 +5146,22 @@ HM_CAMFIX_EDITS = [
      '\t\t[nc setDepthPlane:[c resolveDepthPlane]];\n\t\t[nc setResolveTexture:nil];\n'
      '\t\t[nc setStoreAction:a == MTLStoreActionUnknown ? MTLStoreActionUnknown : MTLStoreActionStore];\n'
      '\t\t*subst |= 1u << i;\n\t}\n'
+     '\tif ([dt isKindOfClass:[HakiosMetalTexture class]] && [(HakiosMetalTexture *)dt hmMsWanted] > 1) {   /* (GPU-15/GPU-16) depth resolve on 1x stand-in */\n'
+     '\t\tMTLRenderPassDepthAttachmentDescriptor *da = [d depthAttachment];\n'
+     '\t\tconst MTLStoreAction daAct = [da storeAction];\n'
+     '\t\tif (daAct == MTLStoreActionMultisampleResolve || daAct == MTLStoreActionStoreAndMultisampleResolve) {\n'
+     '\t\t\tid dr = [da resolveTexture];\n'
+     '\t\t\tif (n == nil) n = [[d copy] autorelease];\n'
+     '\t\t\tMTLRenderPassDepthAttachmentDescriptor *nda = [n depthAttachment];\n'
+     '\t\t\tif ([dr isKindOfClass:[HakiosMetalTexture class]] && hakios_metal_texture_samples([(HakiosMetalTexture *)dr hakiosTexture]) == 1) {\n'
+     '\t\t\t\t[nda setTexture:dr];\n\t\t\t\t[nda setLevel:[da resolveLevel]];\n\t\t\t\t[nda setSlice:[da resolveSlice]];\n'
+     '\t\t\t\t[nda setResolveTexture:nil];\n\t\t\t\t[nda setStoreAction:MTLStoreActionStore];\n'
+     '\t\t\t} else {\n'
+     '\t\t\t\t[nda setResolveTexture:nil];\n'
+     '\t\t\t\t[nda setStoreAction:daAct == MTLStoreActionStoreAndMultisampleResolve ? MTLStoreActionStore : MTLStoreActionDontCare];\n'
+     '\t\t\t}\n'
+     '\t\t}\n'
+     '\t}\n'
      '\t{\n\t\tstatic int told;\n\n'
      '\t\tif (told++ < 4) {\n'
      '\t\t\thm_print("msaa fallback: a pass with a single-sample stand-in drawn with one sample; colour attachments drawn into "\n'
@@ -6107,6 +6131,32 @@ HM_GPU16_EDITS = [
      '\t\t});\n'
      '\t}\n',
      '\t\t\t\tdispatch_resume(hmPressureSrc);\n'
+     '\t\t\t}\n'
+     '\t\t\tconst char *hmProg = getprogname();\n'
+     '\t\t\tif (hmProg == NULL || strcmp(hmProg, "backboardd") != 0) {\n'
+     '\t\t\t\tstatic dispatch_source_t hmIdleTimer;\n'
+     '\t\t\t\tstatic uint64_t hmLastSeenStep = 0, hmPurgedAtStep = UINT64_MAX;\n'
+     '\t\t\t\thmIdleTimer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_global_queue(QOS_CLASS_UTILITY, 0));\n'
+     '\t\t\t\tif (hmIdleTimer != NULL) {\n'
+     '\t\t\t\t\tdispatch_source_set_timer(hmIdleTimer, dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC), 5 * NSEC_PER_SEC, 1 * NSEC_PER_SEC);\n'
+     '\t\t\t\t\tdispatch_source_set_event_handler(hmIdleTimer, ^{\n'
+     '\t\t\t\t\t\tuint64_t cur = __atomic_load_n(&hmGpu16LastCommitStep, __ATOMIC_RELAXED);\n'
+     '\t\t\t\t\t\tif (cur != hmLastSeenStep) { hmLastSeenStep = cur; return; }\n'
+     '\t\t\t\t\t\tif (hmPurgedAtStep == cur) return;\n'
+     '\t\t\t\t\t\tint availMb = 9999;\n'
+     '\t\t\t\t\t\tsize_t sz = sizeof(availMb);\n'
+     '\t\t\t\t\t\tif (sysctlbyname("kern.sweet_gpu_pool_avail_mb", &availMb, &sz, NULL, 0) == 0 && availMb < 384) {\n'
+     '\t\t\t\t\t\t\thmPurgedAtStep = cur;\n'
+     '\t\t\t\t\t\t\tunsigned purged = 0; uint64_t trimmed = 0;\n'
+     '\t\t\t\t\t\t\tuint64_t freed = hakios_metal_device_purge(gpuForPressure, &purged, &trimmed);\n'
+     '\t\t\t\t\t\t\tif (freed != 0 || trimmed != 0) {\n'
+     '\t\t\t\t\t\t\t\thm_print("HM_PURGE: idle 5s (pool %d MB free): purged %u resources (%.2f MiB), trimmed %.2f MiB\\n",\n'
+     '\t\t\t\t\t\t\t\t    availMb, purged, (double)freed / (1024.0 * 1024.0), (double)trimmed / (1024.0 * 1024.0));\n'
+     '\t\t\t\t\t\t\t}\n'
+     '\t\t\t\t\t\t}\n'
+     '\t\t\t\t\t});\n'
+     '\t\t\t\t\tdispatch_resume(hmIdleTimer);\n'
+     '\t\t\t\t}\n'
      '\t\t\t}\n'
      '\t\t\t[[NSNotificationCenter defaultCenter] addObserverForName:@"UIApplicationDidEnterBackgroundNotification"\n'
      '\t\t\t    object:nil queue:nil usingBlock:^(NSNotification *note) {\n'
