@@ -63,3 +63,7 @@ Evidence: GPU-17 Step 1 corpus audit (105 MTLB metallibs, 10,282 shaders, 8,566 
 ### L15 · 2026-12-06 13:49 · GPU-17/antigravity · rtr-0005 (C1A0BF6E) · observed
 GPU-17: On A620, forced GMEM (HM_GMEM=2,128) is 1.76-2.20x slower than sysmem on full-screen overlapping float framebuffer fetch (2.81 vs 1.59 ms/draw at 1080x2340; 310 vs 141 us/draw at 360x640) due to FLUSH_PER_OVERLAP per-tile serialization on a single CCU; HM_GMEM=auto correctly selects sysmem. Integer R32Uint fb-fetch passes (Rive Metal PLS) are unconditionally refused by gmemPlan (render.cpp:2888, f.element != kElemFloat) and run in sysmem at 3.39 ms/draw full-screen (2 attachments).
 Evidence: GPU-17 Step 4 on-device gpu17_fbb A/B on rtr-0004 (tri_fb_fs + tri_fb_uint_fs, bit-exact ok=1 across HM_GMEM=0/auto/auto,128/2,128)
+
+### L16 · 2026-12-06 13:49 · GPU-17/antigravity · rtr-0005 (C1A0BF6E) · observed
+GPU-17: Across 16,719 iOS 16.7 metallib modules, 0 call air.simd_ballot/simd_all/simd_any and all 388 translate=ok non-helper SIMD callers are compute kernels (0 VS/FS, so A620 lacking a6xx_gen4 has_getfiberid in ir3_nir.c:844 affects 0 translated Apple graphics shaders). A small set of non-UI compute kernels hardcode Apple's 32-lane SIMD width (5-step simd_shuffle_xor 1..16 + simd_is_first, lane==31, or [32 x float] shared arrays indexed by thread_index_in_simdgroup), which drops/overreads lanes 32-63 on A620's 64-lane minimum wave size.
+Evidence: GPU-17 Step 5 air2nir --report + --ll audit across 132 iOS 16.7 metallibs (16,719 modules)
