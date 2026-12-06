@@ -788,7 +788,7 @@ sweet_surface_layout(SweetSurface *s, OSDictionary *props)
 	}
 	s->cacheMode = sweet_dict_u32(props, "IOSurfaceCacheMode", 0);
 	s->offset = sweet_dict_u32(props, "IOSurfaceOffset", 0);
-	/* DSP-07 B.1: capture initial YCbCrMatrix property if provided at create() */
+	/* DSP-07 B.1 / DSP-09 B: capture initial YCbCrMatrix / ColorPrimaries / TransferFunction if provided at create() */
 	if (OSString *ym = OSDynamicCast(OSString, props->getObject("IOSurfaceYCbCrMatrix"))) {
 		const char *ms = ym->getCStringNoCopy();
 		if (ms != NULL) {
@@ -806,6 +806,46 @@ sweet_surface_layout(SweetSurface *s, OSDictionary *props)
 				__atomic_store_n(&s->ycbcrMatrix, code, __ATOMIC_RELEASE);
 				if (s->state != NULL && s->state->getBytesNoCopy() != NULL) {
 					((uint8_t *)s->state->getBytesNoCopy())[0x30 + 0x3a] = code;
+				}
+			}
+		}
+	}
+	if (OSString *cp = OSDynamicCast(OSString, props->getObject("IOSurfaceColorPrimaries"))) {
+		const char *cs = cp->getCStringNoCopy();
+		if (cs != NULL) {
+			uint8_t code = 0;
+			if (strnstr(cs, "2020", 64) != NULL) {
+				code = 9;       /* CICP ITU-R BT.2020 */
+			} else if (strnstr(cs, "P3", 64) != NULL) {
+				code = 12;      /* CICP Display P3 (D65) */
+			} else if (strnstr(cs, "709", 64) != NULL) {
+				code = 1;       /* CICP ITU-R BT.709 */
+			}
+			if (code != 0) {
+				__atomic_store_n(&s->colorPrimaries, code, __ATOMIC_RELEASE);
+				if (s->state != NULL && s->state->getBytesNoCopy() != NULL) {
+					((uint8_t *)s->state->getBytesNoCopy())[0x30 + 0x3b] = code;
+				}
+			}
+		}
+	}
+	if (OSString *tf = OSDynamicCast(OSString, props->getObject("IOSurfaceTransferFunction"))) {
+		const char *ts = tf->getCStringNoCopy();
+		if (ts != NULL) {
+			uint8_t code = 0;
+			if (strnstr(ts, "2084", 64) != NULL || strnstr(ts, "PQ", 64) != NULL) {
+				code = 16;      /* CICP SMPTE ST 2084 (PQ) */
+			} else if (strnstr(ts, "HLG", 64) != NULL || strnstr(ts, "2100", 64) != NULL) {
+				code = 18;      /* CICP ITU-R BT.2100 HLG */
+			} else if (strnstr(ts, "sRGB", 64) != NULL) {
+				code = 13;      /* CICP sRGB */
+			} else if (strnstr(ts, "709", 64) != NULL) {
+				code = 1;       /* CICP ITU-R BT.709 */
+			}
+			if (code != 0) {
+				__atomic_store_n(&s->transferFunction, code, __ATOMIC_RELEASE);
+				if (s->state != NULL && s->state->getBytesNoCopy() != NULL) {
+					((uint8_t *)s->state->getBytesNoCopy())[0x30 + 0x3c] = code;
 				}
 			}
 		}
@@ -1474,9 +1514,10 @@ IOSurfaceRootUserClient::externalMethod(uint32_t selector, IOExternalMethodArgum
 		return kIOReturnSuccess;
 	}
 	case kSweetSurfaceSetBulkAttachments: {
-		/* DSP-07 B.1: IOSurfaceClientSetBulkAttachments (struct 0x88):
-		 * +0x00..0x6f bulk struct (+0x3a = u8 CICP YCbCrMatrix: 1=BT.709, 6=BT.601, 7=240M, 9=BT.2020),
-		 * +0x70 validSize, +0x78 changedMask (bit 5 = 0x20 = YCbCrMatrix), +0x80 surfaceID. */
+		/* DSP-07 B.1 / DSP-09 B: IOSurfaceClientSetBulkAttachments (struct 0x88):
+		 * +0x00..0x6f bulk struct (+0x3a YCbCrMatrix bit 5, +0x3b ColorPrimaries bit 6,
+		 * +0x3c TransferFunction bit 7, +0x5c..0x63 EDRFactor bit 13),
+		 * +0x70 validSize, +0x78 changedMask, +0x80 surfaceID. */
 		uint8_t tmp[0x88];
 		const uint8_t *in = NULL;
 		if (args->structureInput != NULL && args->structureInputSize >= 0x84) {
@@ -1490,13 +1531,31 @@ IOSurfaceRootUserClient::externalMethod(uint32_t selector, IOExternalMethodArgum
 			uint32_t sid = 0;
 			memcpy(&mask, in + 0x78, sizeof(mask));
 			memcpy(&sid, in + 0x80, sizeof(sid));
-			if ((mask & (1ULL << 5)) != 0) {
+			const uint64_t want = (1ULL << 5) | (1ULL << 6) | (1ULL << 7) | (1ULL << 13);
+			if ((mask & want) != 0) {
 				SweetSurface *s = sweet_surface_copy(sid);
 				if (s != NULL) {
-					uint8_t code = in[0x3a];
-					__atomic_store_n(&s->ycbcrMatrix, code, __ATOMIC_RELEASE);
-					if (s->state != NULL && s->state->getBytesNoCopy() != NULL) {
-						((uint8_t *)s->state->getBytesNoCopy())[0x30 + 0x3a] = code;
+					uint8_t *st = (s->state != NULL) ? (uint8_t *)s->state->getBytesNoCopy() : NULL;
+					if (mask & (1ULL << 5)) {
+						__atomic_store_n(&s->ycbcrMatrix, in[0x3a], __ATOMIC_RELEASE);
+						if (st != NULL) {
+							st[0x30 + 0x3a] = in[0x3a];
+						}
+					}
+					if (mask & (1ULL << 6)) {
+						__atomic_store_n(&s->colorPrimaries, in[0x3b], __ATOMIC_RELEASE);
+						if (st != NULL) {
+							st[0x30 + 0x3b] = in[0x3b];
+						}
+					}
+					if (mask & (1ULL << 7)) {
+						__atomic_store_n(&s->transferFunction, in[0x3c], __ATOMIC_RELEASE);
+						if (st != NULL) {
+							st[0x30 + 0x3c] = in[0x3c];
+						}
+					}
+					if ((mask & (1ULL << 13)) && st != NULL) {
+						memcpy(st + 0x30 + 0x5c, in + 0x5c, 8);
 					}
 					s->release();
 				}

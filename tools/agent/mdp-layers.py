@@ -37,7 +37,9 @@ ELEM = {0: 'G', 1: 'B', 2: 'R', 3: 'A'}
 
 
 def regs_cmd():
-    blocks = [(c, 0x80 // 4 + 2) for c in CTL] + [(b, 0x50 // 4) for _, b in PIPES] + [(l, 0xc0 // 4) for l in LMS]
+    blocks = ([(c, 0x80 // 4 + 2) for c in CTL] +
+              [(b, (0x180 if name == 'dma2' else 0x50) // 4) for name, b in PIPES] +
+              [(l, 0xc0 // 4) for l in LMS])
     return '; '.join('/var/local/bin/pmem r %#010x %d' % (MDP + b, n) for b, n in blocks)
 
 
@@ -63,16 +65,19 @@ def wh(v):
 def layers(r):
     """the staged pipes, lowest stage first: dicts with the fetch and the placement"""
     out = []
+    scan_pipes = PIPES + [('dma2_rec1', 0x29000)]
     for ci, c in enumerate(CTL):
         for lm in range(2):
             lay, ext = r.get(c + 4 * lm, 0), r.get(c + 0x40 + 4 * lm, 0)
             ext2 = r.get(c + 0x70 + 4 * lm, 0)
-            for name, base in PIPES:
+            for name, base in scan_pipes:
                 if name in STAGE_BITS:
                     lb, eb = STAGE_BITS[name]
                     v = (lay >> lb & 7) | (ext >> eb & 1) << 3
                 elif name == 'dma2':
                     v = ext2 & 0xf
+                elif name == 'dma2_rec1':
+                    v = (ext2 >> 16) & 0xf
                 else:
                     v = 0
                 if not v:
@@ -83,13 +88,22 @@ def layers(r):
                         prev['lms'].append(lm)
                     continue
                 L = {'pipe': name, 'ctl': ci, 'lm': lm, 'lms': [lm], 'stage': v - 1, 'base': base}
-                sw, sh = wh(need(r, base + 0x00))
-                sx, sy = wh(need(r, base + 0x08))
-                dw, dh = wh(need(r, base + 0x0c))
-                dx, dy = wh(need(r, base + 0x10))
-                fmt, unp, op = need(r, base + 0x30), need(r, base + 0x34), need(r, base + 0x38)
-                L.update(src=(sx, sy, sw, sh), dst=(dx, dy, dw, dh), addr=need(r, base + 0x14),
-                         stride=need(r, base + 0x24) & 0xffff, fmt=fmt, unpack=unp, op=op,
+                if name == 'dma2_rec1':
+                    sw, sh = wh(need(r, base + 0x16c))
+                    sx, sy = wh(need(r, base + 0x168))
+                    dw, dh = wh(need(r, base + 0x160))
+                    dx, dy = wh(need(r, base + 0x164))
+                    fmt, unp, op = need(r, base + 0x174), need(r, base + 0x178), need(r, base + 0x17c)
+                    addr, stride = need(r, base + 0x18), (need(r, base + 0x24) >> 16) & 0xffff
+                else:
+                    sw, sh = wh(need(r, base + 0x00))
+                    sx, sy = wh(need(r, base + 0x08))
+                    dw, dh = wh(need(r, base + 0x0c))
+                    dx, dy = wh(need(r, base + 0x10))
+                    fmt, unp, op = need(r, base + 0x30), need(r, base + 0x34), need(r, base + 0x38)
+                    addr, stride = need(r, base + 0x14), need(r, base + 0x24) & 0xffff
+                L.update(src=(sx, sy, sw, sh), dst=(dx, dy, dw, dh), addr=addr,
+                         stride=stride, fmt=fmt, unpack=unp, op=op,
                          fetch=fmt >> 30, cpp=(fmt >> 9 & 3) + 1, alpha=bool(fmt >> 8 & 1),
                          flip=('h' if op >> 13 & 1 else '') + ('v' if op >> 14 & 1 else ''))
                 order = ''.join(ELEM[unp >> (8 * i) & 3] for i in range(4))

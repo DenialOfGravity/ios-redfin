@@ -66,8 +66,10 @@ public:
 	/* 1314 (kern.sweet_surf_coh, SweetSurfaceCoh.cpp): kernel-owned CPU cache coherency */
 	volatile uint32_t         cohWriteFence; /* a flagged GPU job writes it: the next IOSurfaceLock waits + invalidates */
 	volatile uint8_t          cohClean;     /* 1: no CPU write since the last clean (0 at creation: clean first) */
-	/* DSP-07 B.1: CICP YCbCr matrix from create props / sel 0x1b SetBulkAttachments (0=unset, 1=709, 5/6=601, 7=240M, 9=2020) */
-	volatile uint8_t          ycbcrMatrix;
+	/* DSP-07 B.1 / DSP-09 B: CICP color metadata from create props / sel 0x1b SetBulkAttachments */
+	volatile uint8_t          ycbcrMatrix;      /* 0=unset, 1=709, 5/6=601, 7=240M, 9=2020 */
+	volatile uint8_t          colorPrimaries;   /* 0=unset, 1=709, 9=2020, 12=P3_D65 */
+	volatile uint8_t          transferFunction; /* 0=unset, 1=709, 13=sRGB, 16=PQ, 18=HLG */
 
 	bool init() APPLE_KEXT_OVERRIDE { return OSObject::init(); }
 	void free() APPLE_KEXT_OVERRIDE;
@@ -86,11 +88,11 @@ SweetSurface *sweet_surface_copy(uint32_t id);
 #define SWEET_SCAN_SLOTS                7
 #define SWEET_SCAN_SLOT_LEN             0xab8000ULL     /* 4608 x 2436, 16 KB pages */
 /*
- * 1111: with boot-arg sweetubwc=1|2 the slots are made this long instead: a 1125x2436 RGBA8 UBWC surface, meta
- * 128 x 624 (80 KB) + colour 4608 x 2448 (11016 KB) = 0xad6000, in 16 KB pages. Slot 0 then ends 0xa1ed8000, still
- * below the backlight packet (0xa2200000).
+ * 1111 / DSP-09 C: with boot-arg sweetubwc=1|2 the slots are made this long instead: fits up to 390 pt
+ * (1170x2532 RGBA8 UBWC: meta 128x640 = 80 KB + colour 4864x2544 = 12084 KB = 0xbe1000, rounded to 0xc00000).
+ * Slot 0 ends at 0xa2000000, still 2 MB below the backlight packet (0xa2200000).
  */
-#define SWEET_SCAN_SLOT_LEN_UBWC        0xad8000ULL
+#define SWEET_SCAN_SLOT_LEN_UBWC        0xc00000ULL
 uint64_t sweet_surface_scan_len(void);
 extern "C" void sweet_fb_logical_size(uint32_t *w, uint32_t *h);
 /* 1111: boot-arg sweetubwc (0 default: as 1110; 1 UBWC-sized slots, kern.sweet_ubwc_disp 0; 2 also kern.sweet_ubwc_disp 1) */

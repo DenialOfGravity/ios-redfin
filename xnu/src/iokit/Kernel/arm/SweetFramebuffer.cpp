@@ -145,6 +145,7 @@ enum {
 	kSweetFBGetGammaTable           = 27,   /* 1116: the stored table with kern.sweet_cm & 1 */
 	kSweetFBGetDotPitch             = 28,
 	kSweetFBSetBrightnessCorrection = 50,   /* 1116: stored */
+	kSweetFBSetCanvasSize           = 53,   /* DSP-09 C: IOMobileFramebufferSetCanvasSize (2 scalars: w, h) */
 	kSweetFBGetMatrix               = 54,   /* 1116: the stored matrix with kern.sweet_cm & 1 */
 	kSweetFBSetMatrix               = 55,   /* 1116: DSPP PCC with kern.sweet_cm & 1 */
 	kSweetFBNotifications           = 72,
@@ -407,6 +408,8 @@ public:
 	uint32_t      fLogicalW, fLogicalH;     /* size reported to userland */
 	uint32_t      fDotPitch;                /* ppi reported to IOMFB/MobileGestalt */
 	int32_t       fOffX, fOffY;             /* logical origin of the panel */
+	IOService    *fProvider;                /* DSP-09 C: /arm-io/disp0 for dynamic canvas-width/height */
+	bool          applyCanvasSize(uint32_t w, uint32_t h, const char *who); /* DSP-09 C */
 	uint32_t      fCornerRadius;    /* panel pixels; boot-arg sweetfb_corner_radius */
 	uint32_t      fCornerExt;       /* rows/columns a corner covers */
 	uint8_t      *fCornerCov;       /* fCornerExt^2 coverage, top-left corner (CPU copy) */
@@ -1530,6 +1533,8 @@ AppleARMBacklight::setProperties(OSObject *properties)
 
 extern "C" uint32_t sweet_mdp_layers;
 
+static bool sweet_hw_corners_enable_boot(AppleCLCD *fb);
+
 bool
 AppleCLCD::start(IOService *provider)
 {
@@ -1547,40 +1552,60 @@ AppleCLCD::start(IOService *provider)
 		IOLog("SWEET FB: no boot framebuffer\n");
 		return false;
 	}
+	fProvider = provider;
 	int native = 0;
-	uint32_t fbx0 = 0;
+	uint32_t fbx0 = 0, canvas_pt = 0;
 	PE_parse_boot_argn("sweetfb_native", &native, sizeof(native));
 	PE_parse_boot_argn("sweetfbx", &fbx0, sizeof(fbx0));
+	PE_parse_boot_argn("sweetfb_canvas", &canvas_pt, sizeof(canvas_pt));
 	if (fbx0 & SWEET_FBX_NATIVE) {
 		native = 1;
 	}
 	fLogicalW = fWidth;
 	fLogicalH = fHeight;
-	if (!native && fWidth <= SWEET_FB_LOGICAL_W && fHeight <= SWEET_FB_LOGICAL_H) {
+	if (!native && fWidth == 1080u && fHeight == 2340u) {
+		if (canvas_pt == 360u) {
+			fLogicalW = 1080u;
+			fLogicalH = 2340u;
+			native = 1;
+		} else if (canvas_pt == 390u) {
+			fLogicalW = 1170u;
+			fLogicalH = 2532u;
+		} else if (canvas_pt == 320u) {
+			fLogicalW = 960u;
+			fLogicalH = 2080u;
+		} else {
+			fLogicalW = SWEET_FB_LOGICAL_W;
+			fLogicalH = SWEET_FB_LOGICAL_H;
+		}
+	} else if (!native && fWidth <= SWEET_FB_LOGICAL_W && fHeight <= SWEET_FB_LOGICAL_H) {
 		fLogicalW = SWEET_FB_LOGICAL_W;
 		fLogicalH = SWEET_FB_LOGICAL_H;
 	}
-	fDotPitch = (fLogicalW == 1080u && fLogicalH == 2340u) ? 476u : SWEET_FB_DOT_PITCH;
+	fDotPitch = (fLogicalW == 1080u && fLogicalH == 2340u) ? 476u :
+	    (fLogicalW == SWEET_FB_LOGICAL_W && fLogicalH == SWEET_FB_LOGICAL_H) ? SWEET_FB_DOT_PITCH :
+	    (uint32_t)((476ULL * fWidth + fLogicalW / 2u) / fLogicalW);
 	fOffX = (int32_t)(fLogicalW - fWidth) / 2;
 	fOffY = (int32_t)(fLogicalH - fHeight) / 2;
-	if (native) {
+	if (fLogicalW == fWidth && fLogicalH == fHeight) {
+		sweet_mdp_ds_mode = 0;
+		sweet_mdp_lm_half = fWidth / 2u;
 		sweet_mdp_layers |= 8u; /* DSP-02: route 1:1 layers to DMA0/DMA1, freeing VIG0/VIG1 */
-	} else if (fWidth == 1080u && fHeight == 2340u && fLogicalW == SWEET_FB_LOGICAL_W && fLogicalH == SWEET_FB_LOGICAL_H) {
+	} else if (fWidth == 1080u && fHeight == 2340u) {
 		uint32_t ds = 1;
 		PE_parse_boot_argn("sweetmdpds", &ds, sizeof(ds));
 		if (ds != 0) {
-			/* DSP-07 B.4: SM7250 DPU 6.2 requires symmetric LM0==LM1 widths (563|563); asymmetric 562|563 wedges CTL0/INTF1 */
+			/* DSP-07 B.4 / DSP-09 C: SM7250 DPU 6.2 requires symmetric LM0==LM1 widths */
 			sweet_mdp_ds_phase = 0;
 			sweet_mdp_ds_mode = 1;                          /* DSP-04: validated again at the first take */
-			sweet_mdp_lm_half = (fLogicalW + 1u) >> 1;      /* 563 */
+			sweet_mdp_lm_half = (fLogicalW + 1u) >> 1;      /* 563 / 585 / 480 */
 			sweet_mdp_layers |= 8u;                         /* full-canvas 1:1 layers on DMA0/DMA1 */
 		}
 	}
-	if (native && provider != NULL) {
+	if ((fLogicalW != SWEET_FB_LOGICAL_W || fLogicalH != SWEET_FB_LOGICAL_H) && provider != NULL) {
 		/*
-		 * DSP-02: IOMobileFramebuffer reads canvas-width/canvas-height from /arm-io/disp0
-		 * (our IOService parent) and QuartzCore renders at the last canvas size. Override
-		 * them to fLogicalW/fLogicalH so sweetfb_native=1 renders true 1:1 native.
+		 * DSP-02 / DSP-09 C: IOMobileFramebuffer reads canvas-width/canvas-height from /arm-io/disp0
+		 * (our IOService parent) and QuartzCore renders at the published canvas size.
 		 */
 		OSData *cw = OSData::withBytes(&fLogicalW, sizeof(fLogicalW));
 		OSData *ch = OSData::withBytes(&fLogicalH, sizeof(fLogicalH));
@@ -1792,6 +1817,13 @@ AppleCLCD::start(IOService *provider)
 	sweet_fb_instance = this;
 	PE_parse_boot_argn("sweetwakefix", &sweet_wakefix, sizeof(sweet_wakefix));  /* 1264 */
 	sweet_surface_scan_reserve();   /* 0979: the scanout slots' memory before userland (sweetscanout) */
+	{
+		uint32_t sc = 0;
+		PE_parse_boot_argn("sweetcorners", &sc, sizeof(sc));
+		if (sc != 0) {
+			(void)sweet_hw_corners_enable_boot(this);
+		}
+	}
 	if (sweet_surface_scan_mode() == 1) {
 		sweet_scan_set(this, true, "boot-arg sweetscanout=1");  /* 0976 */
 	} else if (sweet_surface_scan_mode() == 2) {
@@ -3262,6 +3294,8 @@ AppleCLCD::setHz(uint32_t hz, bool tc)
 #define MDP_LM_BLEND1_ALPHA     0x03cu
 #define MDP_LM_BLEND2_OP        0x050u
 #define MDP_LM_BLEND2_ALPHA     0x054u
+#define MDP_LM_BLEND3_OP        0x068u  /* DSP-09 A: 4th blend stage (DMA2 REC1 over 2-layer UI) */
+#define MDP_LM_BLEND3_ALPHA     0x06cu
 #define MDP_CTL_LAYER_EXT2(lm)  (0x070u + 4u * (lm))
 #define MDP_BLEND_OPAQUE        0x00000400u     /* fg const 0xff, bg 0 */
 #define MDP_BLEND_PREMUL_OVER   0x00000600u     /* fg const 0xff + bg * (1 - fgA) */
@@ -3284,7 +3318,10 @@ static inline uint32_t sweet_mdp_ctl_stage_bits(uint32_t p, uint32_t stage) {
 	return p < 4 ? (stage << sh[p]) : 0u;
 }
 static inline uint32_t sweet_mdp_ctl_ext2_bits(uint32_t p, uint32_t stage) {
-	return p == MDP_PIPE_DMA2 ? (stage & 0xfu) : 0u; /* DSP-05: DMA2 in CTL_LAYER_EXT2 bits 3:0 */
+	return p == MDP_PIPE_DMA2 ? (stage & 0xfu) : 0u; /* DSP-05: DMA2 REC0 in CTL_LAYER_EXT2 bits 3:0 */
+}
+static inline uint32_t sweet_mdp_ctl_ext2_rec1_bits(uint32_t p, uint32_t stage) {
+	return p == MDP_PIPE_DMA2 ? ((stage & 0xfu) << 16) : 0u; /* DSP-09 A: DMA2 REC1 in CTL_LAYER_EXT2 bits 19:16 */
 }
 #define SSPP_SRC_SIZE           0x000u
 #define SSPP_SRC_IMG            0x004u
@@ -3292,13 +3329,30 @@ static inline uint32_t sweet_mdp_ctl_ext2_bits(uint32_t p, uint32_t stage) {
 #define SSPP_OUT_SIZE           0x00cu
 #define SSPP_OUT_XY             0x010u
 #define SSPP_SRC0               0x014u
-#define SSPP_SRC1               0x018u  /* DSP-05: NV12 UV plane */
+#define SSPP_SRC1               0x018u  /* DSP-05: NV12 UV plane; DSP-09 A: SmartDMA REC1 addr */
+#define SSPP_SRC3               0x020u  /* DSP-09 A: SmartDMA REC1 meta addr */
 #define SSPP_YSTRIDE0           0x024u
+#define SSPP_OUT_SIZE_REC1      0x160u  /* DSP-09 A: SM7250 DPU 6.2 SmartDMA REC1 */
+#define SSPP_OUT_XY_REC1        0x164u
+#define SSPP_SRC_XY_REC1        0x168u
+#define SSPP_SRC_SIZE_REC1      0x16cu
+#define SSPP_MULTIRECT_OPMODE   0x170u  /* bit 0=REC0, bit 1=REC1, bit 2=TIME_MX */
+#define SSPP_FORMAT_REC1        0x174u
+#define SSPP_UNPACK_REC1        0x178u
+#define SSPP_OP_MODE_REC1       0x17cu
 #define VIG_CSC_10_BASE         0x1a00u /* DSP-05: SM7250 DPU 6.2 VIG CSC_10BIT */
 #define SWEET_FB_FORMAT_420V    0x34323076u     /* '420v' video-range NV12 */
 #define SWEET_FB_FORMAT_420F    0x34323066u     /* '420f' full-range NV12 */
+#define SWEET_FB_FORMAT_X420    0x78343230u     /* DSP-09 B: 'x420' 10-bit P010 video-range */
+#define SWEET_FB_FORMAT_XF20    0x78663230u     /* DSP-09 B: 'xf20' 10-bit P010 full-range */
 #define SSPP_FMT_NV12           0x0192923fu     /* CHROMA_420 | PSEUDO_PLANAR | TIGHT | YUV | 2 comp | 2 bpp | BPC8 */
+#define SSPP_FMT_P010           0x0194d23fu     /* DSP-09 B: CHROMA_420 | PSEUDO_PLANAR | ALIGN_MSB | YUV | DX | 2 comp | 2 bpp | BPC8 */
 #define SSPP_UNPACK_NV12        0x00000201u     /* C1_B_Cb, C2_R_Cr */
+#define SSPP_UNPACK_P010        0x00000201u     /* C1_B_Cb, C2_R_Cr */
+static inline bool sweet_is_p010_fmt(uint32_t fmt) { return fmt == SWEET_FB_FORMAT_X420 || fmt == SWEET_FB_FORMAT_XF20; }
+static inline bool sweet_is_yuv420_fmt(uint32_t fmt) {
+	return fmt == SWEET_FB_FORMAT_420V || fmt == SWEET_FB_FORMAT_420F || sweet_is_p010_fmt(fmt);
+}
 #define SSPP_FORMAT             0x030u  /* bit 8: alpha (SRCC3_EN) */
 /* 1111: UBWC fetch (upstream dpu_hw_sspp.c; MDSS offsets from 0x0ae00000 as every other here, msm_mdss.c) */
 #define SSPP_SRC2               0x01cu  /* UBWC: the meta plane */
@@ -3361,23 +3415,25 @@ static struct {
 	bool                ufmt;           /* 1111: the pipes are set for a UBWC surface (kern.sweet_ubwc_disp) */
 	bool                usaved;         /* 1111: uold holds the format registers as they were before the first */
 	uint32_t            uold[2][7];     /* 1111: SRC2, YSTRIDE1, FORMAT, UNPACK, OP_MODE, UBWC_STATIC, FETCH_CONFIG */
-	/* DSP-01/05: CTL_LAYER(0/1), CTL_LAYER_EXT2(0/1), LM0/1 BLEND0..2 saved in sweet_mdp_take; mode 0=ABL, 1..3=ssplit layers */
+	/* DSP-01/05/09: CTL_LAYER(0/1), CTL_LAYER_EXT2(0/1), LM0/1 BLEND0..3 saved in sweet_mdp_take; mode 0=ABL, 1..4=ssplit stages */
 	uint32_t            old_ctl[2];
 	uint32_t            cur_ctl[2];
 	uint32_t            old_ctl_ext2[2];
 	uint32_t            cur_ctl_ext2[2];
-	uint32_t            old_lm[2][6];   /* BLEND0..2 OP + ALPHA */
+	uint32_t            old_lm[2][8];   /* BLEND0..3 OP + ALPHA */
 	uint32_t            old_lm_out[2];  /* DSP-04: LM0/LM1 OUT_SIZE as ABL set them (540x2340) */
 	bool                ds_on;          /* DSP-04: DS0/DS1 on, LM0/LM1 mixing the 563-wide canvas halves */
 	uint32_t            ds_switches;    /* DSP-04: DS on/off transitions since boot */
 	uint32_t            ssplit_mode;
 	bool                pipe_ubwc[MDP_PIPE_COUNT];  /* DSP-01/02: per-pipe UBWC state (VIG0..1, DMA0..2) */
 	struct {
-		bool     valid, ubwc, alpha, isYuv, yuvFull, yuv709;
+		bool     valid, ubwc, alpha, isYuv, isP010, yuvFull;
+		uint8_t  yuvStd;        /* 0=BT.601, 1=BT.709, 2=BT.2020 */
 		uint32_t sx, sy, sw, sh, dx, dy, dw, dh, surf_w, surf_h, stride, uvStride, meta;
-	}                   pipe_cfg[MDP_PIPE_COUNT];   /* DSP-02/05: fast steady-state SRC0/1/2-only flip cache */
+	}                   pipe_cfg[MDP_PIPE_COUNT];   /* DSP-02/05/09: fast steady-state SRC0/1/2-only flip cache */
 	bool                dma_inited[3];  /* DSP-02: QoS LUTs copied from VIG0 on first DMA use */
 	bool                dma_used;       /* DSP-02: at least one DMA pipe was staged since take */
+	bool                hw_corners_staged; /* DSP-09 A: DMA2 currently programmed for SmartDMA TIME_MX corners */
 	bool                panel_dma;      /* DSP-07 A.1: restored panel fallback runs on DMA0, never reclaiming VIG1 */
 	vm_offset_t         smmu_va[6];
 	uint64_t            smmu_pa[6];
@@ -3977,10 +4033,12 @@ sweet_mdp_ds_set(bool on)
 		return;
 	}
 	if (on) {
+		AppleCLCD *fb = sweet_fb_instance;
 		uint32_t dw = sweet_mdp.old_lm_out[0] & 0xffffu, dh = sweet_mdp.old_lm_out[0] >> 16;
-		uint32_t lw = SWEET_FB_LOGICAL_W, lh = SWEET_FB_LOGICAL_H;
-		uint32_t step_x = (uint32_t)(((1ULL << 21) * lw + dw) / (2u * dw));     /* 2^21 x 1125 / 1080 */
-		uint32_t step_y = (uint32_t)(((1ULL << 21) * lh + dh / 2) / dh);        /* 2^21 x 2436 / 2340 */
+		uint32_t lw = (fb != NULL && fb->fLogicalW != 0) ? fb->fLogicalW : SWEET_FB_LOGICAL_W;
+		uint32_t lh = (fb != NULL && fb->fLogicalH != 0) ? fb->fLogicalH : SWEET_FB_LOGICAL_H;
+		uint32_t step_x = (uint32_t)(((1ULL << 21) * lw + dw) / (2u * dw));     /* 2^21 x lw / (2*dw) */
+		uint32_t step_y = (uint32_t)(((1ULL << 21) * lh + dh / 2) / dh);        /* 2^21 x lh / dh */
 		uint32_t dst = dh << 16 | dw;
 		for (uint32_t n = 0; n < 2; n++) {
 			uint32_t b = MDP_DS(n);
@@ -4091,6 +4149,8 @@ sweet_mdp_take(AppleCLCD *fb, const char *what)
 			sweet_mdp.old_lm[m][3] = sweet_mdp_rd(lm + MDP_LM_BLEND1_ALPHA);
 			sweet_mdp.old_lm[m][4] = sweet_mdp_rd(lm + MDP_LM_BLEND2_OP);
 			sweet_mdp.old_lm[m][5] = sweet_mdp_rd(lm + MDP_LM_BLEND2_ALPHA);
+			sweet_mdp.old_lm[m][6] = sweet_mdp_rd(lm + MDP_LM_BLEND3_OP);
+			sweet_mdp.old_lm[m][7] = sweet_mdp_rd(lm + MDP_LM_BLEND3_ALPHA);
 		}
 	}
 	sweet_mdp.ssplit_mode = 0;
@@ -4099,6 +4159,7 @@ sweet_mdp_take(AppleCLCD *fb, const char *what)
 		sweet_mdp.pipe_cfg[i].valid = false;
 	}
 	sweet_mdp.dma_used = false;
+	sweet_mdp.hw_corners_staged = false;
 	sweet_mdp.ds_on = false;
 	if (sweet_mdp_ds_mode != 0 && !sweet_mdp_ds_check(fb)) {
 		/* DSP-04 + DSP-07 B.6: not the hardware measured on rdsp02d: VIG scaling from now on */
@@ -4162,10 +4223,13 @@ sweet_mdp_restore_locked(AppleCLCD *fb, const char *why)
 		}
 		for (uint32_t d = 1; d < 3; d++) {
 			uint32_t dbx = MDP_DMA(d);
+			sweet_mdp_wr(dbx + SSPP_MULTIRECT_OPMODE, 0);
 			sweet_mdp_wr(dbx + SSPP_SRC_SIZE, 0);
 			sweet_mdp_wr(dbx + SSPP_OUT_SIZE, 0);
 			sweet_mdp_wr(dbx + SSPP_SRC0, 0);
+			sweet_mdp_wr(dbx + SSPP_SRC1, 0);
 		}
+		sweet_mdp.hw_corners_staged = false;
 		sweet_mdp_wr(MDP_CTL(0) + 0x00, MDP_CTL_STAGE_DMA0);
 		sweet_mdp_wr(MDP_CTL(0) + 0x04, MDP_CTL_STAGE_DMA0);
 		sweet_mdp_wr(MDP_CTL(0) + MDP_CTL_LAYER_EXT2(0), 0);
@@ -4178,6 +4242,8 @@ sweet_mdp_restore_locked(AppleCLCD *fb, const char *why)
 			sweet_mdp_wr(lm + MDP_LM_BLEND1_ALPHA, sweet_mdp.old_lm[m][3]);
 			sweet_mdp_wr(lm + MDP_LM_BLEND2_OP, sweet_mdp.old_lm[m][4]);
 			sweet_mdp_wr(lm + MDP_LM_BLEND2_ALPHA, sweet_mdp.old_lm[m][5]);
+			sweet_mdp_wr(lm + MDP_LM_BLEND3_OP, sweet_mdp.old_lm[m][6]);
+			sweet_mdp_wr(lm + MDP_LM_BLEND3_ALPHA, sweet_mdp.old_lm[m][7]);
 		}
 		sweet_mdp.ufmt = false;
 		sweet_mdp.ssplit_mode = 0;
@@ -4226,8 +4292,11 @@ sweet_mdp_restore_locked(AppleCLCD *fb, const char *why)
 				sweet_mdp_wr(lm + MDP_LM_BLEND1_ALPHA, sweet_mdp.old_lm[m][3]);
 				sweet_mdp_wr(lm + MDP_LM_BLEND2_OP, sweet_mdp.old_lm[m][4]);
 				sweet_mdp_wr(lm + MDP_LM_BLEND2_ALPHA, sweet_mdp.old_lm[m][5]);
+				sweet_mdp_wr(lm + MDP_LM_BLEND3_OP, sweet_mdp.old_lm[m][6]);
+				sweet_mdp_wr(lm + MDP_LM_BLEND3_ALPHA, sweet_mdp.old_lm[m][7]);
 			}
 			sweet_mdp.ssplit_mode = 0;
+			sweet_mdp.hw_corners_staged = false;
 			for (uint32_t i = 0; i < MDP_PIPE_COUNT; i++) {
 				sweet_mdp.pipe_ubwc[i] = false;
 				sweet_mdp.pipe_cfg[i].valid = false;
@@ -4240,9 +4309,11 @@ sweet_mdp_restore_locked(AppleCLCD *fb, const char *why)
 			if (sweet_mdp.dma_used) {
 				for (uint32_t d = 0; d < 3; d++) {
 					uint32_t db = MDP_DMA(d);
+					sweet_mdp_wr(db + SSPP_MULTIRECT_OPMODE, 0);
 					sweet_mdp_wr(db + SSPP_SRC_SIZE, 0);
 					sweet_mdp_wr(db + SSPP_OUT_SIZE, 0);
 					sweet_mdp_wr(db + SSPP_SRC0, 0);
+					sweet_mdp_wr(db + SSPP_SRC1, 0);
 				}
 				sweet_mdp.dma_used = false;
 				fmask |= MDP_FLUSH_DMA012;
@@ -4404,27 +4475,36 @@ struct sweet_scan_ly {
 	uint32_t      dx, dy, dw, dh;   /* dest rect in panel pixels (0..1080 x 0..2340) */
 	uint32_t      yOff, uvOff;      /* DSP-05: plane 0 / plane 1 byte offsets for NV12 */
 	uint32_t      yStride, uvStride;/* DSP-05: plane 0 / plane 1 strides for NV12 */
-	bool          isYuv, yuvFull, yuv709; /* DSP-05/07: NV12 ('420v'/'420f', BT.601/BT.709) */
+	bool          isYuv, isP010, yuvFull; /* DSP-05/07/09: NV12 ('420v'/'420f') & 10-bit P010 ('x420'/'xf20') */
+	uint8_t       yuvStd;           /* 0=BT.601, 1=BT.709, 2=BT.2020 */
 	bool          needClean;        /* CPU-written cached non-slot surface: clean dcache before flip */
 };
 
-/* DSP-07 B.1: select BT.601 vs BT.709 and limited vs full range from IOSurface YCbCrMatrix property + format */
+/* DSP-07 B.1 / DSP-09 B: select BT.601 (0) / BT.709 (1) / BT.2020 (2) and limited/full range from IOSurface metadata */
 static inline void
-sweet_yuv_pick_csc(const SweetSurface *s, bool *full_out, bool *bt709_out)
+sweet_yuv_pick_csc(const SweetSurface *s, bool *full_out, uint8_t *std_out)
 {
-	bool full = (s->pixelFormat == SWEET_FB_FORMAT_420F);
+	bool full = (s->pixelFormat == SWEET_FB_FORMAT_420F || s->pixelFormat == SWEET_FB_FORMAT_XF20);
 	uint8_t m = __atomic_load_n(&s->ycbcrMatrix, __ATOMIC_ACQUIRE);
-	bool bt709;
-	if (m == 6 || m == 5) {
-		bt709 = false;  /* explicit ITU-R BT.601 */
-	} else if (m == 1 || m == 7 || m == 9) {
-		bt709 = true;   /* explicit ITU-R BT.709 (or SMPTE 240M / BT.2020 fallback) */
+	uint8_t std;
+	if (m == 9) {
+		std = 2u;       /* explicit ITU-R BT.2020 */
+	} else if (m == 6 || m == 5) {
+		std = 0u;       /* explicit ITU-R BT.601 */
+	} else if (m == 1 || m == 7) {
+		std = 1u;       /* explicit ITU-R BT.709 (or SMPTE 240M) */
 	} else {
-		/* Unset: match CoreVideo/HakiosMetal/M2Scaler (420f=601 full, HD 420v=709 lim, SD 420v=601 lim) */
-		bt709 = !full && (s->width >= 1280u || s->height >= 720u);
+		uint8_t cp = __atomic_load_n(&s->colorPrimaries, __ATOMIC_ACQUIRE);
+		uint8_t tf = __atomic_load_n(&s->transferFunction, __ATOMIC_ACQUIRE);
+		if (sweet_is_p010_fmt(s->pixelFormat) && (cp == 9 || tf == 16 || tf == 18)) {
+			std = 2u;       /* HDR P010 with BT.2020/PQ/HLG metadata -> BT.2020 */
+		} else {
+			/* Unset: match CoreVideo/HakiosMetal/M2Scaler (420f=601 full, HD 420v=709 lim, SD 420v=601 lim) */
+			std = (!full && (s->width >= 1280u || s->height >= 720u)) ? 1u : 0u;
+		}
 	}
 	*full_out = full;
-	*bt709_out = bt709;
+	*std_out = std;
 }
 
 #define SWEET_SCAN_MAX_LAYERS   3
@@ -4470,7 +4550,7 @@ sweet_mdp_ssplit_stage(uint32_t mode, uint32_t ctl0 = 0, uint32_t ctl1 = 0, uint
 		sweet_mdp_ds_set(want_ds);      /* DSP-04/07: canvas halves + DS0/DS1 when staging canvas layers */
 	}
 	if (sweet_mdp.ssplit_mode != mode) {
-		if (mode >= 1 && mode <= 3) {
+		if (mode >= 1 && mode <= 4) {
 			for (uint32_t m = 0; m < 2; m++) {
 				uint32_t lm = MDP_LM(m);
 				sweet_mdp_wr(lm + MDP_LM_BLEND0_OP, MDP_BLEND_OPAQUE);
@@ -4479,6 +4559,8 @@ sweet_mdp_ssplit_stage(uint32_t mode, uint32_t ctl0 = 0, uint32_t ctl1 = 0, uint
 				sweet_mdp_wr(lm + MDP_LM_BLEND1_ALPHA, 0x00ff0000u);
 				sweet_mdp_wr(lm + MDP_LM_BLEND2_OP, mode >= 3 ? MDP_BLEND_PREMUL_OVER : MDP_BLEND_OPAQUE);
 				sweet_mdp_wr(lm + MDP_LM_BLEND2_ALPHA, 0x00ff0000u);
+				sweet_mdp_wr(lm + MDP_LM_BLEND3_OP, mode >= 4 ? MDP_BLEND_PREMUL_OVER : sweet_mdp.old_lm[m][6]);
+				sweet_mdp_wr(lm + MDP_LM_BLEND3_ALPHA, mode >= 4 ? 0x00ff0000u : sweet_mdp.old_lm[m][7]);
 			}
 		} else {
 			for (uint32_t m = 0; m < 2; m++) {
@@ -4489,6 +4571,8 @@ sweet_mdp_ssplit_stage(uint32_t mode, uint32_t ctl0 = 0, uint32_t ctl1 = 0, uint
 				sweet_mdp_wr(lm + MDP_LM_BLEND1_ALPHA, sweet_mdp.old_lm[m][3]);
 				sweet_mdp_wr(lm + MDP_LM_BLEND2_OP, sweet_mdp.old_lm[m][4]);
 				sweet_mdp_wr(lm + MDP_LM_BLEND2_ALPHA, sweet_mdp.old_lm[m][5]);
+				sweet_mdp_wr(lm + MDP_LM_BLEND3_OP, sweet_mdp.old_lm[m][6]);
+				sweet_mdp_wr(lm + MDP_LM_BLEND3_ALPHA, sweet_mdp.old_lm[m][7]);
 			}
 		}
 	}
@@ -4530,11 +4614,14 @@ sweet_mdp_ssplit_exit_to_dual(SweetSurface *s)
 	if (sweet_mdp.dma_used) {
 		for (uint32_t d = 0; d < 3; d++) {
 			uint32_t db = MDP_DMA(d);
+			sweet_mdp_wr(db + SSPP_MULTIRECT_OPMODE, 0);
 			sweet_mdp_wr(db + SSPP_SRC_SIZE, 0);
 			sweet_mdp_wr(db + SSPP_OUT_SIZE, 0);
 			sweet_mdp_wr(db + SSPP_SRC0, 0);
+			sweet_mdp_wr(db + SSPP_SRC1, 0);
 		}
 		sweet_mdp.dma_used = false;
+		sweet_mdp.hw_corners_staged = false;
 		fl |= MDP_FLUSH_DMA012;
 	}
 	return fl;
@@ -4558,9 +4645,9 @@ sweet_mdp_dma_init(uint32_t d)
 	    sweet_mdp_rd(db + SSPP_CREQ_LUT_0), sweet_mdp_rd(db + SSPP_CREQ_LUT_1), sweet_mdp_rd(db + SSPP_QOS_2));
 }
 
-/* DSP-05/07 B.1: program VIG CSC_10BIT (+0x1a00) for NV12 YUV->RGB (BT.601/BT.709, limited/full) or disable for RGB. */
+/* DSP-05/07/09 B: program VIG CSC_10BIT (+0x1a00) for NV12/P010 YUV->RGB (0=BT.601, 1=BT.709, 2=BT.2020; lim/full). */
 static void
-sweet_mdp_vig_csc10(uint32_t b, bool enable, bool full_range, bool bt709)
+sweet_mdp_vig_csc10(uint32_t b, bool enable, bool full_range, uint8_t csc_std)
 {
 	uint32_t c = b + VIG_CSC_10_BASE;
 	if (!enable) {
@@ -4584,7 +4671,16 @@ sweet_mdp_vig_csc10(uint32_t b, bool enable, bool full_range, bool bt709)
 		0x0200u | (0x0000u << 16), 0x0326u | (0x0200u << 16),
 		0x1fa0u | (0x1f10u << 16), 0x0200u | (0x03b6u << 16), 0x0000u,
 	};
-	const uint32_t *m = bt709 ? (full_range ? m_709f : m_709l) : (full_range ? m_601f : m_601l);
+	static const uint32_t m_2020l[5] = {
+		0x0254u | (0x0000u << 16), 0x035bu | (0x0254u << 16),
+		0x1fa0u | (0x1eb3u << 16), 0x0254u | (0x0449u << 16), 0x0000u,
+	};
+	static const uint32_t m_2020f[5] = {
+		0x0200u | (0x0000u << 16), 0x02f3u | (0x0200u << 16),
+		0x1facu | (0x1edbu << 16), 0x0200u | (0x03c3u << 16), 0x0000u,
+	};
+	const uint32_t *m = csc_std == 2u ? (full_range ? m_2020f : m_2020l) :
+	    (csc_std == 1u ? (full_range ? m_709f : m_709l) : (full_range ? m_601f : m_601l));
 	for (uint32_t i = 0; i < 5; i++) {
 		sweet_mdp_wr(c + 0x04u + 4u * i, m[i]);
 	}
@@ -4625,15 +4721,20 @@ sweet_mdp_pipe_cfg(uint32_t p, const sweet_scan_ly *ly, bool alpha)
 	if (is_dma) {
 		sweet_mdp_dma_init(p - MDP_PIPE_DMA0);
 		sweet_mdp.dma_used = true;
+		if (p == MDP_PIPE_DMA2 && sweet_mdp.hw_corners_staged) {
+			sweet_mdp_wr(b + SSPP_MULTIRECT_OPMODE, 0);
+			sweet_mdp.hw_corners_staged = false;
+		}
 	}
 	bool yuv = ly->isYuv && !is_dma;
+	bool p010 = yuv && ly->isP010;
 	bool ubwc = !yuv && (s->ubwcLive != 0);
 	uint32_t stride = yuv ? ly->yStride : (ubwc ? s->ubwcDataPitch : s->bytesPerRow);
 	uint32_t uvStride = yuv ? ly->uvStride : 0u;
 	uint32_t meta = ubwc ? s->ubwcMetaPitch : 0u;
 	auto &pc = sweet_mdp.pipe_cfg[p];
-	if (pc.valid && pc.ubwc == ubwc && pc.alpha == alpha && pc.isYuv == yuv &&
-	    pc.yuvFull == ly->yuvFull && pc.yuv709 == ly->yuv709 &&
+	if (pc.valid && pc.ubwc == ubwc && pc.alpha == alpha && pc.isYuv == yuv && pc.isP010 == p010 &&
+	    pc.yuvFull == ly->yuvFull && pc.yuvStd == ly->yuvStd &&
 	    pc.sx == ly->sx && pc.sy == ly->sy && pc.sw == ly->sw && pc.sh == ly->sh &&
 	    pc.dx == ly->dx && pc.dy == ly->dy && pc.dw == ly->dw && pc.dh == ly->dh &&
 	    pc.surf_w == s->width && pc.surf_h == s->height && pc.stride == stride &&
@@ -4654,8 +4755,9 @@ sweet_mdp_pipe_cfg(uint32_t p, const sweet_scan_ly *ly, bool alpha)
 	pc.ubwc = ubwc;
 	pc.alpha = alpha;
 	pc.isYuv = yuv;
+	pc.isP010 = p010;
 	pc.yuvFull = ly->yuvFull;
-	pc.yuv709 = ly->yuv709;
+	pc.yuvStd = ly->yuvStd;
 	pc.sx = ly->sx; pc.sy = ly->sy; pc.sw = ly->sw; pc.sh = ly->sh;
 	pc.dx = ly->dx; pc.dy = ly->dy; pc.dw = ly->dw; pc.dh = ly->dh;
 	pc.surf_w = s->width; pc.surf_h = s->height; pc.stride = stride; pc.uvStride = uvStride; pc.meta = meta;
@@ -4666,13 +4768,13 @@ sweet_mdp_pipe_cfg(uint32_t p, const sweet_scan_ly *ly, bool alpha)
 		sweet_mdp_wr(b + SSPP_SRC0, ly->iova + ly->yOff);
 		sweet_mdp_wr(b + SSPP_SRC1, ly->iova + ly->uvOff);
 		sweet_mdp_wr(b + SSPP_SRC2, 0);
-		sweet_mdp_wr(b + SSPP_FORMAT, SSPP_FMT_NV12);
-		sweet_mdp_wr(b + SSPP_UNPACK, SSPP_UNPACK_NV12);
+		sweet_mdp_wr(b + SSPP_FORMAT, p010 ? SSPP_FMT_P010 : SSPP_FMT_NV12);
+		sweet_mdp_wr(b + SSPP_UNPACK, p010 ? SSPP_UNPACK_P010 : SSPP_UNPACK_NV12);
 		sweet_mdp_wr(b + SSPP_OP_MODE, sweet_mdp.uold[ref][4] & ~1u); /* DSP-07 B.1: CSC_10BIT is at +0x1a00, bit 16 is IGC_EN */
 		sweet_mdp_wr(b + SSPP_UBWC_STATIC, sweet_mdp.uold[ref][5]);
 		sweet_mdp_wr(b + SSPP_FETCH_CONFIG, sweet_mdp.uold[ref][6]);
 		sweet_mdp.pipe_ubwc[p] = false;
-		sweet_mdp_vig_csc10(b, true, ly->yuvFull, ly->yuv709);
+		sweet_mdp_vig_csc10(b, true, ly->yuvFull, ly->yuvStd);
 	} else if (ubwc) {
 		uint32_t ver = 0, st = sweet_ubwc_sspp_static(base_fmt, &ver);
 		if (!sweet_mdp.pipe_ubwc[p]) {
@@ -4693,7 +4795,7 @@ sweet_mdp_pipe_cfg(uint32_t p, const sweet_scan_ly *ly, bool alpha)
 		sweet_mdp.pipe_ubwc[p] = true;
 		sweet_ubwc_st.frames++;
 		if (!is_dma) {
-			sweet_mdp_vig_csc10(b, false, false, false);
+			sweet_mdp_vig_csc10(b, false, false, 0u);
 		}
 	} else {
 		sweet_mdp_wr(b + SSPP_YSTRIDE0, (sweet_mdp.old[ref][MR_YSTRIDE0] & 0xffff0000u) | s->bytesPerRow);
@@ -4708,7 +4810,7 @@ sweet_mdp_pipe_cfg(uint32_t p, const sweet_scan_ly *ly, bool alpha)
 		sweet_mdp_wr(b + SSPP_FETCH_CONFIG, sweet_mdp.uold[ref][6]);
 		sweet_mdp.pipe_ubwc[p] = false;
 		if (!is_dma) {
-			sweet_mdp_vig_csc10(b, false, false, false);
+			sweet_mdp_vig_csc10(b, false, false, 0u);
 		}
 	}
 	uint32_t src_sz = (ly->sh << 16) | ly->sw;
@@ -5036,7 +5138,7 @@ sweet_wb_run_once(uint32_t srcPa, uint32_t srcUvPa, uint32_t srcStride, uint32_t
 		sweet_mdp_wr(v + SSPP_PE(k, 1), 0);
 		sweet_mdp_wr(v + SSPP_PE(k, 2), (srcYuv && k == 1) ? uv_sz : src_sz);
 	}
-	sweet_mdp_vig_csc10(v, srcYuv, false, true);
+	sweet_mdp_vig_csc10(v, srcYuv, false, 1u);
 
 	/* QSEED3LITE on VIG1 */
 	uint64_t step_x = ((1ULL << 21) * sw + dw / 2) / dw;
@@ -5451,6 +5553,7 @@ static struct {
 	uint32_t      stRelShown, stHeldSwap, stRepeatSwap, lastSurf;
 	uint64_t      stCornerAbs;
 	uint32_t      stCorners;
+	uint32_t      stHwCorners;      /* DSP-09 A: frames with zero-CPU DMA2 SmartDMA corners */
 	int           gatePid;          /* 0985: who swapped (backboardd): its GPU submits wait for gateSeq on screen */
 	volatile uint64_t gateSeq;
 	uint64_t      stGateAbs;
@@ -5484,7 +5587,7 @@ static struct {
 	uint32_t      stEnter, stLeave, stClean, stLatchN, stLatchFc, stHold;
 	uint32_t      stLayers2, stLayers3, stLayersFail, stSsplit1;    /* DSP-01/05: 2/3-layer MDP flips, fallbacks, 1-layer ssplit */
 	uint32_t      stDma1, stDma2, stDma3, stDmaMix;                 /* DSP-02/05: 1/2/3-layer DMA, mixed VIG+DMA */
-	uint32_t      stVigScale, stVigYuv;                             /* DSP-05: VIG0 scaled RGB & NV12 YUV layers */
+	uint32_t      stVigScale, stVigYuv, stVigP010;                  /* DSP-05/09: VIG0 scaled RGB, NV12, & 10-bit P010 */
 	bool          wantReap;                                 /* DSP-01: periodic idle SMMU slot reap outside fLock */
 	uint32_t      lastSwap, stWaitNewest;   /* 0983: the newest slot swap's id; SwapWaits on it (not waited) */
 } sweet_scan;
@@ -6234,9 +6337,129 @@ sweet_scan_pop_locked(void)
 	sweet_scan_aux_clear(&sweet_scan.later[sweet_scan.laterN].aux);
 }
 
-/* Program 1..3 Source Split layers onto their assigned pipes and return the CTL0 flush mask. */
+extern "C" int sweet_gpu_pool_alloc(uint64_t bytes, uint64_t *pa);
+
+#define SWEET_HW_CORNERS_CAP    (2u * 1024u * 1024u)    /* reusable 2 MB WC block below 4 GB for 2x(W x ext) strips */
+static struct {
+	IOMemoryMap *map;
+	uint32_t     pa;
+	uint32_t     w, h, ext, radius, stride, bot_off;
+	bool         ready, failed;
+} sweet_hw_corners;
+
+/*
+ * DSP-09 A: build premultiplied-alpha black corner matte strips (top + bottom, each fw x ext BGRA8888)
+ * in a reusable GPU-pool WC buffer below 4 GB (identity-mapped in MDP SMMU CB2). Must be called without fLock.
+ */
+static bool
+sweet_hw_corners_build(AppleCLCD *fb, uint32_t fw, uint32_t fh)
+{
+	if (fb == NULL || fb->fCornerRadius == 0 || fb->fWidth == 0 || fw < 64 || fh < 128) {
+		sweet_hw_corners.ready = false;
+		return false;
+	}
+	uint32_t r_mix = (uint32_t)(((uint64_t)fb->fCornerRadius * fw + fb->fWidth / 2u) / fb->fWidth);
+	if (r_mix > SWEET_DISPLAY_CORNER_MAX) {
+		r_mix = SWEET_DISPLAY_CORNER_MAX;
+	}
+	uint32_t ext = sweet_display_corner_extent(r_mix);
+	uint32_t stride = (fw * 4u + 63u) & ~63u;
+	uint64_t need = (uint64_t)stride * ext * 2u;
+	if (ext == 0 || 2u * ext >= fw || 2u * ext + 32u >= fh || need > SWEET_HW_CORNERS_CAP) {
+		sweet_hw_corners.ready = false;
+		IOLog("SWEET SCANOUT: hw-corners geometry refused (%ux%u r=%u ext=%u need=%llu)\n", fw, fh, r_mix, ext, need);
+		return false;
+	}
+	if (sweet_hw_corners.ready && sweet_hw_corners.w == fw && sweet_hw_corners.h == fh &&
+	    sweet_hw_corners.radius == r_mix && sweet_hw_corners.ext == ext) {
+		return true;
+	}
+	if (sweet_hw_corners.map == NULL) {
+		if (sweet_hw_corners.failed) {
+			return false;
+		}
+		uint64_t pa = 0;
+		if (sweet_gpu_pool_alloc(SWEET_HW_CORNERS_CAP, &pa) != 0 || pa < 0x80000000ULL ||
+		    pa + SWEET_HW_CORNERS_CAP > 0x100000000ULL) {
+			sweet_hw_corners.failed = true;
+			IOLog("SWEET SCANOUT: hw-corners pool alloc failed (pa %#llx)\n", pa);
+			return false;
+		}
+		IOMemoryDescriptor *md = IOMemoryDescriptor::withPhysicalAddress(pa, SWEET_HW_CORNERS_CAP, kIODirectionInOut);
+		IOMemoryMap *map = md != NULL ? md->map(kIOMapWriteCombineCache) : NULL;
+		OSSafeReleaseNULL(md);
+		if (map == NULL) {
+			sweet_hw_corners.failed = true;
+			IOLog("SWEET SCANOUT: hw-corners map failed (pa %#llx)\n", pa);
+			return false;
+		}
+		sweet_hw_corners.map = map;
+		sweet_hw_corners.pa = (uint32_t)pa;
+	}
+	uint8_t *cov = (uint8_t *)IOMalloc((vm_size_t)ext);
+	if (cov == NULL) {
+		return false;
+	}
+	uint8_t *base = (uint8_t *)sweet_hw_corners.map->getVirtualAddress();
+	uint32_t bot_off = stride * ext;
+	sweet_hw_corners.ready = false;
+	__asm__ volatile ("dsb sy" ::: "memory");
+	bzero(base, (size_t)need);
+	uint32_t seg = 0;
+	for (uint32_t cy = 0; cy < ext; cy++) {
+		sweet_display_corner_row(r_mix, ext, cy, &seg, cov);
+		volatile uint32_t *trow = (volatile uint32_t *)(base + (size_t)cy * stride);
+		volatile uint32_t *brow = (volatile uint32_t *)(base + bot_off + (size_t)(ext - 1u - cy) * stride);
+		for (uint32_t cx = 0; cx < ext; cx++) {
+			uint32_t c = cov[cx];
+			if (c == 255u) {
+				break;
+			}
+			uint32_t px = (255u - c) << 24; /* premultiplied black: R=G=B=0, A=1-cov */
+			trow[cx] = px;
+			trow[fw - 1u - cx] = px;
+			brow[cx] = px;
+			brow[fw - 1u - cx] = px;
+		}
+	}
+	__asm__ volatile ("dsb sy" ::: "memory");
+	IOFree(cov, (vm_size_t)ext);
+	sweet_hw_corners.w = fw;
+	sweet_hw_corners.h = fh;
+	sweet_hw_corners.ext = ext;
+	sweet_hw_corners.radius = r_mix;
+	sweet_hw_corners.stride = stride;
+	sweet_hw_corners.bot_off = bot_off;
+	sweet_mdp.hw_corners_staged = false;
+	__asm__ volatile ("dsb sy" ::: "memory");
+	sweet_hw_corners.ready = true;
+	IOLog("SWEET SCANOUT: hw-corners ready (%ux%u r=%u ext=%u stride=%u pa=%#x %llu KB)\n",
+	    fw, fh, r_mix, ext, stride, sweet_hw_corners.pa, need >> 10);
+	return true;
+}
+
+static inline bool
+sweet_hw_corners_can_stage(AppleCLCD *fb, const sweet_scan_aux *aux)
+{
+	if (!sweet_scan.corners || aux == NULL || aux->nl < 1 || aux->nl > 2 || !sweet_hw_corners.ready) {
+		return false;
+	}
+	uint32_t fw = sweet_mdp_ds_mode ? (fb->fLogicalW ? fb->fLogicalW : SWEET_FB_LOGICAL_W) : fb->fWidth;
+	uint32_t fh = sweet_mdp_ds_mode ? (fb->fLogicalH ? fb->fLogicalH : SWEET_FB_LOGICAL_H) : fb->fHeight;
+	if (sweet_hw_corners.w != fw || sweet_hw_corners.h != fh) {
+		return false;
+	}
+	for (uint32_t i = 0; i < aux->nl; i++) {
+		if (aux->pipe[i] == MDP_PIPE_DMA2) {
+			return false;
+		}
+	}
+	return true;
+}
+
+/* Program 1..3 Source Split layers onto their assigned pipes (+ optional DMA2 SmartDMA corners) and return the CTL0 flush mask. */
 static uint32_t
-sweet_mdp_stage_layers(SweetSurface *s, const sweet_scan_aux *aux, uint32_t *dma_cnt, uint32_t *vig_cnt)
+sweet_mdp_stage_layers(AppleCLCD *fb, SweetSurface *s, const sweet_scan_aux *aux, uint32_t *dma_cnt, uint32_t *vig_cnt)
 {
 	uint32_t nl = aux->nl;
 	uint32_t ctl0 = 0x01000000u, ctl1 = 0x01000000u;
@@ -6265,11 +6488,73 @@ sweet_mdp_stage_layers(SweetSurface *s, const sweet_scan_aux *aux, uint32_t *dma
 			nvig++;
 		}
 	}
-	fmask |= sweet_mdp_ssplit_stage(nl, ctl0, ctl1, ext2_0, ext2_1);
+	uint32_t stage_mode = nl;
+	bool hw_c = sweet_hw_corners_can_stage(fb, aux);
+	if (hw_c) {
+		uint32_t b = MDP_DMA(2);
+		if (!sweet_mdp.hw_corners_staged) {
+			sweet_mdp_dma_init(2);
+			sweet_mdp.dma_used = true;
+			uint32_t cw = sweet_hw_corners.w, ch = sweet_hw_corners.h, ce = sweet_hw_corners.ext;
+			uint32_t csz = (ce << 16) | cw;
+			uint32_t fmt = (sweet_mdp.uold[0][2] & ~(3u << 30)) | (1u << 8); /* linear BGRA + SRCC3_EN */
+			uint32_t unp = sweet_mdp.uold[0][3];
+			uint32_t op = sweet_mdp.uold[0][4] & ~1u;
+			sweet_mdp_wr(b + SSPP_YSTRIDE0, (sweet_hw_corners.stride << 16) | sweet_hw_corners.stride);
+			sweet_mdp_wr(b + SSPP_YSTRIDE1, 0);
+			sweet_mdp_wr(b + SSPP_SRC0, sweet_hw_corners.pa);
+			sweet_mdp_wr(b + SSPP_SRC1, sweet_hw_corners.pa + sweet_hw_corners.bot_off);
+			sweet_mdp_wr(b + SSPP_SRC2, 0);
+			sweet_mdp_wr(b + SSPP_SRC3, 0);
+			sweet_mdp_wr(b + SSPP_SRC_IMG, csz);
+			sweet_mdp_wr(b + SSPP_SRC_XY, 0);
+			sweet_mdp_wr(b + SSPP_SRC_SIZE, csz);
+			sweet_mdp_wr(b + SSPP_OUT_XY, 0);
+			sweet_mdp_wr(b + SSPP_OUT_SIZE, csz);
+			sweet_mdp_wr(b + SSPP_FORMAT, fmt);
+			sweet_mdp_wr(b + SSPP_UNPACK, unp);
+			sweet_mdp_wr(b + SSPP_OP_MODE, op);
+			sweet_mdp_wr(b + SSPP_UBWC_STATIC, sweet_mdp.uold[0][5]);
+			sweet_mdp_wr(b + SSPP_FETCH_CONFIG, sweet_mdp.uold[0][6]);
+			for (uint32_t c = 0; c < 3; c++) {
+				sweet_mdp_wr(b + SSPP_PE(c, 0), 0);
+				sweet_mdp_wr(b + SSPP_PE(c, 1), 0);
+				sweet_mdp_wr(b + SSPP_PE(c, 2), csz);
+			}
+			sweet_mdp_wr(b + SSPP_SRC_XY_REC1, 0);
+			sweet_mdp_wr(b + SSPP_SRC_SIZE_REC1, csz);
+			sweet_mdp_wr(b + SSPP_OUT_XY_REC1, (ch - ce) << 16);
+			sweet_mdp_wr(b + SSPP_OUT_SIZE_REC1, csz);
+			sweet_mdp_wr(b + SSPP_FORMAT_REC1, fmt);
+			sweet_mdp_wr(b + SSPP_UNPACK_REC1, unp);
+			sweet_mdp_wr(b + SSPP_OP_MODE_REC1, op);
+			sweet_mdp_wr(b + SSPP_MULTIRECT_OPMODE, 0x7u); /* RECT_0 | RECT_1 | TIME_MX */
+			sweet_mdp.pipe_ubwc[MDP_PIPE_DMA2] = false;
+			sweet_mdp.pipe_cfg[MDP_PIPE_DMA2].valid = false;
+			sweet_mdp.hw_corners_staged = true;
+			fmask |= MDP_FLUSH_DMA2;
+		}
+		uint32_t st0 = 2u + nl;
+		uint32_t st1 = 3u + nl;
+		uint32_t cbits = sweet_mdp_ctl_ext2_bits(MDP_PIPE_DMA2, st0) |
+		    sweet_mdp_ctl_ext2_rec1_bits(MDP_PIPE_DMA2, st1);
+		ext2_0 |= cbits;
+		ext2_1 |= cbits;
+		stage_mode = nl + 2u; /* 3 for 1-layer, 4 for 2-layer */
+		sweet_scan.stHwCorners++;
+	} else if (sweet_mdp.hw_corners_staged) {
+		sweet_mdp_wr(MDP_DMA(2) + SSPP_MULTIRECT_OPMODE, 0);
+		sweet_mdp.hw_corners_staged = false;
+		fmask |= MDP_FLUSH_DMA2;
+	}
+	fmask |= sweet_mdp_ssplit_stage(stage_mode, ctl0, ctl1, ext2_0, ext2_1);
 	for (uint32_t i = 0; i < nl; i++) {
 		if (aux->pipe[i] < MDP_PIPE_DMA0) {
 			if (aux->ly[i].isYuv) {
 				sweet_scan.stVigYuv++;
+				if (aux->ly[i].isP010) {
+					sweet_scan.stVigP010++;
+				}
 			} else if (aux->ly[i].sw != aux->ly[i].dw || aux->ly[i].sh != aux->ly[i].dh) {
 				sweet_scan.stVigScale++;
 			}
@@ -6323,7 +6608,7 @@ sweet_scan_enter(AppleCLCD *fb, SweetSurface *s, const sweet_scan_aux *aux)
 		uint32_t mode = (aux != NULL && aux->nl >= 1 && aux->nl <= SWEET_SCAN_MAX_LAYERS) ? aux->nl : 0u;
 		if (mode >= 1) {
 			uint32_t ndma = 0, nvig = 0;
-			uint32_t f = sweet_mdp_stage_layers(s, aux, &ndma, &nvig);
+			uint32_t f = sweet_mdp_stage_layers(fb, s, aux, &ndma, &nvig);
 			sweet_mdp_flush(mode == 3 ? "scanout ssplit3" : mode == 2 ? "scanout ssplit2" : "scanout ssplit1", f);
 			IOLockLock(fb->fLock);
 			sweet_scan.geom = true;
@@ -6377,6 +6662,86 @@ sweet_scan_leave(AppleCLCD *fb, const char *why)
 	}
 }
 
+static bool
+sweet_hw_corners_enable_boot(AppleCLCD *fb)
+{
+	uint32_t fw = sweet_mdp_ds_mode ? fb->fLogicalW : fb->fWidth;
+	uint32_t fh = sweet_mdp_ds_mode ? fb->fLogicalH : fb->fHeight;
+	if (!sweet_hw_corners_build(fb, fw, fh)) {
+		return false;
+	}
+	sweet_scan.corners = true;
+	return true;
+}
+
+/*
+ * DSP-09 C: dynamically change the logical canvas size (320pt 960x2080, 360pt 1080x2340 1:1 bypass,
+ * 375pt 1125x2436 standard, 390pt 1170x2532 more-space, or custom WxH within DS0/DS1 QSEED3LITE limits).
+ * Updates /arm-io/disp0 canvas-width/height, DS0/DS1 mode & symmetric lm_half, IOMFB properties, and
+ * DMA2 hardware corners. Caller/userland restarts backboardd (as iOS Display Zoom does) to adopt new bounds.
+ */
+bool
+AppleCLCD::applyCanvasSize(uint32_t w, uint32_t h, const char *who)
+{
+	if (fWidth == 0 || fHeight == 0 || w < 720u || w > 1440u || h < 1560u || h > 3120u) {
+		IOLog("SWEET FB: canvas %ux%u refused via %s (bounds 720..1440 x 1560..3120)\n", w, h, who);
+		return false;
+	}
+	if (w == fLogicalW && h == fLogicalH) {
+		IOLog("SWEET FB: canvas already %ux%u (%u ppi, ds=%u lm_half=%u) via %s\n",
+		    fLogicalW, fLogicalH, fDotPitch, sweet_mdp_ds_mode, sweet_mdp_lm_half, who);
+		return true;
+	}
+	/* Exit direct scanout cleanly so DS0/DS1 and LM0/LM1 reset to ABL/DMA0 before changing geometry */
+	if (sweet_scan_live()) {
+		sweet_scan_leave(this, who);
+	}
+	IOLockLock(fLock);
+	fLogicalW = w;
+	fLogicalH = h;
+	fDotPitch = (w == 1080u && h == 2340u) ? 476u :
+	    (w == SWEET_FB_LOGICAL_W && h == SWEET_FB_LOGICAL_H) ? SWEET_FB_DOT_PITCH :
+	    (uint32_t)((476ULL * fWidth + w / 2u) / w);
+	fOffX = (int32_t)(fLogicalW - fWidth) / 2;
+	fOffY = (int32_t)(fLogicalH - fHeight) / 2;
+	if (w == fWidth && h == fHeight) {
+		sweet_mdp_ds_mode = 0;
+		sweet_mdp_lm_half = fWidth / 2u;
+		sweet_mdp_layers |= 8u;
+	} else if (fWidth == 1080u && fHeight == 2340u) {
+		sweet_mdp_ds_phase = 0;
+		sweet_mdp_ds_mode = 1;
+		sweet_mdp_lm_half = (w + 1u) >> 1;
+		sweet_mdp_layers |= 8u;
+	}
+	fDirty = true;
+	IOLockUnlock(fLock);
+	if (fProvider != NULL) {
+		OSData *cw = OSData::withBytes(&fLogicalW, sizeof(fLogicalW));
+		OSData *ch = OSData::withBytes(&fLogicalH, sizeof(fLogicalH));
+		if (cw != NULL) {
+			fProvider->setProperty("canvas-width", cw);
+			cw->release();
+		}
+		if (ch != NULL) {
+			fProvider->setProperty("canvas-height", ch);
+			ch->release();
+		}
+	}
+	publishScalingLimits(true);
+	if (sweet_fbx & SWEET_FBX_MODES) {
+		publishModes();
+	}
+	if (sweet_scan.corners) {
+		uint32_t fw = sweet_mdp_ds_mode ? fLogicalW : fWidth;
+		uint32_t fh = sweet_mdp_ds_mode ? fLogicalH : fHeight;
+		(void)sweet_hw_corners_build(this, fw, fh);
+	}
+	IOLog("SWEET FB: canvas %ux%u (%u ppi, ds=%u lm_half=%u) via %s\n",
+	    fLogicalW, fLogicalH, fDotPitch, sweet_mdp_ds_mode, sweet_mdp_lm_half, who);
+	return true;
+}
+
 static uint32_t sweet_scan_surf_busy_locked(uint32_t id);      /* 1105 */
 
 /* DSP-01: validate one SwapEnd layer and resolve its 32-bit MDP IOVA (scanSlot identity or sweet_mdpmmu). Without fLock. */
@@ -6389,28 +6754,31 @@ sweet_scan_prep_layer(AppleCLCD *fb, const uint8_t *rec, uint32_t l, SweetSurfac
 		*why = "no surface/memory";
 		return false;
 	}
-	bool isYuv = false, yuvFull = false, yuv709 = true;
+	bool isYuv = false, isP010 = false, yuvFull = false;
+	uint8_t yuvStd = 1u;
 	uint32_t yOff = 0, uvOff = 0, yStride = 0, uvStride = 0;
-	if ((sweet_mdp_layers & 32u) &&
-	    (s->pixelFormat == SWEET_FB_FORMAT_420V || s->pixelFormat == SWEET_FB_FORMAT_420F)) {
+	if ((sweet_mdp_layers & 32u) && sweet_is_yuv420_fmt(s->pixelFormat)) {
 		if (s->planeCount < 2 || s->ubwcLive != 0 || s->width < 2 || s->height < 2) {
 			*why = "yuv layout";
 			return false;
 		}
+		isP010 = sweet_is_p010_fmt(s->pixelFormat);
+		uint32_t minY = isP010 ? s->width * 2u : s->width;
+		uint32_t minUv = isP010 ? ((s->width + 1u) & ~1u) * 2u : (s->width & ~1u);
 		yOff = s->planes[0].offset;
 		yStride = s->planes[0].bytesPerRow;
 		uvOff = s->planes[1].offset;
 		uvStride = s->planes[1].bytesPerRow;
 		uint64_t memLen = s->memory->getLength();
-		if (yStride == 0 || yStride > 0xffffu || (yStride & 15) ||
-		    uvStride == 0 || uvStride > 0xffffu || (uvStride & 15) ||
+		if (yStride < minY || yStride > 0xffffu || (yStride & 15) ||
+		    uvStride < minUv || uvStride > 0xffffu || (uvStride & 15) ||
 		    (uint64_t)yOff + (uint64_t)yStride * s->planes[0].height > memLen ||
 		    (uint64_t)uvOff + (uint64_t)uvStride * s->planes[1].height > memLen) {
 			*why = "yuv pitch/bounds";
 			return false;
 		}
 		isYuv = true;
-		sweet_yuv_pick_csc(s, &yuvFull, &yuv709);
+		sweet_yuv_pick_csc(s, &yuvFull, &yuvStd);
 	} else if (s->pixelFormat != SWEET_FB_FORMAT_BGRA || s->elementWidth != 1 || s->elementHeight != 1 ||
 	    (s->bytesPerRow & 63) || s->bytesPerRow > 0xffffu || s->width == 0 || s->height == 0 ||
 	    (uint64_t)s->offset + (uint64_t)s->bytesPerRow * s->height > s->memory->getLength()) {
@@ -6493,8 +6861,9 @@ sweet_scan_prep_layer(AppleCLCD *fb, const uint8_t *rec, uint32_t l, SweetSurfac
 	out->dw = pdw;
 	out->dh = pdh;
 	out->isYuv = isYuv;
+	out->isP010 = isP010;
 	out->yuvFull = yuvFull;
-	out->yuv709 = yuv709;
+	out->yuvStd = yuvStd;
 	out->yOff = yOff;
 	out->uvOff = uvOff;
 	out->yStride = yStride;
@@ -8248,7 +8617,8 @@ sweet_scan_step_locked(AppleCLCD *fb, uint64_t now)
 			}
 		}
 	}
-	if (sweet_scan.corners && sAux.nl <= 1 && !sAux.ly[0].isYuv && s->pixelFormat == 0x42475241u) {
+	if (sweet_scan.corners && !sweet_hw_corners_can_stage(fb, &sAux) &&
+	    sAux.nl <= 1 && !sAux.ly[0].isYuv && s->pixelFormat == 0x42475241u) {
 		if (s->ubwcLive) {
 			sweet_ubwc_st.corners++;        /* 1111: CPU writes into compressed planes would show as garbage */
 		} else {
@@ -8302,7 +8672,7 @@ sweet_scan_step_locked(AppleCLCD *fb, uint64_t now)
 	uint32_t fmask = MDP_FLUSH_VIG01;
 	if (sAux.nl >= 1 && sAux.nl <= SWEET_SCAN_MAX_LAYERS) {
 		uint32_t ndma = 0, nvig = 0;
-		fmask = sweet_mdp_stage_layers(s, &sAux, &ndma, &nvig);
+		fmask = sweet_mdp_stage_layers(fb, s, &sAux, &ndma, &nvig);
 		sweet_scan_count_ssplit_locked(sAux.nl, ndma, nvig);
 	} else if (sweet_mdp.ssplit_mode != 0) {
 		fmask = sweet_mdp_ssplit_exit_to_dual(s);
@@ -8351,14 +8721,14 @@ sweet_scan_stats_locked(uint64_t now)
 		sweet_scan.wantReap = true;     /* DSP-01: reap stale idle SMMU slots outside fLock */
 	}
 	if (sweet_scan.stLayers2 != 0 || sweet_scan.stLayers3 != 0 || sweet_scan.stLayersFail != 0 || sweet_scan.stSsplit1 != 0) {
-		IOLog("SWEET SCANOUT: 5s ssplit (DSP-01/02/05): 3-layer %u 2-layer %u fail %u 1-layer %u | dma1 %u dma2 %u dma3 %u mix %u vig_sc %u vig_yuv %u | mode %u mdp_layers %#x ds %u/%u sw %u\n",
+		IOLog("SWEET SCANOUT: 5s ssplit (DSP-01/02/05/09): 3-layer %u 2-layer %u fail %u 1-layer %u | dma1 %u dma2 %u dma3 %u mix %u vig_sc %u vig_yuv %u vig_p010 %u | mode %u mdp_layers %#x ds %u/%u sw %u\n",
 		    sweet_scan.stLayers3, sweet_scan.stLayers2, sweet_scan.stLayersFail, sweet_scan.stSsplit1,
 		    sweet_scan.stDma1, sweet_scan.stDma2, sweet_scan.stDma3, sweet_scan.stDmaMix,
-		    sweet_scan.stVigScale, sweet_scan.stVigYuv, sweet_mdp.ssplit_mode, sweet_mdp_layers,
+		    sweet_scan.stVigScale, sweet_scan.stVigYuv, sweet_scan.stVigP010, sweet_mdp.ssplit_mode, sweet_mdp_layers,
 		    sweet_mdp_ds_mode, sweet_mdp.ds_on, sweet_mdp.ds_switches);
 		sweet_scan.stLayers3 = sweet_scan.stLayers2 = sweet_scan.stLayersFail = sweet_scan.stSsplit1 = 0;
 		sweet_scan.stDma1 = sweet_scan.stDma2 = sweet_scan.stDma3 = sweet_scan.stDmaMix = 0;
-		sweet_scan.stVigScale = sweet_scan.stVigYuv = 0;
+		sweet_scan.stVigScale = sweet_scan.stVigYuv = sweet_scan.stVigP010 = 0;
 	}
 	if (sweet_scan.stFrames == 0 && sweet_scan.stNonslot == 0) {
 		return;
@@ -8385,16 +8755,17 @@ sweet_scan_stats_locked(uint64_t now)
 		uint64_t cw = 0;    /* 0986 */
 		absolutetime_to_nanoseconds(sweet_scan.stCornerAbs, &cw);
 		IOLog("SWEET SCANOUT: 5s gate %u: submits %u waited %u (avg %llu us) timeout %u | aux %u (to %u) | cp waits %u released %u queued %u "
-		    "overflow %u | corners %u (avg %llu us) | flag display %u bare %u unflagged %u\n", sweet_scan.gate, sweet_scan.stGate,
+		    "overflow %u | corners %u (avg %llu us) hw %u | flag display %u bare %u unflagged %u\n", sweet_scan.gate, sweet_scan.stGate,
 		    sweet_scan.stGateWait, sweet_scan.stGateWait ? gw / 1000 / sweet_scan.stGateWait : 0, sweet_scan.stGateTimeout,
 		    sweet_scan.stAuxGateWait, sweet_scan.stAuxGateTimeout,
 		    sweet_scan.stGpuWait, sweet_scan.stGpuRelease, sweet_scan.stQueued, sweet_scan.stOverflow, sweet_scan.stCorners,
-		    sweet_scan.stCorners ? cw / 1000 / sweet_scan.stCorners : 0, sweet_scan.stFlagDisp, sweet_scan.stFlagBare,
+		    sweet_scan.stCorners ? cw / 1000 / sweet_scan.stCorners : 0, sweet_scan.stHwCorners, sweet_scan.stFlagDisp, sweet_scan.stFlagBare,
 		    sweet_scan.stUnflagged);
 		sweet_scan.stFlagDisp = sweet_scan.stFlagBare = sweet_scan.stUnflagged = 0;     /* 1104 */
 		sweet_scan.stGpuWait = sweet_scan.stGpuRelease = 0;    /* 1110: queued / overflow reset below (tribuf line) */
 		sweet_scan.stCornerAbs = 0;
 		sweet_scan.stCorners = 0;
+		sweet_scan.stHwCorners = 0;
 		sweet_scan.stGateAbs = 0;
 		sweet_scan.stGate = sweet_scan.stGateWait = sweet_scan.stGateTimeout = 0;
 		sweet_scan.stAuxGateWait = sweet_scan.stAuxGateTimeout = 0;
@@ -9032,6 +9403,45 @@ AppleCLCD::fbCmd(const char *s, const char *end)
 		IOLog("SWEET FB: pace now %u min %u us\n", sweet_pace, sweet_pace_min);
 		return;
 	}
+	if (end - s >= 6 && !strncmp(s, "canvas", 6)) {
+		/* DSP-09 C: p canvas [320|360|375|390 | W H] (dynamic logical canvas / Display Zoom via DS0/DS1) */
+		const char *q = s + 6;
+		uint32_t a = 0, b = 0;
+		while (q < end && *q == ' ') {
+			q++;
+		}
+		while (q < end && *q >= '0' && *q <= '9') {
+			a = a * 10u + (uint32_t)(*q++ - '0');
+		}
+		while (q < end && *q == ' ') {
+			q++;
+		}
+		while (q < end && *q >= '0' && *q <= '9') {
+			b = b * 10u + (uint32_t)(*q++ - '0');
+		}
+		if (a == 0) {
+			IOLog("SWEET FB: canvas %ux%u (%u ppi, ds=%u lm_half=%u, panel %ux%u); presets: 320(960x2080) 360(1080x2340) 375(1125x2436) 390(1170x2532)\n",
+			    fLogicalW, fLogicalH, fDotPitch, sweet_mdp_ds_mode, sweet_mdp_lm_half, fWidth, fHeight);
+			return;
+		}
+		uint32_t w = a, h = b;
+		if (b == 0) {
+			if (a == 360u) {
+				w = 1080u; h = 2340u;
+			} else if (a == 375u) {
+				w = 1125u; h = 2436u;
+			} else if (a == 390u) {
+				w = 1170u; h = 2532u;
+			} else if (a == 320u) {
+				w = 960u; h = 2080u;
+			} else {
+				IOLog("SWEET FB: unknown canvas preset %u (use 320|360|375|390 or W H)\n", a);
+				return;
+			}
+		}
+		(void)applyCanvasSize(w, h, "p canvas");
+		return;
+	}
 	if (end - s >= 7 && !strncmp(s, "scanout", 7)) {
 		/* 0976: p scanout 0|1 */
 		const char *q = s + 7;
@@ -9039,16 +9449,22 @@ AppleCLCD::fbCmd(const char *s, const char *end)
 			q++;
 		}
 		if (end - q >= 7 && !strncmp(q, "corners", 7)) {
-			/* 0986: p scanout corners 0|1 */
+			/* 0986 / DSP-09 A: p scanout corners 0|1 (DMA2 SmartDMA hardware corners on UBWC/linear/NV12) */
 			const char *v = q + 7;
 			while (v < end && *v == ' ') {
 				v++;
 			}
+			bool en = v < end && *v == '1';
+			if (en) {
+				uint32_t fw = sweet_mdp_ds_mode ? fLogicalW : fWidth;
+				uint32_t fh = sweet_mdp_ds_mode ? fLogicalH : fHeight;
+				(void)sweet_hw_corners_build(this, fw, fh);
+			}
 			IOLockLock(fLock);
-			sweet_scan.corners = v < end && *v == '1';
+			sweet_scan.corners = en;
 			IOLockUnlock(fLock);
-			IOLog("SWEET SCANOUT: corners %s (radius %u, %u rows)\n", sweet_scan.corners ? "on" : "off", fCornerRadius,
-			    fCornerExt);
+			IOLog("SWEET SCANOUT: corners %s (radius %u, %u rows, hw-dma2 %s)\n", sweet_scan.corners ? "on" : "off",
+			    fCornerRadius, fCornerExt, sweet_hw_corners.ready ? "ready" : "off");
 		} else if (end - q >= 4 && !strncmp(q, "gate", 4)) {
 			/* 0985: p scanout gate 0|1; 0989: 2 */
 			const char *v = q + 4;
@@ -9295,7 +9711,7 @@ AppleCLCD::cpuBuffer(uint64_t pa)
 	return 0;
 }
 
-/* DSP-07 B.2: integer NV12 -> BGRA row converter matching VIG_CSC_10 (BT.601/BT.709, limited/full) */
+/* DSP-07 B.2 / DSP-09 B: integer NV12/P010 -> BGRA row converter matching VIG_CSC_10 (0=BT.601, 1=BT.709, 2=BT.2020) */
 static inline uint32_t
 sweet_clamp8(int32_t v)
 {
@@ -9304,14 +9720,30 @@ sweet_clamp8(int32_t v)
 
 static void
 sweet_yuv_row_to_bgra(const uint8_t *yrow, const uint8_t *uvrow, const uint32_t *xmap,
-    uint32_t *dst, uint32_t dw, bool full, bool bt709)
+    uint32_t *dst, uint32_t dw, bool full, uint8_t csc_std, bool is_p010)
 {
 	const int32_t cy_m = full ? 256 : 298;
 	const int32_t y_off = full ? 0 : 16;
-	const int32_t rv = bt709 ? (full ? 403 : 459) : (full ? 359 : 409);
-	const int32_t gu = bt709 ? (full ? 48 : 55) : (full ? 88 : 100);
-	const int32_t gv = bt709 ? (full ? 120 : 136) : (full ? 183 : 208);
-	const int32_t bu = bt709 ? (full ? 475 : 541) : (full ? 454 : 516);
+	const int32_t rv = csc_std == 2u ? (full ? 377 : 430) : (csc_std == 1u ? (full ? 403 : 459) : (full ? 359 : 409));
+	const int32_t gu = csc_std == 2u ? (full ? 42 : 48) : (csc_std == 1u ? (full ? 48 : 55) : (full ? 88 : 100));
+	const int32_t gv = csc_std == 2u ? (full ? 146 : 166) : (csc_std == 1u ? (full ? 120 : 136) : (full ? 183 : 208));
+	const int32_t bu = csc_std == 2u ? (full ? 482 : 548) : (csc_std == 1u ? (full ? 475 : 541) : (full ? 454 : 516));
+	if (is_p010) {
+		const uint16_t *y16 = (const uint16_t *)yrow;
+		const uint16_t *uv16 = (const uint16_t *)uvrow;
+		for (uint32_t i = 0; i < dw; i++) {
+			uint32_t sx = xmap[i];
+			int32_t y = ((int32_t)(y16[sx] >> 8) - y_off) * cy_m + 128;
+			uint32_t uvx = sx & ~1u;
+			int32_t u = (int32_t)(uv16[uvx] >> 8) - 128;
+			int32_t v = (int32_t)(uv16[uvx + 1u] >> 8) - 128;
+			uint32_t r = sweet_clamp8((y + rv * v) >> 8);
+			uint32_t g = sweet_clamp8((y - gu * u - gv * v) >> 8);
+			uint32_t b = sweet_clamp8((y + bu * u) >> 8);
+			dst[i] = 0xff000000u | (r << 16) | (g << 8) | b;
+		}
+		return;
+	}
 	for (uint32_t i = 0; i < dw; i++) {
 		uint32_t sx = xmap[i];
 		int32_t y = ((int32_t)yrow[sx] - y_off) * cy_m + 128;
@@ -9330,7 +9762,8 @@ AppleCLCD::presentCPU(const uint8_t *rec)
 {
 	static uint32_t why_logged, logs;
 	uint32_t mask = sweet_swap_mask(rec), layer = 0, why = 0;
-	bool isYuv = false, yuvFull = false, yuv709 = true;
+	bool isYuv = false, isP010 = false, yuvFull = false;
+	uint8_t yuvStd = 1u;
 	SweetSurface *s = NULL;
 	uintptr_t src = 0;
 	if (mask == 0 || (mask & (mask - 1))) {
@@ -9343,13 +9776,15 @@ AppleCLCD::presentCPU(const uint8_t *rec)
 		s = id ? sweet_surface_copy(id) : NULL;
 		if (s == NULL || s == fSurface || s->memory == NULL) {
 			why = 2;
-		} else if ((s->pixelFormat == SWEET_FB_FORMAT_420V || s->pixelFormat == SWEET_FB_FORMAT_420F) &&
+		} else if (sweet_is_yuv420_fmt(s->pixelFormat) &&
 		    s->planeCount >= 2 && s->ubwcLive == 0 && s->width >= 2 && s->height >= 2 &&
-		    s->planes[0].bytesPerRow >= s->width && s->planes[1].bytesPerRow >= (s->width & ~1u) &&
+		    s->planes[0].bytesPerRow >= (sweet_is_p010_fmt(s->pixelFormat) ? s->width * 2u : s->width) &&
+		    s->planes[1].bytesPerRow >= (sweet_is_p010_fmt(s->pixelFormat) ? ((s->width + 1u) & ~1u) * 2u : (s->width & ~1u)) &&
 		    (uint64_t)s->planes[0].offset + (uint64_t)s->planes[0].bytesPerRow * s->planes[0].height <= s->memory->getLength() &&
 		    (uint64_t)s->planes[1].offset + (uint64_t)s->planes[1].bytesPerRow * s->planes[1].height <= s->memory->getLength()) {
 			isYuv = true;
-			sweet_yuv_pick_csc(s, &yuvFull, &yuv709);
+			isP010 = sweet_is_p010_fmt(s->pixelFormat);
+			sweet_yuv_pick_csc(s, &yuvFull, &yuvStd);
 			if ((src = cpuSource(s)) == 0) {
 				why = 4;
 			}
@@ -9449,7 +9884,7 @@ AppleCLCD::presentCPU(const uint8_t *rec)
 				sy = h - 1u;
 			}
 			sweet_yuv_row_to_bgra(ybase + (uint64_t)sy * yst, uvbase + (uint64_t)(sy >> 1) * uvst,
-			    fCpuX, fCpuRow + dx, dw, yuvFull, yuv709);
+			    fCpuX, fCpuRow + dx, dw, yuvFull, yuvStd, isP010);
 			copyRow(0, y, fCpuRow, pw);
 		}
 	} else {
@@ -9720,7 +10155,10 @@ AppleCLCD::stageYuvLayer(uint32_t idx, SweetSurface *s, uint32_t sx, uint32_t sy
 	uint32_t yOff = s->planes[0].offset, ySt = s->planes[0].bytesPerRow;
 	uint32_t uvOff = s->planes[1].offset, uvSt = s->planes[1].bytesPerRow;
 	uint64_t memLen = s->memory->getLength();
-	if (ySt < s->width || uvSt < (s->width & ~1u) ||
+	bool isP010 = sweet_is_p010_fmt(s->pixelFormat);
+	uint32_t minY = isP010 ? s->width * 2u : s->width;
+	uint32_t minUv = isP010 ? ((s->width + 1u) & ~1u) * 2u : (s->width & ~1u);
+	if (ySt < minY || uvSt < minUv ||
 	    (uint64_t)yOff + (uint64_t)ySt * s->planes[0].height > memLen ||
 	    (uint64_t)uvOff + (uint64_t)uvSt * s->planes[1].height > memLen) {
 		return false;
@@ -9782,8 +10220,9 @@ AppleCLCD::stageYuvLayer(uint32_t idx, SweetSurface *s, uint32_t sx, uint32_t sy
 		}
 		fYuvX[i] = x;
 	}
-	bool yuvFull = false, yuv709 = true;
-	sweet_yuv_pick_csc(s, &yuvFull, &yuv709);
+	bool yuvFull = false;
+	uint8_t yuvStd = 1u;
+	sweet_yuv_pick_csc(s, &yuvFull, &yuvStd);
 	uint32_t ox = fullPanel ? dx : 0u;
 	uint32_t oy = fullPanel ? dy : 0u;
 	if (fullPanel) {
@@ -9809,7 +10248,7 @@ AppleCLCD::stageYuvLayer(uint32_t idx, SweetSurface *s, uint32_t sx, uint32_t sy
 			}
 		}
 		sweet_yuv_row_to_bgra(ybase + (uint64_t)srcy * ySt, uvbase + (uint64_t)(srcy >> 1) * uvSt,
-		    fYuvX, drow + ox, dw, yuvFull, yuv709);
+		    fYuvX, drow + ox, dw, yuvFull, yuvStd, isP010);
 	}
 	*outMd = fYuvStage[idx];
 	*outKey = fYuvStageKey[idx];
@@ -9842,7 +10281,7 @@ AppleCLCD::presentGPU(const uint8_t *rec)
 		OSSafeReleaseNULL(s);
 		return gpu_fallback(2, "no surface (or the panel's own)");
 	}
-	if (s->ubwcLive || s->pixelFormat == SWEET_FB_FORMAT_420V || s->pixelFormat == SWEET_FB_FORMAT_420F) {
+	if (s->ubwcLive || sweet_is_yuv420_fmt(s->pixelFormat)) {
 		s->release();
 		return presentGPULayers(rec, mask);
 	}
@@ -9929,7 +10368,7 @@ AppleCLCD::presentGPULayers(const uint8_t *rec, uint32_t mask)
 			OSSafeReleaseNULL(s);
 			continue;
 		}
-		bool isYuv = (s->pixelFormat == SWEET_FB_FORMAT_420V || s->pixelFormat == SWEET_FB_FORMAT_420F) &&
+		bool isYuv = sweet_is_yuv420_fmt(s->pixelFormat) &&
 		    s->planeCount >= 2 && s->ubwcLive == 0;
 		if (isYuv && sweet_gpu_present_busy()) {
 			/* DSP-07 B.2: wait for prior GPU present before overwriting fYuvStage */
@@ -10527,6 +10966,13 @@ IOMobileFramebufferUserClient::externalMethod(uint32_t selector, IOExternalMetho
 	case kSweetFBGetDotPitch:
 		out[0] = fFB->fDotPitch ? fFB->fDotPitch : SWEET_FB_DOT_PITCH;
 		outCount = 1;
+		break;
+	case kSweetFBSetCanvasSize:
+		if (args->scalarInputCount >= 2) {
+			if (!fFB->applyCanvasSize((uint32_t)args->scalarInput[0], (uint32_t)args->scalarInput[1], "IOMFBSetCanvasSize")) {
+				ret = kIOReturnBadArgument;
+			}
+		}
 		break;
 	case kSweetFBNotifications:
 		if (args->scalarInputCount >= 3 && args->scalarInput[2] < SWEET_FB_NOTIFY_TYPES) {

@@ -435,6 +435,8 @@ SweetHIDButtons::testFired(OSObject *owner, IOTimerEventSource *sender)
 	}
 }
 
+extern "C" void sweet_fb_logical_size(uint32_t *w, uint32_t *h);
+
 bool
 SweetHIDTouch::start(IOService *provider)
 {
@@ -629,8 +631,14 @@ SweetHIDTouch::touch(int finger, bool down, int x, int y, uint64_t stamp)
 		int64_t fy = ((int64_t)(y - fitY) * 65536 + fitH / 2) / fitH;
 		ny = (IOFixed)(fy < 0 ? 0 : (fy > 0xffff ? 0xffff : fy));
 	} else {
-		nx = (IOFixed)(((int64_t)(x + fOffX) << 16) / fLogicalW);
-		ny = (IOFixed)(((int64_t)(y + fOffY) << 16) / fLogicalH);
+		uint32_t lw = 0, lh = 0;
+		sweet_fb_logical_size(&lw, &lh);
+		int effW = lw >= 320u ? (int)lw : fLogicalW;
+		int effH = lh >= 480u ? (int)lh : fLogicalH;
+		int effOffX = (effW - SWEET_PANEL_W) / 2;
+		int effOffY = (effH - SWEET_PANEL_H) / 2;
+		nx = (IOFixed)(((int64_t)(x + effOffX) << 16) / effW);
+		ny = (IOFixed)(((int64_t)(y + effOffY) << 16) / effH);
 	}
 	bool moved = down && (nx != fX[finger] || ny != fY[finger]);
 	if (was == down && !moved) {

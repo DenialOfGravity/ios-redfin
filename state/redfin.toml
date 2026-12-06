@@ -25,16 +25,17 @@ note_dsp06 = "2026-12-06 (DSP-06): AppleM2ScalerCSCDriver (IOSurfaceAccelerator)
 note_gpu16 = "2026-12-06 (GPU-16): kernel scatter-gather GPU pool fallback (IOMultiMemoryDescriptor per-chunk VM_WIMG_WCOMB), FIFO fReuse[16], cap/reserve 320/128 MB, kern.sweet_gpu_pool_avail_mb sysctl, IOSurface seed bump on GPU writes (SweetSurfaceCoh) + skip redundant FB dcache clean when GPU-coherent, sweetsurf10=1 extended to Safari/WebKit.GPU ('w30r'/'b3a8' -> 1-plane 'BGRA'); HakiosMetal xrDecoded_.clear() + post-submit xrPublish + HM_YCBCR_SYNC=3 + 96MB decoded-copy LRU + un-gated low-pool cacheDrop/heapTrim + 5s XPC idle purge + dc cvac on IOSurface replace + Measure 1x MSAA depth storeAction downgrade; removed Safari HM_CA_B3A8=0 regression, set backboardd HM_RT_CACHE=32 + IDLE_S=10, allowed '*' in mtl2-clients."
 note_dsp07 = "2026-12-06 (DSP-07): SweetSurface IOSurfaceYCbCrMatrix parsing (create props + SetBulkAttachments) + VIG0 dynamic BT.601/BT.709 CSC_10BIT; publishScalingLimits(true) clamps MaxSrcRectWidth=2560 + symmetric p scaling 0; presentGPU/presentGPULayers/presentCPU NV12 fallback conversion (unblocks Photos 1080p/4K playback); asymmetric dsphase=1 guarded off (wedges SM7250 CTL0/INTF1); p mdp dump/ssplit/dma/dmalin fixed; DMA0-2-aware pmemsnap + pa shot / pa-session / p4-shot; stale UIKit.plist.dsp02-orig removed."
 note_gpu18 = "2026-12-06 (GPU-18): HakiosMetal task_GPU-18-7492924496 = compactUbos() remapping sparse high UBOs (20..34) into A620 20-slot ST6_UBO table (cache format 3->4) + MTLVertexStepFunctionConstant (Google Maps 0 refusals); deferred CPU-staged UBWC freshenDeferred() + GMEM mid-split DontCare depth/stencil store + per-buffer Kernel::bufferWriteMask stopping ycbcr_decode '420f' IOSurface seed churn (Photos 0 splits, constant seed, -35% GPU busy); Safari >360p YouTube root-caused to stock iOS 16.7 AVStreamDataParser iPad-only MSE gate; hands-on owner eyeball tracked in RES-02."
+note_dsp09 = "2026-12-06 (DSP-09): DMA2 SmartDMA TIME_MX REC0/REC1 zero-CPU HW rounded corners on UBWC/linear/NV12/2-layer frames (opt-in p scanout corners 1 / sweetcorners=1, reusable 2 MB WC GPU-pool matte below 4 GB); VIG0 10-bit P010 ('x420'/'xf20') HDR scanout (SSPP_FMT_P010 0x0194d23f + BT.2020 CSC_10BIT + SweetSurface sel 0x1b ColorPrimaries/TransferFunction/EDRFactor + P010 fallback in presentGPU/presentGPULayers/presentCPU); dynamic logical canvas via DS0/DS1 + IOMobileFramebufferSetCanvasSize sel 53 + p canvas / sweetfb_canvas (320 pt 960x2080, 360 pt 1080x2340 1:1 bypass, 375 pt 1125x2436 default, 390 pt 1170x2532 with SWEET_SCAN_SLOT_LEN_UBWC=0xc00000); D22AP Display Zoom MobileGestalt gate + 8-bpc DSC / SweetVenus Main10 boundaries documented."
 
 # What runs: image/kernel/cmdline. Never applied by state.py (no reboots): `cycle` / `boot` do that; diff checks kern.uuid and kern.bootargs.
 [boot]
-image = "rtr-0009"
-base = "rtr-0007"
-kernel_dir = "builds/xnu/refs_trains_rtr-0009-d5ca805666"
+image = "rdsp09a"
+base = "rtr-0009"
+kernel_dir = "builds/xnu/task_DSP-09-9da5f584f6"
 kernel_branch = "main"
-kernel_sha = "d5ca805666"
-kernel_uuid = "4C0FD015-3EC8-3C70-AB40-8EC99BE302D7"
-cmdline_file = "rtr-0009/rtr-0009.cmdline"
+kernel_sha = "9da5f584f6"
+kernel_uuid = "FC9F3A5D-FA4A-3699-87CC-0E878636719F"
+cmdline_file = "rdsp09a/rdsp09a.cmdline"
 bootargs = "debug=0xc serial=3 cpus=8 rd=ufsroot0 ufsrw=1 rootrw=1 unentitled_ios_sim_launch=1 ignition_level=1 launchd_unsecure_cache=1 wdt=-1 sweetfb_noconsole=1 sweetfb_hz=90 sweetusb=2 sweetgpufreq=4 sweetbattery=1 sweetgpu=1 sweetmtl=2 sectouch=1 sweethaptic=2 sweetbl=1 sweetnull=backboardd sweettorch=2 sweetcam=2 sweetcamdev=1 flamecpufreq=2 sweetbig=2 adsp=2 adsp_sleep=1 sndgpio=1 sound=4 mic=1 micgain=51 sweetbtnub=7 btbridge=1 sweetfbx=263 sectouchx=0xd sweetfbflip=1 sweetgov=4060 sweetrtcoff=1792779327 xram=15 sweetabp=15 sweetbb=31 sweetufs=15 sweetubwc=2 sweettouchid=1 sweetui90=29"
 
 # The boot slot: what a power press or a reset brings back. Changes only when the owner flashes (`pa flashed NAME --manifest FILE`); diff reports it apart from [boot], never as drift.
