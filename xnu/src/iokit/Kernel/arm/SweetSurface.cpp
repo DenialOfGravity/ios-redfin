@@ -774,7 +774,10 @@ sweet_surface_layout(SweetSurface *s, OSDictionary *props)
 	}
 	char who[32] = "";
 	proc_selfname(who, sizeof(who));
-	bool remap = remap10 == 2 || (remap10 == 1 && strcmp(who, "com.apple.WebKit.WebContent") == 0);
+	bool remap = remap10 == 2 || (remap10 == 1 && (
+	    strcmp(who, "com.apple.WebKit.WebContent") == 0 ||
+	    strcmp(who, "com.apple.WebKit.GPU") == 0 ||
+	    strcmp(who, "MobileSafari") == 0));
 	if (!remap) {
 	} else if (s->pixelFormat == 0x77333072u || s->pixelFormat == 0x6C313072u || s->pixelFormat == 0x77333052u) {
 		s->pixelFormat = 0x42475241u;           /* BGRA */

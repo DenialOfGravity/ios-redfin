@@ -2773,7 +2773,7 @@ static LCK_MTX_DECLARE(sweet_gpool_lock, &sweet_gpu_grp);
  * kept sorted and coalesced on free. New allocations only.
  */
 static uint32_t gpool_fit = 0xffffffffu;
-static uint64_t gpool_fails, gpool_allocs;
+static uint64_t gpool_fails, gpool_allocs, gpool_sg_allocs;
 static uint32_t gpool_fail_logged;
 static uint32_t
 gpool_fit_mode(void)
@@ -2798,6 +2798,7 @@ void sweet_gbud_reset(void);
 void sweet_gbud_free_import(uint64_t pa, uint64_t size);
 void sweet_gbud_export(void (*cb)(uint64_t pa, uint64_t size));
 int sweet_gbud_alloc(uint64_t bytes, uint64_t *pa, int owner, int *zeroed);
+int sweet_gbud_alloc_sg(uint64_t bytes, uint64_t *pas, uint64_t *lens, uint32_t max_segs, uint32_t *nseg_out, int owner, int *zeroed);
 void sweet_gbud_free(uint64_t pa, uint64_t bytes);
 void sweet_gbud_stats(uint64_t *free_total, uint64_t *largest, uint32_t *nruns, uint64_t *zero_free);
 int sweet_gbud_info(char *buf, size_t len);
@@ -2939,7 +2940,37 @@ gpool_init_locked(void)
  * 0 = ok. owner: a process (1315: its pid) or -2 (the kernel's own: no zeroing). *zeroed (may be NULL): 1 = the memory
  * is zero or holds only owner's own old bytes (v2 zeroed what it had to); 0 = zeroing is the caller's.
  */
+static void
+gpool_list_free_locked(uint64_t pa, uint64_t size)
+{
+	uint32_t i = 0;
+	while (i < gpool_nfree && gpool_free[i].pa < pa) {
+		i++;
+	}
+	if (i > 0 && gpool_free[i - 1].pa + gpool_free[i - 1].size == pa) {
+		gpool_free[i - 1].size += size;
+		if (i < gpool_nfree && pa + size == gpool_free[i].pa) {
+			gpool_free[i - 1].size += gpool_free[i].size;
+			memmove(&gpool_free[i], &gpool_free[i + 1], (gpool_nfree - i - 1) * sizeof(gpool_free[0]));
+			gpool_nfree--;
+		}
+	} else if (i < gpool_nfree && pa + size == gpool_free[i].pa) {
+		gpool_free[i].pa = pa;
+		gpool_free[i].size += size;
+	} else if (gpool_nfree < GPOOL_FREE_MAX) {
+		memmove(&gpool_free[i + 1], &gpool_free[i], (gpool_nfree - i) * sizeof(gpool_free[0]));
+		gpool_free[i].pa = pa;
+		gpool_free[i].size = size;
+		gpool_nfree++;
+	} else {
+		a6_log("pool: free list full (%llu KB at 0x%llx leaked)\n", size >> 10, pa);
+	}
+}
+
 int sweet_gpu_pool_alloc_owned(uint64_t bytes, uint64_t *pa, int owner, int *zeroed);
+int sweet_gpu_pool_alloc_owned_quiet(uint64_t bytes, uint64_t *pa, int owner, int *zeroed, bool quiet);
+int sweet_gpu_pool_alloc_sg(uint64_t bytes, uint64_t *pas, uint64_t *lens, uint32_t max_segs, uint32_t *nseg_out, int owner, int *zeroed);
+void sweet_gpu_pool_free_sg(const uint64_t *pas, const uint64_t *lens, uint32_t nseg);
 int
 sweet_gpu_pool_alloc(uint64_t bytes, uint64_t *pa)
 {
@@ -2948,6 +2979,12 @@ sweet_gpu_pool_alloc(uint64_t bytes, uint64_t *pa)
 
 int
 sweet_gpu_pool_alloc_owned(uint64_t bytes, uint64_t *pa, int owner, int *zeroed)
+{
+	return sweet_gpu_pool_alloc_owned_quiet(bytes, pa, owner, zeroed, false);
+}
+
+int
+sweet_gpu_pool_alloc_owned_quiet(uint64_t bytes, uint64_t *pa, int owner, int *zeroed, bool quiet)
 {
 	uint64_t size = (bytes + GPOOL_UNIT - 1) & ~(GPOOL_UNIT - 1);
 	int rc = -1;
@@ -2998,6 +3035,111 @@ sweet_gpu_pool_alloc_owned(uint64_t bytes, uint64_t *pa, int owner, int *zeroed)
 			a6_log("pool: %llu MB in use (peak %llu)\n", gpool_used >> 20, gpool_peak >> 20);
 		}
 		rc = 0;
+	} else if (!quiet) {
+		gpool_fails++;
+		gpool_stats_locked(&free_total, &largest, &nb);
+		if (gpool_fail_logged < 8 || (gpool_fails & 63) == 0) {
+			gpool_fail_logged++;
+			dump = true;
+		}
+	}
+	lck_mtx_unlock(&sweet_gpool_lock);
+	if (rc && !quiet) {
+		/* 1097: free total and largest block tell a full pool from a fragmented one */
+		a6_log("pool: no %llu bytes free (%llu MB in use, %llu MB free, largest free block %llu KB in %u blocks)\n", size,
+		    gpool_used >> 20, free_total >> 20, largest >> 10, nb);
+		if (dump) {
+			sweet_gpu_pool_dump("refused");
+		}
+	}
+	return rc;
+}
+
+/*
+ * GPU-16: non-contiguous scatter-gather pool allocation for v2 buffers when no single
+ * contiguous block fits `bytes`. Preserves contiguous fast-path alignment and eliminates
+ * fragmentation-induced OOM refusals (e.g. 33 MB 4K YCbCr / 16.7 MB BGR10_XR copies).
+ */
+int
+sweet_gpu_pool_alloc_sg(uint64_t bytes, uint64_t *pas, uint64_t *lens, uint32_t max_segs, uint32_t *nseg_out, int owner, int *zeroed)
+{
+	uint64_t size = (bytes + GPOOL_UNIT - 1) & ~(GPOOL_UNIT - 1);
+	int rc = -1;
+	bool dump = false;
+	uint64_t free_total = 0, largest = 0;
+	uint32_t nb = 0, nseg = 0;
+	if (zeroed) {
+		*zeroed = 0;
+	}
+	if (nseg_out) {
+		*nseg_out = 0;
+	}
+	if (size == 0 || max_segs == 0) {
+		return -1;
+	}
+	lck_mtx_lock(&sweet_gpool_lock);
+	gpool_init_locked();
+	if (gpool_v2()) {
+		rc = sweet_gbud_alloc_sg(size, pas, lens, max_segs, &nseg, owner, zeroed);
+	} else {
+		gpool_stats_locked(&free_total, &largest, &nb);
+		if (free_total >= size) {
+			uint64_t rem = size;
+			while (rem > 0 && nseg < max_segs && gpool_nfree > 0) {
+				uint32_t pick = gpool_nfree;
+				for (uint32_t i = 0; i < gpool_nfree; i++) {
+					if (gpool_free[i].size >= rem && (pick == gpool_nfree || gpool_free[i].size < gpool_free[pick].size)) {
+						pick = i;
+						if (gpool_free[i].size == rem) {
+							break;
+						}
+					}
+				}
+				if (pick == gpool_nfree) {
+					for (uint32_t i = 0; i < gpool_nfree; i++) {
+						if (pick == gpool_nfree || gpool_free[i].size > gpool_free[pick].size) {
+							pick = i;
+						}
+					}
+				}
+				if (pick == gpool_nfree) {
+					break;
+				}
+				uint64_t take = gpool_free[pick].size < rem ? gpool_free[pick].size : rem;
+				pas[nseg] = gpool_free[pick].pa;
+				lens[nseg] = take;
+				gpool_free[pick].pa += take;
+				gpool_free[pick].size -= take;
+				if (gpool_free[pick].size == 0) {
+					memmove(&gpool_free[pick], &gpool_free[pick + 1], (gpool_nfree - pick - 1) * sizeof(gpool_free[0]));
+					gpool_nfree--;
+				}
+				nseg++;
+				rem -= take;
+			}
+			if (rem == 0) {
+				rc = 0;
+			} else {
+				for (uint32_t k = 0; k < nseg; k++) {
+					gpool_list_free_locked(pas[k], lens[k]);
+				}
+				nseg = 0;
+			}
+		}
+	}
+	if (rc == 0) {
+		gpool_used += size;
+		gpool_allocs++;
+		gpool_sg_allocs++;
+		if (gpool_used > gpool_peak) {
+			gpool_peak = gpool_used;
+		}
+		if ((gpool_used >> 25) != ((gpool_used - size) >> 25)) {
+			a6_log("pool: %llu MB in use (peak %llu)\n", gpool_used >> 20, gpool_peak >> 20);
+		}
+		if (nseg_out) {
+			*nseg_out = nseg;
+		}
 	} else {
 		gpool_fails++;
 		gpool_stats_locked(&free_total, &largest, &nb);
@@ -3008,14 +3150,39 @@ sweet_gpu_pool_alloc_owned(uint64_t bytes, uint64_t *pa, int owner, int *zeroed)
 	}
 	lck_mtx_unlock(&sweet_gpool_lock);
 	if (rc) {
-		/* 1097: free total and largest block tell a full pool from a fragmented one */
-		a6_log("pool: no %llu bytes free (%llu MB in use, %llu MB free, largest free block %llu KB in %u blocks)\n", size,
+		a6_log("pool: no %llu bytes free (SG failed; %llu MB in use, %llu MB free, largest free block %llu KB in %u blocks)\n", size,
 		    gpool_used >> 20, free_total >> 20, largest >> 10, nb);
 		if (dump) {
 			sweet_gpu_pool_dump("refused");
 		}
 	}
 	return rc;
+}
+
+void
+sweet_gpu_pool_free_sg(const uint64_t *pas, const uint64_t *lens, uint32_t nseg)
+{
+	uint64_t total = 0;
+	for (uint32_t k = 0; k < nseg; k++) {
+		total += (lens[k] + GPOOL_UNIT - 1) & ~(GPOOL_UNIT - 1);
+	}
+	if (total == 0) {
+		return;
+	}
+	lck_mtx_lock(&sweet_gpool_lock);
+	gpool_used -= total;
+	if ((gpool_used >> 25) != ((gpool_used + total) >> 25)) {
+		a6_log("pool: %llu MB in use (peak %llu)\n", gpool_used >> 20, gpool_peak >> 20);
+	}
+	for (uint32_t k = 0; k < nseg; k++) {
+		uint64_t sz = (lens[k] + GPOOL_UNIT - 1) & ~(GPOOL_UNIT - 1);
+		if (gpool_v2()) {
+			sweet_gbud_free(pas[k], sz);
+		} else {
+			gpool_list_free_locked(pas[k], sz);
+		}
+	}
+	lck_mtx_unlock(&sweet_gpool_lock);
 }
 
 /* 1097: the largest block the pool could give now (for the v2 refusal lines) */
@@ -3043,9 +3210,9 @@ void
 sweet_gpu_pool_limits(uint32_t *cap_mb, uint32_t *reserve_mb)
 {
 	if (sweet_gpu_cap_mb == 0xffffffffu) {
-		uint32_t v = 256;
+		uint32_t v = 320;       /* GPU-16: mediaserverd Camera/ISP init peaks ~256-265 MB */
 		PE_parse_boot_argn("sweetgpucap", &v, sizeof(v));
-		uint32_t r = 160;
+		uint32_t r = 128;       /* GPU-16: SG alloc + bounded XR/YCbCr caches reduce compositor cushion */
 		PE_parse_boot_argn("sweetgpureserve", &r, sizeof(r));
 		sweet_gpu_reserve_mb = r;
 		sweet_gpu_cap_mb = v;
@@ -3133,14 +3300,25 @@ sysctl_sweet_gpu_pool_info SYSCTL_HANDLER_ARGS
 	lck_mtx_lock(&sweet_gpool_lock);
 	gpool_init_locked();
 	gpool_stats_locked(&free_total, &largest, &nb);
-	uint64_t used = gpool_used, peak = gpool_peak, allocs = gpool_allocs, fails = gpool_fails;
+	uint64_t used = gpool_used, peak = gpool_peak, allocs = gpool_allocs, fails = gpool_fails, sg = gpool_sg_allocs;
 	lck_mtx_unlock(&sweet_gpool_lock);
-	snprintf(buf, sizeof(buf), "used %llu free %llu largest %llu blocks %u peak %llu allocs %llu refused %llu fit %s (KB)",
-	    used >> 10, free_total >> 10, largest >> 10, nb, peak >> 10, allocs, fails, gpool_fit_mode() ? "best" : "first");
+	snprintf(buf, sizeof(buf), "used %llu free %llu largest %llu blocks %u peak %llu allocs %llu sg %llu refused %llu fit %s (KB)",
+	    used >> 10, free_total >> 10, largest >> 10, nb, peak >> 10, allocs, sg, fails, gpool_fit_mode() ? "best" : "first");
 	return SYSCTL_OUT(req, buf, strlen(buf) + 1);
 }
 SYSCTL_PROC(_kern, OID_AUTO, sweet_gpu_pool_info, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED,
     0, 0, sysctl_sweet_gpu_pool_info, "A", "SWEET GPU: pool state (1097)");
+
+/* GPU-16: fast integer readout of free GPU pool MB for HakiosMetal idle/background volatile purge */
+static int
+sysctl_sweet_gpu_pool_avail_mb SYSCTL_HANDLER_ARGS
+{
+#pragma unused(oidp, arg1, arg2)
+	int mb = (int)(sweet_gpu_pool_avail() >> 20);
+	return SYSCTL_OUT(req, &mb, sizeof(mb));
+}
+SYSCTL_PROC(_kern, OID_AUTO, sweet_gpu_pool_avail_mb, CTLTYPE_INT | CTLFLAG_RD | CTLFLAG_LOCKED,
+    0, 0, sysctl_sweet_gpu_pool_avail_mb, "I", "SWEET GPU: free GPU pool in MB (GPU-16)");
 
 /* 1315: kern.sweet_gpu_pool_v2 0|1 (see gpool_v2) and kern.sweet_gpu_pool_zero (v2's state and counters, string) */
 static int

@@ -6261,12 +6261,12 @@ std::shared_ptr<CommandBuffer> CommandBuffer::xrDecodeDeferred() {
             for (XrLate& l : xrLate_) l.gpu = false;
         } else {
             gXrGpu[1]++;
-            // (redfin xrreuse) HM_XR_REUSE: later buffers take these copies as they are (the ring runs this buffer first);
-            // forgotten again if it fails
+            // (GPU-16) HM_XR_REUSE: publish xrDone after submit puts this decode buffer on the ring (xrPublish),
+            // closing the cross-thread window where another thread could sample the copy undecoded
             std::vector<std::shared_ptr<const Texture>> kept;
             for (XrLate& l : xrLate_) {
                 if (!l.gpu || !l.key.keyed) continue;
-                l.source->xrDone(l.copy, l.key);
+                xrPublish_.push_back(l);
                 kept.push_back(l.source);
             }
             if (!kept.empty()) {
@@ -6373,6 +6373,12 @@ void CommandBuffer::ycbcrPublish(bool sent) {
         for (YcLate& l : ycPublish_) l.source->ycbcrDone(l.copy, l.gen);
     }
     ycPublish_.clear();
+}
+void CommandBuffer::xrPublish(bool sent) {
+    if (sent) {
+        for (XrLate& l : xrPublish_) l.source->xrDone(l.copy, l.key);
+    }
+    xrPublish_.clear();
 }
 void CommandBuffer::setYcbcrGpuForTesting(int on) { gYcGpuForce = on; }
 void CommandBuffer::ycbcrStats(uint64_t out[8]) {

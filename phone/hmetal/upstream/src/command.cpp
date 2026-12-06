@@ -17,6 +17,9 @@
 #include <cstring>
 #if defined(__APPLE__)
 #include <pthread.h>
+#if defined(__APPLE__)
+#include <sys/sysctl.h>
+#endif
 #endif
 
 namespace hakios::metal {
@@ -352,7 +355,27 @@ void CommandQueue::maybeTrim() {
     lastTrimNs_.store(now);
     trim(false);
     if (const int64_t age = rtCacheIdleNs(); age != 0) gpu_.cacheDrop(age);   // (ws-hm-pool) HM_RT_CACHE_IDLE_S
-    if (poolTrimOn() && now - lastPoolUseNs_.load() > poolIdleNs()) gpu_.heapTrim(false);   // (redfin ui90) HM_HEAP: idle, its empty slabs but HM_HEAP_KEEP
+    const int64_t idle = poolIdleNs();
+    if (poolTrimOn() && idle != 0 && now - lastPoolUseNs_.load() > idle) {
+        gpu_.heapTrim(false);   // (redfin ui90) HM_HEAP: idle, its empty slabs but HM_HEAP_KEEP
+        if (now - lastPoolUseNs_.load() > 2 * idle) {
+            (void)Texture::purgeDecodedCopies(0);
+            gpu_.cacheDrop(0);   // (GPU-16) drop stale XR/YCbCr copies + RT cache after 2x idle
+        }
+    }
+#if defined(__APPLE__)
+    static std::atomic<int64_t> lastAvailCheckNs{0};
+    if (now - lastAvailCheckNs.load(std::memory_order_relaxed) >= 2000000000ll) {
+        lastAvailCheckNs.store(now, std::memory_order_relaxed);
+        int availMb = 9999;
+        size_t sz = sizeof(availMb);
+        if (sysctlbyname("kern.sweet_gpu_pool_avail_mb", &availMb, &sz, nullptr, 0) == 0 && availMb < 320) {
+            (void)runPoolPurgeHook(gpu_);
+            gpu_.cacheDrop(availMb < 192 ? 0 : 2000000000ll);
+            gpu_.heapTrim(availMb < 192);
+        }
+    }
+#endif
 }
 
 uint64_t CommandQueue::trim(bool force) {
@@ -923,6 +946,7 @@ void CommandBuffer::finish(Status s, bool recycle) {
         slab_.reset();
         queue_.giveSlabs(&slabs_);   // (done with: the GPU has finished with this buffer, or never had it)
         keptAny_.clear();
+        xrDecoded_.clear();   // (GPU-16) release XR copy refs so xrDecodeReuse reuses slots in place
         if ((Texture::ycbcrSync() & 1) != 0) ycDecoded_.clear();
     }
     for (auto& h : handlers_) {
@@ -1274,7 +1298,12 @@ void CommandQueue::submit(std::shared_ptr<CommandBuffer> cb) {
     // or a buffer of GPU decodes, sent first so the ring runs it between WebKit's writes and this buffer's draws
     if (std::shared_ptr<CommandBuffer> pre = cb->xrDecodeDeferred()) {
         pre->preFor_ = cb;   // (redfin hm-int3) its running time is this buffer's (queuedNanoseconds)
+        CommandBuffer* sent = pre.get();
+        std::shared_ptr<CommandBuffer> hold = pre;
         submit(std::move(pre));
+        cb->xrPublish(sent->status() != CommandBuffer::kError);
+    } else {
+        cb->xrPublish(false);
     }
     // (redfin hmyc) HM_YCBCR=native: the two-plane YCbCr copies, decoded on the GPU in a buffer sent just before
     if (std::shared_ptr<CommandBuffer> pre = cb->ycbcrDecodeDeferred()) {
