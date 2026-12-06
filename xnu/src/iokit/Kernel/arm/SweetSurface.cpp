@@ -788,7 +788,10 @@ sweet_surface_layout(SweetSurface *s, OSDictionary *props)
 	}
 	s->cacheMode = sweet_dict_u32(props, "IOSurfaceCacheMode", 0);
 	s->offset = sweet_dict_u32(props, "IOSurfaceOffset", 0);
-	/* DSP-07 B.1 / DSP-09 B: capture initial YCbCrMatrix / ColorPrimaries / TransferFunction if provided at create() */
+	/* DSP-07 B.1 / DSP-09 B / DSP-12: capture initial YCbCrMatrix / ColorPrimaries / TransferFunction if provided at create(),
+	 * and set shared-state +0x28 non-zero so IOSurfaceClientCopyAllValues materializes bulk attachments from +0x30. */
+	uint8_t *init_st = (s->state != NULL) ? (uint8_t *)s->state->getBytesNoCopy() : NULL;
+	bool init_attached = false;
 	if (OSString *ym = OSDynamicCast(OSString, props->getObject("IOSurfaceYCbCrMatrix"))) {
 		const char *ms = ym->getCStringNoCopy();
 		if (ms != NULL) {
@@ -804,8 +807,9 @@ sweet_surface_layout(SweetSurface *s, OSDictionary *props)
 			}
 			if (code != 0) {
 				__atomic_store_n(&s->ycbcrMatrix, code, __ATOMIC_RELEASE);
-				if (s->state != NULL && s->state->getBytesNoCopy() != NULL) {
-					((uint8_t *)s->state->getBytesNoCopy())[0x30 + 0x3a] = code;
+				if (init_st != NULL) {
+					init_st[0x30 + 0x3a] = code;
+					init_attached = true;
 				}
 			}
 		}
@@ -823,8 +827,9 @@ sweet_surface_layout(SweetSurface *s, OSDictionary *props)
 			}
 			if (code != 0) {
 				__atomic_store_n(&s->colorPrimaries, code, __ATOMIC_RELEASE);
-				if (s->state != NULL && s->state->getBytesNoCopy() != NULL) {
-					((uint8_t *)s->state->getBytesNoCopy())[0x30 + 0x3b] = code;
+				if (init_st != NULL) {
+					init_st[0x30 + 0x3b] = code;
+					init_attached = true;
 				}
 			}
 		}
@@ -844,10 +849,17 @@ sweet_surface_layout(SweetSurface *s, OSDictionary *props)
 			}
 			if (code != 0) {
 				__atomic_store_n(&s->transferFunction, code, __ATOMIC_RELEASE);
-				if (s->state != NULL && s->state->getBytesNoCopy() != NULL) {
-					((uint8_t *)s->state->getBytesNoCopy())[0x30 + 0x3c] = code;
+				if (init_st != NULL) {
+					init_st[0x30 + 0x3c] = code;
+					init_attached = true;
 				}
 			}
+		}
+	}
+	if (init_attached && init_st != NULL) {
+		uint32_t *att_sz = (uint32_t *)(init_st + 0x28);
+		if (__atomic_load_n(att_sz, __ATOMIC_RELAXED) == 0) {
+			__atomic_store_n(att_sz, 1u, __ATOMIC_RELEASE);
 		}
 	}
 	if (s->width > SWEET_SURFACE_MAX_DIM || s->height > SWEET_SURFACE_MAX_DIM ||
@@ -1514,10 +1526,11 @@ IOSurfaceRootUserClient::externalMethod(uint32_t selector, IOExternalMethodArgum
 		return kIOReturnSuccess;
 	}
 	case kSweetSurfaceSetBulkAttachments: {
-		/* DSP-07 B.1 / DSP-09 B: IOSurfaceClientSetBulkAttachments (struct 0x88):
-		 * +0x00..0x6f bulk struct (+0x3a YCbCrMatrix bit 5, +0x3b ColorPrimaries bit 6,
-		 * +0x3c TransferFunction bit 7, +0x5c..0x63 EDRFactor bit 13),
-		 * +0x70 validSize, +0x78 changedMask, +0x80 surfaceID. */
+		/* DSP-07 B.1 / DSP-09 B / DSP-12: IOSurfaceClientSetBulkAttachments (struct 0x88):
+		 * +0x00..0x6f bulk struct (15 masked fields, bits 0..14), +0x70 validSize,
+		 * +0x78 changedMask, +0x80 surfaceID. Must also set shared state +0x28 non-zero
+		 * or IOSurfaceClientCopyAllValues returns NULL (SIGSEGV in QuartzCore
+		 * CA::HDRProcessorInternal::tonemap_surface_internal -> CFDictionaryGetValue). */
 		uint8_t tmp[0x88];
 		const uint8_t *in = NULL;
 		if (args->structureInput != NULL && args->structureInputSize >= 0x84) {
@@ -1531,31 +1544,47 @@ IOSurfaceRootUserClient::externalMethod(uint32_t selector, IOExternalMethodArgum
 			uint32_t sid = 0;
 			memcpy(&mask, in + 0x78, sizeof(mask));
 			memcpy(&sid, in + 0x80, sizeof(sid));
-			const uint64_t want = (1ULL << 5) | (1ULL << 6) | (1ULL << 7) | (1ULL << 13);
-			if ((mask & want) != 0) {
+			if ((mask & 0x7fffULL) != 0) {
 				SweetSurface *s = sweet_surface_copy(sid);
 				if (s != NULL) {
 					uint8_t *st = (s->state != NULL) ? (uint8_t *)s->state->getBytesNoCopy() : NULL;
+					static const struct { uint8_t off; uint8_t len; } bulk_fields[15] = {
+						{ 0x00, 32 }, /* bit 0  */
+						{ 0x20, 16 }, /* bit 1  */
+						{ 0x30,  8 }, /* bit 2  */
+						{ 0x38,  1 }, /* bit 3  */
+						{ 0x39,  1 }, /* bit 4  */
+						{ 0x3a,  1 }, /* bit 5: YCbCrMatrix */
+						{ 0x3b,  1 }, /* bit 6: ColorPrimaries */
+						{ 0x3c,  1 }, /* bit 7: TransferFunction */
+						{ 0x3d,  1 }, /* bit 8: ChromaLocationTopField */
+						{ 0x3e,  1 }, /* bit 9: ChromaLocationBottomField */
+						{ 0x3f,  1 }, /* bit 10: Subsampling */
+						{ 0x40, 24 }, /* bit 11: MasteringDisplayColorVolume */
+						{ 0x58,  4 }, /* bit 12: ContentLightLevelInfo */
+						{ 0x5c,  8 }, /* bit 13: EDRFactor */
+						{ 0x64,  1 }, /* bit 14 */
+					};
+					if (st != NULL) {
+						for (uint32_t b = 0; b < 15; b++) {
+							if (mask & (1ULL << b)) {
+								memcpy(st + 0x30 + bulk_fields[b].off, in + bulk_fields[b].off,
+								    bulk_fields[b].len);
+							}
+						}
+						uint32_t *att_sz = (uint32_t *)(st + 0x28);
+						if (__atomic_load_n(att_sz, __ATOMIC_RELAXED) == 0) {
+							__atomic_store_n(att_sz, 1u, __ATOMIC_RELEASE);
+						}
+					}
 					if (mask & (1ULL << 5)) {
 						__atomic_store_n(&s->ycbcrMatrix, in[0x3a], __ATOMIC_RELEASE);
-						if (st != NULL) {
-							st[0x30 + 0x3a] = in[0x3a];
-						}
 					}
 					if (mask & (1ULL << 6)) {
 						__atomic_store_n(&s->colorPrimaries, in[0x3b], __ATOMIC_RELEASE);
-						if (st != NULL) {
-							st[0x30 + 0x3b] = in[0x3b];
-						}
 					}
 					if (mask & (1ULL << 7)) {
 						__atomic_store_n(&s->transferFunction, in[0x3c], __ATOMIC_RELEASE);
-						if (st != NULL) {
-							st[0x30 + 0x3c] = in[0x3c];
-						}
-					}
-					if ((mask & (1ULL << 13)) && st != NULL) {
-						memcpy(st + 0x30 + 0x5c, in + 0x5c, 8);
 					}
 					s->release();
 				}
