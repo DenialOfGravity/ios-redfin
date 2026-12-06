@@ -40,6 +40,7 @@
 #include <IOKit/IOUserClient.h>
 #include <IOKit/IOKitKeys.h>
 #include <IOKit/IOBufferMemoryDescriptor.h>
+#include <IOKit/IOMultiMemoryDescriptor.h>
 #include <pexpert/pexpert.h>
 #include "SweetSurface.h"
 #include "SweetGPUABI.h"
@@ -1114,7 +1115,27 @@ SweetAcceleratorUserClient::v2Method(uint32_t method, const void *in, uint32_t i
 				}
 			}
 			if (sg_count > 0) {
-				md = IOMemoryDescriptor::withAddressRanges(sg_ranges, sg_count, kIODirectionInOut, NULL);
+				/*
+				 * GPU-16: wrap each contiguous physical chunk in its own withPhysicalAddress
+				 * descriptor inside an IOMultiMemoryDescriptor so every chunk keeps
+				 * pagerContig=true and maps with VM_WIMG_WCOMB (Normal-NC, safe for dc zva)
+				 * instead of non-contiguous device-pager Device-nGnRE.
+				 */
+				IOMemoryDescriptor *subs[SWEET_V2_SG_MAX];
+				uint32_t built = 0;
+				for (uint32_t i = 0; i < sg_count; i++) {
+					subs[i] = IOMemoryDescriptor::withPhysicalAddress(sg_ranges[i].address, sg_ranges[i].length, kIODirectionInOut);
+					if (subs[i] == NULL) {
+						break;
+					}
+					built++;
+				}
+				if (built == sg_count) {
+					md = IOMultiMemoryDescriptor::withDescriptors(subs, sg_count, kIODirectionInOut, false);
+				}
+				for (uint32_t i = 0; i < built; i++) {
+					subs[i]->release();
+				}
 			} else {
 				md = IOMemoryDescriptor::withPhysicalAddress(pa, len, kIODirectionInOut);
 			}
