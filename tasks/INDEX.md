@@ -3,11 +3,10 @@
 Generated from the task files by `pa tasks` tooling (track.py index) on every state change: do not edit it.
 The task file is the truth. Live view with activity and STALE flags: `pa tasks` (`--all` for done ones).
 
-## doing (4)
+## doing (3)
 
 | Task | Title | Owner | Priority | Value / complexity | Phone | Owner needed | Depends on |
 |---|---|---|---|---|---|---|---|
-| [GPU-18](GPU-18.md) | Photos media playback & thumbnail glitch, >360p Safari video, and Google Maps blank vector canvas | GPU-18/antigravity | tier 2 of 4 | 4/5 (fixes remaining everyday media/app rendering regressions in Photos, Safari & Google Maps after GPU-16) / 3/5 | medium (oslog + sweettrace + RAM boot / HakiosMetal hot-reload + Photos/Safari/Google Maps eyeball) | light (eyeball Google Maps vector map, Photos grid scrolling, Photos video playback, and Safari YouTube >360p) | GPU-16 (merged `a37e3c35`, `rgpu16c`), DSP-06 (merged `5301f322`) |
 | [SYS-02](SYS-02.md) | Root-cause the spontaneous resets | mcp | tier 2 of 4 | 5/5 / 4/5 | light | no | SYS-01 (helps, not required) |
 | [STR-05](STR-05.md) | App Store Stage C — on-device encrypted IPA + SINF download | STR-05/claude | tier 4 of 4 | 3/5 / 3/5 | heavy | no (uses an owner-owned app under the already signed-in research Apple ID) | STR-04 |
 | [HK-03](HK-03.md) | Agent tooling: cut shell bypass and context use (redfin-mcp fixes, Claude ctx nudges) | HK-03/claude | - | 3/5 / 2/5 | none | restart of the running MCP server after merge | nothing |
@@ -64,7 +63,7 @@ The task file is the truth. Live view with activity and STALE flags: `pa tasks` 
 | [TEL-10](TEL-10.md) | VoLTE / Wi-Fi calling research | unassigned | tier 4 of 4 | 2/5 / 5/5 | none | no | nothing |
 | [TEL-11](TEL-11.md) | Mobile data activation retry storm (CommCenter ~290 % CPU, phone at 75-78 °C) | unassigned | - | 5 / 3 | light (read-only diagnosis first; one owner action) | yes: toggle Cellular Data off/on once (step 1); confirm the SIM's data plan still has allowance | nothing |
 
-## done (64)
+## done (65)
 
 | Task | Title | Owner | Priority | Value / complexity | Phone | Owner needed | Depends on |
 |---|---|---|---|---|---|---|---|
@@ -89,6 +88,7 @@ The task file is the truth. Live view with activity and STALE flags: `pa tasks` 
 | [DSP-07](DSP-07.md) | DSP-02/04/05 audit fixes: VIG1 isolation, VIG0 NV12, DS0/1 edge cases, and DMA screenshot tooling | DSP-07/antigravity | tier 2 of 4 | 4/5 (fixes live VIG0 NV12 bug, protects DSP-06 VIG1 ownership on sleep/fallback, restores tear-free DMA shots) / 2/5 | medium (RAM boot to verify live VIG0 NV12 video + sleep/wake VIG1 isolation + Night Shift/True Tone + pmemsnap) | light (quick eyeball of live NV12 video colour + Night Shift/True Tone under DS0/DS1) | DSP-05 (merged `9a88fa10`, `rdsp05d`); coordinates with active DSP-06 |
 | [GPU-05](GPU-05.md) | Why CoreAnimation's full-screen image layers cost 2-3 ms: texture size/format and the UBWC target (hmbench) | GPU-05/claude | tier 2 of 4 | 4/5 (image layers are the heaviest draws left after GPU-03's cull fix) / 2/5 (a microbenchmark first) | light (hmbench runs in `/var/local/scratch`, GPU counters) | no | GPU-04 merged (hmbench W8-W12, `tools/agent/prof/perfrun.sh`, `stagedis.cpp`) |
 | [GPU-06](GPU-06.md) | Fix graphical artefacts on app launch and app switcher preview edges | GPU-06/gemini | tier 2 of 4 | 4/5 (eliminates two long-standing visible UI artefacts + removes ~40 ms app-close GPU stall) / 2/5 | light (snapshot inspection, repro tools, v4 bench, smoke test) | no | GPU-05 merged (`HakiosMetal` `f7f37f0357`, `HM_UBWC_MEMLESS=1`) |
+| [GPU-18](GPU-18.md) | Photos media playback & thumbnail glitch, >360p Safari video, and Google Maps blank vector canvas | GPU-18/antigravity | tier 2 of 4 | 4/5 (fixes remaining everyday media/app rendering regressions in Photos, Safari & Google Maps after GPU-16) / 3/5 | medium (oslog + sweettrace + RAM boot / HakiosMetal hot-reload + Photos/Safari/Google Maps eyeball) | light (eyeball Google Maps vector map, Photos grid scrolling, Photos video playback, and Safari YouTube >360p) | GPU-16 (merged `a37e3c35`, `rgpu16c`), DSP-06 (merged `5301f322`) |
 | [HK-04](HK-04.md) | Manifest: [boot] (baseline) and [flashed] (boot slot) as separate sections | HK-04/claude | tier 2 of 4 | 3/5 / 2/5 | light (state diff reads) | no | nothing |
 | [HK-05](HK-05.md) | Multi-agent phone CI/CD pipeline (resource locks, overlays, kernel trains, test runner) | HK-05/antigravity | tier 2 of 4 | 5/5 / 4/5 | light (validation of overlays, train boots, and fast verify after host unit tests pass) | yes (spec review before implementation; `build-apt` / `ccache` install once; final review before merge to `main`) | nothing |
 | [KMV-01](KMV-01.md) | Move venusd into a kernel video driver | antigravity | tier 2 of 4 | 4/5 / 4/5 | heavy | no | nothing |

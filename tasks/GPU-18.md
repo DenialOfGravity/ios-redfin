@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| State | doing |
+| State | done |
 | Owner | GPU-18/antigravity |
 | Branch | `task/GPU-18` (worktree `~/wt/GPU-18`) |
 | Priority | tier 2 of 4 |
@@ -81,3 +81,4 @@ Owner eyeball verification on `rgpu16c` (XNU `ed09334298` + `HakiosMetal` `4640c
 
 ## Result log
 - 2026-12-06 15:13 GPU-18/antigravity [rtr-0007 (3B9F4BAA)]: Ready for coordinator integration on task/GPU-18 (HEAD 74929244, pure HakiosMetal, zero kernel edits). (1) Google Maps (c084586f): dense UBO compaction for A620 20-slot ST6_UBO limit + MTLVertexStepFunctionConstant + cache format 4; hardware probe s15..s34 PASS, maps.log 0 refusals, 0 faults. (2) Photos 1080p/4K playback: verified resolved by DSP-07 rtr-0007 (IMG_0308.MOV 163/163 SweetVenus frames + IMG_0309.MOV 4K, rate=1.0, 0 dropped swaps). (3) Photos thumbnail glitch (74929244): deferred CPU-staged UBWC freshen() to pre-submit buffer, forced DontCare depth/stencil store on mid-encoder GMEM splits, and added per-buffer Kernel::bufferWriteMask stopping ycbcr_decode from bumping read-only 420f IOSurface seeds; MobileSlideShow gmem splits -> 0, 1.0 pass/buf, 420f seeds stable (1->1), -35% GPU time. (4) Safari >360p stop condition: YouTube VOD serves no HLS on iPhone UA (only 360p itag 18 + MSE adaptiveFormats); even with WebKitExperimentalMediaSourceEnabled=1, AVFCore -[AVStreamDataParser init] (0x19592b4e0) hard-gates MSE to MGCopyAnswer(DeviceClass)==iPad (stock iOS 16.7 iPhone limitation; Safari <video> already uses SweetVenus HW decode in mediaserverd). Host tests 412/412 + 17/17 + 216/216 on a635 & a620; overlay dropped.
+- 2026-12-06 15:46 GPU-18/antigravity [rtr-0007 (3B9F4BAA)]: merged: 5b3c2dee (task/GPU-18 bb4245a5, HakiosMetal task_GPU-18-7492924496) into main; Google Maps 20-slot ST6_UBO compaction + MTLVertexStepFunctionConstant (0 refusals), Photos deferred UBWC freshen + GMEM mid-split DontCare depth store + per-buffer bufferWriteMask (0 splits, constant seed, -35% GPU busy), Photos 1080p/4K playback verified resolved on DSP-07 rtr-0007, mosaic 16/16 exact, host 412+17+216 PASS A635/A620; Safari >360p YouTube root-caused to stock iOS 16.7 AVStreamDataParser iPad-only MSE gate; owner accepted merge while away from phone, hands-on eyeball & Safari policy call tracked in RES-02
