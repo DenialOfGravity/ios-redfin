@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| State | todo |
+| State | done |
 | Owner | unassigned |
 | Branch | `task/KMV-08` (worktree `~/wt/KMV-08`) |
 | Priority | tier 2 of 4 |
@@ -53,3 +53,4 @@ Booting with an empty `sweet-sysctl.conf` produces zero `state diff` drift on al
 Any of the 17 sysctls panics or regresses when enabled at early kernel init rather than late userland init, or before deleting any fallback binary on the phone (owner OK required).
 
 ## Result log
+- 2026-12-06 16:08 KMV-08/claude [rtr-0009 (4C0FD015)]: merged: 275e298f + c6400974 (task/KMV-08 c1a7a0d8) into main; baseline rtr-0009 promoted (2c43c209). Kernel defaults (were applied ~2 min after boot by sweet-early.sh, after CommCenter started): kern.sweet_mdm_crash 1 (sweet_ssr_init, sweetmdmcrash=0 off), sweet_clpc 15 (first 5 s tick, sweetclpc=0 off), sweet_cm 1, sweet_surf_coh 2 (sweetui90 bit 1 off still 0), sweet_gpu_dcvs 1 (thread started by dcvs_boot_start after GPU bring-up; A618 stays 0), sweet_gpu_dcvs_floor 625, sweet_gpu_slumber 1. The other 10 (data_fwd, qmi_rules, abp_readyms, voice_*, qmi_republish*) already booted at target (static defaults or sweetbb SBB_BOOT): no change. [sysctl] is empty, the 17 keys are [sysctl_expect]; state.py keeps managing the header-only conf. launchd.plist without org.iosonpixel.{wland,btd,sweetlocd,sensdprobe,venusd} (binaries kept as fallbacks, owner decision). Retired (owner OK): SweetHaptics.dylib, sweet-sysctl.sh, cell-data-up.sh (repo copies of the 2 scripts removed). Kept: sweet_abp CommCenter patch hooks, default off (owner). Split: SweetFPS dead hooks -> KMV-10. Verified rtr-0009 with empty conf: sweet-early 0 of the conf values applied, all 17 at target, klog SSR boot mdm_crash 1 at 43.467, GPU dcvs 1 at boot floor 625 slumber 1 at 43.788, CLPC mask 0 -> 15 at 48.3; no exec wland/btd-bridge/venusd/sensd/sweetlocd; screen off: 275 MHz + slumber, wake 295 ms. Smoke 627 s: see KMV-07 (no panic, no new CRASH, Wi-Fi, cellular data, BT, sensors, GNSS, display/touch). state apply --retire: no drift.
