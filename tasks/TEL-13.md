@@ -2,8 +2,8 @@
 
 | | |
 |---|---|
-| State | todo |
-| Owner | unassigned |
+| State | doing |
+| Owner | TEL-13/antigravity |
 | Branch | `task/TEL-13` (worktree `~/wt/TEL-13`) |
 | Priority | - |
 | Value / complexity | 3/5 / 3/5 |
@@ -54,3 +54,4 @@ Restore `cellularRadioCapabilityEnabled = YES` and accurate cellular registratio
 - Fixing it would require patching SpringBoard, SystemStatus, or CommCenter binaries.
 
 ## Result log
+- 2026-12-06 11:44 TEL-13/antigravity [rgpu16c (B5AF667C)]: starting: created worktree ~/wt/TEL-13; phone held by STR-10/antigravity so starting offline analysis on logs/dsp04-cell and xnu/src
