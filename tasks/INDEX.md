@@ -3,10 +3,11 @@
 Generated from the task files by `pa tasks` tooling (track.py index) on every state change: do not edit it.
 The task file is the truth. Live view with activity and STALE flags: `pa tasks` (`--all` for done ones).
 
-## doing (3)
+## doing (4)
 
 | Task | Title | Owner | Priority | Value / complexity | Phone | Owner needed | Depends on |
 |---|---|---|---|---|---|---|---|
+| [HK-05](HK-05.md) | Multi-agent phone CI/CD pipeline (resource locks, overlays, kernel trains, test runner) | HK-05/antigravity | tier 2 of 4 | 5/5 / 4/5 | light (validation of overlays, train boots, and fast verify after host unit tests pass) | yes (spec review before implementation; `build-apt` / `ccache` install once; final review before merge to `main`) | nothing |
 | [SYS-02](SYS-02.md) | Root-cause the spontaneous resets | mcp | tier 2 of 4 | 5/5 / 4/5 | light | no | SYS-01 (helps, not required) |
 | [STR-05](STR-05.md) | App Store Stage C — on-device encrypted IPA + SINF download | STR-05/claude | tier 4 of 4 | 3/5 / 3/5 | heavy | no (uses an owner-owned app under the already signed-in research Apple ID) | STR-04 |
 | [HK-03](HK-03.md) | Agent tooling: cut shell bypass and context use (redfin-mcp fixes, Claude ctx nudges) | HK-03/claude | - | 3/5 / 2/5 | none | restart of the running MCP server after merge | nothing |
@@ -27,7 +28,7 @@ The task file is the truth. Live view with activity and STALE flags: `pa tasks` 
 | [MED-04b](MED-04b.md) | Camera back end M1: ICP alive | MED-04b/gemini | tier 3 of 4 | 4/5 / 5/5 | heavy | no | MED-04a |
 | [TEL-06b](TEL-06b.md) | Bluetooth HFP call audio | unassigned | tier 4 of 4 | 3/5 / 5/5 | heavy | Several calls with a BT headset. | TEL-06a |
 
-## todo (32)
+## todo (31)
 
 | Task | Title | Owner | Priority | Value / complexity | Phone | Owner needed | Depends on |
 |---|---|---|---|---|---|---|---|
@@ -36,7 +37,6 @@ The task file is the truth. Live view with activity and STALE flags: `pa tasks` 
 | [SEN-03](SEN-03.md) | Night Shift: validate the hardware matrix path | unassigned | tier 1 of 4 | 3/5 / 2/5 | light | Owner eyeballs the colour change. | nothing |
 | [DSP-07](DSP-07.md) | DSP-02/04/05 audit fixes: VIG1 isolation, VIG0 NV12, DS0/1 edge cases, and DMA screenshot tooling | unassigned | tier 2 of 4 | 4/5 (fixes live VIG0 NV12 bug, protects DSP-06 VIG1 ownership on sleep/fallback, restores tear-free DMA shots) / 2/5 | medium (RAM boot to verify live VIG0 NV12 video + sleep/wake VIG1 isolation + Night Shift/True Tone + pmemsnap) | light (quick eyeball of live NV12 video colour + Night Shift/True Tone under DS0/DS1) | DSP-05 (merged `9a88fa10`, `rdsp05d`); coordinates with active DSP-06 |
 | [GPU-18](GPU-18.md) | Photos media playback, thumbnail glitch, and >360p Safari video | unassigned | tier 2 of 4 | 4/5 (fixes remaining everyday media/UI regressions in Photos & Safari after GPU-16) / 3/5 | medium (oslog + sweettrace + RAM boot / HakiosMetal hot-reload + Photos/Safari eyeball) | light (eyeball Photos grid scrolling, Photos video playback, and Safari YouTube >360p) | GPU-16 (merged `a37e3c35`, `rgpu16c`), DSP-06 (merged `5301f322`) |
-| [HK-05](HK-05.md) | Multi-agent phone CI/CD pipeline (resource locks, overlays, kernel trains, test runner) | unassigned | tier 2 of 4 | 5/5 / 4/5 | light (validation of overlays, train boots, and fast verify after host unit tests pass) | yes (spec review before implementation; `build-apt` / `ccache` install once; final review before merge to `main`) | nothing |
 | [MED-05](MED-05.md) | Camera: ultra-wide, flash and anti-banding validation | unassigned | tier 2 of 4 | 3/5 / 2/5 | heavy | Owner: one bright-light anti-banding check and a flash photo in a dim room. | nothing |
 | [PWR-04](PWR-04.md) | Charging: charger detection and fast-charge policy | unassigned | tier 2 of 4 | 3/5 / 3/5 | light | Owner plugs a wall charger (and USB-PD charger if available). | nothing |
 | [TEL-05](TEL-05.md) | Proximity: on during calls, off otherwise | unassigned | tier 2 of 4 | 3/5 / 3/5 | heavy (calls) | One test call. | nothing |
