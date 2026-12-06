@@ -185,6 +185,9 @@ static uint32_t sweet_fbx;
 static uint32_t sweet_mdp_ds_mode;
 static uint32_t sweet_mdp_lm_half = 540;
 static uint32_t sweet_mdp_ds_phase = 0; /* DSP-05/07: 1 = LM0 562 | LM1 563 + DS1 init_x +0.5 px (boot-arg sweetdsphase) */
+static uint32_t sweet_mdp_dither_mode = 2; /* DSP-10: PP0/PP1 10->8-bit dither: 0 off, 1 always on, 2 auto on P010 (boot-arg sweetdither) */
+static int32_t  sweet_mdp_dither_applied = -1;
+static void sweet_mdp_pp_dither_apply(bool enable);
 
 /*
  * 0977: boot-arg sweetpace=MASK, poke p pace N (default 0 = as before):
@@ -1823,6 +1826,10 @@ AppleCLCD::start(IOService *provider)
 		if (sc != 0) {
 			(void)sweet_hw_corners_enable_boot(this);
 		}
+		uint32_t sd = 2;
+		if (PE_parse_boot_argn("sweetdither", &sd, sizeof(sd)) && sd <= 2) {
+			sweet_mdp_dither_mode = sd;
+		}
 	}
 	if (sweet_surface_scan_mode() == 1) {
 		sweet_scan_set(this, true, "boot-arg sweetscanout=1");  /* 0976 */
@@ -3277,6 +3284,10 @@ AppleCLCD::setHz(uint32_t hz, bool tc)
 #define MDP_DMA(n)              (0x25000u + 0x2000u * (n))
 #define MDP_LM(n)               (0x45000u + 0x1000u * (n))
 #define MDP_PP(n)               (0x71000u + 0x800u * (n))
+#define MDP_PP_DITHER(n)        (MDP_PP(n) + 0x30e0u) /* DSP-10: SM7250 lito-sde.dtsi PP0/1 dither (0x0ae740e0/0x0ae748e0, v1.0, len 0x20) */
+#define PP_DITHER_EN            0x00u
+#define PP_DITHER_BITDEPTH      0x04u
+#define PP_DITHER_MATRIX0       0x08u
 #define MDP_DSC(n)              (0x81000u + 0x400u * (n))
 #define MDP_CTL_FLUSH           0x018u
 #define MDP_FLUSH_VIG0          0x1u
@@ -4160,6 +4171,7 @@ sweet_mdp_take(AppleCLCD *fb, const char *what)
 	}
 	sweet_mdp.dma_used = false;
 	sweet_mdp.hw_corners_staged = false;
+	sweet_mdp_dither_applied = -1;
 	sweet_mdp.ds_on = false;
 	if (sweet_mdp_ds_mode != 0 && !sweet_mdp_ds_check(fb)) {
 		/* DSP-04 + DSP-07 B.6: not the hardware measured on rdsp02d: VIG scaling from now on */
@@ -4230,6 +4242,7 @@ sweet_mdp_restore_locked(AppleCLCD *fb, const char *why)
 			sweet_mdp_wr(dbx + SSPP_SRC1, 0);
 		}
 		sweet_mdp.hw_corners_staged = false;
+		sweet_mdp_dither_applied = -1;
 		sweet_mdp_wr(MDP_CTL(0) + 0x00, MDP_CTL_STAGE_DMA0);
 		sweet_mdp_wr(MDP_CTL(0) + 0x04, MDP_CTL_STAGE_DMA0);
 		sweet_mdp_wr(MDP_CTL(0) + MDP_CTL_LAYER_EXT2(0), 0);
@@ -5497,6 +5510,27 @@ AppleCLCD::mdpCmd(const char *s, const char *end)
 		}
 	} else if (wl == 2 && !strncmp(w, "wb", 2)) {
 		sweet_mdp_wb_proof();
+	} else if (wl == 6 && !strncmp(w, "dither", 6)) {
+		bool awake = !(this->fSlpHave || this->fPowerOff);
+		if (nums >= 1 && num[0] <= 2) {
+			sweet_mdp_dither_mode = num[0];
+			sweet_mdp_dither_applied = -1;
+			if (sweet_mdp_dither_mode <= 1 && awake) {
+				sweet_mdp_pp_dither_apply(sweet_mdp_dither_mode == 1);
+			}
+		}
+		if (awake) {
+			uint32_t b0 = MDP_PP_DITHER(0), b1 = MDP_PP_DITHER(1);
+			IOLog("SWEET MDP: pp_dither mode=%u applied=%d | PP0 en=%x depth=%x mat=%x/%x/%x/%x | PP1 en=%x depth=%x\n",
+			    sweet_mdp_dither_mode, sweet_mdp_dither_applied,
+			    sweet_mdp_rd(b0 + PP_DITHER_EN), sweet_mdp_rd(b0 + PP_DITHER_BITDEPTH),
+			    sweet_mdp_rd(b0 + PP_DITHER_MATRIX0), sweet_mdp_rd(b0 + PP_DITHER_MATRIX0 + 4),
+			    sweet_mdp_rd(b0 + PP_DITHER_MATRIX0 + 8), sweet_mdp_rd(b0 + PP_DITHER_MATRIX0 + 12),
+			    sweet_mdp_rd(b1 + PP_DITHER_EN), sweet_mdp_rd(b1 + PP_DITHER_BITDEPTH));
+		} else {
+			IOLog("SWEET MDP: pp_dither mode=%u applied=%d (display blanked)\n",
+			    sweet_mdp_dither_mode, sweet_mdp_dither_applied);
+		}
 	} else if (wl == 7 && !strncmp(w, "dsphase", 7)) {
 		if (nums >= 1 && num[0] != 0) {
 			/* DSP-07 B.4: verified on rtr-0006 (30D21C14): asymmetric LM0=562|LM1=563 wedges CTL0/INTF1 on SM7250 DPU 6.2 */
@@ -5510,7 +5544,7 @@ AppleCLCD::mdpCmd(const char *s, const char *end)
 			sweet_mdp_restore_locked(this, "poke");
 		}
 	} else {
-		IOLog("SWEET MDP: p mdp dump | smmu [walk] | mmu [0|1] | wb | dsphase [0|1] | test [SECS] | scale [SECS] | ssplit [SECS] | dma [SECS] | dmalin [SECS] | ca [SLOT [SECS]] | restore\n");
+		IOLog("SWEET MDP: p mdp dump | smmu [walk] | mmu [0|1] | wb | dither [0|1|2] | dsphase [0|1] | test [SECS] | scale [SECS] | ssplit [SECS] | dma [SECS] | dmalin [SECS] | ca [SLOT [SECS]] | restore\n");
 	}
 	IOLockUnlock(sweet_mdp.lock);
 }
@@ -6457,6 +6491,35 @@ sweet_hw_corners_can_stage(AppleCLCD *fb, const sweet_scan_aux *aux)
 	return true;
 }
 
+/*
+ * DSP-10: SM7250 DPU 6.2 PP0/PP1 10-bit -> 8-bit ordered Bayer spatial dither before 8-bpc DSC0/DSC1.
+ * Pixel 5 S6E3HC2 panel DT (dsi-panel-s6e3hc2-dsc-1080p-cmd.dtsi) is 8-bpc / 8-bpp DSC 1.1 only;
+ * PP_DITHER (sde_hw_pingpong.c v1.0, dither_depth_map[8] = 3 -> 0xff) dithers 10-bit P010/LM/DSPP/DS
+ * output into 8-bpc DSC without banding. Only called while MDP clocks are on.
+ */
+static void
+sweet_mdp_pp_dither_apply(bool enable)
+{
+	int32_t want = enable ? 1 : 0;
+	if (sweet_mdp_dither_applied == want) {
+		return;
+	}
+	static const uint32_t bayer4x4[4] = { 0x5d7fu, 0x91b3u, 0x6e4cu, 0xa280u };
+	for (uint32_t n = 0; n < 2; n++) {
+		uint32_t b = MDP_PP_DITHER(n);
+		if (enable) {
+			sweet_mdp_wr(b + PP_DITHER_BITDEPTH, 0xffu); /* 8-bit c0..c3 (dither_depth_map[8]=3), spatial */
+			for (uint32_t i = 0; i < 4; i++) {
+				sweet_mdp_wr(b + PP_DITHER_MATRIX0 + 4u * i, bayer4x4[i]);
+			}
+			sweet_mdp_wr(b + PP_DITHER_EN, 1u);
+		} else {
+			sweet_mdp_wr(b + PP_DITHER_EN, 0u);
+		}
+	}
+	sweet_mdp_dither_applied = want;
+}
+
 /* Program 1..3 Source Split layers onto their assigned pipes (+ optional DMA2 SmartDMA corners) and return the CTL0 flush mask. */
 static uint32_t
 sweet_mdp_stage_layers(AppleCLCD *fb, SweetSurface *s, const sweet_scan_aux *aux, uint32_t *dma_cnt, uint32_t *vig_cnt)
@@ -6548,17 +6611,26 @@ sweet_mdp_stage_layers(AppleCLCD *fb, SweetSurface *s, const sweet_scan_aux *aux
 		fmask |= MDP_FLUSH_DMA2;
 	}
 	fmask |= sweet_mdp_ssplit_stage(stage_mode, ctl0, ctl1, ext2_0, ext2_1);
+	bool has_p010 = false;
 	for (uint32_t i = 0; i < nl; i++) {
 		if (aux->pipe[i] < MDP_PIPE_DMA0) {
 			if (aux->ly[i].isYuv) {
 				sweet_scan.stVigYuv++;
 				if (aux->ly[i].isP010) {
 					sweet_scan.stVigP010++;
+					has_p010 = true;
 				}
 			} else if (aux->ly[i].sw != aux->ly[i].dw || aux->ly[i].sh != aux->ly[i].dh) {
 				sweet_scan.stVigScale++;
 			}
 		}
+	}
+	if (sweet_mdp_dither_mode == 1) {
+		sweet_mdp_pp_dither_apply(true);
+	} else if (sweet_mdp_dither_mode == 2) {
+		sweet_mdp_pp_dither_apply(has_p010);
+	} else {
+		sweet_mdp_pp_dither_apply(false);
 	}
 	if (dma_cnt != NULL) {
 		*dma_cnt = ndma;

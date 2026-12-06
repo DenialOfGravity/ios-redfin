@@ -26,16 +26,17 @@ note_gpu16 = "2026-12-06 (GPU-16): kernel scatter-gather GPU pool fallback (IOMu
 note_dsp07 = "2026-12-06 (DSP-07): SweetSurface IOSurfaceYCbCrMatrix parsing (create props + SetBulkAttachments) + VIG0 dynamic BT.601/BT.709 CSC_10BIT; publishScalingLimits(true) clamps MaxSrcRectWidth=2560 + symmetric p scaling 0; presentGPU/presentGPULayers/presentCPU NV12 fallback conversion (unblocks Photos 1080p/4K playback); asymmetric dsphase=1 guarded off (wedges SM7250 CTL0/INTF1); p mdp dump/ssplit/dma/dmalin fixed; DMA0-2-aware pmemsnap + pa shot / pa-session / p4-shot; stale UIKit.plist.dsp02-orig removed."
 note_gpu18 = "2026-12-06 (GPU-18): HakiosMetal task_GPU-18-7492924496 = compactUbos() remapping sparse high UBOs (20..34) into A620 20-slot ST6_UBO table (cache format 3->4) + MTLVertexStepFunctionConstant (Google Maps 0 refusals); deferred CPU-staged UBWC freshenDeferred() + GMEM mid-split DontCare depth/stencil store + per-buffer Kernel::bufferWriteMask stopping ycbcr_decode '420f' IOSurface seed churn (Photos 0 splits, constant seed, -35% GPU busy); Safari >360p YouTube root-caused to stock iOS 16.7 AVStreamDataParser iPad-only MSE gate; hands-on owner eyeball tracked in RES-02."
 note_dsp09 = "2026-12-06 (DSP-09): DMA2 SmartDMA TIME_MX REC0/REC1 zero-CPU HW rounded corners on UBWC/linear/NV12/2-layer frames (opt-in p scanout corners 1 / sweetcorners=1, reusable 2 MB WC GPU-pool matte below 4 GB); VIG0 10-bit P010 ('x420'/'xf20') HDR scanout (SSPP_FMT_P010 0x0194d23f + BT.2020 CSC_10BIT + SweetSurface sel 0x1b ColorPrimaries/TransferFunction/EDRFactor + P010 fallback in presentGPU/presentGPULayers/presentCPU); dynamic logical canvas via DS0/DS1 + IOMobileFramebufferSetCanvasSize sel 53 + p canvas / sweetfb_canvas (320 pt 960x2080, 360 pt 1080x2340 1:1 bypass, 375 pt 1125x2436 default, 390 pt 1170x2532 with SWEET_SCAN_SLOT_LEN_UBWC=0xc00000); D22AP Display Zoom MobileGestalt gate + 8-bpc DSC / SweetVenus Main10 boundaries documented."
+note_dsp10 = "2026-12-06 (DSP-10): SweetVenus + vtvenus.dylib (ExampleIPB.videodecoder) 10-bit HEVC Main10 hardware decode (DPB TP10_UBWC 0xc002 + linear P010 0x4003 OPB -> 'x420'/'xf20' IOSurfaces, kern.sweet_venus_hevc10=1, VTSupportedProfileArray [1, 2], bit-exact vs Apple SW on ITU-T FATE Main10 & 720p HDR10+, direct into VIG0 P010 BT.2020 CSC_10BIT scanout); S6E3HC2 panel confirmed 8-bpc-only DSC 1.1 from Pixel 5 DT + live DSC0/1 regs; SM7250 DPU 6.2 PP0/PP1 10->8-bit ordered 4x4 Bayer PP_DITHER (0x0ae740e0/0x0ae748e0, auto on P010 / p mdp dither 0|1|2 / sweetdither)."
 
 # What runs: image/kernel/cmdline. Never applied by state.py (no reboots): `cycle` / `boot` do that; diff checks kern.uuid and kern.bootargs.
 [boot]
-image = "rdsp09a"
-base = "rtr-0009"
-kernel_dir = "builds/xnu/task_DSP-09-9da5f584f6"
+image = "rdsp10a"
+base = "rdsp09a"
+kernel_dir = "builds/xnu/task_DSP-10-101a1378d7"
 kernel_branch = "main"
-kernel_sha = "9da5f584f6"
-kernel_uuid = "FC9F3A5D-FA4A-3699-87CC-0E878636719F"
-cmdline_file = "rdsp09a/rdsp09a.cmdline"
+kernel_sha = "101a1378d7"
+kernel_uuid = "3DDB106E-5135-3866-8C5A-795E2D49FB04"
+cmdline_file = "rdsp10a/rdsp10a.cmdline"
 bootargs = "debug=0xc serial=3 cpus=8 rd=ufsroot0 ufsrw=1 rootrw=1 unentitled_ios_sim_launch=1 ignition_level=1 launchd_unsecure_cache=1 wdt=-1 sweetfb_noconsole=1 sweetfb_hz=90 sweetusb=2 sweetgpufreq=4 sweetbattery=1 sweetgpu=1 sweetmtl=2 sectouch=1 sweethaptic=2 sweetbl=1 sweetnull=backboardd sweettorch=2 sweetcam=2 sweetcamdev=1 flamecpufreq=2 sweetbig=2 adsp=2 adsp_sleep=1 sndgpio=1 sound=4 mic=1 micgain=51 sweetbtnub=7 btbridge=1 sweetfbx=263 sectouchx=0xd sweetfbflip=1 sweetgov=4060 sweetrtcoff=1792779327 xram=15 sweetabp=15 sweetbb=31 sweetufs=15 sweetubwc=2 sweettouchid=1 sweetui90=29"
 
 # The boot slot: what a power press or a reset brings back. Changes only when the owner flashes (`pa flashed NAME --manifest FILE`); diff reports it apart from [boot], never as drift.
@@ -183,6 +184,7 @@ scratch = "/var/local/scratch"
 "kern.sweet_cam_tsfix" = 1
 "kern.sweet_cam_vid_binned" = 1
 "kern.sweet_venus_hevc" = 1
+"kern.sweet_venus_hevc10" = 1
 "kern.sweet_venus_hwrc" = 1
 "kern.sweet_venus_kernel" = 1
 "kern.sweet_venus_pc_ms" = 1500
@@ -945,14 +947,14 @@ sha = ""
 
 [[file]]
 path = "/System/Library/VideoDecoders/ExampleIPB.videodecoder"
-source = "builds/userland/task_KMV-01-5d999d6192/vtvenus.dylib"
-sha256 = "a44141ff2732eaf4991f0ce24fc753909c91bcfb15ff4f76af945cce574fcd6b"
+source = "builds/userland/task_DSP-10-882ef1d4eb/vtvenus.dylib"
+sha256 = "3d67f4fe1f39d934cb5e405ed96d9e525d6156d31fb018a9aebcd2c0d41d2818"
 mode = "644"
 owner = "0:0"
 target = "userland"
-ref = "task/KMV-01"
-sha = "5d999d6192"
-note = "2026-12-04 (KMV-01): vtvenus in VideoToolbox's decoder slot talking to kernel SweetVenus IOUserClient. Previous 3bb995ee (MED-03)."
+ref = "task/DSP-10"
+sha = "882ef1d4eb"
+note = "2026-12-06 (DSP-10): vtvenus with HEVC Main10 10-bit P010 ('x420'/'xf20') hardware decode (VTSupportedProfileArray [1, 2], VTVENUS_HEVC10=1, kern.sweet_venus_hevc10). Previous a44141ff (KMV-01)."
 
 [[file]]
 path = "/var/local/bin/xtrafetch"
