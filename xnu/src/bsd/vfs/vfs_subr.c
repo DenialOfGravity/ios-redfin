@@ -1198,6 +1198,69 @@ vfs_rootmountalloc(const char *fstypename, const char *devname, mount_t *mpp)
 
 #define DBG_MOUNTROOT (FSDBG_CODE(DBG_MOUNT, 0))
 
+#if defined(ARM64_BOARD_CONFIG_SWEET)
+/*
+ * SWEET (redfin, KMV-07): the root is HFS+, but iOS 16 userland expects APFS (fileproviderd, Files > On My iPhone and
+ * Settings > iPhone Storage look at statfs("/").f_fstypename). The root mount reports "apfs" from the first process
+ * on, through the same override FSIOC_SET_FSTYPENAME_OVERRIDE sets (statfs, getfsstat, getattrlist
+ * ATTR_VOL_FSTYPENAME). It used to be set from user space after boot by the org.iosonpixel.fstypeovr job, which then
+ * had to restart fileproviderd for having asked too early.
+ * Only on a read-write root: XNU refuses a later read-only -> read-write upgrade of an overridden mount (EPERM).
+ * launchd's mount phase 1 (mount -P 1) runs mount_hfs -u on an "hfs" root, which made it noatime (hot files off)
+ * and named it /dev/ufsroot0; it leaves an "apfs" root alone, so the root is mounted that way here instead.
+ * Boot-arg sweetrootapfs=0 keeps the real name (and leaves the update to mount_hfs); kern.sweet_hfs_fstype_apfs
+ * (1 / 0) sets or clears the name at runtime.
+ */
+extern char rootdevice[];
+static mount_t sweet_root_mp;
+static int sweet_hfs_fstype_apfs = 1;
+
+static void
+sweet_root_fstype_apply(void)
+{
+	mount_t mp = sweet_root_mp;
+
+	if (mp == NULL) {
+		return;
+	}
+	if (sweet_hfs_fstype_apfs) {
+		if (mp->mnt_flag & MNT_RDONLY) {
+			printf("SWEET HFS: root is read-only, f_fstypename stays %s\n", mp->mnt_vfsstat.f_fstypename);
+			return;
+		}
+		vfs_mount_override_type_name(mp, "apfs");
+		printf("SWEET HFS: root f_fstypename %s -> apfs\n", mp->mnt_vfsstat.f_fstypename);
+	} else {
+		mount_lock_spin(mp);
+		if ((mp->mnt_kern_flag & MNTK_TYPENAME_OVERRIDE) && strcmp(mp->fstypename_override, "apfs") == 0) {
+			mp->mnt_kern_flag &= ~MNTK_TYPENAME_OVERRIDE;
+			mp->fstypename_override[0] = '\0';
+		}
+		mount_unlock(mp);
+		printf("SWEET HFS: root f_fstypename back to %s\n", mp->mnt_vfsstat.f_fstypename);
+	}
+}
+
+static int
+sysctl_sweet_hfs_fstype_apfs SYSCTL_HANDLER_ARGS
+{
+#pragma unused(oidp, arg1, arg2)
+	int value = 0, changed = 0;
+	int error = sysctl_io_number(req, sweet_hfs_fstype_apfs, sizeof(value), &value, &changed);
+	if (error || !changed) {
+		return error;
+	}
+	if (value != 0 && value != 1) {
+		return EINVAL;
+	}
+	sweet_hfs_fstype_apfs = value;
+	sweet_root_fstype_apply();
+	return 0;
+}
+SYSCTL_PROC(_kern, OID_AUTO, sweet_hfs_fstype_apfs, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED,
+    0, 0, sysctl_sweet_hfs_fstype_apfs, "I", "SWEET: report the HFS+ root as apfs in statfs (1) or as hfs (0)");
+#endif /* ARM64_BOARD_CONFIG_SWEET */
+
 /*
  * Find an appropriate filesystem to use for the root. If a filesystem
  * has not been preselected, walk through the list of known filesystems
@@ -1268,6 +1331,14 @@ vfs_mountroot(void)
 				mp->mnt_flag &= ~MNT_RDONLY;
 			}
 		}
+		if (strcmp(vfsp->vfc_name, "hfs") == 0) {       /* KMV-07: see sweet_root_fstype_apply */
+			uint32_t on = 1;
+			PE_parse_boot_argn("sweetrootapfs", &on, sizeof(on));
+			sweet_hfs_fstype_apfs = on ? 1 : 0;
+			if (sweet_hfs_fstype_apfs && !(mp->mnt_flag & MNT_RDONLY)) {
+				mp->mnt_flag |= MNT_NOATIME;
+			}
+		}
 #endif
 
 		if (vfsp->vfc_mountroot) {
@@ -1296,6 +1367,16 @@ vfs_mountroot(void)
 			vfs_unbusy(mp);
 
 			mount_list_add(mp);
+#if defined(ARM64_BOARD_CONFIG_SWEET)
+			if (strcmp(vfsp->vfc_name, "hfs") == 0) {
+				sweet_root_mp = mp;
+				if (sweet_hfs_fstype_apfs && !(mp->mnt_flag & MNT_RDONLY)) {
+					snprintf(mp->mnt_vfsstat.f_mntfromname, sizeof(mp->mnt_vfsstat.f_mntfromname), "/dev/%s",
+					    rootdevice);
+					sweet_root_fstype_apply();
+				}
+			}
+#endif
 
 			/*
 			 *   cache the IO attributes for the underlying physical media...
