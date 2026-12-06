@@ -17,3 +17,7 @@ Evidence: logs/hmt/gpu01-prof-1201-1500 (first-14-draw split), -1518 (GMEM force
 ### L4 · 2026-12-04 20:41 · GPU-10/antigravity · rgpu10a (E2610C69) · observed
 Raising CommandQueue::waiter (hakios.metal.waiter) to QOS_CLASS_USER_INTERACTIVE (upstream 529d602e) moves it from unnamed policy 1 prio 20-31 to prio 37 in tprobe -t backboardd, improving Control Center on-time 81.3->83.6% (p99 88.9->77.8 ms), Settings scroll 98.1->98.8% (lost/s 26.8->14.8 ms/s, thread hitches 6->0, stalls 3->0), and cutting app-close hitches 1/2->0/0.
 Evidence: GPU-10: tprobe -t backboardd (rkmv01d & rgpu10a); benchsum gpu10-base vs gpu10-p1p3 (3 runs each, post-respring)
+
+### L5 · 2026-12-06 03:27 · GPU-16/antigravity · rgpu16b (E9E0708E) · observed
+Safari partial/blank pages & missing YouTube media controls had TWO linked causes: (1) GPU-11 (613013e3) re-added HM_CA_B3A8=0 to Safari/WebKit from a stale comment, causing WebKit.GPU to draw 'b3a8' alpha tiles as 8-bit BGRA8 on plane 0 with plane 1 A8=0x00 while backboardd (*:HM_CA_B3A8=1) decoded plane 1=0x00 as 100% transparent; (2) SweetSurfaceCoh GPU writes never incremented IOSurface seed (+0xc), so backboardd HM_XR_REUSE=1 kept seed=0 cached and displayed stale/blank xrCopy_ tiles across scrolls and page navigations until Safari was force-closed.
+Evidence: rgpu16b live klog [537.215]/[537.816] + SweetSurfaceCoh.cpp:85 + texture.cpp:658

@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| State | todo |
+| State | done |
 | Owner | unassigned |
 | Branch | `task/GPU-15` (not yet created) |
 | Priority | tier 4 of 4 |
@@ -27,3 +27,6 @@
 
 - Owner decision recorded on `GPU-03` (`HM_PREFIX_CACHE` implemented or `GPU-03` closed).
 - Optional: `Measure` depth-clear `storeAction=2` handled with host unit test + live `Measure.log` 0 refusals.
+
+## Result log
+- 2026-12-06 03:14 GPU-16/antigravity [rgpu16b (E9E0708E)]: Owner policy decision: close GPU-03 and GPU-15 without HM_PREFIX_CACHE; residual Measure clear-only depth storeAction=2 polish folded into GPU-16.
