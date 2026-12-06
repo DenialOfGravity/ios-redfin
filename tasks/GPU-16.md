@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| State | doing |
+| State | done |
 | Owner | GPU-16/antigravity |
 | Branch | `task/GPU-16` |
 | Priority | tier 1 of 4 |
@@ -84,3 +84,4 @@ Owner eyeball testing on `rdsp06g` and `rdsp06h` (`kern.uuid C2481E92`, 2026-12-
 - 2026-12-06 00:19 DSP-06/gemini [rdsp06h (C2481E92)]: Created from owner eyeball videos (`logs/eyeball-rdsp06h/`) and logs (`logs/netlog-20261206-000910.txt`, `logs/klog-rdsp06h-eyeball.txt`).
 - 2026-12-06 02:51 GPU-16/gemini [rgpu16b (E9E0708E)]: rgpu16b (a24234e3) + hmetal-mesa (3186691c) verified on device: 48MB SG IOMultiMemoryDescriptor hardware test passed (0 bad pages, 0 leak, dc zva WC ok), Safari backboardd bounded ~201-234MB with reuse hits, mediaserverd peak 257MB with 0 refusals under Safari+Photos+Camera, HM_YCBCR_SYNC=3 + HM_PURGE background live; ready for owner eyeball check
 - 2026-12-06 04:02 GPU-16/antigravity [rgpu16c (B5AF667C)]: rgpu16c (XNU ed09334298, kern.uuid B5AF667C) + HakiosMetal 4640c610f8 verified on device (>10 min uptime, 0 panics, metal: all on hm, mosaic 16/16 exact): (1) fixed Safari partial/blank pages & missing YouTube controls by removing GPU-11's Safari/WebKit HM_CA_B3A8=0 regression, extending sweetsurf10=1 to WebKit.GPU+MobileSafari ('w30r'/'b3a8' -> 1-plane 'BGRA'), and bumping IOSurface seed (+0xc) on GPU writes in SweetSurfaceCoh (skipping redundant FB dcache cleans when cohClean=1); (2) fixed multi-app pool exhaustion by un-gating low-pool cacheDrop/heapTrim in CommandQueue::maybeTrim, adding 5s XPC idle purge timer (fired in WebKit.GPU: 13.55 MiB trimmed -> 15 MB held), setting backboardd HM_RT_CACHE=32 + IDLE_S=10, and adding dc cvac on IOSurface Texture::replace/replaceSlices; (3) concurrent Safari (apple.com -> Wikipedia -> YouTube watch page, 711 imports) + 4K video (IMG_0309.MOV 24 fr) + Photos + Camera + Maps stress test: WebKit.GPU 23 MB (peak 89, refused 0), backboardd 106 MB (peak 178, refused 0), Photos 14 MB (refused 0), Maps 174 MB (refused 0, vs 1260 on rgpu16a); manifest & docs committed on task/GPU-16 (aa5cba52), ready for owner eyeball check before merge to main.
+- 2026-12-06 10:52 GPU-16/antigravity [rgpu16c (B5AF667C)]: merged: task/GPU-16 (aa5cba52) into main (a37e3c35); rgpu16c (ed09334298, B5AF667C) + HakiosMetal 4640c610f8 owner-verified: Maps smooth, Safari page scrolling & tiles smooth, 0 pool refusals across Safari+Photos+Camera+Maps (WebKit.GPU 23MB, backboardd 106MB); residual Photos media playback + thumbnail glitch and Safari >360p video spun off to GPU-18

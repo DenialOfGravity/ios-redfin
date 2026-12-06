@@ -3,11 +3,10 @@
 Generated from the task files by `pa tasks` tooling (track.py index) on every state change: do not edit it.
 The task file is the truth. Live view with activity and STALE flags: `pa tasks` (`--all` for done ones).
 
-## doing (5)
+## doing (4)
 
 | Task | Title | Owner | Priority | Value / complexity | Phone | Owner needed | Depends on |
 |---|---|---|---|---|---|---|---|
-| [GPU-16](GPU-16.md) | GPU pool exhaustion/fragmentation, 4K YCbCr copy OOM, Safari white-screen, Photos thumbnail pop-in flash, and mediaserverd refusal storm | GPU-16/antigravity | tier 1 of 4 | 5/5 (unblocks Gallery video playback, Safari YouTube rendering, Photos thumbnails, and eliminates 98% CPU `mediaserverd` OOM storms) / 3/5 | heavy (RAM boots + HakiosMetal / GPU pool testing with Photos, Gallery video, Safari YouTube, Camera) | yes (eyeball check on Photos grid tiles, Gallery video playback, Safari YouTube watch page) | GPU-12, GPU-13, DSP-06 |
 | [STR-12](STR-12.md) | sweetipa: fix large-IPA jetsam crash loop and staging dir leak | STR-12/claude | tier 2 of 4 | 4/5 (prevents 77% idle CPU burn, heat, and ~220 MB/10 s UFS flash leak on large IPAs) / 1/5 | light (deploy rebuilt `sweetipa` + `org.iosonpixel.sweetipad.plist`, test Google Maps 296 MB IPA) | no | STR-06, STR-11 (merged `43c55ec4`) |
 | [SYS-02](SYS-02.md) | Root-cause the spontaneous resets | mcp | tier 2 of 4 | 5/5 / 4/5 | light | no | SYS-01 (helps, not required) |
 | [STR-05](STR-05.md) | App Store Stage C — on-device encrypted IPA + SINF download | STR-05/claude | tier 4 of 4 | 3/5 / 3/5 | heavy | no (uses an owner-owned app under the already signed-in research Apple ID) | STR-04 |
@@ -65,7 +64,7 @@ The task file is the truth. Live view with activity and STALE flags: `pa tasks` 
 | [TEL-11](TEL-11.md) | Mobile data activation retry storm (CommCenter ~290 % CPU, phone at 75-78 °C) | unassigned | - | 5 / 3 | light (read-only diagnosis first; one owner action) | yes: toggle Cellular Data off/on once (step 1); confirm the SIM's data plan still has allowance | nothing |
 | [TEL-13](TEL-13.md) | Status bar missing cellular item (cellularRadioCapabilityEnabled = NO) | unassigned | - | 3/5 / 3/5 | light (oslog CommCenter + SpringBoard, possible kernel/DT/baseband check) | no | nothing |
 
-## done (56)
+## done (57)
 
 | Task | Title | Owner | Priority | Value / complexity | Phone | Owner needed | Depends on |
 |---|---|---|---|---|---|---|---|
@@ -73,6 +72,7 @@ The task file is the truth. Live view with activity and STALE flags: `pa tasks` 
 | [GPU-03](GPU-03.md) | Static-prefix reuse and hidden-draw removal for CoreAnimation's full-screen passes (the wallpaper stack) | GPU-03/claude | tier 1 of 4 | 5/5 / 4/5 | heavy (profiles, v4 bench A/B, pixel diffs) | no | GPU-01 merged (its result is the baseline: HakiosMetal `188fa00d` + `HM_MEMLESS=1`) |
 | [GPU-04](GPU-04.md) | Per-draw GPU cost: slow colour fills, Control Center's blur chain, app-open snapshot passes | GPU-04/claude | tier 1 of 4 | 4/5 / 3/5 | heavy (hmbench, profiles, v4 bench) | no | GPU-03's HM_CULL fix merged (HakiosMetal ffac7d0edc: the baseline) |
 | [GPU-10](GPU-10.md) | HakiosMetal & Adreno 620 enhancements: completion QoS, GMEM binning, upstream backports, screen-off OPP | unassigned | tier 1 of 4 | 5/5 / 2/5 | medium (mosaic gate, tprobe, hmbench, fpsbench v4 A/B) | no | GPU-09 (done, `b3afd308`: `ir3sweep`, `mosaic.sh`, `tprobe`/`tsample`, `docs/redfin/gpu-perf-guide.md`) |
+| [GPU-16](GPU-16.md) | GPU pool exhaustion/fragmentation, 4K YCbCr copy OOM, Safari white-screen, Photos thumbnail pop-in flash, and mediaserverd refusal storm | GPU-16/antigravity | tier 1 of 4 | 5/5 (unblocks Gallery video playback, Safari YouTube rendering, Photos thumbnails, and eliminates 98% CPU `mediaserverd` OOM storms) / 3/5 | heavy (RAM boots + HakiosMetal / GPU pool testing with Photos, Gallery video, Safari YouTube, Camera) | yes (eyeball check on Photos grid tiles, Gallery video playback, Safari YouTube watch page) | GPU-12, GPU-13, DSP-06 |
 | [HK-01](HK-01.md) | Retire leftover stand-ins and temp tools | unassigned | tier 1 of 4 | 3/5 / 2/5 | light | Owner OK needed for any file deletion on the phone. | nothing |
 | [HK-02](HK-02.md) | Phone state drift cleanup | unassigned | tier 1 of 4 | 3/5 / 1/5 | light | Owner OK for deletions. | nothing |
 | [KMV-04](KMV-04.md) | boot.conf defaults into the kernel | unassigned | tier 1 of 4 | 4/5 / 2/5 | heavy (boots) | no | nothing |
