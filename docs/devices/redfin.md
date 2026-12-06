@@ -16,7 +16,7 @@ Made by `tools/docs-gen.py redfin` from [devices/redfin/device.conf](../../devic
 
 ## Subsystems
 
-16 works, 8 partial, 1 missing (of 25).
+16 works, 9 partial, 1 missing (of 26).
 
 | Subsystem | State | Notes |
 |---|---|---|
@@ -44,4 +44,5 @@ Made by `tools/docs-gen.py redfin` from [devices/redfin/device.conf](../../devic
 | battery | partial | charge level is an estimate (SDAM-seeded coulomb count + voltage); not calibrated |
 | charging | partial | charges while iOS runs, up to 900 mA on USB 3 ports; detection and fast charge: PWR-04 |
 | nfc | partial | nfcd reaches "Hardware available"; never tested with a tag; long writes limited to 8 bytes (NET-01) |
+| appstore | partial | on-device Apple ID sign-in + Settings banner (STR-04, STR-10) and SweetStore + ipatool + sweetipa/sweetfpdecrypt/sweetadhocsign/ipainstall pipeline through stock installd (STR-06, STR-07, STR-08, STR-11, STR-12: Spotify, VLC, X, Google Maps verified on-device with preserved teamOffset and iTunesMetadata.plist); native AppStore.app browse apiToken blocked on A11 key_id 0xbb8 Mescal (STR-03), App Attest apps fail DCErrorInvalidKey without SEP (STR-08) |
 | keychain | missing | no SEP/Titan M hardware keychain (stub keystore), no FairPlay DRM; Apple Pay out of scope |
