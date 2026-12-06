@@ -1,9 +1,11 @@
 /*
  * pmemsnap: a screenshot of the surface the display scans, without the read's own black lines (ws-cam-lines).
  *
- *   pmemsnap RAW [REGS] [ROWS] [WIDTH]   (root; the surface's height and width, default 2436 and 1125)
+ *   pmemsnap RAW [REGS] [ROWS] [WIDTH] [PIPE|SSPP_PA]
+ *     (root; defaults: ROWS=2436, WIDTH=1125, PIPE=auto reading CTL0 0x0ae02000/0x0ae02070;
+ *      PIPE may be auto|vig0|vig1|dma0|dma1|dma2 or a 32-bit SSPP register PA such as 0x0ae25000)
  *
- * Reads VIG0's registers (/dev/pmem 0x0ae05000, 64 bytes: SRC0_ADDR +0x14, YSTRIDE0 +0x24) and the surface at
+ * Reads the active/selected SSPP's registers (/dev/pmem, 64 bytes: SRC0_ADDR +0x14, YSTRIDE0 +0x24) and the surface at
  * SRC0_ADDR, stride * ROWS bytes, into RAW (REGS: the 64 register bytes, as `pa shot` reads them).
  *
  * Why: /dev/pmem reads at ~10 MB/s (no mmap), so an 11 MB slot takes ~1.1 s to read, and a screen that is redrawn
@@ -31,7 +33,13 @@
 #include <sys/time.h>
 #include <unistd.h>
 
-#define REGS_PA         0x0ae05000ull
+#define CTL0_PA         0x0ae02000ull
+#define CTL0_EXT2_PA    0x0ae02070ull
+#define VIG0_PA         0x0ae05000ull
+#define VIG1_PA         0x0ae07000ull
+#define DMA0_PA         0x0ae25000ull
+#define DMA1_PA         0x0ae27000ull
+#define DMA2_PA         0x0ae29000ull
 #define RUN_MIN         256     /* pixels: shorter black runs are left alone (text, edges) */
 #define RUN_MAX_ROWS    64      /* longer black runs are the picture's (a redraw caught by the read is ~12-14 rows) */
 #define STILL_READS     3       /* a run black in this many reads in a row (PAUSE_US apart) is the picture's own */
@@ -94,6 +102,44 @@ find_runs(const uint8_t *a, size_t i, size_t j, struct run **out, size_t *n, siz
 	return found;
 }
 
+static uint64_t
+pick_sspp(int fd, const char *arg)
+{
+	if (arg != NULL && arg[0] != 0 && strcmp(arg, "auto") != 0) {
+		if (!strcmp(arg, "vig0")) return VIG0_PA;
+		if (!strcmp(arg, "vig1")) return VIG1_PA;
+		if (!strcmp(arg, "dma0")) return DMA0_PA;
+		if (!strcmp(arg, "dma1")) return DMA1_PA;
+		if (!strcmp(arg, "dma2")) return DMA2_PA;
+		char *end = NULL;
+		uint64_t pa = strtoull(arg, &end, 0);
+		if (end != arg && *end == 0 && (pa & 3ull) == 0 && pa >= VIG0_PA && pa <= 0x0ae2f000ull) {
+			return pa;
+		}
+		fprintf(stderr, "pmemsnap: unknown pipe/address '%s'\n", arg);
+		return 0;
+	}
+	uint32_t ctl0 = 0, ext2 = 0;
+	if (pread(fd, &ctl0, 4, (off_t)CTL0_PA) == 4) {
+		(void)pread(fd, &ext2, 4, (off_t)CTL0_EXT2_PA);
+		const struct { uint32_t stage; uint64_t pa; } cand[5] = {
+			{ (ctl0 >> 18) & 7u, DMA0_PA },
+			{ (ctl0 >> 21) & 7u, DMA1_PA },
+			{ ext2 & 0xfu,       DMA2_PA },
+			{ ctl0 & 7u,         VIG0_PA },
+			{ (ctl0 >> 3) & 7u,  VIG1_PA },
+		};
+		for (int pass = 0; pass < 2; pass++) {
+			for (int i = 0; i < 5; i++) {
+				if (pass == 0 ? (cand[i].stage == 1u) : (cand[i].stage != 0u)) {
+					return cand[i].pa;
+				}
+			}
+		}
+	}
+	return VIG0_PA;
+}
+
 int
 main(int argc, char **argv)
 {
@@ -104,14 +150,18 @@ main(int argc, char **argv)
 	size_t mended = 0, mended_all = 0;
 
 	if (argc < 2) {
-		fprintf(stderr, "usage: pmemsnap RAW [REGS] [ROWS]\n");
+		fprintf(stderr, "usage: pmemsnap RAW [REGS] [ROWS] [WIDTH] [PIPE|SSPP_PA]\n");
 		return 1;
 	}
 	if ((fd = open("/dev/pmem", O_RDONLY)) < 0) {
 		perror("pmemsnap: /dev/pmem");
 		return 1;
 	}
-	if (pread(fd, regs, 64, (off_t)REGS_PA) != 64) {
+	uint64_t regs_pa = pick_sspp(fd, argc > 5 ? argv[5] : NULL);
+	if (regs_pa == 0) {
+		return 1;
+	}
+	if (pread(fd, regs, 64, (off_t)regs_pa) != 64) {
 		perror("pmemsnap: registers");
 		return 1;
 	}
@@ -119,7 +169,8 @@ main(int argc, char **argv)
 	memcpy(&stride, regs + 0x24, 4);
 	stride &= 0xffff;
 	if (pa == 0 || stride == 0) {
-		fprintf(stderr, "pmemsnap: VIG0 scans nothing (SRC0 %#x, stride %u)\n", pa, stride);
+		fprintf(stderr, "pmemsnap: pipe %#llx scans nothing (SRC0 %#x, stride %u)\n",
+		    (unsigned long long)regs_pa, pa, stride);
 		return 1;
 	}
 	g_width = argc > 4 ? (uint32_t)strtoul(argv[4], NULL, 0) : 1125;
@@ -149,7 +200,7 @@ main(int argc, char **argv)
 		uint32_t pa2;
 
 		usleep(PAUSE_US);
-		if (pread(fd, r2, 64, (off_t)REGS_PA) != 64) {
+		if (pread(fd, r2, 64, (off_t)regs_pa) != 64) {
 			break;
 		}
 		memcpy(&pa2, r2 + 0x14, 4);

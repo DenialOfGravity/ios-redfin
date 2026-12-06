@@ -627,11 +627,12 @@ pa_shot() {	# [NAME] -> logs/shots/NAME-MMDD-HHMMSS.png + .thumb.jpg + .layers.t
 		if [ "$(sed '1,/^===/d' "$tmp/regs2.txt" | sort)" = "$(grep -E '^0ae(05014|07014|25014|27014|29014|02018):' "$tmp/regs.txt" | sort)" ] &&
 			grep -q '^0ae02018: 00000000' "$tmp/regs.txt"; then
 			settled=1; cp "$tmp/regs.txt" "$tmp/regs-ok.txt"
-			# Dual-VIG split (when both VIG0 and VIG1 are staged on CTL0): wait for both halves on the same surface.
-			# DMA Source Split stages a single pipe across LM0+LM1 so it is already atomic once FLUSH=0.
+			# ABL dual-VIG split (VIG0 on LM0-only + VIG1 on LM1-only): wait for both halves on the same surface.
+			# Source Split (DMA0-2 or 2-layer VIG0+VIG1 across both LMs) is already atomic once FLUSH=0.
 			local ctl0; ctl0=$(awk '/^0ae02000:/ {print $2}' "$tmp/regs.txt")
 			local ctl1; ctl1=$(awk '/^0ae02004:/ {print $2}' "$tmp/regs.txt")
-			if [ -n "$ctl0" ] && [ -n "$ctl1" ] && (( (0x$ctl0 & 7) && ((0x$ctl1 >> 3) & 7) )); then
+			if [ -n "$ctl0" ] && [ -n "$ctl1" ] &&
+				(( (0x$ctl0 & 7) && !((0x$ctl0 >> 3) & 7) && !(0x$ctl1 & 7) && ((0x$ctl1 >> 3) & 7) )); then
 				[ "$(grep -E '^0ae0[57]014:' "$tmp/regs.txt" | awk '{print $2}' | sort -u | wc -l)" = 1 ] && break
 			else
 				break
@@ -649,8 +650,8 @@ pa_shot() {	# [NAME] -> logs/shots/NAME-MMDD-HHMMSS.png + .thumb.jpg + .layers.t
 	while read -r _ a n p st <&3; do	# fd 3: ssh and the file server read stdin
 		[ -n "$a" ] || continue
 		f=$tmp/surf-$a.bin
-		if [ "$p" = vig0 ] && [ -z "${PA_SHOT_PLAIN:-}" ] && s=$(PA_SSH_TIMEOUT=30 ssh_to "$host" \
-			"[ -x /var/local/bin/pmemsnap ] && /var/local/bin/pmemsnap /var/tmp/pa-shot.raw /var/tmp/pa-shot.regs $((n / st)) $((st / 4))" 2>/dev/null) &&
+		if [[ $p == vig0 || $p == vig1 || $p == dma0 || $p == dma1 || $p == dma2 ]] && [ -z "${PA_SHOT_PLAIN:-}" ] && s=$(PA_SSH_TIMEOUT=30 ssh_to "$host" \
+			"[ -x /var/local/bin/pmemsnap ] && /var/local/bin/pmemsnap /var/tmp/pa-shot.raw /var/tmp/pa-shot.regs $((n / st)) $((st / 4)) $p" 2>/dev/null) &&
 			[ "${s%% *}" = "$a" ] && [ "$(echo "$s" | cut -d' ' -f2)" = "$n" ] &&
 			run "pull /var/tmp/pa-shot.raw $f" >/dev/null 2>&1 && [ "$(stat -c %s "$f" 2>/dev/null)" = "$n" ]; then
 			snapinfo=" pmemsnap $(echo "$s" | cut -d' ' -f4-8)"
@@ -701,17 +702,18 @@ pa_shot_v1() {	# [NAME] (the pre-ws-int-tools-shot shot: VIG0's surface only) ->
 	# (ws-cam-lines) /var/local/bin/pmemsnap on the phone: the scanned slot read there, read again where the first read
 	# has black runs (a ~1 s read of a slot redrawn every frame catches redraws: thin black lines that are not on the
 	# screen, e.g. over the Camera preview); without it (or PA_SHOT_PLAIN=1) the file-server read as before
-	local ctl0_hex; ctl0_hex=$(PA_SSH_TIMEOUT=10 ssh_to "$(pick_host)" '/var/local/bin/pmem r 0x0ae02000 1' 2>/dev/null </dev/null | awk '/^0ae02000:/ {print $2}')
-	if [ -z "${PA_SHOT_PLAIN:-}" ] && { [ -z "$ctl0_hex" ] || (( !((0x$ctl0_hex >> 18) & 63) )); } && snap=$(PA_SSH_TIMEOUT=30 ssh_to "$(pick_host)" \
-		'[ -x /var/local/bin/pmemsnap ] && /var/local/bin/pmemsnap /var/tmp/pa-shot.raw /var/tmp/pa-shot.regs' 2>/dev/null) &&
+	if [ -z "${PA_SHOT_PLAIN:-}" ] && snap=$(PA_SSH_TIMEOUT=30 ssh_to "$(pick_host)" \
+		'[ -x /var/local/bin/pmemsnap ] && /var/local/bin/pmemsnap /var/tmp/pa-shot.raw /var/tmp/pa-shot.regs 2436 1125 auto' 2>/dev/null) &&
 		[ -n "$snap" ] && run "pull /var/tmp/pa-shot.regs $regs" >/dev/null 2>&1; then :; else
 		snap=
-		local sspp=0x0ae05000 ctl_bin=$d/.ctl0-$stamp.bin ctl0=
-		if run "files read /dev/pmem 0x0ae02000 4 $ctl_bin" >/dev/null 2>&1; then
+		local sspp=0x0ae05000 ctl_bin=$d/.ctl0-$stamp.bin ctl0= ext2=
+		if run "files read /dev/pmem 0x0ae02000 120 $ctl_bin" >/dev/null 2>&1; then
 			ctl0=$(od -An -tu4 -N4 "$ctl_bin" 2>/dev/null | tr -d ' ')
+			ext2=$(od -An -tu4 -j112 -N4 "$ctl_bin" 2>/dev/null | tr -d ' ')
 			rm -f "$ctl_bin"
 			if [ -n "$ctl0" ] && (( (ctl0 >> 18) & 7 )); then sspp=0x0ae25000
 			elif [ -n "$ctl0" ] && (( (ctl0 >> 21) & 7 )); then sspp=0x0ae27000
+			elif [ -n "$ext2" ] && (( ext2 & 15 )); then sspp=0x0ae29000
 			fi
 		fi
 		run "files read /dev/pmem $sspp 64 $regs" >/dev/null 2>&1 || { echo "shot: register read failed"; return 1; }
