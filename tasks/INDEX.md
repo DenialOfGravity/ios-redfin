@@ -3,12 +3,11 @@
 Generated from the task files by `pa tasks` tooling (track.py index) on every state change: do not edit it.
 The task file is the truth. Live view with activity and STALE flags: `pa tasks` (`--all` for done ones).
 
-## doing (4)
+## doing (3)
 
 | Task | Title | Owner | Priority | Value / complexity | Phone | Owner needed | Depends on |
 |---|---|---|---|---|---|---|---|
 | [SYS-02](SYS-02.md) | Root-cause the spontaneous resets | mcp | tier 2 of 4 | 5/5 / 4/5 | light | no | SYS-01 (helps, not required) |
-| [DSP-10](DSP-10.md) | End-to-end 10-bit video and display: SweetVenus HEVC Main10 decode and S6E3HC2 10-bpc DSC | DSP-10/antigravity | tier 3 of 4 | 4/5 (end-to-end 10-bit HEVC Main10 hardware decode into VIG0 P010 HDR scanout + audit/bring-up of true 10-bpc DSC panel output) / 4/5 | heavy (RAM boots, live Venus Main10 decode tests, `vtdecode` / `avplay` / VideoToolbox 10-bit tests, DPU/DSI DSC register checks) | light (optional visual check of 10-bit gradient / HDR video banding & highlights) | DSP-09 (merged `0ddcacd4`, `rdsp09a`) |
 | [STR-05](STR-05.md) | App Store Stage C — on-device encrypted IPA + SINF download | STR-05/claude | tier 4 of 4 | 3/5 / 3/5 | heavy | no (uses an owner-owned app under the already signed-in research Apple ID) | STR-04 |
 | [HK-03](HK-03.md) | Agent tooling: cut shell bypass and context use (redfin-mcp fixes, Claude ctx nudges) | HK-03/claude | - | 3/5 / 2/5 | none | restart of the running MCP server after merge | nothing |
 
@@ -62,7 +61,7 @@ The task file is the truth. Live view with activity and STALE flags: `pa tasks` 
 | [TEL-10](TEL-10.md) | VoLTE / Wi-Fi calling research | unassigned | tier 4 of 4 | 2/5 / 5/5 | none | no | nothing |
 | [TEL-11](TEL-11.md) | Mobile data activation retry storm (CommCenter ~290 % CPU, phone at 75-78 °C) | unassigned | - | 5 / 3 | light (read-only diagnosis first; one owner action) | yes: toggle Cellular Data off/on once (step 1); confirm the SIM's data plan still has allowance | nothing |
 
-## done (70)
+## done (71)
 
 | Task | Title | Owner | Priority | Value / complexity | Phone | Owner needed | Depends on |
 |---|---|---|---|---|---|---|---|
@@ -107,6 +106,7 @@ The task file is the truth. Live view with activity and STALE flags: `pa tasks` 
 | [TEL-03](TEL-03.md) | Signal bars on home and lock screen | unassigned | tier 2 of 4 | 3/5 / 3/5 | light | no | TEL-02 (do after; may fix this) |
 | [DSP-08](DSP-08.md) | Native 90 Hz IOMobileFramebuffer timing advertisement (retire SweetFPS CADisplayLink swizzle) | DSP-08/antigravity | tier 3 of 4 | 3/5 (eliminates global DYLD_INSERT_LIBRARIES injection of SweetFPS.dylib into every UI app and backboardd env overrides) / 3/5 | light (research first, then RAM boot + v4 fpsbench / scroll-settle 90 Hz check) | no | nothing |
 | [DSP-09](DSP-09.md) | Display unlocked opportunities: DMA2 hardware corners, VIG0 10-bit P010 HDR scanout, and DS0/DS1 Display Zoom | DSP-09/antigravity | tier 3 of 4 | 4/5 (zero-CPU UBWC rounded corners on DMA2, 10-bit P010 HDR video scanout on VIG0, and DS0/DS1 Display Zoom logical canvas) / 4/5 | medium-heavy (RAM boots, live MDP register/pipe checks, P010 test video, pmemsnap/pa shot verification) | light (optional final visual eyeball check on corners, HDR video color/highlights, and Display Zoom) | DSP-07 (merged `e3fb5cec`, `rtr-0007`) |
+| [DSP-10](DSP-10.md) | End-to-end 10-bit video and display: SweetVenus HEVC Main10 decode and S6E3HC2 10-bpc DSC | DSP-10/antigravity | tier 3 of 4 | 4/5 (end-to-end 10-bit HEVC Main10 hardware decode into VIG0 P010 HDR scanout + audit/bring-up of true 10-bpc DSC panel output) / 4/5 | heavy (RAM boots, live Venus Main10 decode tests, `vtdecode` / `avplay` / VideoToolbox 10-bit tests, DPU/DSI DSC register checks) | light (optional visual check of 10-bit gradient / HDR video banding & highlights) | DSP-09 (merged `0ddcacd4`, `rdsp09a`) |
 | [GPU-07](GPU-07.md) | Research & design: AppleM2ScalerCSCDriver (IOSurfaceAccelerator) backed by Adreno / DPU | unassigned | tier 3 of 4 | 3/5 (hardware 2D scale/CSC offload for high-res video, camera, Photos, and IOSurfaceAccelerator callers) / 4/5 | none for Phase 1 (research & ABI spec); heavy for Phase 2 (kernel prototype + benchmarks) | no | GPU-06 (baseline numbers for `VTPixelTransferSession` NEON CPU vs `VTMetalTransferSession`) |
 | [GPU-08](GPU-08.md) | Research & design: Metal Apple4+ / GMEM framebuffer fetch and XR10 10-bit support in HakiosMetal | antigravity | tier 3 of 4 | 3/5 (faster CoreImage/MPS/Metal apps via GMEM programmable blending + optional true 10-bit P3/XR10) / 4/5 | none for Phase 1 (research & audit); heavy for Phase 2 (HakiosMetal + hmbench + v4 bench + visual diffs) | no (optional visual check if 10-bit P3/XR10 is enabled) | GPU-06 (baseline `HakiosMetal` `fc166227a3`) |
 | [GPU-14](GPU-14.md) | Integer framebuffer fetch (Spotify/Rive PLS), optional unbound buffer tolerance (`HM_ZERO_UNBOUND`), and A620 `W5`/`W8` colour-shader root cause | antigravity | tier 3 of 4 | 4/5 / 3/5 | medium | no (remaining `GPU-03` `HM_PREFIX_CACHE` owner decision moved to `tasks/GPU-15.md`) | GPU-13 |

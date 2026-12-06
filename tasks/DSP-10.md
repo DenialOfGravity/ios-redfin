@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| State | doing |
+| State | done |
 | Owner | DSP-10/antigravity |
 | Branch | `task/DSP-10` (worktree `~/wt/DSP-10`) |
 | Priority | tier 3 of 4 |
@@ -61,3 +61,4 @@
 
 ## Result log
 - 2026-12-06 23:19 DSP-10/antigravity [rdsp09a (FC9F3A5D)]: starting: Part A (SweetVenus HEVC Main10 + vtvenus P010/TP10) and Part B (S6E3HC2 10-bpc DSC / PP_DITHER audit)
+- 2026-12-06 23:47 DSP-10/antigravity [rdsp10a (3DDB106E)]: merged 8c776350 (rdsp10a 3DDB106E + vtvenus 3d67f4fe): Part A SweetVenus + vtvenus 10-bit HEVC Main10 hardware decode (TP10_UBWC 0xc002 DPB + linear P010 0x4003 OPB -> 'x420'/'xf20' IOSurfaces, kern.sweet_venus_hevc10=1, VTSupportedProfileArray [1,2]) bit-exact vs Apple SW on ITU-T FATE Main10 (DBLK_A 8/8, WPP_A 48/48) & 1280x720 HDR10+ (5481ddc6), 256/256 WP_A remote mediaserverd, live VIG0 P010 BT.2020 CSC_10BIT scanout, 0 SMMU faults/drops; 300/300 H.264 1080p encode + 30/30 8-bit HEVC 0 regressions; Part B S6E3HC2 confirmed 8-bpc-only DSC 1.1 from Pixel 5 DT + live DSC0/1 regs, SM7250 DPU 6.2 PP0/PP1 10->8-bit ordered 4x4 Bayer PP_DITHER (0x0ae740e0/0x0ae748e0, auto on P010 / p mdp dither / sweetdither) verified live; 12+ min smoke (738s) + state diff drift 0.
