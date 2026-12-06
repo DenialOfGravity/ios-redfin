@@ -138,8 +138,12 @@ nohash = [
 ]
 scratch = "/var/local/scratch"
 
-# Applied at every boot: generated into /var/local/sweet-sysctl.conf (read by /var/local/bin/sweet-sysctl.sh, started from sensd-probe.sh = launchd job org.iosonpixel.sensdprobe). apply also sets the running value.
+# Applied at every boot: generated into /var/local/sweet-sysctl.conf (read by /var/local/bin/sweet-early.sh, launchd job org.iosonpixel.sweetearly). apply also sets the running value. Empty since KMV-08: the baseline values are kernel defaults ([sysctl_expect]); put a key here only for a boot override the kernel does not default to.
 [sysctl]
+
+# Runtime values diff checks but that are NOT written to the conf (kernel defaults, boot-args); apply sets them with sctl.
+[sysctl_expect]
+# KMV-08 (2026-12-06): compiled kernel defaults, were [sysctl] values applied late by sweet-early.sh
 "kern.sweet_data_fwd" = 1
 "kern.sweet_qmi_rules" = 1
 "kern.sweet_abp_readyms" = 2000
@@ -157,9 +161,6 @@ scratch = "/var/local/scratch"
 "kern.sweet_gpu_dcvs" = 1
 "kern.sweet_gpu_dcvs_floor" = 625
 "kern.sweet_gpu_slumber" = 1
-
-# Runtime values diff checks but that are NOT written to the conf (kernel defaults, boot-args); apply sets them with sctl.
-[sysctl_expect]
 "kern.sweet_reboot_fastboot" = 1
 "kern.sweet_ipa_qtime" = 1
 "kern.sweet_dt_baseband" = 1
@@ -387,12 +388,12 @@ note = "vmd disabled 2026-10-29; job restored into /System/Library/xpc/launchd.p
 
 [[file]]
 path = "/System/Library/xpc/launchd.plist"
-source = "state/files/kmv07/launchd.plist"
-sha256 = "8a12649403cc0947ae231214d70d1a9c8aec3dec7008966bcf13d8bfbe3ca4c6"
+source = "state/files/kmv08/launchd.plist"
+sha256 = "e5eef7c2de750f401a29b4796f196760cedbab180c236634e0ef5aa0f078c7d1"
 mode = "644"
 owner = "0:0"
 restart = "reboot"
-note = "Apple's launchd.plist (binary) + the org.iosonpixel jobs, com.apple.biometrickitd.mesa (Touch ID, 2026-11-18) and com.redfin.sweetfpcd (phone/fpc, ws-fpcd-d); made by tools/launchd-add-job.py from the phone copy (state/files/tid-i/launchd.plist-phone-1bca506365); 2026-11-19 + org.iosonpixel.sweetlocd; 2026-11-20 + org.iosonpixel.venusd; 2026-11-24 + com.apple.voicemail.vmd restored (9a22e4d834); 2026-11-24 + org.iosonpixel.sweetearly (phone/boot/org.iosonpixel.sweetearly.plist, root Nice -20); 2026-12-02 + com.apple.fairplayd.H2 restored (STR-03); 2026-12-04 + org.iosonpixel.sweetipad (STR-11); 2026-12-06 - org.iosonpixel.fstypeovr (KMV-07: the kernel reports the root as apfs from mountroot)"
+note = "Apple's launchd.plist (binary) + the org.iosonpixel jobs, com.apple.biometrickitd.mesa (Touch ID, 2026-11-18) and com.redfin.sweetfpcd (phone/fpc, ws-fpcd-d); made by tools/launchd-add-job.py from the phone copy (state/files/tid-i/launchd.plist-phone-1bca506365); 2026-11-19 + org.iosonpixel.sweetlocd; 2026-11-20 + org.iosonpixel.venusd; 2026-11-24 + com.apple.voicemail.vmd restored (9a22e4d834); 2026-11-24 + org.iosonpixel.sweetearly (phone/boot/org.iosonpixel.sweetearly.plist, root Nice -20); 2026-12-02 + com.apple.fairplayd.H2 restored (STR-03); 2026-12-04 + org.iosonpixel.sweetipad (STR-11); 2026-12-06 - org.iosonpixel.fstypeovr (KMV-07: the kernel reports the root as apfs from mountroot); 2026-12-06 - org.iosonpixel.{wland,btd,sweetlocd,sensdprobe,venusd} (KMV-08: each exited at boot since its work moved into the kernel; binaries kept as fallbacks)"
 
 [[file]]
 path = "/var/local/bin/a2s"
@@ -684,15 +685,6 @@ owner = "0:0"
 note = "byte-identical local rebuild of phone/tools/simpin.c (main)"
 
 [[file]]
-path = "/var/local/bin/sweet-sysctl.sh"
-source = "repo:phone/boot/sweet-sysctl.sh"
-sha256 = "bc8509021d61a862af843030f7dec701b290889d539918d97b9f1c6edf36ebe8"
-mode = "755"
-owner = "0:0"
-restart = "reboot"
-note = "started by the sensd-probe.sh hook until the sweetearly job is live; retire it then"
-
-[[file]]
 path = "/var/local/bin/sweetctl"
 source = "builds/userland/3f952500334dfaaed21e3a24a55f28c265457dcd-3f95250033/sweetctl"
 sha256 = "c13ab15f0368955ef210a27cdbd0fbab2f278f20e264778ce4a6e72ade72620e"
@@ -804,13 +796,6 @@ target = "userland"
 ref = "ws-u-tidui"
 sha = "4f9fe4b"
 note = "2026-11-18 Touch ID baseline: ws-u-tidui 4f9fe4b (padlock)"
-
-[[file]]
-path = "/var/local/lib/SweetHaptics.dylib"
-source = "r11/SweetHaptics.dylib"
-sha256 = "99d57d12db6a6a81545466c3da776c1c64e5d6b1d81a6b4a5d5441afbf53a950"
-mode = "644"
-owner = "0:0"
 
 [[file]]
 path = "/var/local/bin/toybox-full"
@@ -993,12 +978,6 @@ source = "agent/stage/sweetctl/knobs.json"
 sha256 = "d76ac65bdd442803d41e5e83d8a30d537880ceb19f8e7be50c8e2d258383919c"
 mode = "644"
 owner = "0:0"
-
-[[file]]
-path = "/var/local/bin/cell-data-up.sh"
-source = "/home/rorya/ios-redfin/phone/boot/cell-data-up.sh"
-sha256 = "77fb2897f1b01c2369e38f3f89110c14f6a3bf042edd1c6bcb5c9a37c47c92b4"
-mode = "755"
 
 [[file]]
 path = "/var/local/bin/sweetfpcd"
@@ -1728,6 +1707,18 @@ note = "empty marker file: sweetfpcd allows matching"
 
 
 # Must NOT exist. diff lists them while present; `apply --retire` moves them to /var/local/scratch/retired-DATE/.
+[[retired]]
+path = "/var/local/bin/cell-data-up.sh"
+reason = "KMV-08 (owner OK 2026-12-06): unused or superseded (SweetHaptics: haptics go through RedwoodAudio Actuator; sweet-sysctl.sh: sweet-early.sh; cell-data-up.sh: TEL-12)"
+
+[[retired]]
+path = "/var/local/bin/sweet-sysctl.sh"
+reason = "KMV-08 (owner OK 2026-12-06): unused or superseded (SweetHaptics: haptics go through RedwoodAudio Actuator; sweet-sysctl.sh: sweet-early.sh; cell-data-up.sh: TEL-12)"
+
+[[retired]]
+path = "/var/local/lib/SweetHaptics.dylib"
+reason = "KMV-08 (owner OK 2026-12-06): unused or superseded (SweetHaptics: haptics go through RedwoodAudio Actuator; sweet-sysctl.sh: sweet-early.sh; cell-data-up.sh: TEL-12)"
+
 [[retired]]
 path = "/var/local/lib/FPAPFS.dylib"
 reason = "KMV-07 (owner OK 2026-12-06): the kernel reports the root as apfs from mountroot; the fstypeovr job and the unused FPAPFS interposer are gone"

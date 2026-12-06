@@ -184,7 +184,7 @@ COMMENTS = {
     'boot': 'What runs: image/kernel/cmdline. Never applied by state.py (no reboots): `cycle` / `boot` do that; diff checks kern.uuid and kern.bootargs.',
     'flashed': 'The boot slot: what a power press or a reset brings back. Changes only when the owner flashes (`pa flashed NAME --manifest FILE`); diff reports it apart from [boot], never as drift.',
     'managed': 'Paths state.py may write (roots) and how the dump is read. Outside roots or under firmware: apply refuses.',
-    'sysctl': 'Applied at every boot: generated into /var/local/sweet-sysctl.conf (read by /var/local/bin/sweet-sysctl.sh, started from sensd-probe.sh = launchd job org.iosonpixel.sensdprobe). apply also sets the running value.',
+    'sysctl': 'Applied at every boot: generated into /var/local/sweet-sysctl.conf (read by /var/local/bin/sweet-early.sh, launchd job org.iosonpixel.sweetearly). apply also sets the running value. Empty since KMV-08: the baseline values are kernel defaults ([sysctl_expect]); put a key here only for a boot override the kernel does not default to.',
     'sysctl_expect': 'Runtime values diff checks but that are NOT written to the conf (kernel defaults, boot-args); apply sets them with sctl.',
     'process': 'Processes expected up. restart = the command apply runs after installing something that names this process.',
     'file': 'Single files. source = PF-relative path of the build output (builds/<target>/<ref>-<sha10>/NAME), agent/stage/..., "stock" (Apple, untouched) or "unknown" (provenance not found: resolve or retire).',
@@ -1250,7 +1250,6 @@ RESTART = [  # (glob on the phone path, process names restarted when it changes)
     ('/var/local/lib/SweetFPS.dylib', 'SpringBoard'), ('/var/local/sweethud', 'SpringBoard'),
     ('/var/local/sweetfps', 'SpringBoard'), ('/var/local/sweetcell.conf', 'SpringBoard'),
     ('/System/Library/xpc/launchd.plist', 'reboot'), ('/var/local/bin/sensd-probe.sh', 'reboot'),
-    ('/var/local/bin/sweet-sysctl.sh', 'reboot'),
 ]
 PROCESSES = {  # expected up; restart command (launchd restarts KeepAlive jobs after a kill)
     'launchd': None, 'SpringBoard': None, 'backboardd': None, 'mediaserverd': None, 'CommCenter': None,

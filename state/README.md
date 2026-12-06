@@ -39,13 +39,11 @@ on the command line: a task tests its own with `git:task/<ID>:state/redfin.toml`
 - `[managed]` `roots` (what state.py may write), `ignore` (never listed: scratch, tmp, caches, live logs dirs,
   modem EFS), `volatile` (listed but never compared: logs, status files), `stock` (Apple's own), `firmware`
   (read-only for apply), `secret` (hash only, content never leaves the phone), `nohash` (dump speed).
-- `[sysctl]` NAME = value: the boot set. state.py writes `/var/local/sweet-sysctl.conf` from it. Today the phone
-  applies it with `/var/local/bin/sweet-sysctl.sh`, started by a hook line in `sensd-probe.sh` (launchd job
-  `org.iosonpixel.sensdprobe`): no order against CommCenter/mediaserverd. Next boot window (held entries):
-  `phone/boot/sweet-early.sh` in its own launchd job `org.iosonpixel.sweetearly` (RunAtLoad, root, Nice -20; already
-  installed at `/var/local/bin/sweet-early.sh`, waiting for the launchd.plist made by `tools/launchd-add-job.py`)
-  applies it first thing, writes one console/kernel-log line per value plus whether CommCenter/mediaserverd were
-  already running, and empties `/var/local/scratch`. Sources: `phone/boot/`.
+- `[sysctl]` NAME = value: boot overrides. state.py writes `/var/local/sweet-sysctl.conf` from it;
+  `phone/boot/sweet-early.sh` (launchd job `org.iosonpixel.sweetearly`, RunAtLoad, root, Nice -20) applies it
+  first thing, writes one console/kernel-log line per value plus whether CommCenter/mediaserverd were already
+  running, and empties `/var/local/scratch`. Empty since KMV-08: the baseline values are kernel defaults
+  (`[sysctl_expect]`), so nothing races CommCenter, mediaserverd or the GPU at boot. Sources: `phone/boot/`.
 - `[sysctl_expect]` running values that are checked but not written to the conf (defaults, boot-arg results).
 - `[[process]]` name (+ `restart` command; default `psx -k NAME`, launchd restarts the job).
 - `[[file]]`, `[[bundle]]` path, `source` (PF-relative: `builds/<target>/<ref>-<sha10>/...`, `agent/stage/...`,
