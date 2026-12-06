@@ -26,13 +26,13 @@ note_gpu16 = "2026-12-06 (GPU-16): kernel scatter-gather GPU pool fallback (IOMu
 
 # What runs: image/kernel/cmdline. Never applied by state.py (no reboots): `cycle` / `boot` do that; diff checks kern.uuid and kern.bootargs.
 [boot]
-image = "rtel13a"
-base = "rgpu16c"
-kernel_dir = "builds/xnu/task_TEL-13-3c5504ddac"
+image = "rstr03k"
+base = "rtel13a"
+kernel_dir = "builds/xnu/task_STR-03-9b8d3c561f"
 kernel_branch = "main"
-kernel_sha = "3c5504ddac"
-kernel_uuid = "2811D8E1-1A37-3141-BDE2-83CC00F1A6DF"
-cmdline_file = "rtel13a/rtel13a.cmdline"
+kernel_sha = "9b8d3c561f"
+kernel_uuid = "11B5DEFB-9484-380F-8856-563B7AD8B8BE"
+cmdline_file = "rstr03k/rstr03k.cmdline"
 bootargs = "debug=0xc serial=3 cpus=8 rd=ufsroot0 ufsrw=1 rootrw=1 unentitled_ios_sim_launch=1 ignition_level=1 launchd_unsecure_cache=1 wdt=-1 sweetfb_noconsole=1 sweetfb_hz=90 sweetusb=2 sweetgpufreq=4 sweetbattery=1 sweetgpu=1 sweetmtl=2 sectouch=1 sweethaptic=2 sweetbl=1 sweetnull=backboardd sweettorch=2 sweetcam=2 sweetcamdev=1 flamecpufreq=2 sweetbig=2 adsp=2 adsp_sleep=1 sndgpio=1 sound=4 mic=1 micgain=51 sweetbtnub=7 btbridge=1 sweetfbx=263 sectouchx=0xd sweetfbflip=1 sweetgov=4060 sweetrtcoff=1792779327 xram=15 sweetabp=15 sweetbb=31 sweetufs=15 sweetubwc=2 sweettouchid=1 sweetui90=29"
 
 # The boot slot: what a power press or a reset brings back. Changes only when the owner flashes (`pa flashed NAME --manifest FILE`); diff reports it apart from [boot], never as drift.
