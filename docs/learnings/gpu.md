@@ -59,3 +59,7 @@ Evidence: rdsp02c fpsbench2.tsv (dsp02-dma-gate2) + rdsp02d klog: flag display 2
 ### L14 · 2026-12-06 13:49 · GPU-17/antigravity · rtr-0005 (C1A0BF6E) · observed
 GPU-17: On A620 (v->mergedregs=true), ir3.c:99-105 accounts IR3_REG_HALF into v->info.max_reg (max >> 3, two half regs per full reg), leaving v->info.max_half_reg=-1 (half_regs=0 in ir3sweep for all 8,566 compiled shaders). Direct AIR->NIR vs ir3 ISA audit confirms 3,268/3,268 (100%) live 16-bit shaders (55/55 QuartzCore) emit native hr* registers with zero unintended widening.
 Evidence: GPU-17 Step 1 corpus audit (105 MTLB metallibs, 10,282 shaders, 8,566 ok, research/gpu17/step1_half.tsv)
+
+### L15 · 2026-12-06 13:49 · GPU-17/antigravity · rtr-0005 (C1A0BF6E) · observed
+GPU-17: On A620, forced GMEM (HM_GMEM=2,128) is 1.76-2.20x slower than sysmem on full-screen overlapping float framebuffer fetch (2.81 vs 1.59 ms/draw at 1080x2340; 310 vs 141 us/draw at 360x640) due to FLUSH_PER_OVERLAP per-tile serialization on a single CCU; HM_GMEM=auto correctly selects sysmem. Integer R32Uint fb-fetch passes (Rive Metal PLS) are unconditionally refused by gmemPlan (render.cpp:2888, f.element != kElemFloat) and run in sysmem at 3.39 ms/draw full-screen (2 attachments).
+Evidence: GPU-17 Step 4 on-device gpu17_fbb A/B on rtr-0004 (tri_fb_fs + tri_fb_uint_fs, bit-exact ok=1 across HM_GMEM=0/auto/auto,128/2,128)
