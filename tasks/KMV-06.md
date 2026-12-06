@@ -19,19 +19,23 @@
 - claude/redfin-status-2026-11-19-camera.md
 - claude/redfin-camera-plan-2026-11-18.md
 
-## Where it stands (2026-11-26; verify on the phone before relying on it)
+## Where it stands (2026-11-26; updated 2026-12-06 — verify on the phone before relying on it)
 The camera plug-in (userland, in mediaserverd) runs AE/AWB/AF and writes exposure/gain/focus to the sensors through our camera device; timing vs frame boundaries is best effort. On an iPhone the ISP firmware runs 3A and applies sensor settings at frame boundaries (no userland timing). Private kernel line (IFE work) only.
+Owner report (2026-12-06): autofocus does not appear to work at all on the back camera (IMX363). Both userland contrast-AF (`phone/audio/camera_device.c`: `AutoFocusNow` / `ContinuousAutoFocusNow` / `AFWindowParams` / `kern.sweet_cam_afdone`) and the kernel ON Semi `LC898129` VCM actuator driver (`xnu/src/bsd/dev/sweet_cam.c`, CCI 0 master 0, currently mapping `0..1023` onto hardcoded codes `400..725` with an uncalibrated EEPROM TODO) exist in code, so AF is either broken/regressed (e.g. on the IFE NV12 path, `has_focus` reporting, or LC898129 init/I2C/range) or never verified end-to-end.
 
 ## Goal
 The kernel applies sensor exposure/gain/focus at the right frame boundary (from IFE SOF/EPOCH IRQs, with the sensor's own group-hold), from a per-frame request queue the plug-in fills; AE/AWB statistics come from the IFE stats buses if available, else the current path.
 
 ## Steps
-1. Map the current control path (plug-in -> device -> I2C/CCI writes) and its timing.
-2. Request queue + IRQ-time apply with group hold; frame metadata (exposure/gain actually used) returned per frame.
-3. Check: no exposure flicker during AE convergence, Live Photo/video timestamps unchanged, tap-to-focus responsive.
+1. Audit & fix end-to-end autofocus (userland + kernel) first:
+   - Verify whether kernel `LC898129` VCM actuator writes (`sweet_cam.c`, CCI 0 master 0, `cam_vaf` PM8150L GPIO 8) actually move the IMX363 lens across its full range, and calibrate the infinity/macro code range from the LC898129 EEPROM instead of hardcoded `400..725`.
+   - Verify userland AF in `phone/audio/camera_device.c` on the active IFE NV12 path (`has_focus` / `HasAutoFocusPositionSensor`, `AutoFocusNow`, `ContinuousAutoFocusNow`, `AFWindowParams`, contrast-AF sharpness metric, and `AFOperationCompleted` / `kern.sweet_cam_afdone`).
+2. Map the current control path (plug-in -> device -> I2C/CCI writes) and its timing.
+3. Request queue + IRQ-time apply with group hold; frame metadata (exposure/gain/focus actually used) returned per frame.
+4. Check: continuous AF and tap-to-focus actually focus near/far targets cleanly, no exposure flicker during AE convergence, Live Photo/video timestamps unchanged.
 
 ## Done when
-Stable AE convergence in video (owner glance) and per-frame metadata correct.
+Working continuous AF and tap-to-focus verified on near/far subjects (userland + kernel `LC898129`), stable AE convergence in video (owner glance), and per-frame metadata correct.
 
 ## Out of scope
 Full 3A in firmware.
