@@ -2,8 +2,8 @@
 
 | | |
 |---|---|
-| State | todo |
-| Owner | unassigned |
+| State | doing |
+| Owner | DSP-12/antigravity |
 | Branch | `task/DSP-12` (worktree `~/wt/DSP-12`) |
 | Priority | - |
 | Value / complexity | ?/5 / ?/5 |
@@ -28,4 +28,4 @@
 ## Stop and report if
 
 ## Result log
-
+- 2026-12-07 00:39 DSP-12/antigravity [rdsp10a (3DDB106E)]: starting: fix backboardd SIGSEGV in CA::HDRProcessorInternal::tonemap_surface_internal (IOSurfaceCopyAllValues returned NULL because state+0x28 stayed 0)
