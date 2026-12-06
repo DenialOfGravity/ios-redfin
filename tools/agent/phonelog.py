@@ -32,13 +32,18 @@ Every agent, session and the owner share three files in the workspace (PF):
 
 Actor: PA_ACTOR (e.g. TEL-11/claude), else PA_ACTOR_DEFAULT (the MCP server sets "mcp"), else "local".
 """
-import argparse, fcntl, getpass, glob, gzip, json, os, re, struct, subprocess, sys, time, uuid
+import argparse, fcntl, getpass, glob, gzip, json, os, re, socket, struct, subprocess, sys, time, uuid
+
+T = os.path.dirname(os.path.realpath(__file__))
+sys.path.insert(0, T)
+import palock
 
 PF = os.environ.get('PF') or os.environ.get('P') or '/mnt/d/ClaudeProjects/iOS_Pixel5'
-T = os.path.dirname(os.path.realpath(__file__))
 JOURNAL = os.path.join(PF, 'logs', 'journal.jsonl')
 BOOTED = os.path.join(PF, 'state', 'booted.json')
 HOLDER = os.path.join(PF, 'state', 'phone-holder.json')
+SESSIONS = os.path.join(PF, 'state', 'sessions.json')
+OVERLAYS_DIR = os.path.join(PF, 'state', 'overlays')
 FLASHED = os.path.join(PF, 'state', 'flashed-boot.json')
 UUIDS = os.path.join(PF, 'state', 'kernel-uuids.json')
 LAST_BOOT = os.path.join(PF, 'agent', 'last-boot.txt')    # read once to seed booted.json; no longer written
@@ -96,9 +101,17 @@ def journal(action, **kw):
     e = {'ts': iso(), 'by': kw.pop('by', None) or actor(), 'holder': holder_str() or None, 'action': action}
     e.update({k: v for k, v in kw.items() if v not in (None, '')})
     os.makedirs(os.path.dirname(JOURNAL), exist_ok=True)
-    with open(JOURNAL, 'a') as f:
-        fcntl.flock(f, fcntl.LOCK_EX)
-        f.write(json.dumps(e, separators=(',', ':')) + '\n')
+    jlock = os.path.join(palock.lock_dir(), 'journal.lock')
+    lfd = os.open(jlock, os.O_CREAT | os.O_RDWR, 0o666)
+    try:
+        fcntl.flock(lfd, fcntl.LOCK_EX)
+        with open(JOURNAL, 'a') as f:
+            f.write(json.dumps(e, separators=(',', ':')) + '\n')
+    finally:
+        try:
+            fcntl.flock(lfd, fcntl.LOCK_UN)
+        finally:
+            os.close(lfd)
     return e
 
 
@@ -183,22 +196,52 @@ def images_with_uuid(u):
 
 
 # ------------------------------------------------------------------------------------------- phone access
+def _tcp22_ready(hosts, timeout=1.0):
+    for h in hosts:
+        if not h:
+            continue
+        try:
+            with socket.create_connection((h, 22), timeout=timeout):
+                return h
+        except OSError:
+            continue
+    return None
+
+
 def phone_read(wait):
-    """(kern.uuid, boottime epoch) over ssh, retrying for up to WAIT s; (None, None) when the phone doesn't answer."""
+    """(kern.uuid, boottime epoch) over ssh, retrying for up to WAIT s; (None, None) when the phone doesn't answer.
+    HK-05: fast 1s TCP-22 socket poll first so early pre-dropbear boots don't burn 30s SSH timeouts."""
     end = now() + wait
     cmd = '/var/local/bin/sctl kern.uuid; /var/local/bin/sctl kern.boottime'
+    mock_cmd = os.environ.get('PA_PHONE_READ_CMD')
+    link = os.environ.get('PA_LINK', 'auto')
+    usb_host = os.environ.get('PHONE_HOST', '192.168.7.2')
+    wifi_host = os.environ.get('WIFI_HOST', '')
+    hosts = [usb_host] if link == 'usb' else [wifi_host] if link == 'wifi' else [usb_host, wifi_host]
+    key = os.path.expanduser('~/.ssh/redfin-claude')
     while True:
-        try:
-            r = subprocess.run([os.path.join(T, 'pa'), 'sh', cmd], capture_output=True, text=True, timeout=40,
-                               env=dict(os.environ, PA_FULL='1', PA_SSH_TIMEOUT='30'))
+        if mock_cmd:
+            r = subprocess.run(['bash', '-c', mock_cmd], capture_output=True, text=True, timeout=10)
             u, bt = parse_sctl(r.stdout)
             if u and bt:
                 return u, bt
-        except subprocess.TimeoutExpired:
-            pass
+        else:
+            h = _tcp22_ready(hosts, timeout=1.0)
+            if h:
+                try:
+                    r = subprocess.run(
+                        ['ssh', '-i', key, '-o', 'StrictHostKeyChecking=no', '-o', 'UserKnownHostsFile=/dev/null',
+                         '-o', 'ConnectTimeout=5', '-o', 'LogLevel=ERROR', '-o', 'BatchMode=yes', f'root@{h}', cmd],
+                        capture_output=True, text=True, timeout=12,
+                    )
+                    u, bt = parse_sctl(r.stdout)
+                    if u and bt:
+                        return u, bt
+                except subprocess.TimeoutExpired:
+                    pass
         if now() >= end:
             return None, None
-        time.sleep(5)
+        time.sleep(1.0)
 
 
 def parse_sctl(text):
@@ -258,40 +301,92 @@ def idle_s(h):
     return now() - h.get('touched', h.get('since', 0))
 
 
+def active_sessions():
+    with palock.broker_lock():
+        s = palock.atomic_load_json(SESSIONS, dict)
+        clean = {k: v for k, v in s.items() if now() - v.get('touched', v.get('since', 0)) <= LEASE_S}
+        if len(clean) != len(s):
+            palock.atomic_save_json(SESSIONS, clean)
+        return clean
+
+
 def cmd_start(a):
-    h = load(HOLDER)
     me = f'{a.task}/{a.agent}'
-    prev, detail = holder_str(h), None
-    if h.get('task') and prev != me:
-        if idle_s(h) > LEASE_S:
-            detail = f'lease of {prev} had expired (no pa activity for {ago(h.get("touched", h.get("since", 0)))}): taken over'
-        elif a.force:
-            detail = f'FORCED takeover from {prev} (active {ago(h.get("touched", h.get("since", 0)))} ago)'
-        else:
-            print(f"phone held by {prev} since {hm(h.get('since'))}, last pa activity {ago(h.get('touched', h.get('since', 0)))} ago; "
-                  f"its lease ends in {int((LEASE_S - idle_s(h)) // 60) + 1} min. Do desk work, or ask the owner; --force only "
-                  f"with the owner's OK (journaled).")
-            sys.exit(1)
-    save(HOLDER, {'task': a.task, 'agent': a.agent, 'since': h.get('since') if prev == me else now(), 'touched': now()})
+    leases = palock.active_leases()
+    excl = [v for v in leases.values() if v.get('class') == 'exclusive' and v.get('task') != a.task]
+    if excl and not a.force:
+        b = excl[0]
+        rem = int(max(1, b['expires_at'] - now()))
+        print(f"phone exclusively leased by {b['task']} ({rem}s remaining). Wait, ask the owner, or --force with owner's OK.")
+        sys.exit(1)
+    if excl and a.force:
+        with palock.broker_lock():
+            cur = palock.atomic_load_json(palock.leases_path(), dict)
+            for b in excl:
+                cur.pop(b['task'], None)
+            palock.atomic_save_json(palock.leases_path(), cur)
+
+    with palock.broker_lock():
+        sess = palock.atomic_load_json(SESSIONS, dict)
+        prev_since = sess.get(a.task, {}).get('since', now())
+        sess[a.task] = {'task': a.task, 'agent': a.agent, 'since': prev_since, 'touched': now(), 'exclusive': bool(a.exclusive)}
+        palock.atomic_save_json(SESSIONS, sess)
+
+    detail = None
+    if a.exclusive:
+        ttl = min(palock.MAX_TTL_S, max(30, int(a.ttl)))
+        rc = palock.main(['lease', 'acquire', a.task, '--class', 'exclusive', '--ttl', str(ttl), '--wait', '5', '--agent', a.agent])
+        if rc != 0:
+            sys.exit(rc)
+        save(HOLDER, {'task': a.task, 'agent': a.agent, 'since': prev_since, 'touched': now(), 'exclusive': True})
+        detail = f'exclusive lease ({ttl}s)'
+    else:
+        # Non-blocking concurrent session registration (HK-05): clear any expired legacy holder
+        h = load(HOLDER)
+        if h.get('task') and idle_s(h) > LEASE_S:
+            save(HOLDER, {})
+        detail = 'concurrent session (resource-scoped locks active)'
+
     journal('start', by=me, detail=detail)
-    print(f'phone held by {me} (lease {LEASE_S // 60} min, renewed by every pa call with PA_ACTOR={me}). End with: pa end')
-    if detail:
-        print(detail + '. Check pa log and pa snap: the previous session may have left temp overrides or a different boot.')
+    others = [f"{v['task']}/{v.get('agent', '?')}" for k, v in active_sessions().items() if k != a.task]
+    co = f" (co-active sessions: {', '.join(others)})" if others else ''
+    print(f"session registered: {me} [{detail}]{co}. Set PA_ACTOR={me}; end with: pa end {a.task}")
 
 
 def cmd_end(a):
+    task = getattr(a, 'task', None) or palock.infer_task()
+    with palock.broker_lock():
+        sess = palock.atomic_load_json(SESSIONS, dict)
+        if not task and len(sess) == 1:
+            task = next(iter(sess))
+        removed = sess.pop(task, None) if task else None
+        palock.atomic_save_json(SESSIONS, sess)
     h = load(HOLDER)
-    if not h.get('task'):
-        print('nobody holds the phone')
+    if not task and h.get('task'):
+        task = h['task']
+    if h.get('task') == task:
+        save(HOLDER, {})
+    if task:
+        palock.main(['lease', 'release', task])
+    if not removed and not h.get('task'):
+        print('no active session to end')
         return
-    journal('end', by=holder_str(h), detail=f'held {ago(h.get("since", now()))}')
-    save(HOLDER, {})
-    print(f'released ({holder_str(h)})')
+    who = f"{task}/{(removed or h).get('agent', '?')}"
+    journal('end', by=who, detail=f"held {ago((removed or h).get('since', now()))}")
+    print(f'ended session ({who})')
 
 
 def touch_holder(only_if_actor=False):
+    act = os.environ.get('PA_ACTOR', '')
+    t = act.split('/', 1)[0] if '/' in act else palock.infer_task()
+    if t:
+        with palock.broker_lock():
+            sess = palock.atomic_load_json(SESSIONS, dict)
+            if t in sess:
+                sess[t]['touched'] = now()
+                palock.atomic_save_json(SESSIONS, sess)
     h = load(HOLDER)
-    if h.get('task') and (not only_if_actor or os.environ.get('PA_ACTOR') == holder_str(h)):
+    if h.get('task') and (not only_if_actor or act == holder_str(h)):
         h['touched'] = now()
         save(HOLDER, h)
 
@@ -301,19 +396,27 @@ def cmd_touch(a):
 
 
 def warn_not_holder():
-    h, me = load(HOLDER), os.environ.get('PA_ACTOR')
-    if h.get('task') and me and me != holder_str(h) and idle_s(h) <= LEASE_S:
-        print(f'phonelog: note: the phone is held by {holder_str(h)}, you are {me}', file=sys.stderr)
+    leases = palock.active_leases()
+    me_task = palock.infer_task()
+    for v in leases.values():
+        if v.get('class') == 'exclusive' and v.get('task') != me_task:
+            print(f"phonelog: note: exclusive lease held by {v['task']}, you are {actor()}", file=sys.stderr)
 
 
 def cmd_holder(a):
-    h = load(HOLDER)
-    if not h.get('task'):
-        print('phone: nobody holds it (pa start TASK --agent NAME)')
-    else:
-        left = LEASE_S - idle_s(h)
-        print(f"phone held by {holder_str(h)} since {hm(h.get('since'))}, last pa activity {ago(h.get('touched', h['since']))} ago; "
-              + (f'lease ends in {int(left // 60) + 1} min' if left > 0 else 'lease EXPIRED: anyone may pa start'))
+    sess = active_sessions()
+    st = palock.status_dict()
+    if not sess and not st['leases'] and not st['flocks_ex']:
+        print('phone: idle (no active sessions or exclusive locks; concurrent `pa` ready)')
+        return
+    if sess:
+        parts = [f"{v['task']}/{v.get('agent', '?')} ({ago(v.get('touched', v['since']))} idle)" for v in sess.values()]
+        print('sessions: ' + ', '.join(parts))
+    for k, v in st['leases'].items():
+        rem = int(max(0, v['expires_at'] - now()))
+        print(f"lease: {k} class={v['class']} ({rem}s remaining)")
+    for k, v in st['flocks_ex'].items():
+        print(f'active lock: {k} -> {v}')
 
 
 def cmd_note(a):
@@ -418,10 +521,54 @@ def seed():
     return b
 
 
+def image_train_manifest(name):
+    """Load TRAIN-MANIFEST.json from PF/<name>/ or its kernel build folder when present."""
+    if not name:
+        return None
+    cand = [os.path.join(PF, name, 'TRAIN-MANIFEST.json')]
+    k = image_kernel(name)
+    if k:
+        cand.append(os.path.join(PF, os.path.dirname(k), 'TRAIN-MANIFEST.json'))
+    for p in cand:
+        if os.path.isfile(p):
+            try:
+                return json.load(open(p))
+            except (OSError, ValueError):
+                pass
+    return None
+
+
+def image_klog_pa(name):
+    k = image_kernel(name) if name else None
+    if not k:
+        return None
+    p = os.path.join(PF, os.path.dirname(k), 'KLOG_PA.txt')
+    try:
+        m = re.search(r'0x[0-9a-fA-F]+', open(p).read())
+        return m.group(0) if m else None
+    except OSError:
+        return None
+
+
+def _apply_train_fields(b, img):
+    tm = image_train_manifest(img)
+    kpa = image_klog_pa(img)
+    if kpa:
+        b['klog_pa'] = kpa
+    if tm:
+        b['train_id'] = tm.get('train_id') or img
+        b['base_main_sha'] = tm.get('base_main_sha', '')
+        b['constituents'] = tm.get('constituents', [])
+    else:
+        b.pop('train_id', None)
+        b.pop('constituents', None)
+
+
 def cmd_boot_request(a):
     b = seed()
     b.update({'requested': a.image, 'requested_at': now(), 'fb_rc': a.rc, 'requested_by': actor(),
               'expected_uuid': image_uuid(a.image), 'state': 'requested' if a.rc == 0 else 'fastboot-failed'})
+    _apply_train_fields(b, a.image)
     save(BOOTED, b)
     journal('boot', args=a.image, rc=a.rc,
             detail=f'{a.via} sent; verifying' if a.rc == 0 else 'fastboot boot FAILED: phone still in fastboot '
@@ -461,6 +608,7 @@ def settle(u, bt, source):
         if image == req and exp == u:   # same image, booted again without pa (reset, manual): still that kernel
             state, msg = 'verified-rebooted', f'{req} again, but it rebooted without pa boot (reset or manual boot)'
     b.update({'uuid': u, 'boottime': bt, 'image': image, 'state': state, 'observed_at': now(), 'observed_by': source})
+    _apply_train_fields(b, image)
     if state == 'mismatch':
         b['slot_check'] = 'pending'
     save(BOOTED, b)
@@ -495,13 +643,17 @@ def cmd_slot_check(a):
         print('slot-check: fastboot did not answer (phone not in fastboot?)')
         return
     b = load(BOOTED)
-    if unb == 'yes':
+    # HK-05 hardware fix: ABL decrements slot-retry-count during `fastboot boot` too; when retry==1 before boot,
+    # ABL hits 0 and drops right back to fastboot! Proactively reset `--set-active` when retry <= 2 or unbootable.
+    low_retry = retry is not None and retry.isdigit() and int(retry) <= 2
+    if unb == 'yes' or low_retry:
         r = subprocess.run([fb, f'--set-active={slot}'], capture_output=True, text=True, timeout=30)
         ok = r.returncode == 0
+        why = f'marked unbootable (retry {retry})' if unb == 'yes' else f'low retry count ({retry} <= 2)'
         journal('slot-reset', args=slot, rc=r.returncode,
-                detail=f'{a.when}: slot {slot} was marked unbootable (retry count {retry}); fastboot --set-active={slot} '
+                detail=f'{a.when}: slot {slot} had {why}; fastboot --set-active={slot} '
                        + ('done' if ok else 'FAILED: ' + (r.stderr or r.stdout).strip()[:160]))
-        print(f'slot {slot} was marked unbootable -> --set-active={slot}: {"ok" if ok else "FAILED"}')
+        print(f'slot {slot} had {why} -> --set-active={slot}: {"ok" if ok else "FAILED"}')
     elif unb is None:
         print(f'slot-check: no slot-unbootable answer for slot {slot} (fastboot not reachable?)')
         return
@@ -546,18 +698,33 @@ def cmd_image(a):
     print(running_image() or '')
 
 
+def _active_overlay_names():
+    try:
+        out = []
+        for fn in sorted(os.listdir(OVERLAYS_DIR)):
+            if fn.endswith('.json') and not fn.startswith('_'):
+                d = load(os.path.join(OVERLAYS_DIR, fn))
+                if d.get('task') and not d.get('suspended'):
+                    out.append(d['task'])
+        return out
+    except OSError:
+        return []
+
+
 def status_line(b=None, live_uuid=None):
     b = seed() if b is None else b
     st = b.get('state', 'unknown')
     img = b.get('image') or b.get('requested') or '?'
+    cons = b.get('constituents') or []
+    train_s = (' [' + '+'.join(f"{c['task']}@{c.get('sha', '')[:8]}" for c in cons) + ']') if cons else ''
     if live_uuid and b.get('uuid') and live_uuid != b.get('uuid'):
         boot = f'booted: kernel changed since the last check (uuid {live_uuid[:8]}): run pa snap again'
     elif st == 'verified':
-        boot = f"booted: {img} (verified, up since {hm(b.get('boottime'))})"
+        boot = f"booted: {img}{train_s} (verified, up since {hm(b.get('boottime'))})"
     elif st == 'verified-rebooted':
-        boot = f"booted: {img} (verified; rebooted without pa at {hm(b.get('boottime'))})"
+        boot = f"booted: {img}{train_s} (verified; rebooted without pa at {hm(b.get('boottime'))})"
     elif st == 'requested':
-        boot = f"booted: {img} asked {ago(b.get('requested_at', now()))} ago, NOT VERIFIED yet"
+        boot = f"booted: {img}{train_s} asked {ago(b.get('requested_at', now()))} ago, NOT VERIFIED yet"
     elif st == 'fastboot-failed':
         boot = f"booted: fastboot boot of {b.get('requested')} FAILED {ago(b.get('requested_at', now()))} ago"
     elif st in ('mismatch', 'unexpected'):
@@ -565,10 +732,18 @@ def status_line(b=None, live_uuid=None):
                 f" (asked: {b.get('requested') or '-'})")
     else:
         boot = 'booted: unknown (no boot recorded)'
-    h = load(HOLDER)
-    hold = ((f"holder {holder_str(h)} ({ago(h.get('touched', h.get('since', now())))} idle"
-             + (')' if idle_s(h) <= LEASE_S else ', lease EXPIRED)')) if h.get('task') else 'holder: none')
-    return f'{boot} | {hold}'
+    ovls = _active_overlay_names()
+    ovl_s = f" | overlays: {','.join(ovls)}" if ovls else ''
+    sess = active_sessions()
+    leases = palock.active_leases()
+    if leases:
+        ls = ', '.join(f"{k}:{v['class']}" for k, v in leases.items())
+        hold = f'leases: {ls}'
+    elif sess:
+        hold = 'sessions: ' + ', '.join(f"{v['task']}/{v.get('agent', '?')}" for v in sess.values())
+    else:
+        hold = 'sessions: none'
+    return f'{boot}{ovl_s} | {hold}'
 
 
 def cmd_status(a):
@@ -587,8 +762,9 @@ def main():
     p = sp.add_parser('log'); p.add_argument('n', nargs='?', type=int, default=20); p.add_argument('--task')
     p.add_argument('--json', action='store_true'); p.set_defaults(f=cmd_log)
     p = sp.add_parser('start'); p.add_argument('task'); p.add_argument('--agent', default=os.environ.get('PA_AGENT') or getpass.getuser())
+    p.add_argument('--exclusive', action='store_true'); p.add_argument('--ttl', type=int, default=600)
     p.add_argument('--force', action='store_true'); p.set_defaults(f=cmd_start)
-    p = sp.add_parser('end'); p.set_defaults(f=cmd_end)
+    p = sp.add_parser('end'); p.add_argument('task', nargs='?', default=''); p.set_defaults(f=cmd_end)
     p = sp.add_parser('holder'); p.set_defaults(f=cmd_holder)
     p = sp.add_parser('touch'); p.set_defaults(f=cmd_touch)
     p = sp.add_parser('approve'); p.add_argument('action', choices=['flash-boot']); p.add_argument('name')

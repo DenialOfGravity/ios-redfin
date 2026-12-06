@@ -11,22 +11,63 @@ HERE=$(cd "$(dirname "$0")" && pwd)
 . "$HERE/env.sh"
 P=${P:-/mnt/d/ClaudeProjects/iOS_Pixel5}
 T=${1:?target}; REF=${2:-redfin-qol}
-TW=$WORK/$T; R=$TW/repo
-mkdir -p "$TW"
-MIRROR=$SRC/ios-redfin.git
 if [ "$T" = xnu-tree ]; then
 	REF=${2:-xnu-main}; [ -n "${XNU_TREE_URL:-}" ] && REPO_URL=$XNU_TREE_URL
-	exec 8>"$WORK/xnu.lock"; flock -w 1800 8 || die "an xnu build is still running"	# same $WORK/xnu build tree
 fi
-exec 9>"$TW.lock"; flock -w 1800 9 || die "another $T build is still running"	# one build per target at a time (queue)
+case $REF in cam:*@*) export XNU_CAMERA_REF=${REF#cam:}; XNU_CAMERA_REF=${XNU_CAMERA_REF%%@*}; REF=${REF#*@};; esac
+MIRROR=$SRC/ios-redfin.git
+SLOT_TAG=$T
+
+if [ "$T" = xnu ] || [ "$T" = xnu-tree ]; then
+	NSLOTS=${XNU_SLOTS:-2}
+	CHOSEN=""
+	# 1) Prefer an idle slot that last built the same ref
+	for ((i=0; i<NSLOTS; i++)); do
+		sd=$WORK/xnu-slot-$i; mkdir -p "$sd"
+		if [ "$(cat "$sd/.last-ref" 2>/dev/null)" = "$REF" ]; then
+			exec 9>"$sd.lock"
+			if flock -n 9; then CHOSEN=$i; break; fi
+		fi
+	done
+	# 2) Any idle slot
+	if [ -z "$CHOSEN" ]; then
+		for ((i=0; i<NSLOTS; i++)); do
+			sd=$WORK/xnu-slot-$i; mkdir -p "$sd"
+			exec 9>"$sd.lock"
+			if flock -n 9; then CHOSEN=$i; break; fi
+		done
+	fi
+	# 3) All slots busy: wait on the least-recently-used slot
+	if [ -z "$CHOSEN" ]; then
+		oldest=0; oldest_ts=999999999999
+		for ((i=0; i<NSLOTS; i++)); do
+			ts=$(cat "$WORK/xnu-slot-$i/.last-used" 2>/dev/null || echo 0)
+			[ "$ts" -lt "$oldest_ts" ] && { oldest_ts=$ts; oldest=$i; }
+		done
+		CHOSEN=$oldest
+		exec 9>"$WORK/xnu-slot-$CHOSEN.lock"
+		flock -w 1800 9 || die "all $NSLOTS xnu build slots busy after 1800 s"
+	fi
+	TW=$WORK/xnu-slot-$CHOSEN; R=$TW/repo; SLOT_TAG="$T-slot$CHOSEN"
+	mkdir -p "$TW"
+	date +%s > "$TW/.last-used"; echo "$REF" > "$TW/.last-ref"
+	export XNU_SLOT_DIR=$TW XNU_SLOT_IDX=$CHOSEN XNU_SLOTS=$NSLOTS
+else
+	TW=$WORK/$T; R=$TW/repo
+	mkdir -p "$TW"
+	exec 9>"$TW.lock"; flock -w 1800 9 || die "another $T build is still running"
+fi
 START=$(date +%s)
 
 # ---- source at REF ----
 # REF "agent/stage/NAME.bundle/BRANCH" (bundle path under $P) builds BRANCH from a git bundle instead of GitHub (commit not pushed yet)
 case $REF in *.bundle/*) REPO_URL=$P/${REF%%.bundle/*}.bundle; REF=${REF#*.bundle/}; [ -f "$REPO_URL" ] || die "no bundle $REPO_URL";; esac
-[ -d "$MIRROR" ] || git init -q --bare "$MIRROR"
-git -C "$MIRROR" fetch -q "$REPO_URL" "+$REF:refs/lb/$T" || die "cannot fetch $REF"	# per target: parallel builds
-SHA=$(git -C "$MIRROR" rev-parse "refs/lb/$T")
+(
+	flock -w 120 7 || die "mirror fetch lock timeout"
+	[ -d "$MIRROR" ] || git init -q --bare "$MIRROR"
+	git -C "$MIRROR" fetch -q "$REPO_URL" "+$REF:refs/lb/$SLOT_TAG" || die "cannot fetch $REF"
+) 7>"$SRC/ios-redfin.mirror.lock" || exit 1
+SHA=$(git -C "$MIRROR" rev-parse "refs/lb/$SLOT_TAG")
 [ -d "$R/.git" ] || git clone -q --shared --no-checkout "$MIRROR" "$R"
 git -C "$R" fetch -q "$MIRROR" "$SHA" && git -C "$R" checkout -q -f "$SHA" && git -C "$R" clean -fdxq -e work/ || die "checkout $SHA"
 SAFE=$(echo "$REF" | tr '/' '_')
@@ -221,10 +262,12 @@ build_hmetal-mesa() {
 }
 
 # ---- xnu (xnu.yml) ----
+install_xnu_wrappers() { mkdir -p "$LBIN"; for f in "$HERE"/bin/*; do install -m755 "$f" "$LBIN/"; done; }
 build_xnu() {	# the kernel source of REF: xnu/src (git tree) when the branch has it, else the old xnu/patches series
+	install_xnu_wrappers
 	if [ -f "$R/xnu/src/Makefile" ]; then XNU_TREE=$R XNU_TREE_PATH=xnu/src bash "$HERE/xnu.sh" "$R" "$OUT"
 	else bash "$HERE/xnu.sh" "$R" "$OUT"; fi; }
-build_xnu-tree() { XNU_TREE=$R bash "$HERE/xnu.sh" "$R" "$OUT"; }
+build_xnu-tree() { install_xnu_wrappers; XNU_TREE=$R bash "$HERE/xnu.sh" "$R" "$OUT"; }
 
 LOG=$OUT/build.log
 say "log -> ${LOG#$P/}"

@@ -3,5 +3,15 @@
 # arm64e.x1 .tbd stubs and links arm64 against them; Ubuntu's ld64.lld cannot). The caller gives -target/-isysroot.
 # Linker flags only when linking: meson's checks use -Werror=unused-command-line-argument.
 LDDIR=${XTOOL_LD_DIR:-$HOME/.swiftpm/swift-sdks/darwin.artifactbundle/toolset/bin/orig}
-for a in "$@"; do case $a in -c|-E|-S|-M|-MM|-fsyntax-only|-emit-llvm|--version|-print-*|-v) exec clang++ "$@";; esac; done
+for a in "$@"; do
+	case $a in
+	-c)
+		if [ "${PA_CCACHE:-1}" != 0 ] && command -v ccache >/dev/null 2>&1; then
+			exec ccache clang++ "$@"
+		fi
+		exec clang++ "$@";;
+	-E|-S|-M|-MM|-fsyntax-only|-emit-llvm|--version|-print-*|-v)
+		exec clang++ "$@";;
+	esac
+done
 exec clang++ -fuse-ld=lld -B"$LDDIR/" "$@"

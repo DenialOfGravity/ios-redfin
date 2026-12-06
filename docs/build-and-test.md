@@ -13,21 +13,25 @@ Everything builds in WSL, no Mac needed (`tools/agent/localbuild/`). Results lan
 | Daemons and phone tools | `phone/*` | `pa build userland <branch>` |
 | Shim | `shim/` | `pa build shim <branch>` |
 
-Builds run in the background: `pa build-jobs` lists them, the log is in `$P/builds/logs/`. The kernel build applies
-the private camera overlay when `private/camera/kernel/series/` exists (only on the owner's PC); the build's
-`BUILD.txt` says whether it did.
+Builds run in the background: `pa build-jobs` lists them, the log is in `$P/builds/logs/`. `xnu` builds use a 2-slot
+isolated-`DSTROOT` pool (`$WORK/xnu-slot-{0,1}`) backed by `ccache` (`$BR/ccache`), so two agents compiling different
+kernel branches run concurrently without thrashing incremental objects. The kernel build snapshots the private camera
+overlay cleanly from `private/camera` git `HEAD` (`--camera-ref <ref>` for camera tasks); `BUILD.txt` records the SHA.
 
-## Put it on the phone
+## Put it on the phone (concurrent multi-agent pipeline, `HK-05`)
 
-- **Kernel:** `pa cycle NAME SRC [BASE] [CMDLINE_FILE] [settle=S] [-- CHECK]` builds SRC (a branch or commit), makes
-  image NAME on the flashed baseline, boots it from RAM, waits for iOS, reads the kernel log (panic/CRASH counts) and
-  runs CHECK on the phone. `pa cycle-wait` blocks until it ends. Then `pa snap --short` must say `verified`.
-  See [boot.md](boot.md).
-- **Anything installed in iOS** (Metal bundle, daemons, plists, flag files): through the phone-state manifest only.
-  Edit `state/redfin.toml` in your worktree, then `state apply --manifest ~/wt/<ID>/state/redfin.toml --dry-run`, then
-  without `--dry-run`. It installs only what drifted, restarts only the named processes and verifies the result. For a
-  quick test: `pa put LOCAL REMOTE` (a recorded temporary install; `pa revert`, or `pa keep KEY --manifest FILE` to make
-  it permanent). Never write a file on the phone in place: [state/README.md](../state/README.md) says why.
+- **One-shot build + deploy + partitioned check (preferred when multiple agents are active):**
+  `pa test submit --task <ID> --ref task/<ID> --layer xnu|userland|hmetal|none [--manifest ~/wt/<ID>/state/redfin.toml] [--class shared|daemon:NAME|screen|perf] [--oslog PROC] [--klog-grep RE] --wait -- "<check>"`
+  Builds on the host first (no phone lock), mounts a userspace overlay or joins the next coalesced kernel train boot,
+  runs `<check>` under the requested resource lock, and writes a time-sliced `result.json` + `klog-slice.txt` under
+  `logs/jobs/<JOB_ID>/` (stamping any co-resident patches; pass `--isolated` to re-verify on clean `main + task/<ID>`).
+- **Kernel:** `pa train enqueue <ID> --ref task/<ID>` + `pa train boot` packs non-conflicting kernel branches
+  (`tools/agent/subsystems.toml`, `20 s` idle + `45 s` build-grace coalesce window) into one `rtr-NNNN` RAM image,
+  publishes `refs/trains/rtr-NNNN` for `ctx`, and auto-bisects on boot panic so healthy branches stay up. Single-branch
+  `pa cycle NAME SRC [BASE] [CMDLINE_FILE] [settle=S] [-- CHECK]` still works as before. See [boot.md](boot.md).
+- **Anything installed in iOS** (Metal bundle, daemons, plists, flag files): use composable task overlays while sharing
+  the phone (`pa overlay add <ID> --manifest ~/wt/<ID>/state/redfin.toml`, `pa overlay put/set`, `pa overlay drop <ID>`),
+  or full `state apply` once merged to `main`. Never write a file on the phone in place: [state/README.md](../state/README.md) says why.
 
 ## Check it
 
