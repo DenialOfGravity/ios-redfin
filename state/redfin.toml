@@ -23,16 +23,18 @@ note_dsp05 = "2026-12-05 (DSP-05): HakiosMetal reads canvas size from IOMobileFr
 note_dsp06 = "2026-12-06 (DSP-06): AppleM2ScalerCSCDriver (IOSurfaceAccelerator) live by default on SM7250 VIG1->LM2->PP2->[CDM0]->CTL1->WB2 with 16x64MB RW MDP SMMU slots, non-spinning WB2_DONE wait (300us spin + 1ms IOSleep), 4K horizontal striping, 16.16 phase init, async Mach completions, and fast CPU fallback; permanent VIG1 isolation on DMA0 (restore-dma0, DSP-07 A.1), Photos DMA0 multi-layer surface gate, and DSP-07 A.2/B.1(IGC)/B.3-B.6 folded in; STR-12 and GPU-16 spun off."
 
 note_gpu16 = "2026-12-06 (GPU-16): kernel scatter-gather GPU pool fallback (IOMultiMemoryDescriptor per-chunk VM_WIMG_WCOMB), FIFO fReuse[16], cap/reserve 320/128 MB, kern.sweet_gpu_pool_avail_mb sysctl, IOSurface seed bump on GPU writes (SweetSurfaceCoh) + skip redundant FB dcache clean when GPU-coherent, sweetsurf10=1 extended to Safari/WebKit.GPU ('w30r'/'b3a8' -> 1-plane 'BGRA'); HakiosMetal xrDecoded_.clear() + post-submit xrPublish + HM_YCBCR_SYNC=3 + 96MB decoded-copy LRU + un-gated low-pool cacheDrop/heapTrim + 5s XPC idle purge + dc cvac on IOSurface replace + Measure 1x MSAA depth storeAction downgrade; removed Safari HM_CA_B3A8=0 regression, set backboardd HM_RT_CACHE=32 + IDLE_S=10, allowed '*' in mtl2-clients."
+note_dsp07 = "2026-12-06 (DSP-07): SweetSurface IOSurfaceYCbCrMatrix parsing (create props + SetBulkAttachments) + VIG0 dynamic BT.601/BT.709 CSC_10BIT; publishScalingLimits(true) clamps MaxSrcRectWidth=2560 + symmetric p scaling 0; presentGPU/presentGPULayers/presentCPU NV12 fallback conversion (unblocks Photos 1080p/4K playback); asymmetric dsphase=1 guarded off (wedges SM7250 CTL0/INTF1); p mdp dump/ssplit/dma/dmalin fixed; DMA0-2-aware pmemsnap + pa shot / pa-session / p4-shot; stale UIKit.plist.dsp02-orig removed."
+note_gpu18 = "2026-12-06 (GPU-18): HakiosMetal task_GPU-18-7492924496 = compactUbos() remapping sparse high UBOs (20..34) into A620 20-slot ST6_UBO table (cache format 3->4) + MTLVertexStepFunctionConstant (Google Maps 0 refusals); deferred CPU-staged UBWC freshenDeferred() + GMEM mid-split DontCare depth/stencil store + per-buffer Kernel::bufferWriteMask stopping ycbcr_decode '420f' IOSurface seed churn (Photos 0 splits, constant seed, -35% GPU busy); Safari >360p YouTube root-caused to stock iOS 16.7 AVStreamDataParser iPad-only MSE gate; hands-on owner eyeball tracked in RES-02."
 
 # What runs: image/kernel/cmdline. Never applied by state.py (no reboots): `cycle` / `boot` do that; diff checks kern.uuid and kern.bootargs.
 [boot]
-image = "rstr03k"
-base = "rtel13a"
-kernel_dir = "builds/xnu/task_STR-03-9b8d3c561f"
+image = "rtr-0007"
+base = "rstr03k"
+kernel_dir = "builds/xnu/task_DSP-07-54e2915c9d"
 kernel_branch = "main"
-kernel_sha = "9b8d3c561f"
-kernel_uuid = "11B5DEFB-9484-380F-8856-563B7AD8B8BE"
-cmdline_file = "rstr03k/rstr03k.cmdline"
+kernel_sha = "54e2915c9d"
+kernel_uuid = "3B9F4BAA-D6D7-3EBB-801D-409B98E34A22"
+cmdline_file = "rtr-0007/rtr-0007.cmdline"
 bootargs = "debug=0xc serial=3 cpus=8 rd=ufsroot0 ufsrw=1 rootrw=1 unentitled_ios_sim_launch=1 ignition_level=1 launchd_unsecure_cache=1 wdt=-1 sweetfb_noconsole=1 sweetfb_hz=90 sweetusb=2 sweetgpufreq=4 sweetbattery=1 sweetgpu=1 sweetmtl=2 sectouch=1 sweethaptic=2 sweetbl=1 sweetnull=backboardd sweettorch=2 sweetcam=2 sweetcamdev=1 flamecpufreq=2 sweetbig=2 adsp=2 adsp_sleep=1 sndgpio=1 sound=4 mic=1 micgain=51 sweetbtnub=7 btbridge=1 sweetfbx=263 sectouchx=0xd sweetfbflip=1 sweetgov=4060 sweetrtcoff=1792779327 xram=15 sweetabp=15 sweetbb=31 sweetufs=15 sweetubwc=2 sweettouchid=1 sweetui90=29"
 
 # The boot slot: what a power press or a reset brings back. Changes only when the owner flashes (`pa flashed NAME --manifest FILE`); diff reports it apart from [boot], never as drift.
