@@ -664,7 +664,7 @@ def manifest_paths(m):
         out[l['path']] = 'link'
     for f in m.get('flag', []):
         out[f['path']] = 'flag'
-    if m.get('sysctl'):
+    if 'sysctl' in m:   # an empty [sysctl] (KMV-08) still manages the conf: header only
         out['/var/local/sweet-sysctl.conf'] = 'sysctl-conf'
     return out
 
@@ -832,7 +832,7 @@ def compute_diff(m, d):
             if got and data is not None and not got[0]:
                 det = short_delta(data.decode(errors='replace'), got[1].decode(errors='replace'))
             dr.add(kind, p, det or f'{have[:12]} != {want[:12]}', fix='write' if data is not None else None)
-    if m.get('sysctl'):
+    if 'sysctl' in m:
         p = '/var/local/sweet-sysctl.conf'
         got = parse_sysctl_conf(d.content.get(p, (0, b''))[1].decode(errors='replace')) if p in d.files else None
         want = {k: int(v) for k, v in m['sysctl'].items()}
@@ -2260,7 +2260,7 @@ def _apply_effective_delta(tp, base_m, old_ov, new_ov, active_after, *, no_resta
 
     # 3) Always keep /var/local/sweet-sysctl.conf synced to composed [sysctl] when boot sysctls were touched
     touched_boot_sc = bool((old_ov or {}).get('sysctls') or (new_ov or {}).get('sysctls'))
-    if touched_boot_sc and composed.get('sysctl'):
+    if touched_boot_sc and 'sysctl' in composed:
         sc_bytes = sysctl_conf_text(composed).encode()
         r, _ = tp.write(sc_bytes, '/var/local/sweet-sysctl.conf', '644', '0:0')
         failed += r != 0
