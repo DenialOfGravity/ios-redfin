@@ -17,18 +17,13 @@
  *   29     fps colour: green >= 80, yellow >= 50, red below
  * FPS: kern.sweet_fb_frames (xnu 1060: frames that reached the panel, panel buffer + direct scanout), per interval.
  * Without that sysctl (older kernels): this process's CADisplayLink callback rate ("dl"), which is only an estimate.
- *
- * SpringBoard also runs `/var/local/bin/sweetctl boot-apply --once` 5 s after it starts (the kern.sweet_* values the
- * user pinned in SweetControl), so pinned values come back after every reboot without a launchd change.
  */
 #import <Foundation/Foundation.h>
 #import <QuartzCore/QuartzCore.h>
 #import <UIKit/UIKit.h>
 #include <mach/mach.h>
 #include <notify.h>
-#include <spawn.h>
 #include <sys/sysctl.h>
-#include <sys/wait.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -37,9 +32,6 @@
 
 #define HUD_NOTIFY	"org.iosonpixel.sweethud"
 #define HUD_FILE	"/var/local/sweethud"
-#define SWEETCTL	"/var/local/bin/sweetctl"
-
-extern char **environ;
 
 static uint64_t hud_state;
 static int hud_is_sb;
@@ -285,7 +277,7 @@ hud_reload(void)
 }
 
 static void
-sb_restore_and_boot_apply(void)
+sb_restore_hud(void)
 {
 	/* the state does not survive a reboot: SpringBoard puts back the file's (unless something set one already) */
 	FILE *f = fopen(HUD_FILE, "r");
@@ -307,14 +299,6 @@ sb_restore_and_boot_apply(void)
 				notify_post(HUD_NOTIFY);
 			}
 			notify_cancel(tok);
-		}
-	}
-	if (access(SWEETCTL, X_OK) == 0) {
-		pid_t pid;
-		char *argv[] = { (char *)SWEETCTL, (char *)"boot-apply", (char *)"--once", NULL };
-		if (posix_spawn(&pid, SWEETCTL, NULL, NULL, argv, environ) == 0) {
-			int stv;
-			waitpid(pid, &stv, 0);
 		}
 	}
 }
@@ -339,7 +323,7 @@ hud_init(void)
 	}];
 	if (hud_is_sb) {
 		dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC), dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
-			sb_restore_and_boot_apply();
+			sb_restore_hud();
 		});
 	}
 }
