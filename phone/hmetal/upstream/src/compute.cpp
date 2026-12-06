@@ -692,9 +692,11 @@ bool CommandBuffer::dispatchAny(const Kernel& k, const uint32_t* groups, const B
         i += 1 + h.count;
     }
     stampEnd();
-    for (const Binding& bb : bindings.buffers) {
+    for (size_t i = 0; i < bindings.buffers.size(); i++) {
+        const Binding& bb = bindings.buffers[i];
         if (bb.buffer != nullptr) {
-            use(*bb.buffer, true);
+            const bool writes = i >= 64 || ((k.bufferWriteMask >> i) & 1ull) != 0;
+            use(*bb.buffer, writes);
         }
     }
     if (scratch != nullptr) use(*scratch, true);

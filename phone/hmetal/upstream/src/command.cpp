@@ -905,6 +905,9 @@ void CommandBuffer::waitUntilCompleted() {
 }
 
 CommandBuffer::~CommandBuffer() {
+    for (const FreshenLate& f : freshenLate_) {
+        if (f.tex != nullptr) f.tex->markStale();
+    }
     // (a buffer never completed may be destroyed with the GPU still on it -- an error -- and its stamps are then not
     // given back; one that completed has had its readers; nor a quarantined one whose queue ref was dropped)
     if (finished_ && owner_ != nullptr) {
@@ -1316,6 +1319,11 @@ void CommandQueue::submit(std::shared_ptr<CommandBuffer> cb) {
         cb->ycbcrPublish(sent->status() != CommandBuffer::kError);
     } else {
         cb->ycbcrPublish(false);
+    }
+    // (GPU-18) CPU-replaced UBWC-staged textures sampled mid-pass: copy staging -> UBWC before this buffer runs
+    if (std::shared_ptr<CommandBuffer> pre = cb->freshenDeferred()) {
+        pre->preFor_ = cb;
+        submit(std::move(pre));
     }
     // (redfin) the GPU's own start and end: the counter into a piece of this buffer's, first and after the idle above
     uint32_t pre[4] = {}, post[4] = {};

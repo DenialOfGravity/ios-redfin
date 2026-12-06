@@ -1451,6 +1451,7 @@ bool fillKernel(Translation& t, const KernelHome& out, uint32_t highestSampler, 
         return refuse(why, std::string(t.name()) + " counts " + std::to_string(numSamp) + " textures and images: NSAMP holds 31");
     }
     out.name = t.nir->info.name ? t.nir->info.name : "kernel";
+    uint64_t bufWriteMask = 0;
     for (unsigned i = 0; i < t.info.num_resources; i++) {
         const air_resource& r = t.info.resources[i];
         Resource::Kind kind = r.kind == AIR_RESOURCE_CONSTANT_BUFFER   ? Resource::kConstantBuffer
@@ -1459,6 +1460,10 @@ bool fillKernel(Translation& t, const KernelHome& out, uint32_t highestSampler, 
                               : r.kind == AIR_RESOURCE_TEXTURE         ? Resource::kTexture
                               : r.kind == AIR_RESOURCE_IMAGE           ? Resource::kImage
                                                                        : Resource::kSampler;
+        if (kind == Resource::kDeviceBuffer && (r.write || r.ir_write)) {
+            if (r.index < 64) bufWriteMask |= 1ull << r.index;
+            if (r.argbuf_set != ~0u && r.argbuf_set < 64) bufWriteMask |= 1ull << r.argbuf_set;
+        }
         Resource res{};
         res.kind = kind; res.index = r.index; res.sizeBytes = r.size; res.read = r.read; res.write = r.write; res.irWrite = r.ir_write;
         res.typeName = r.type_name ? r.type_name : "";
@@ -1552,6 +1557,21 @@ bool fillKernel(Translation& t, const KernelHome& out, uint32_t highestSampler, 
     k.constantDataUbo = cs->consts_ubo.idx >= 0 ? uint32_t(cs->consts_ubo.idx) + 1 : 0;
     k.uboMapped = t.uboMapped ? 1 : 0;
     for (uint32_t i = 0; i < kMaxHwUbos; i++) k.uboMap[i] = t.uboMapped ? t.uboMap[i] : 0;
+    // (GPU-18) If NIR emits untyped global pointer stores, conservatively mark all buffers writable.
+    if (t.nir != nullptr) {
+        nir_foreach_function_impl(impl, t.nir) {
+            nir_foreach_block(block, impl) {
+                nir_foreach_instr(instr, block) {
+                    if (instr->type != nir_instr_type_intrinsic) continue;
+                    const nir_intrinsic_op op = nir_instr_as_intrinsic(instr)->intrinsic;
+                    if (op == nir_intrinsic_store_global || op == nir_intrinsic_global_atomic || op == nir_intrinsic_global_atomic_swap) {
+                        bufWriteMask = ~0ull;
+                    }
+                }
+            }
+        }
+    }
+    k.bufferWriteMask = bufWriteMask;
     k.name = out.name.c_str();
     k.source = "";
     return true;

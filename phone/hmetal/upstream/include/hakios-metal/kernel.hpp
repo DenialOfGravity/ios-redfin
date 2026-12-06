@@ -170,9 +170,11 @@ struct Kernel {
     // field, which leaves it zero, says none.
     uint32_t constantDataUbo;
     // (GPU-18) Dense hardware UBO slot (0..kMaxHwUbos-1) -> Bindings::buffers index when uboMapped != 0.
-    // Trailing fields zero-initialize in pre-GPU-18 Kernel fixtures (uboMapped == 0 -> identity slot == buffer index).
+    // Trailing fields default-initialize in pre-GPU-18 Kernel fixtures (uboMapped == 0 -> identity slot == buffer index;
+    // bufferWriteMask == ~0ull -> conservative write-all for unannotated hand-assembled kernels).
     uint8_t uboMap[kMaxHwUbos] = {};
     uint8_t uboMapped = 0;
+    uint64_t bufferWriteMask = ~0ull;   // bit i: buffer slot i may be written by this kernel/stage
 };
 
 } // namespace hakios::metal

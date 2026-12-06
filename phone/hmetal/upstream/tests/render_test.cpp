@@ -3070,6 +3070,65 @@ TEST(a_compressed_texture_is_copied_in_before_a_draw_samples_it_after_its_rows_c
     CHECK_EQ(copiesFor(1), 0u);
     CHECK(ct->replace(0, 0, 16, 16, rows.data(), 256 * 4, &why));
     CHECK_EQ(copiesFor(1), 1u);
+    // (GPU-18) CPU-replaced compressed texture sampled mid-pass defers freshen into a pre-submit buffer instead of
+    // splitting an open GMEM pass, and encodeGmem bit 8 forces depth store on mid-encoder splits even when DontCare.
+    {
+        CHECK(ct->replace(0, 0, 16, 16, rows.data(), 256 * 4, &why));
+        const uint32_t before = r.fake->stats().ubwcCopies;
+        auto cb = r.queue->commandBuffer();
+        cb->setGmem(true);
+        RenderPass p1 = pass;
+        p1.load = LoadAction::kClear;
+        RenderPass p2 = p1;
+        p2.load = LoadAction::kLoad;
+        CHECK(cb->draw(flatProgram(), p1, wholeDraw(6), Bindings{}, Bindings{}));
+        CHECK(cb->draw(texProgram(), p2, wholeDraw(6), Bindings{}, fsb));
+        cb->commit();
+        cb->waitUntilCompleted();
+        CHECK(cb->status() == CommandBuffer::kCompleted);
+        CHECK_EQ(cb->counts().gmemPasses, 1u);
+        CHECK_EQ(cb->counts().passes, 1u);
+        CHECK_EQ(r.fake->stats().ubwcCopies - before, 1u);
+
+        TextureDesc dd;
+        dd.format = PixelFormat::kDepth32Float;
+        dd.width = t->width();
+        dd.height = t->height();
+        dd.usage = kTextureUsageRenderTarget;
+        auto dep = Texture::make(*r.gpu, dd, &why);
+        CHECK(dep != nullptr);
+        if (dep != nullptr) {
+            RenderPass dp = p1;
+            dp.depth = dep.get();
+            dp.depthLoad = LoadAction::kClear;
+            dp.depthStore = StoreAction::kDontCare;
+            render::GmemPlan plan{};
+            plan.binW = 64; plan.binH = 64; plan.cols = 1; plan.rows = 1;
+            plan.area[0] = 0; plan.area[1] = 0; plan.area[2] = 63; plan.area[3] = 63;
+            plan.base[0] = 0; plan.depthBase = 64 * 64 * 4;
+            auto countDepthStores = [&](uint32_t storeMask) {
+                pm4::Stream s;
+                render::encodeGmem(s, dp, plan, {}, 0x100000, render::Options{}, 0, storeMask, false);
+                uint32_t n = 0;
+                const auto& sw = s.words();
+                for (size_t i = 0; i < sw.size();) {
+                    pm4::Header h = pm4::decode(sw[i]);
+                    if (h.kind == pm4::Header::kRegisters) {
+                        for (uint32_t k = 0; k < h.count; k++) {
+                            if (h.reg + k == a6xx::REG_A6XX_RB_BLIT_INFO &&
+                                sw[i + 1 + k] == a6xx::rbBlitInfo(a6xx::BLIT_EVENT_STORE, true, 0, true)) {
+                                n++;
+                            }
+                        }
+                    }
+                    i += 1 + h.count;
+                }
+                return n;
+            };
+            CHECK_EQ(countDepthStores(1u), 0u);
+            CHECK(countDepthStores(1u | (1u << 8)) >= 1u);
+        }
+    }
     CHECK_EQ(r.fake->stats().faults, 0u);
     if (r.fake->stats().faults) std::printf("       %s\n", r.fake->stats().lastFault.c_str());
 }

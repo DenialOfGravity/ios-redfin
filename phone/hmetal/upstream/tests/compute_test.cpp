@@ -1453,4 +1453,19 @@ TEST(a_kernel_longer_than_the_instruction_cache_gets_the_instrlen_workaround) {
         CHECK(f.ok);
         CHECK(f.findReg(a6xx::REG_A6XX_SP_FS_INSTRLEN) != size_t(-1));
     }
+    // (GPU-18) bufferWriteMask keeps read-only compute input buffers (e.g. ycbcr_decode's YCbCr IOSurface)
+    // marked read-only so the kernel does not spuriously bump their IOSurface seed every frame.
+    {
+        Kernel km = kernels::chain160_air;
+        km.bufferWriteMask = 1ull << 0;   // only buffer 0 (out) is written; buffer 1 (c) is read-only
+        const uint64_t gOut0 = out->writeGen();
+        const uint64_t gC0 = c->writeGen();
+        auto cb = r.queue->commandBuffer();
+        CHECK(cb->dispatch(km, kGroups16, local, {Binding{out.get(), 0}, Binding{c.get(), 0}}));
+        cb->commit();
+        cb->waitUntilCompleted();
+        CHECK(cb->status() == CommandBuffer::kCompleted);
+        CHECK(out->writeGen() > gOut0);
+        CHECK_EQ(c->writeGen(), gC0);
+    }
 }

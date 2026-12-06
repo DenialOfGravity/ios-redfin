@@ -3358,8 +3358,8 @@ void encodeGmem(pm4::Stream& stream, const RenderPass& pass, const GmemPlan& pla
             for (uint32_t i = 0; i < kMaxColorOutputs; i++) {
                 if ((store >> i) & 1) blit(i, BLIT_EVENT_STORE);
             }
-            if (pass.depth != nullptr && pass.depthStore == StoreAction::kStore) blitDepth(BLIT_EVENT_STORE);
-            if (pass.stencil != nullptr && pass.stencilStore == StoreAction::kStore) blitStencil(BLIT_EVENT_STORE);
+            if (pass.depth != nullptr && (pass.depthStore == StoreAction::kStore || ((store >> 8) & 1))) blitDepth(BLIT_EVENT_STORE);
+            if (pass.stencil != nullptr && (pass.stencilStore == StoreAction::kStore || ((store >> 9) & 1))) blitStencil(BLIT_EVENT_STORE);
             if (o.gmemTileWfi) stream.waitForIdle();
             command1(stream, CP_SET_MARKER, setMarker0(RM6_BIN_RENDER_END));
             crumb(0x400 + ty * plan.cols + tx);
@@ -5230,6 +5230,11 @@ bool CommandBuffer::draw(const Program& program, const RenderPass& passGiven, co
         joins = false;
         open_->goesOn = true;
     }
+    if (!joins && open_ != nullptr && open_->gmem &&
+        ((open_->pass.depth != nullptr && open_->pass.depth == pass.depth && pass.depthLoad == LoadAction::kLoad) ||
+         (open_->pass.stencil != nullptr && open_->pass.stencil == pass.stencil && pass.stencilLoad == LoadAction::kLoad))) {
+        open_->goesOn = true;
+    }
     if (!joins) {
         // (redfin hmv4) why a pass on the same target as the last did not go on (CommandBuffer::passSplits)
         const Texture* before = open_ != nullptr ? open_->pass.color0 : lastClosed_;
@@ -5767,10 +5772,12 @@ bool CommandBuffer::draw(const Program& program, const RenderPass& passGiven, co
     }
     counts_.draws++;
     if ((profile_ || tuning_) && !profiled_.empty()) profiled_.back().draws++;
-    // a stage with device buffers may write them (ldib's table is stib's): its whole table is used for writing
-    for (const auto& [b, writes] : {std::pair<const Bindings*, bool>{vsb, program.vs.k.numSsbos != 0}, {fsb, program.fs.k.numSsbos != 0}}) {
-        for (const Binding& x : b->buffers) {
+    // a stage with device buffers may write them (ldib's table is stib's): respect per-slot bufferWriteMask
+    for (const auto& [k, b] : {std::pair<const Kernel*, const Bindings*>{&program.vs.k, vsb}, {&program.fs.k, fsb}}) {
+        for (size_t i = 0; i < b->buffers.size(); i++) {
+            const Binding& x = b->buffers[i];
             if (x.buffer != nullptr) {
+                const bool writes = k->numSsbos != 0 && (i >= 64 || ((k->bufferWriteMask >> i) & 1ull) != 0);
                 use(*x.buffer, writes);
             }
         }
@@ -5815,6 +5822,29 @@ bool CommandBuffer::blit(const Texture& src, uint32_t srcLevel, render::BlitRect
 bool CommandBuffer::freshen(const Bindings& b, const render::Options& options) {
     for (const Texture* t : b.textures) {
         if (t == nullptr || t->staging() == nullptr || !t->takeStale()) continue;
+        // (GPU-18) If a render pass is already open and nothing earlier in this command buffer wrote staging_ on the GPU
+        // (it was updated by CPU Texture::replace() before this buffer), defer the UBWC blit to a pre-submit command buffer
+        // so we do not split an open GMEM pass mid-encoder (Photos thumbnail pop-in).
+        bool gpuWroteStaging = false;
+        if (open_ != nullptr && t->staging()->buffer() != nullptr) {
+            const Bo* bo = &t->staging()->buffer()->bo();
+            for (const BoUse& u : uses_) {
+                if (u.write && u.bo == bo) {
+                    gpuWroteStaging = true;
+                    break;
+                }
+            }
+        }
+        if (open_ != nullptr && !gpuWroteStaging) {
+            if (std::shared_ptr<Texture> self = Texture::byResourceId(t->resourceId())) {
+                freshenLate_.push_back(FreshenLate{self, options});
+                keepAlive(self);
+                if (self->buffer() != nullptr) keep(self->buffer());
+                if (self->staging() != nullptr && self->staging()->buffer() != nullptr) keep(self->staging()->buffer());
+                continue;
+            }
+        }
+        if (open_ != nullptr) open_->goesOn = true;   // mid-encoder split: preserve DontCare color/depth/stencil
         const render::BlitRect all{0, 0, t->width(), t->height()};
         if (!blitInto(*t->staging(), 0, all, *t, 0, all, false, options)) {
             t->markStale();
@@ -5822,6 +5852,20 @@ bool CommandBuffer::freshen(const Bindings& b, const render::Options& options) {
         }
     }
     return true;
+}
+
+std::shared_ptr<CommandBuffer> CommandBuffer::freshenDeferred() {
+    if (freshenLate_.empty()) return nullptr;
+    std::shared_ptr<CommandBuffer> pre = queue_.commandBuffer();
+    for (const FreshenLate& f : freshenLate_) {
+        if (f.tex == nullptr || f.tex->staging() == nullptr) continue;
+        const render::BlitRect all{0, 0, f.tex->width(), f.tex->height()};
+        if (!pre->blitInto(*f.tex->staging(), 0, all, *f.tex, 0, all, false, f.options)) {
+            f.tex->markStale();
+        }
+    }
+    freshenLate_.clear();
+    return pre->counts().copies != 0 ? pre : nullptr;
 }
 
 bool CommandBuffer::blitInto(const Texture& src, uint32_t srcLevel, render::BlitRect s, const Texture& dst, uint32_t dstLevel, render::BlitRect d, bool linear,
@@ -6831,6 +6875,8 @@ void CommandBuffer::closePass(bool lazy) {
         }
         // (upstream 6d7ddb062) hardware binning grid starts at (0,0); partial-screen tiled passes must not use visibility streams
         logLoad = load, logStore = store;
+        if (open_->pass.depth != nullptr && (open_->pass.depthStore == StoreAction::kStore || open_->goesOn)) store |= 1u << 8;
+        if (open_->pass.stencil != nullptr && (open_->pass.stencilStore == StoreAction::kStore || open_->goesOn)) store |= 1u << 9;
         uint64_t vsc = 0;
         if ((open_->options.gmemBinning || gmemBinning_) && queue_.binningOk() && plan.x0 == 0 && plan.y0 == 0) {
             std::shared_ptr<Buffer> v = queue_.vscBuffer(&why);
