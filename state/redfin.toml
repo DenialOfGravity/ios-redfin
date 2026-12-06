@@ -389,12 +389,12 @@ note = "vmd disabled 2026-10-29; job restored into /System/Library/xpc/launchd.p
 
 [[file]]
 path = "/System/Library/xpc/launchd.plist"
-source = "state/files/str11/launchd.plist.sweetipad"
-sha256 = "ff6b675891cc0c2ec5cf4c45bd434f42704030ddf13832a41f72485a36f80d0e"
+source = "state/files/kmv07/launchd.plist"
+sha256 = "8a12649403cc0947ae231214d70d1a9c8aec3dec7008966bcf13d8bfbe3ca4c6"
 mode = "644"
 owner = "0:0"
 restart = "reboot"
-note = "Apple's launchd.plist (binary) + the org.iosonpixel jobs, com.apple.biometrickitd.mesa (Touch ID, 2026-11-18) and com.redfin.sweetfpcd (phone/fpc, ws-fpcd-d); made by tools/launchd-add-job.py from the phone copy (state/files/tid-i/launchd.plist-phone-1bca506365); 2026-11-19 + org.iosonpixel.sweetlocd; 2026-11-20 + org.iosonpixel.venusd; 2026-11-24 + com.apple.voicemail.vmd restored (9a22e4d834); 2026-11-24 + org.iosonpixel.sweetearly (phone/boot/org.iosonpixel.sweetearly.plist, root Nice -20); 2026-12-02 + com.apple.fairplayd.H2 restored (STR-03); 2026-12-04 + org.iosonpixel.sweetipad (STR-11)"
+note = "Apple's launchd.plist (binary) + the org.iosonpixel jobs, com.apple.biometrickitd.mesa (Touch ID, 2026-11-18) and com.redfin.sweetfpcd (phone/fpc, ws-fpcd-d); made by tools/launchd-add-job.py from the phone copy (state/files/tid-i/launchd.plist-phone-1bca506365); 2026-11-19 + org.iosonpixel.sweetlocd; 2026-11-20 + org.iosonpixel.venusd; 2026-11-24 + com.apple.voicemail.vmd restored (9a22e4d834); 2026-11-24 + org.iosonpixel.sweetearly (phone/boot/org.iosonpixel.sweetearly.plist, root Nice -20); 2026-12-02 + com.apple.fairplayd.H2 restored (STR-03); 2026-12-04 + org.iosonpixel.sweetipad (STR-11); 2026-12-06 - org.iosonpixel.fstypeovr (KMV-07: the kernel reports the root as apfs from mountroot)"
 
 [[file]]
 path = "/var/local/bin/a2s"
@@ -478,13 +478,6 @@ owner = "0:0"
 path = "/var/local/bin/flingtrace2.sh"
 source = "agent/tmp/flingtrace2.sh"
 sha256 = "b1059dde80b9c4c86ed1abeb1ca08daa68f529703328de3bfcb686e4e22641b6"
-mode = "755"
-owner = "0:0"
-
-[[file]]
-path = "/var/local/bin/fstypeovr"
-source = "agent/stage/fstypeovr"
-sha256 = "2ba42b9e77fd62da209e148f3311dfdbd58e93e66112bc5b146aea0518dcbffb"
 mode = "755"
 owner = "0:0"
 
@@ -801,13 +794,6 @@ target = "userland"
 ref = "privr-pm"
 sha = "6cf7951afc"
 note = "2026-11-25 (1308): auto_up() returns 0 early when kern.sweet_wlan_kernel=1 (WCN3990 Wi-Fi driver in XNU). Previous e9a91ce2."
-
-[[file]]
-path = "/var/local/lib/FPAPFS.dylib"
-source = "agent/stage/FPAPFS.dylib"
-sha256 = "8a3d315a26c7ba07b07f96a1ceddfdb9be66ceb85af1a1c97bd0c010c8af9d15"
-mode = "644"
-owner = "0:0"
 
 [[file]]
 path = "/var/local/lib/SweetFPS.dylib"
@@ -1744,6 +1730,14 @@ note = "empty marker file: sweetfpcd allows matching"
 
 
 # Must NOT exist. diff lists them while present; `apply --retire` moves them to /var/local/scratch/retired-DATE/.
+[[retired]]
+path = "/var/local/lib/FPAPFS.dylib"
+reason = "KMV-07 (owner OK 2026-12-06): the kernel reports the root as apfs from mountroot; the fstypeovr job and the unused FPAPFS interposer are gone"
+
+[[retired]]
+path = "/var/local/bin/fstypeovr"
+reason = "KMV-07 (owner OK 2026-12-06): the kernel reports the root as apfs from mountroot; the fstypeovr job and the unused FPAPFS interposer are gone"
+
 [[retired]]
 path = "/System/Library/xpc/launchd.plist.before-bt"
 reason = "pre-change backup: the git manifest history is the backup now"
