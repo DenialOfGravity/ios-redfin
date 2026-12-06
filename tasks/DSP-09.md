@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| State | doing |
+| State | done |
 | Owner | DSP-09/antigravity |
 | Branch | `task/DSP-09` (worktree `~/wt/DSP-09`) |
 | Priority | tier 3 of 4 |
@@ -64,3 +64,4 @@ Design, implement, and verify each of Parts A, B, and C cleanly on SM7250 DPU 6.
 
 ## Result log
 - 2026-12-06 18:25 DSP-09/antigravity [rtr-0009 (4C0FD015)]: starting: Part A (DMA2 HW corners), Part B (VIG0 P010 HDR), Part C (DS0/DS1 Display Zoom)
+- 2026-12-06 19:02 DSP-09/antigravity [rdsp09a (FC9F3A5D)]: merged: 0ddcacd4 (task/DSP-09 3b4c0c32) into main, promoted rdsp09a (FC9F3A5D, task_DSP-09-9da5f584f6) in state/redfin.toml (no drift, 11m smoke); Part A DMA2 SmartDMA TIME_MX HW corners (0 us CPU, UBWC/linear/NV12/2-layer, mdp-layers REC1), Part B VIG0 10-bit P010 (x420/xf20) + BT.2020 CSC_10BIT + SweetSurface CICP/EDR attachments + P010 fallback (90/90 HW + 4K fallback 0 drops; 8-bpc DSC & SweetVenus Main10 limits documented), Part C dynamic 320/360/375/390 pt canvas via DS0/DS1 + IOMFBSetCanvasSize sel 53 + p canvas / sweetfb_canvas (all 4 presets verified live 0 drops, D22AP Display Zoom MG gate documented); learnings L12-L14 recorded
