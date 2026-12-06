@@ -9,3 +9,7 @@ Evidence: STR-04 2026-12-03: KERN_PROCARGS2 on apsd showed no DYLD var with Envi
 ### L2 · 2026-12-06 11:16 · STR-12/claude · rgpu16c (B5AF667C) · observed
 launchd ignores JetsamProperties/JetsamMemoryLimit in a job of /System/Library/xpc/launchd.plist: org.iosonpixel.sweetipad with JetsamMemoryLimit 128 still got the 6 MB daemon default (active 6 non-fatal, inactive 6 fatal), and Apple accountsd (job 2000) runs at 20/10 MB. Our own daemons that need more: call memorystatus_control(MEMORYSTATUS_CMD_SET_MEMLIMIT_PROPERTIES=7, getpid(), ...) as root at start (sweetipa watch does, phone/tools/sweetipa.m raise_own_memlimit).
 Evidence: STR-12 on rgpu16c (B5AF667C) 2026-12-06: memlimit probe (cmd 8) after a reboot with the new launchd.plist: sweetipa 6/6 MB; after cmd 7 self-set: 128/128 fatal; jetsam reason ns 1 code 0x7 = JETSAM_REASON_MEMORY_PERPROCESSLIMIT
+
+### L3 · 2026-12-06 16:00 · KMV-07/claude · rtr-0009 (4C0FD015) · observed
+launchd mount phase 1 (mount -P 1) runs mount_hfs -u on / only while statfs(/) says hfs: that update is what made the root noatime (hot files off) and renamed it root_device -> /dev/ufsroot0. With f_fstypename apfs from mountroot it skips the root, so the kernel must mount it noatime and name it /dev/ufsroot0 itself (KMV-07 vfs_mountroot).
+Evidence: rstr03k klog: exec mount_hfs, /dev/ufsroot0 on / (hfs, local, journaled, noatime), MKB flags 0x1480d000; rtr-0004 (override, no fix): no mount_hfs, root_device on / (apfs, local, journaled), MKB 0x480d000; rtr-0005/0009 (fix): /dev/ufsroot0 (apfs, ..., noatime), 0x1480d000
