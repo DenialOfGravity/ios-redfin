@@ -623,14 +623,14 @@ sha = "a93b1bb869"
 
 [[file]]
 path = "/var/local/bin/pmemsnap"
-source = "builds/userland/3f952500334dfaaed21e3a24a55f28c265457dcd-3f95250033/pmemsnap"
-sha256 = "0f4a224584644ba2cd3c81501e5dd55c5f77db3472a8b7834927d0c332820847"
+source = "builds/userland/task_DSP-07-0f6f0a1841/pmemsnap"
+sha256 = "9be762d9a457f5ce26736ee21f764789bef9e746cdd1a0cb497517511edd3fbb"
 mode = "755"
 owner = "0:0"
 target = "userland"
-ref = "3f952500334dfaaed21e3a24a55f28c265457dcd"
-sha = "3f95250033"
-note = "2026-11-19 final (ws-cam-lines): scanout screenshots without the slow /dev/pmem read's own black lines; pa shot uses it"
+ref = "0f6f0a18415b42f0ddc306a5edb7a31ae90c588a"
+sha = "0f6f0a1841"
+note = "DSP-07: DMA0-2/VIG0-1/CTL0 auto SSPP support for black-line-mended scanout screenshots"
 
 [[file]]
 path = "/var/local/bin/prefs"
