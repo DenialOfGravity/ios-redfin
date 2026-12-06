@@ -793,13 +793,13 @@ sweet_surface_layout(SweetSurface *s, OSDictionary *props)
 		const char *ms = ym->getCStringNoCopy();
 		if (ms != NULL) {
 			uint8_t code = 0;
-			if (strstr(ms, "709") != NULL) {
+			if (strnstr(ms, "709", 64) != NULL) {
 				code = 1;       /* CICP ITU-R BT.709 */
-			} else if (strstr(ms, "601") != NULL) {
+			} else if (strnstr(ms, "601", 64) != NULL) {
 				code = 6;       /* CICP ITU-R BT.601 */
-			} else if (strstr(ms, "2020") != NULL) {
+			} else if (strnstr(ms, "2020", 64) != NULL) {
 				code = 9;       /* CICP ITU-R BT.2020 */
-			} else if (strstr(ms, "240") != NULL) {
+			} else if (strnstr(ms, "240", 64) != NULL) {
 				code = 7;       /* CICP SMPTE 240M */
 			}
 			if (code != 0) {

@@ -5037,7 +5037,7 @@ sweet_wb_run_once(uint32_t srcPa, uint32_t srcUvPa, uint32_t srcStride, uint32_t
 		sweet_mdp_wr(v + SSPP_PE(k, 1), 0);
 		sweet_mdp_wr(v + SSPP_PE(k, 2), (srcYuv && k == 1) ? uv_sz : src_sz);
 	}
-	sweet_mdp_vig_csc10(v, srcYuv, false);
+	sweet_mdp_vig_csc10(v, srcYuv, false, true);
 
 	/* QSEED3LITE on VIG1 */
 	uint64_t step_x = ((1ULL << 21) * sw + dw / 2) / dw;
