@@ -2388,8 +2388,23 @@ TEST(a_draw_refuses_a_vertex_fetch_it_cannot_serve_by_name) {
     p.vertexDescriptor.attributes[1].format = VertexFormat(41);   // UInt1010102Normalized
     refusedWith(p, vsb, 6, "tri_attr_vs_air: [[attribute(1)]] is MTLVertexFormat 41: the 1010102, RG11B10 and RGB9E5 formats are not served");
     p = attrProgram();
-    p.vertexDescriptor.layouts[0].step = VertexStep::kConstant;
-    refusedWith(p, vsb, 6, "tri_attr_vs_air: buffer 0 steps constantly: per-vertex and per-instance fetch are served");
+    p.vertexDescriptor.layouts[0].step = VertexStep(99);
+    refusedWith(p, vsb, 6, "tri_attr_vs_air: buffer 0 steps in an unknown way: constant, per-vertex and per-instance fetch are served");
+    // (GPU-18) MTLVertexStepFunctionConstant: VFD_FETCH_STRIDE 0 (stride 0 allowed), element 0 fetched for every vertex
+    {
+        Program cp = attrProgram();
+        cp.vertexDescriptor.layouts[0] = VertexLayout{0, VertexStep::kConstant, 0};
+        Encoded ec(r, cp, pass, wholeDraw(100), render::Options{}, vsb);
+        CHECK(ec.ok);
+        if (!ec.ok) std::printf("       %s\n", ec.error.c_str());
+        CHECK_EQ(ec.reg(a6xx::regVfdFetchStride(0)), 0u);
+        CHECK_EQ(ec.reg(a6xx::regVfdDecodeInstr(0)) & a6xx::A6XX_VFD_DECODE_INSTR_INSTANCED, 0u);
+        std::string swhy;
+        auto smallBuf = newBuffer(*r.gpu, 8, &swhy);
+        Bindings sb;
+        sb.buffers = {Binding{smallBuf.get(), 0}};
+        refusedWith(cp, sb, 6, "tri_attr_vs_air: [[attribute(1)]] of constant step 0 ends at byte 12 of buffer 0; 8 are bound");
+    }
     p = attrProgram();
     p.vertexDescriptor.layouts[0].step = VertexStep::kPerInstance;
     p.vertexDescriptor.layouts[0].stepRate = 0;
@@ -4561,6 +4576,46 @@ TEST(a_draw_loads_the_ubo_descriptors_an_ldc_reads_through) {
         Encoded et(r, gap, pass, wholeDraw(6), render::Options{}, top);
         CHECK(!et.ok);
         expectRefusal(et.error, "tri_upos_vs_air: no buffer bound at index 1 (a constant buffer it indexes)");
+    }
+    // (GPU-18) Dense UBO remapping (uboMapped=1) for sparse high buffer / argbuf indices within Adreno's 20-slot
+    // ST6_UBO hardware limit, plus constantDataUbo at the top dense slot, and >kMaxHwUbos refusal
+    {
+        Program hi = p;
+        hi.vs.k.numUbos = 3;
+        hi.vs.k.constantDataUbo = 3;
+        hi.vs.k.constantDataOffset = 0;
+        hi.vs.k.constantDataSize = 16;
+        hi.vs.k.uboMapped = 1;
+        hi.vs.k.uboMap[0] = 25;
+        hi.vs.k.uboMap[1] = 34;
+        Bindings hb;
+        hb.buffers.resize(35);
+        hb.buffers[25] = Binding{pos.get(), 0};
+        hb.buffers[34] = Binding{pos.get(), 16};
+        Encoded eh(r, hi, pass, wholeDraw(6), render::Options{}, hb);
+        CHECK(eh.ok);
+        if (!eh.ok) std::printf("       %s\n", eh.error.c_str());
+        bool seenMap = false;
+        for (size_t i = eh.find(CP_LOAD_STATE6_GEOM); i != size_t(-1); i = eh.find(CP_LOAD_STATE6_GEOM, i + 1)) {
+            const auto& w = eh.stream.words();
+            if (((w[i + 1] & CP_LOAD_STATE6_0_STATE_TYPE__MASK) >> CP_LOAD_STATE6_0_STATE_TYPE__SHIFT) != ST6_UBO) continue;
+            seenMap = true;
+            CHECK_EQ((w[i + 1] & CP_LOAD_STATE6_0_NUM_UNIT__MASK) >> CP_LOAD_STATE6_0_NUM_UNIT__SHIFT, 3u);
+            CHECK_EQ(w[i + 4 + 2 * 0], uint32_t(pos->gpuAddress()));
+            CHECK_EQ(w[i + 4 + 2 * 1], uint32_t(pos->gpuAddress() + 16));
+            CHECK_EQ((w[i + 5 + 2 * 2] & A6XX_UBO_1_SIZE__MASK) >> A6XX_UBO_1_SIZE__SHIFT, 1u);
+        }
+        CHECK(seenMap);
+        auto cbh = drawOnce(r, hi, pass, wholeDraw(6), render::Options{}, hb);
+        CHECK(cbh->status() == CommandBuffer::kCompleted);
+        if (cbh->status() != CommandBuffer::kCompleted) std::printf("       %s | %s\n", cbh->error().c_str(), r.fake->stats().lastFault.c_str());
+        CHECK_EQ(r.fake->stats().lastDraw.vsUbos, 3u);
+
+        Program over = p;
+        over.vs.k.numUbos = kMaxHwUbos + 1;
+        Encoded eo(r, over, pass, wholeDraw(6), render::Options{}, hb);
+        CHECK(!eo.ok);
+        expectRefusal(eo.error, "tri_upos_vs_air indexes 21 constant buffers: Adreno's UBO descriptor table holds 20");
     }
     // the fake's twin: a descriptor whose size runs past every buffer
     std::vector<uint32_t> words = e.stream.words();

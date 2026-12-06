@@ -342,6 +342,8 @@ struct Translation {
     uint32_t* bin = nullptr;              // the assembled binary (ralloc'd under the variant)
     uint8_t fbTargets[kMaxTextureSlots] = {};   // lowerFbRead's slots: n + 1 where colour attachment n is read
     uint8_t fbElems[kMaxTextureSlots] = {};     // (GPU-14) element class per fbTarget slot (kElemFloat/kElemUint/kElemInt)
+    uint8_t uboMap[kMaxHwUbos] = {};            // (GPU-18) dense hw ST6_UBO slot -> Bindings::buffers index when uboMapped
+    bool uboMapped = false;
     Translation() = default;
     Translation(const Translation&) = delete;
     Translation& operator=(const Translation&) = delete;
@@ -1242,6 +1244,73 @@ void lowerNonUniformGrid(nir_shader* nir) {
     nir_metadata_preserve(impl, nir_metadata_none);
 }
 
+// (GPU-18) Adreno A620's bindful ST6_UBO hardware table holds kMaxHwUbos (20) descriptors (0..19; ldc >= 20 silently
+// clamps to slot 19 on A620). When a shader references sparse UBO indices >= 20 (e.g. Metal [[buffer(25..30)]] or
+// argument-buffer members allocated above direct buffers by allocate_argbuf_indices), compact the distinct live UBO
+// blocks into dense slots 0..N-1 (< kMaxHwUbos) before ir3 compiles and record slot -> Bindings::buffers index in
+// t.uboMap[]. Shaders whose UBO indices (+ optional consts_ubo) already fit in 0..kMaxHwUbos-1 are left untouched
+// so existing fixtures stay bit-exact.
+void compactUbos(Translation& t) {
+    nir_shader* nir = t.nir;
+    std::vector<uint32_t> blocks;
+    bool hasLoadConst = false;
+    nir_foreach_function_impl(impl, nir) {
+        nir_foreach_block(block, impl) {
+            nir_foreach_instr(instr, block) {
+                if (instr->type != nir_instr_type_intrinsic) continue;
+                nir_intrinsic_instr* in = nir_instr_as_intrinsic(instr);
+                if (in->intrinsic == nir_intrinsic_load_constant) {
+                    hasLoadConst = true;
+                    continue;
+                }
+                if (in->intrinsic != nir_intrinsic_load_ubo) continue;
+                if (!nir_src_is_const(in->src[0])) return;   // dynamic UBO index: cannot remap statically
+                const uint32_t b = nir_src_as_uint(in->src[0]);
+                if (b > 255) return;
+                if (std::find(blocks.begin(), blocks.end(), b) == blocks.end()) blocks.push_back(b);
+            }
+        }
+    }
+    std::sort(blocks.begin(), blocks.end());
+    const uint32_t maxBlock = blocks.empty() ? 0 : blocks.back() + 1;
+    // ir3_get_driver_ubo skips slot 0 when nir->info.num_ubos == 0, else allocates at nir->info.num_ubos
+    const uint32_t constReserve = hasLoadConst ? (blocks.empty() ? 2u : 1u) : 0u;
+    const uint32_t sparseLimit = std::max(maxBlock, uint32_t(nir->info.num_ubos)) + (hasLoadConst ? 1u : 0u);
+    if (sparseLimit <= kMaxHwUbos) return;
+    if (uint32_t(blocks.size()) + constReserve > kMaxHwUbos) return;   // genuinely >20 live UBOs: let encoder refuse by name
+
+    uint8_t rev[256];
+    memset(rev, 0xff, sizeof(rev));
+    for (uint32_t i = 0; i < blocks.size(); i++) {
+        t.uboMap[i] = uint8_t(blocks[i]);
+        rev[blocks[i]] = uint8_t(i);
+    }
+    t.uboMapped = true;
+    nir_foreach_function_impl(impl, nir) {
+        nir_builder b = nir_builder_create(impl);
+        nir_foreach_block(block, impl) {
+            nir_foreach_instr(instr, block) {
+                if (instr->type != nir_instr_type_intrinsic) continue;
+                nir_intrinsic_instr* in = nir_instr_as_intrinsic(instr);
+                if (in->intrinsic != nir_intrinsic_load_ubo || !nir_src_is_const(in->src[0])) continue;
+                const uint32_t oldIdx = nir_src_as_uint(in->src[0]);
+                const uint8_t newIdx = rev[oldIdx];
+                if (newIdx == 0xff || newIdx == oldIdx) continue;
+                b.cursor = nir_before_instr(instr);
+                nir_src_rewrite(&in->src[0], nir_imm_int(&b, newIdx));
+            }
+        }
+        nir_metadata_preserve(impl, nir_metadata_control_flow);
+    }
+    nir_foreach_variable_with_modes(var, nir, nir_var_mem_ubo) {
+        if (var->data.binding < 256 && rev[var->data.binding] != 0xff) {
+            var->data.binding = rev[var->data.binding];
+            var->data.driver_location = var->data.binding;
+        }
+    }
+    nir->info.num_ubos = uint32_t(blocks.size());
+}
+
 bool compileVariant(Translation& t, PassOrder order, std::string* why, bool nonUniform = false) {
     ir3_compiler* compiler = theCompiler();
     nir_shader* nir = t.nir;
@@ -1289,6 +1358,7 @@ bool compileVariant(Translation& t, PassOrder order, std::string* why, bool nonU
     if (nir_shader_intrinsics_pass(nir, widenHalfVarying, nir_metadata_control_flow, nullptr)) {
         ir3_optimize_loop(compiler, &t.shader->options.nir_options, nir);
     }
+    compactUbos(t);
     ir3_shader_variant* v = static_cast<ir3_shader_variant*>(rzalloc_size(t.shader, sizeof(ir3_shader_variant)));
     t.v = v;
     v->type = t.shader->type;   // the key stays zero: no ucp, msaa, sample shading or rasterflat (ir3_cmdline.c:336, 504)
@@ -1480,6 +1550,8 @@ bool fillKernel(Translation& t, const KernelHome& out, uint32_t highestSampler, 
     k.constantDataOffset = v->info.constant_data_offset;
     k.constantDataSize = v->constant_data_size;
     k.constantDataUbo = cs->consts_ubo.idx >= 0 ? uint32_t(cs->consts_ubo.idx) + 1 : 0;
+    k.uboMapped = t.uboMapped ? 1 : 0;
+    for (uint32_t i = 0; i < kMaxHwUbos; i++) k.uboMap[i] = t.uboMapped ? t.uboMap[i] : 0;
     k.name = out.name.c_str();
     k.source = "";
     return true;
@@ -1534,16 +1606,17 @@ bool writesMemoryOf(nir_shader* nir) {
 // optimisation, so a branch the constants made dead has gone): a constant offset's load ends at offset + its bytes, any
 // other at its range_base + range (~0u when unbounded). ir3's pushed range is this rounded out to 64 bytes on gen 6
 // (const_upload_unit 4 vec4, ir3_nir_analyze_ubo_ranges.c get_ubo_load_range), which is what pushedRanges checks a binding against
-void cbReadEnds(nir_shader* nir, std::vector<Resource>* resources) {
-    uint32_t end[32] = {};
+void cbReadEnds(nir_shader* nir, std::vector<Resource>* resources, const uint8_t* uboMap = nullptr) {
+    uint32_t end[kMaxUboBuffers] = {};
     nir_foreach_function_impl(impl, nir) {
         nir_foreach_block(block, impl) {
             nir_foreach_instr(instr, block) {
                 if (instr->type != nir_instr_type_intrinsic) continue;
                 nir_intrinsic_instr* in = nir_instr_as_intrinsic(instr);
                 if (in->intrinsic != nir_intrinsic_load_ubo || !nir_src_is_const(in->src[0])) continue;
-                const uint32_t b = nir_src_as_uint(in->src[0]);
-                if (b >= 32) continue;
+                const uint32_t raw = nir_src_as_uint(in->src[0]);
+                const uint32_t b = (uboMap != nullptr && raw < kMaxHwUbos) ? uboMap[raw] : raw;
+                if (b >= kMaxUboBuffers) continue;
                 uint32_t e = ~0u;
                 if (nir_src_is_const(in->src[1])) {
                     e = uint32_t(nir_src_as_uint(in->src[1])) + in->def.num_components * in->def.bit_size / 8;
@@ -1555,7 +1628,7 @@ void cbReadEnds(nir_shader* nir, std::vector<Resource>* resources) {
         }
     }
     for (Resource& r : *resources) {
-        if (r.kind == Resource::kConstantBuffer && r.index < 32) r.readEnd = end[r.index];
+        if (r.kind == Resource::kConstantBuffer && r.index < kMaxUboBuffers) r.readEnd = end[r.index];
     }
 }
 
@@ -1794,7 +1867,7 @@ constexpr uint32_t kCacheMagic = 0x53434d48;   // "HMCS"
 // bundle swap no longer empties it. A forgotten bump is what HM_CACHE_VERIFY=N is for. HM_CACHE_KEY=build: the old
 // key, the hash of this file, the headers and the Mesa archives (HAKIOS_METAL_CACHE_BUILD), empty after any core change.
 #ifndef HAKIOS_METAL_CACHE_FORMAT
-#define HAKIOS_METAL_CACHE_FORMAT 3   // 2: hm-int3 (ycbcr_decode + hm-cache codegen; kernels cached); 3: hm-int4 (fc output fold)
+#define HAKIOS_METAL_CACHE_FORMAT 4   // 2: hm-int3 (ycbcr_decode + hm-cache codegen; kernels cached); 3: hm-int4 (fc output fold); 4: GPU-18 (dense UBO compaction for A620 20-slot ST6_UBO limit)
 #endif
 #ifndef HAKIOS_METAL_MESA_ID
 #define HAKIOS_METAL_MESA_ID "unknown-mesa"
@@ -3128,7 +3201,7 @@ std::unique_ptr<CompiledStage> compileStageOnce(const void* bitcode, size_t size
     KernelHome home{out->stage.k, out->words, out->immediates, out->resources, out->name, out->listing};
     if (!fillKernel(t, home, highestSampler, why)) return nullptr;
     out->ir3 = ir3StatsOf(t.v);   // (ws-hm-perf)
-    cbReadEnds(t.nir, &out->resources);
+    cbReadEnds(t.nir, &out->resources, t.uboMapped ? t.uboMap : nullptr);
     if (!fillStage(t, classes, out->stage, why)) return nullptr;
     // the fetch slots lowerFbRead made: sampled 2D floats the draw fills with the targets, and a stage that reads its
     // targets (the barrier before its draws keys on fbRead, which ir3 no longer sees: it has no txf_ms_fb left)
@@ -3323,7 +3396,7 @@ std::unique_ptr<CompiledProgram> linkProgram(std::shared_ptr<CompiledStage> vs, 
     out->program.ssboWrites = uint8_t((vs->writesMemory ? 1 : 0) | (fs->writesMemory ? 2 : 0));
     for (int st = 0; st < 2; st++) {
         for (const Resource& r : (st == 0 ? vs : fs)->resources) {
-            if (r.kind == Resource::kConstantBuffer && r.index < 32) out->program.cbReadEnd[st][r.index] = r.readEnd;
+            if (r.kind == Resource::kConstantBuffer && r.index < kMaxUboBuffers) out->program.cbReadEnd[st][r.index] = r.readEnd;
         }
     }
     out->program.name = out->name.c_str();

@@ -1368,6 +1368,32 @@ TEST(a_dispatch_loads_the_ubo_descriptors_an_ldc_reads_through) {
     }
     CHECK_EQ(raw.submit(words), ETIMEDOUT);
     CHECK(has(r.fake->stats().lastFault, "UBO descriptor 1 of the compute stage: 32767 vec4 at"));
+
+    // (GPU-18) Dense UBO remapping (uboMapped=1) within Adreno's 20-slot ST6_UBO hardware limit + >kMaxHwUbos refusal
+    {
+        Kernel kh = kernels::fill_id;
+        kh.numUbos = 3;
+        kh.constantDataUbo = 3;
+        kh.constantDataOffset = 0;
+        kh.constantDataSize = 16;
+        kh.uboMapped = 1;
+        kh.uboMap[0] = 25;
+        kh.uboMap[1] = 34;
+        std::vector<Binding> b(35);
+        b[0] = Binding{out.get(), 0};
+        b[25] = Binding{u0.get(), 0};
+        b[34] = Binding{u0.get(), 16};
+        Encoded eh(r, kh, kGroups16, nullptr, b);
+        CHECK(eh.ok);
+        if (!eh.ok) std::printf("       %s\n", eh.error.c_str());
+        CHECK_EQ(raw.submit(eh.stream.words()), 0);
+
+        Kernel ko = kernels::fill_id;
+        ko.numUbos = kMaxHwUbos + 1;
+        Encoded eo(r, ko, kGroups16, nullptr, b);
+        CHECK(!eo.ok);
+        CHECK(has(eo.error, "fill_id indexes 21 constant buffers: Adreno's UBO descriptor table holds 20"));
+    }
 }
 
 // A kernel longer than the instruction cache gets Mesa's workaround for the A6xx fetch that bounds-checks against the

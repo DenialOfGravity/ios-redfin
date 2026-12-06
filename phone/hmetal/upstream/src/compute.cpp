@@ -150,8 +150,8 @@ bool encodeAny(pm4::Stream& stream, const Kernel& k, const uint32_t groups[3], u
     // the bound buffer past its offset and its length in vec4 (fd6_emit_ubos, fd6_const.cc:266-296), each bound and
     // starting on a vec4 -- the ldc would otherwise read a descriptor nobody wrote
     std::vector<uint32_t> ubos;
-    if (k.numUbos > 31) {
-        return refuse(why, std::string(k.name) + " indexes " + n(k.numUbos) + " constant buffers: Metal's buffer table has 31");
+    if (k.numUbos > kMaxHwUbos) {
+        return refuse(why, std::string(k.name) + " indexes " + n(k.numUbos) + " constant buffers: Adreno's UBO descriptor table holds " + n(kMaxHwUbos));
     }
     for (uint32_t u = 0; u < k.numUbos; u++) {
         if (k.constantDataUbo != 0 && u == k.constantDataUbo - 1) {
@@ -166,19 +166,20 @@ bool encodeAny(pm4::Stream& stream, const Kernel& k, const uint32_t groups[3], u
             const char* e = getenv("HM_ZERO_UNBOUND");
             return e != nullptr && e[0] != 0 && atoi(e) != 0;
         };
-        if (u >= buffers.size() || buffers[u].buffer == nullptr) {
+        const uint32_t bufIdx = (k.uboMapped && u < kMaxHwUbos) ? k.uboMap[u] : u;
+        if (bufIdx >= buffers.size() || buffers[bufIdx].buffer == nullptr) {
             // the highest is what an ldc reads; one below it may be read by none (render.cpp: uboDescriptors)
             if (u + 1 == k.numUbos && !zeroUnboundOn()) {
-                return refuse(why, std::string(k.name) + ": no buffer bound at index " + n(u) + " (a constant buffer it indexes)");
+                return refuse(why, std::string(k.name) + ": no buffer bound at index " + n(bufIdx) + " (a constant buffer it indexes)");
             }
             ubos.push_back(0);
             ubos.push_back(0);
             continue;
         }
-        const Binding& x = buffers[u];
+        const Binding& x = buffers[bufIdx];
         // (a multiple of 4, as a draw's: render.cpp's uboDescriptors and probe 9o2)
         if (x.offset % 4 != 0 || x.offset > x.buffer->length()) {
-            return refuse(why, std::string(k.name) + ": buffer " + n(u) + ": offset " + n(x.offset) + " is not a multiple of 4 inside it");
+            return refuse(why, std::string(k.name) + ": buffer " + n(bufIdx) + ": offset " + n(x.offset) + " is not a multiple of 4 inside it");
         }
         uint32_t d[2];
         uboDescriptor(x.buffer->gpuAddress() + x.offset, uint32_t(std::min<uint64_t>((x.buffer->length() - x.offset + 15) / 16, kUboMaxVec4)), d);
@@ -379,15 +380,16 @@ bool encodeAny(pm4::Stream& stream, const Kernel& k, const uint32_t groups[3], u
             ranges.push_back(std::move(g));
             continue;
         }
+        const uint32_t bufIdx = (k.uboMapped && r.block < kMaxHwUbos) ? k.uboMap[r.block] : r.block;
         const char* zuEnv = getenv("HM_ZERO_UNBOUND");
         const bool zeroUnbound = zuEnv != nullptr && zuEnv[0] != 0 && atoi(zuEnv) != 0;
-        if (zeroUnbound && (r.block >= buffers.size() || buffers[r.block].buffer == nullptr) &&
+        if (zeroUnbound && (bufIdx >= buffers.size() || buffers[bufIdx].buffer == nullptr) &&
             r.sizeDwords != 0 && r.sizeDwords % 4 == 0 && r.offsetVec4 + r.sizeDwords / 4 <= k.constlen) {
             ranges.push_back(Range{r.offsetVec4, r.sizeDwords / 4, 0, std::vector<uint32_t>(r.sizeDwords, 0u)});
             continue;
         }
         uint64_t address = 0, bytes = 0, mapped = 0;
-        if (!bound(r.block, &address, &bytes, &mapped)) {
+        if (!bound(bufIdx, &address, &bytes, &mapped)) {
             return false;
         }
         if (r.sizeDwords == 0 || r.sizeDwords % 4 != 0) {
@@ -398,17 +400,17 @@ bool encodeAny(pm4::Stream& stream, const Kernel& k, const uint32_t groups[3], u
         // inside the length the program bound. Metal binds 4 bytes by -setBytes:length:atIndex: to such a kernel as
         // a matter of course (the plug-in's test on the phone, 28 October), and a refusal here failed that dispatch.
         if (uint64_t(r.startDword) * 4 + uint64_t(r.sizeDwords) * 4 > mapped) {
-            return refuse(why, std::string(k.name) + " reads " + n(r.sizeDwords * 4) + " bytes at " + n(r.startDword * 4) + " of constant buffer " + n(r.block) +
+            return refuse(why, std::string(k.name) + " reads " + n(r.sizeDwords * 4) + " bytes at " + n(r.startDword * 4) + " of constant buffer " + n(bufIdx) +
                                    "; " + n(bytes) + " are bound and " + n(mapped) + " mapped behind the offset");
         }
         if (r.offsetVec4 + r.sizeDwords / 4 > k.constlen) {
-            return refuse(why, std::string(k.name) + ": constant buffer " + n(r.block) + "'s range at vec4 " + n(r.offsetVec4) + " runs past its constlen");
+            return refuse(why, std::string(k.name) + ": constant buffer " + n(bufIdx) + "'s range at vec4 " + n(r.offsetVec4) + " runs past its constlen");
         }
         Range g{r.offsetVec4, r.sizeDwords / 4, address + 4ull * r.startDword, {}};
         if (g.from % 16 != 0) {
-            const Binding& x = buffers[r.block];
+            const Binding& x = buffers[bufIdx];
             if (x.buffer->contents() == nullptr) {
-                return refuse(why, std::string(k.name) + ": constant buffer " + n(r.block) + " is bound at an address the CP cannot load from (not a multiple of 16) and is mapped nowhere to copy from");
+                return refuse(why, std::string(k.name) + ": constant buffer " + n(bufIdx) + " is bound at an address the CP cannot load from (not a multiple of 16) and is mapped nowhere to copy from");
             }
             g.words.resize(r.sizeDwords);
             memcpy(g.words.data(), static_cast<const uint8_t*>(x.buffer->contents()) + x.offset + 4ull * r.startDword, 4ull * r.sizeDwords);
