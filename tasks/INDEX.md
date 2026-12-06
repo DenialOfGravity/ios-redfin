@@ -29,7 +29,7 @@ The task file is the truth. Live view with activity and STALE flags: `pa tasks` 
 | [MED-04b](MED-04b.md) | Camera back end M1: ICP alive | MED-04b/gemini | tier 3 of 4 | 4/5 / 5/5 | heavy | no | MED-04a |
 | [TEL-06b](TEL-06b.md) | Bluetooth HFP call audio | unassigned | tier 4 of 4 | 3/5 / 5/5 | heavy | Several calls with a BT headset. | TEL-06a |
 
-## todo (30)
+## todo (29)
 
 | Task | Title | Owner | Priority | Value / complexity | Phone | Owner needed | Depends on |
 |---|---|---|---|---|---|---|---|
@@ -58,13 +58,12 @@ The task file is the truth. Live view with activity and STALE flags: `pa tasks` 
 | [PWR-05](PWR-05.md) | Wireless and reverse charging research | unassigned | tier 4 of 4 | 1/5 / 4/5 | none | no | PWR-04 |
 | [PWR-07](PWR-07.md) | Research & design: ApplePPM Peak Power Manager backed by SM7250 PMIC BCL | unassigned | tier 4 of 4 | 2/5 (battery peak-current protection and clean `thermalmonitord`/`powerd` integration) / 3/5 | none for Phase 1 (research & DT/ABI inspection); light for Phase 2 (PMIC BCL readback + load tests) | no | nothing (`PWR-04` helpful for charger/PM7250B coordination) |
 | [STR-08](STR-08.md) | App Store Stage F — launch and per-app validation | unassigned | tier 4 of 4 | 3/5 / 3/5 | heavy | optional (if testing an app that needs manual sign-in or interactive confirmation) | STR-07 |
-| [STR-10](STR-10.md) | Restore the Settings Apple ID banner — fix the type-20 AppleAccount loginDelegates credential | unassigned | tier 4 of 4 | 3/5 / 4/5 | medium (account probes; owner sign-in may be needed) | maybe (a fresh Apple ID sign-in to re-wire the credential) | STR-04 (the seamless completion mechanism is in place as the baseline) |
 | [SYS-07](SYS-07.md) | Research & design: Hardware-backed AppleKeyStore (SEP replacement) via QSEE / Titan M | unassigned | tier 4 of 4 | 3/5 (real hardware-sealed Keychain / Data Protection keys instead of stub keystore) / 5/5 | none for Phase 1 (research & security design); heavy for Phase 2 (QSEE/Titan M integration + boot/lock tests) | yes (sign-off on any key-wrapping / data-protection migration before touching persisted keychain data) | KMV-02 (kernel QSEECOM path makes QSEE Keymaster/Gatekeeper access much cleaner; helpful, not required for Phase 1) |
 | [TEL-09](TEL-09.md) | Visual Voicemail revisit | unassigned | tier 4 of 4 | 1/5 / 2/5 | light | no | nothing |
 | [TEL-10](TEL-10.md) | VoLTE / Wi-Fi calling research | unassigned | tier 4 of 4 | 2/5 / 5/5 | none | no | nothing |
 | [TEL-11](TEL-11.md) | Mobile data activation retry storm (CommCenter ~290 % CPU, phone at 75-78 °C) | unassigned | - | 5 / 3 | light (read-only diagnosis first; one owner action) | yes: toggle Cellular Data off/on once (step 1); confirm the SIM's data plan still has allowance | nothing |
 
-## done (58)
+## done (59)
 
 | Task | Title | Owner | Priority | Value / complexity | Phone | Owner needed | Depends on |
 |---|---|---|---|---|---|---|---|
@@ -115,6 +114,7 @@ The task file is the truth. Live view with activity and STALE flags: `pa tasks` 
 | [STR-06](STR-06.md) | App Store Stage D — FairPlay decryption in the install path | STR-11/antigravity | tier 4 of 4 | 3/5 / 4/5 | medium (on-device install-path test; initial decrypt unit tests can run in WSL against `secrets/leboncoin-sample.ipa`) | no (donor extraction already completed 2026-12-02; see `secrets/README.md`) | STR-05 (offline decryptor prototype can start in parallel against `secrets/leboncoin-sample.ipa`) |
 | [STR-07](STR-07.md) | App Store Stage E — AMFI, installd, and LaunchServices acceptance | STR-07/antigravity | tier 4 of 4 | 3/5 / 3/5 | heavy | no | STR-06 |
 | [STR-09](STR-09.md) | App Store Stage G (research) - browse via proxy: feed App Store UI from Apple web storefront / 3rd-party store data instead of the attestation-gated apiToken | mcp | tier 4 of 4 | 2/5 / 3/5 | medium (on-device browse UI test) | no | nothing (pairs with STR-05 download / STR-06 decrypt for the run-the-app path) |
+| [STR-10](STR-10.md) | Restore the Settings Apple ID banner — fix the type-20 AppleAccount loginDelegates credential | unassigned | tier 4 of 4 | 3/5 / 4/5 | medium (account probes; owner sign-in may be needed) | maybe (a fresh Apple ID sign-in to re-wire the credential) | STR-04 (the seamless completion mechanism is in place as the baseline) |
 | [STR-11](STR-11.md) | App Store Stage H - ipatool in SweetStore: on-phone Apple ID login + encrypted IPA download | STR-11/antigravity | tier 4 of 4 | 3/5 / 3/5 | medium (ipatool runs, SweetStore UI test) | yes: types their own Apple ID password and 2FA code on the phone (Step 3, Step 5) | STR-09 (SweetStore.app, done) |
 | [DSP-03](DSP-03.md) | Center Control Center portrait grid at native 1080x2340 (360 pt) | unassigned | - | 1/5 (superseded at 375 pt) / 1/5 | none | no | DSP-02 |
 | [DSP-05](DSP-05.md) | DSP-04 follow-ups: scaler features, DMA2, M2Scaler, tooling, status bar | DSP-05/gemini | - | 4/5 / 4/5 (per item below; take them one at a time) | heavy (RAM boots, fpsbench, poke reads/writes of MDP registers) | yes: eyeball checks for items 2, 3, 4 and 7; item 5 needs a video/JPEG test pass | DSP-04 (merged 4d1b9652, baseline rdsp04b, kern.uuid C2A1817F) |
