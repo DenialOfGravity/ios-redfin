@@ -2,8 +2,8 @@
 
 | | |
 |---|---|
-| State | todo |
-| Owner | unassigned |
+| State | doing |
+| Owner | DSP-09/antigravity |
 | Branch | `task/DSP-09` (worktree `~/wt/DSP-09`) |
 | Priority | tier 3 of 4 |
 | Category | Display / Kernel |
@@ -63,5 +63,4 @@ Design, implement, and verify each of Parts A, B, and C cleanly on SM7250 DPU 6.
 - iOS 16.7 Display Zoom is hard-gated off on `D22AP` by `MobileGestalt` (in which case document the gate and deliver the kernel/DS0/DS1 multi-canvas support cleanly).
 
 ## Result log
-
-
+- 2026-12-06 18:25 DSP-09/antigravity [rtr-0009 (4C0FD015)]: starting: Part A (DMA2 HW corners), Part B (VIG0 P010 HDR), Part C (DS0/DS1 Display Zoom)
