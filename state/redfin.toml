@@ -392,7 +392,7 @@ sha256 = "ff6b675891cc0c2ec5cf4c45bd434f42704030ddf13832a41f72485a36f80d0e"
 mode = "644"
 owner = "0:0"
 restart = "reboot"
-note = "Apple's launchd.plist (binary) + the org.iosonpixel jobs, com.apple.biometrickitd.mesa (Touch ID, 2026-11-18) and com.redfin.sweetfpcd (phone/fpc, ws-fpcd-d); made by tools/launchd-add-job.py from the phone copy (state/files/tid-i/launchd.plist-phone-1bca506365); 2026-11-19 + org.iosonpixel.sweetlocd; 2026-11-20 + org.iosonpixel.venusd; 2026-11-24 + com.apple.voicemail.vmd restored (9a22e4d834); 2026-11-24 + org.iosonpixel.sweetearly (phone/boot/org.iosonpixel.sweetearly.plist, root Nice -20); 2026-12-02 + com.apple.fairplayd.H2 restored (STR-03)"
+note = "Apple's launchd.plist (binary) + the org.iosonpixel jobs, com.apple.biometrickitd.mesa (Touch ID, 2026-11-18) and com.redfin.sweetfpcd (phone/fpc, ws-fpcd-d); made by tools/launchd-add-job.py from the phone copy (state/files/tid-i/launchd.plist-phone-1bca506365); 2026-11-19 + org.iosonpixel.sweetlocd; 2026-11-20 + org.iosonpixel.venusd; 2026-11-24 + com.apple.voicemail.vmd restored (9a22e4d834); 2026-11-24 + org.iosonpixel.sweetearly (phone/boot/org.iosonpixel.sweetearly.plist, root Nice -20); 2026-12-02 + com.apple.fairplayd.H2 restored (STR-03); 2026-12-04 + org.iosonpixel.sweetipad (STR-11)"
 
 [[file]]
 path = "/var/local/bin/a2s"
@@ -533,11 +533,12 @@ note = "STR-06: native on-device ad-hoc Mach-O & bundle re-signer (CS_ADHOC=0x2 
 
 [[file]]
 path = "/var/local/bin/sweetipa"
-source = "builds/userland/str06-tools/sweetipa"
-sha256 = "f460b56afb92bc1e339452afbe0546ea73d3dd5e1ba635332029951409baa91a"
+source = "builds/userland/str12-sweetipa/sweetipa"
+sha256 = "931a907eb08f5fad52b70a88735a529eb61e248f589eac03419b9375d11e8d59"
 mode = "755"
 owner = "0:0"
-note = "STR-06: end-to-end on-device IPA extractor -> sweetfpdecrypt -> sweetadhocsign -> ipainstall; source phone/tools/sweetipa.m"
+restart = "sweetipa"
+note = "STR-06: end-to-end on-device IPA extractor -> sweetfpdecrypt -> sweetadhocsign -> ipainstall; source phone/tools/sweetipa.m. 2026-12-06 STR-12: no per-entry ObjC in the extractor (flat memory), crash-safe queue claim (.json.running), stale staging sweep at watch start, raises its own jetsam limit to 128 MB (launchd gives 6 MB). Previous f460b56afb (str06-tools)."
 
 [[file]]
 path = "/var/local/bin/ipainstall"
