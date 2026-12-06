@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| State | doing |
+| State | done |
 | Owner | antigravity |
 | Branch | `task/GPU-17` (worktree `~/wt/GPU-17`) |
 | Priority | tier 3 of 4 |
@@ -116,3 +116,4 @@ fixed on `task/GPU-17` (with `ir3sweep-diff.py` before/after and host tests gree
     - *Adjacent finding*: a small number of non-UI Apple compute kernels hardcode Apple's 32-lane SIMD width without ballots (`2` kernels using 5-step `simd_shuffle_xor(1..16)` + `simd_is_first`, `2` checking `lane == 31`, `4` indexing `[32 x float]` shared arrays by `thread_index_in_simdgroup`), already flagged by `air_note` in `air_intrinsics.c`; A620 hardware minimum wave size is 64 lanes, so this cannot be fixed via a small `air_intrinsics.c` tweak. Recorded via `pa learn gpu`.
   - **Step 6 (No robustness overhead) — CLOSED (pass)**:
     - Audited `phone/hmetal/upstream/src/compiler.cpp`, `phone/hmetal/mesa/air/`, and Mesa 25.0.7 `src/freedreno/ir3/`: `ir3_shader_nir_options::robust_modes` is `0` everywhere (`compiler.cpp:1272`, zero-allocated `t.shader`/`v`), `nir_lower_robust_access` is never invoked, and `ir3_nir.c:383` runs `nir_opt_load_store_vectorize` with `robust_modes=0` (full vectorization, zero software bounds checks emitted for Metal buffers).
+- 2026-12-06 15:16 GPU-17/antigravity [rtr-0007 (3B9F4BAA)]: merged: task/GPU-17 (18e95deb) into main; Steps 0-6 complete on A620 (10,282 shaders, 16,719 modules): half-reg 100% hr*, preamble +142,894 instrs, 0 pushed-const refusals, fb-fetch GMEM 1.76-2.20x slower measured on-device, 0 ballot callers, robust_modes=0; gpu learnings L14-L16 recorded
