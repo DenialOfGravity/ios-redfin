@@ -38,7 +38,7 @@ int
 sweet_surf_coh_get(void)
 {
 	if (sweet_surf_coh < 0) {
-		sweet_surf_coh = sweet_ui90_on(1);
+		sweet_surf_coh = sweet_ui90_on(1) ? 2 : 0;      /* KMV-08: 2 (locks wait for the GPU) by default */
 	}
 	return sweet_surf_coh;
 }
@@ -62,7 +62,7 @@ sysctl_sweet_surf_coh SYSCTL_HANDLER_ARGS
 	return 0;
 }
 SYSCTL_PROC(_kern, OID_AUTO, sweet_surf_coh, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, 0, 0, sysctl_sweet_surf_coh,
-    "I", "redfin 1314: kernel-owned IOSurface cache coherency (1 default, 2 + locks wait for the GPU, 0 = userland's, as before)");
+    "I", "redfin 1314: kernel-owned IOSurface cache coherency (1, 2 + locks wait for the GPU (default), 0 = userland's, as before)");
 
 static int
 sysctl_sweet_surf_coh_stats SYSCTL_HANDLER_ARGS
