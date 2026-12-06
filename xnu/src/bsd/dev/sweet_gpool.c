@@ -439,6 +439,94 @@ sweet_gbud_alloc(uint64_t bytes, uint64_t *pa, int owner, int *zeroed)
 	return 0;
 }
 
+/*
+ * GPU-16: non-contiguous scatter-gather fallback when the pool has enough total free units
+ * but no single contiguous run holds `bytes`. Takes largest runs first (or best-fit for the
+ * final remainder) up to max_segs segments. Marks taken units dirty/owned and lets the caller
+ * zero through its WC mapping (*zeroed = 0). Returns 0 on success, -1 on failure (rolled back).
+ */
+int sweet_gbud_alloc_sg(uint64_t bytes, uint64_t *pas, uint64_t *lens, uint32_t max_segs, uint32_t *nseg_out, int owner, int *zeroed);
+int
+sweet_gbud_alloc_sg(uint64_t bytes, uint64_t *pas, uint64_t *lens, uint32_t max_segs, uint32_t *nseg_out, int owner, int *zeroed)
+{
+	uint32_t need = (uint32_t)(bytes >> GB_SHIFT);
+	if (zeroed) {
+		*zeroed = 0;
+	}
+	if (nseg_out) {
+		*nseg_out = 0;
+	}
+	if (need == 0 || max_segs == 0) {
+		return -1;
+	}
+	lck_mtx_lock(&gb_lock);
+	uint64_t total_free = 0;
+	for (uint32_t i = 0; i < gb_nrun; i++) {
+		total_free += gb_run[i].n;
+	}
+	if (total_free < need) {
+		lck_mtx_unlock(&gb_lock);
+		return -1;
+	}
+	uint32_t rem = need, nseg = 0;
+	uint32_t taken_u[64], taken_n[64];
+	if (max_segs > 64) {
+		max_segs = 64;
+	}
+	while (rem > 0 && nseg < max_segs && gb_nrun > 0) {
+		uint32_t pick = GB_NIL;
+		/* Prefer best-fit run that finishes the remaining bytes in one chunk */
+		for (uint32_t i = 0; i < gb_nrun; i++) {
+			if (gb_run[i].n >= rem && (pick == GB_NIL || gb_run[i].n < gb_run[pick].n)) {
+				pick = i;
+				if (gb_run[i].n == rem) {
+					break;
+				}
+			}
+		}
+		if (pick == GB_NIL) {
+			/* Otherwise take the largest available run to minimize segment count */
+			for (uint32_t i = 0; i < gb_nrun; i++) {
+				if (pick == GB_NIL || gb_run[i].n > gb_run[pick].n) {
+					pick = i;
+				}
+			}
+		}
+		if (pick == GB_NIL) {
+			break;
+		}
+		uint32_t take = gb_run[pick].n < rem ? gb_run[pick].n : rem;
+		uint32_t at = gb_run[pick].u;
+		gb_take(pick, at, take);
+		taken_u[nseg] = at;
+		taken_n[nseg] = take;
+		pas[nseg] = gb_pa(at);
+		lens[nseg] = (uint64_t)take << GB_SHIFT;
+		nseg++;
+		rem -= take;
+	}
+	if (rem != 0) {
+		for (uint32_t i = 0; i < nseg; i++) {
+			gb_release(taken_u[i], taken_n[i]);
+		}
+		lck_mtx_unlock(&gb_lock);
+		return -1;
+	}
+	for (uint32_t s = 0; s < nseg; s++) {
+		gb_setrange(gb_zerobm, taken_u[s], taken_n[s], false);
+		gb_setrange(gb_touchbm, taken_u[s], taken_n[s], true);
+		for (uint32_t k = 0; k < taken_n[s]; k++) {
+			gb_owner[taken_u[s] + k] = owner;
+		}
+	}
+	gb_st.allocDirty++;
+	lck_mtx_unlock(&gb_lock);
+	if (nseg_out) {
+		*nseg_out = nseg;
+	}
+	return 0;
+}
+
 void sweet_gbud_free(uint64_t pa, uint64_t bytes);
 void
 sweet_gbud_free(uint64_t pa, uint64_t bytes)
