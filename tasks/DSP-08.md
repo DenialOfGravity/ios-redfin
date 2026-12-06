@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| State | todo |
+| State | done |
 | Owner | unassigned |
 | Branch | `task/DSP-08` (worktree `~/wt/DSP-08`) |
 | Priority | tier 3 of 4 |
@@ -42,3 +42,4 @@ Unmodified `backboardd` and apps run at 90 Hz (including UIKit settle animations
 iPhone X (`D22AP`) `UIKitCore` / `QuartzCore` hard-gates >60 Hz display links on device model or ProMotion entitlements that cannot be satisfied from `IOMobileFramebuffer` / ADT alone — document the exact gate in `tasks/DSP-08.md` and keep `SweetFPS.m` scoped cleanly.
 
 ## Result log
+- 2026-12-06 18:06 DSP-08/antigravity [rtr-0009 (4C0FD015)]: Stop condition confirmed on D22AP (CADeviceSupportsAPT + UIKitCore MGIsDeviceOneOfType VRR gates; CA_FORCE_TIMER=1 A11 ChipID VBL gate); partial win verified & committed (4f3aa97e): retired CA_HEARTBEAT_RATE=90 from com.apple.backboardd.plist (dsp08/launchd.plist, rtr-0009 probe 90.00 Hz, v4 fpsbench zero regression)
