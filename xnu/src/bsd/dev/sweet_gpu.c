@@ -77,7 +77,7 @@ static vm_offset_t pt_kva;
 static uint64_t pt_pa;
 static volatile bool gpu_ready;
 static volatile bool gpu_slumbering;
-static int gpu_slumber_cfg;
+static int gpu_slumber_cfg = 1;        /* KMV-08: kern.sweet_gpu_slumber default 1 */
 static uint32_t gpu_slumber_cnt, gpu_wake_cnt, gpu_slumber_err, gpu_last_wake_ms;
 static int dcvs_chan;
 static uint32_t back_fence;
@@ -460,6 +460,8 @@ sweet_gpu_irq_cmd(const char *s, const char *end)
 	    gpu_irq_sleeps, gpu_irq_late, gpu_irq_polls);
 }
 
+static void dcvs_boot_start(void);
+
 static void
 gpu_thread(void *arg __unused, wait_result_t wr __unused)
 {
@@ -495,6 +497,9 @@ gpu_thread(void *arg __unused, wait_result_t wr __unused)
 		    "default (1040); sweetgpuirq=0 for polling");
 	} else if (!rc) {
 		a6_log("gpu irq off (boot-arg sweetgpuirq=0): fence waits poll; p gpuirq 1 turns it on\n");
+	}
+	if (!rc) {
+		dcvs_boot_start();
 	}
 	(void)thread_terminate(current_thread());
 	thread_block(THREAD_CONTINUE_NULL);
@@ -558,7 +563,11 @@ int sweet_gpu_level_cap(unsigned max_lvl);
 static uint32_t gpu_boot_lvl;           /* 1036: sweetgpufreq's level (the fixed level with kern.sweet_gpu_dcvs 0) */
 static uint32_t gpu_tcap;               /* 1036: the thermal cap last asked for (0 = none) */
 static int gpu_off_level = 1;           /* GPU-10 (zizhan 17ccd80): screen-off min GPU OPP level (1 = 275 MHz LOW_SVS; 0 = display-on policy) */
-static int dcvs_on;                     /* 1036: kern.sweet_gpu_dcvs */
+#if A6_GPU_ID == 618
+static int dcvs_on;                     /* 1036: kern.sweet_gpu_dcvs (no runtime perf vote on the A618) */
+#else
+static int dcvs_on = 1;                 /* 1036: kern.sweet_gpu_dcvs (KMV-08: default 1, started by dcvs_boot_start) */
+#endif
 static void dcvs_fixed_locked(void);
 static uint32_t
 gpu_fixed_target_locked(void)
@@ -601,7 +610,7 @@ sweet_gpu_level_cap(unsigned max_lvl)
 }
 
 /*
- * ---- 1036: GPU DCVS, kern.sweet_gpu_dcvs MASK (default 0 = the fixed sweetgpufreq level, as before) ----
+ * ---- 1036: GPU DCVS, kern.sweet_gpu_dcvs MASK (default 1 since KMV-08; 0 = the fixed sweetgpufreq level) ----
  *   1  on: every 16 ms the GPU busy fraction of the last window (the GMU's XO busy counter, Linux a6xx_gpu_busy; if it
  *      does not count, the CP's per-submit stamps) picks the level for ~50 % busy: up at once to the lowest level at
  *      or above 1.1 x need (need = current MHz x busy / 50 %); the top after a window over 85 % busy or 50 ms busy
@@ -609,11 +618,11 @@ sweet_gpu_level_cap(unsigned max_lvl)
  *      80 ms idle (windows < 3 %). Touch / SwapEnd (the 0970 boost sites) hold the top for kern.sweet_gpu_dcvs_boost_ms
  *      (default 1000, 0 none). 0964's thermal cap is the ceiling. Votes: HFI GX perf vote (msg 30), as 0964.
  *   2  no touch boost, 4 no SwapEnd boost
- * kern.sweet_gpu_dcvs_floor MHz (default 400: the lowest level at or above it), kern.sweet_gpu_mhz (read: the level
+ * kern.sweet_gpu_dcvs_floor MHz (default 625: the lowest level at or above it), kern.sweet_gpu_mhz (read: the level
  * voted now). Line every 5 s while on: SWEET GPU DCVS 5s: MHz:ms .. | switches N | busy P% | boosts B capped C | src S.
  * 0 again: back to sweetgpufreq's level (capped as 0964 says).
  */
-static int dcvs_floor_mhz = 400, dcvs_boost_ms = 1000;
+static int dcvs_floor_mhz = 625, dcvs_boost_ms = 1000;  /* KMV-08: floor 625 MHz by default (was 400) */
 static volatile uint64_t dcvs_boost_until;
 static bool dcvs_thread_up;
 static int dcvs_chan;
@@ -878,6 +887,38 @@ sleep:
 			thread_block(THREAD_CONTINUE_NULL);
 		}
 	}
+}
+
+/*
+ * KMV-08: kern.sweet_gpu_dcvs 1 is the default; its thread starts here once the GPU is up (gpu_thread), as writing
+ * the sysctl does. The fixed level to go back to with 0 stays sweetgpufreq's.
+ */
+static void
+dcvs_boot_start(void)
+{
+	lck_mtx_lock(&sweet_gpu_lock);
+	if (!gpu_boot_lvl) {
+		gpu_boot_lvl = gpu.perf_level ? gpu.perf_level : 1;     /* sweetgpufreq's, before the governor moves it */
+	}
+	bool start = (dcvs_on & 1) && !dcvs_thread_up;
+	if (start) {
+		dcvs_thread_up = true;
+	}
+	lck_mtx_unlock(&sweet_gpu_lock);
+	if (start) {
+		thread_t th;
+		if (kernel_thread_start(dcvs_thread, NULL, &th) != KERN_SUCCESS) {
+			lck_mtx_lock(&sweet_gpu_lock);
+			dcvs_thread_up = false;
+			lck_mtx_unlock(&sweet_gpu_lock);
+			a6_log("dcvs: no thread at boot; write kern.sweet_gpu_dcvs to retry\n");
+			return;
+		}
+		thread_deallocate(th);
+	}
+	thread_wakeup((event_t)&dcvs_chan);
+	a6_log("dcvs %d at boot (floor %d MHz, slumber %d, boot level %u)\n", dcvs_on, dcvs_floor_mhz,
+	    gpu_slumber_cfg, gpu_boot_lvl);
 }
 
 static int
@@ -3909,7 +3950,7 @@ sysctl_sweet_cm SYSCTL_HANDLER_ARGS
 	return 0;
 }
 SYSCTL_PROC(_kern, OID_AUTO, sweet_cm, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, 0, 0, sysctl_sweet_cm, "I",
-    "SWEET CM: 1 SetMatrix (sel 55) on DSPP0/1 PCC + GetMatrix/GetGammaTable read-back; 0 PCC bypass (1116, default 0)");
+    "SWEET CM: 1 SetMatrix (sel 55) on DSPP0/1 PCC + GetMatrix/GetGammaTable read-back; 0 PCC bypass (1116, default 1)");
 
 /*
  * 1111: UBWC display surfaces (iokit/Kernel/arm/SweetSurface.cpp, SweetFramebuffer.cpp, SweetAccelerator.cpp). Inert

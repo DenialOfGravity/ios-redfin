@@ -5723,9 +5723,10 @@ static void
 sweet_clpc_tick(void)
 {
 	if (sweet_clpc_mask < 0) {
-		int v = 0;
+		int v = 15;     /* KMV-08: diag + place + freq + frames by default (was set late by sweet-early.sh) */
 		sweet_clpc_mask = 0;
-		if (PE_parse_boot_argn("sweetclpc", &v, sizeof(v)) && v) {
+		PE_parse_boot_argn("sweetclpc", &v, sizeof(v));
+		if (v) {
 			(void)sweet_clpc_set(0, v);
 		}
 	}

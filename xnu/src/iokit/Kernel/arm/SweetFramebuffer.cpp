@@ -5505,7 +5505,7 @@ static struct {
  *          lines a second (the number dropped goes with the next line)
  *   bit 1  writing a value with it dumps DSPP0/1 (PCC enable/constants/coefficients, GC, IGC/PA/gamut op modes, DSPP
  *          top) and CTL0 once, from the sysctl caller (also: p cm dump)
- * kern.sweet_cm (default 0):
+ * kern.sweet_cm (default 1 since KMV-08; was set late by sweet-early.sh):
  *   bit 0  the last accepted sel 55 matrix (location 9) goes to DSPP0 + DSPP1 PCC (1.0 = 0x8000, enable bit 0) at the
  *          next direct-scanout flip, its DSPP flush bits (13, 14) ORed into that flip's CTL0 flush write. With no flip
  *          (static screen) the scanout thread writes them itself once nothing is in flight (or after 50 ms), under
@@ -5544,7 +5544,7 @@ static struct {
 
 extern "C" {
 uint32_t sweet_cm_trace = 0;    /* kern.sweet_cm_trace (bsd/dev/sweet_gpu.c) */
-uint32_t sweet_cm = 0;          /* kern.sweet_cm */
+uint32_t sweet_cm = 1;          /* kern.sweet_cm (KMV-08: default 1) */
 void sweet_cm_ctl(uint32_t what);
 }
 

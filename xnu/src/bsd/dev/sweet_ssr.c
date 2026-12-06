@@ -677,7 +677,7 @@ SYSCTL_PROC(_kern, OID_AUTO, sweet_ssr_state, CTLTYPE_STRING | CTLFLAG_RD | CTLF
 void
 sweet_ssr_init(void)
 {
-	uint32_t c = 0, n = 0;
+	uint32_t c = 1, n = 0;    /* KMV-08: the crash watch is on by default (was set late by sweet-early.sh) */
 	PE_parse_boot_argn("sweetmdmcrash", &c, sizeof(c));
 	PE_parse_boot_argn("sweetssr", &n, sizeof(n));
 	sweet_mdm_crash = (int)(c & 1);
