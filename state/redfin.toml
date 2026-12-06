@@ -1563,10 +1563,9 @@ restart = "backboardd"
 [[flag]]
 path = "/var/local/mtl2-clients"
 content = """
-SpringBoard
-com.apple.WebKit.GPU
-MobileSafari
-hmbench
+# GPU-16: m2shim defaults every process to HakiosMetal; allow all (*) if m2shim ever routes a process to SweetMetal2
+# (prevents SweetMetal2 returning nil and stripping Metal from Maps/Photos/mediaserverd on a trip or m2-procs entry).
+*
 """
 mode = "644"
 restart = "backboardd"

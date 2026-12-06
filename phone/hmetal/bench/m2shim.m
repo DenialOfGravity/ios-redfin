@@ -676,17 +676,7 @@ shim_trip_filter(shim_start *seen, int count, long now)
 			}
 		}
 		if (missing == 0 || waited >= TRIP_REPORT_WAIT_MS) {
-			if (missing) {
-				for (int i = 0; i < count; i++) {
-					if (done[i] || seen[i].how || now - seen[i].t >= TRIP_WINDOW) continue;
-					char nl[80];
-					seen[i].how = 'n';
-					dropped++;
-					snprintf(nl, sizeof(nl), "n %d\n", seen[i].pid);
-					shim_write(g_starts, nl);
-				}
-				shim_log("%d unclean exit(s) without a crash report after %d ms (SIGKILL/jetsam): not counted", missing, waited);
-			}
+			if (missing) shim_log("%d unclean exit(s) without a crash report after %d ms: counted", missing, waited);
 			break;
 		}
 		usleep(250000);
@@ -785,12 +775,8 @@ shim_tripped(bool bbd)
 	if (shim_listed_exact(HM_TRIP_TEST, g_name)) {
 		snprintf(reason, sizeof(reason), "test (trip-test lists %s; pa fallback clear %s)", g_name, g_name);
 	} else if (unclean >= TRIP_STARTS - 1) {
-		if (!bbd && !shim_m2_clients_has(g_name)) {
-			shim_log("crash trip suppressed for %s: not listed in /var/local/mtl2-clients (SweetMetal2 would return nil)", g_name);
-		} else {
-			snprintf(reason, sizeof(reason), "crash trip: start %ld on hakios-metal within %d s, the %ld before it without a "
-				 "clean exit (not killed on purpose)", unclean + 1, TRIP_WINDOW, unclean);
-		}
+		snprintf(reason, sizeof(reason), "crash trip: start %ld on hakios-metal within %d s, the %ld before it without a "
+			 "clean exit (not killed on purpose)", unclean + 1, TRIP_WINDOW, unclean);
 	}
 	if (reason[0]) {
 		bool listed = false;
