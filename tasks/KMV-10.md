@@ -2,8 +2,8 @@
 
 | | |
 |---|---|
-| State | todo |
-| Owner | unassigned |
+| State | doing |
+| Owner | KMV-10/antigravity |
 | Branch | `task/KMV-10` (worktree `~/wt/KMV-10`) |
 | Priority | tier 3 of 4 |
 | Category | Userland cleanup |
@@ -45,3 +45,4 @@ The new SweetFPS.dylib is in `state/redfin.toml`, verified as above, merged.
 SIM PIN entry, cellular registration or the HUD behaves differently without one of the hooks.
 
 ## Result log
+- 2026-12-06 17:38 KMV-10/antigravity [rtr-0009 (4C0FD015)]: audited phone/fps: removed dead SweetCell.m/SweetCT.m/SweetPIN.m and SweetHUD boot-apply spawn (66176f6231), kept SweetFPS/SweetSB/SweetHUD/SweetTIDUI; rebuilt SweetFPS.dylib (120560 B, sha256 8fc3f97bd11c6f9693053ca96cb872ec186dc8e8af3503b60599775efcc09552) in builds/userland/task_KMV-10-66176f6231/SweetFPS.dylib; updated state/redfin.toml provenance and retired /var/local/sweetcell.conf (c62637d883); verified on device via pa overlay add: SpringBoard[3498/3656] booted cleanly, SweetTIDUI proud lock active, SweetHUD/SweetFPS/SweetSB symbols intact, 0 boot-apply spawns in sweetctl/changes.log (2844 lines unchanged), 0 cs_invalid_page, 0 SpringBoard/CommCenter crashes, CommCenter[94]+pdp_ip0+HTTPS 200 healthy; dropped overlay cleanly, ready for merge
