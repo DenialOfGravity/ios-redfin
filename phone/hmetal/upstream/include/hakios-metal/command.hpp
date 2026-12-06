@@ -834,8 +834,10 @@ private:
     std::vector<YcLate> ycLate_;
     // (redfin hm-ycsync) HM_YCBCR_SYNC bit 2: the decodes sent, published (ycbcrDone) by submit once their buffer is on the ring
     std::vector<YcLate> ycPublish_;
+    std::vector<XrLate> xrPublish_;   // (GPU-16) XR GPU decodes published after submit puts decode buffer on ring
 public:
     void ycbcrPublish(bool sent);
+    void xrPublish(bool sent);
 private:
     std::shared_ptr<Buffer> paramsYc_;   // a decode buffer's parameters, 64 bytes a dispatch
     uint32_t paramsYcUsed_ = 0;

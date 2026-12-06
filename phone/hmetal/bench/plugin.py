@@ -6074,6 +6074,62 @@ HM_GPU13_EDITS = [
 ]
 
 
+
+
+# (GPU-16) 1) Rate-limit "refused: a buffer of N bytes" logs and add a 1 ms backoff after 64 consecutive
+# buffer-alloc failures (prevents mediaserverd Espresso/CoreML OOM retry storms from pegging CPU at 98% or
+# flooding klog at 908 KB/s). 2) Purge idle decoded XR/YCbCr copies + volatile resources on app background
+# when GPU pool free space is tight (< 384 MB) before iOS suspends the process.
+HM_GPU16_EDITS = [
+    ('\t_buffer = hakios_metal_buffer_new([device hakiosDevice], length);\n'
+     '\tif (_buffer == NULL) {\n'
+     '\t\thm_print("refused: a buffer of %lu bytes: %s\\n", (unsigned long)length, hakios_metal_error());\n'
+     '\t\t[self release];\n'
+     '\t\treturn nil;\n'
+     '\t}\n',
+     '\tstatic uint32_t hmBufFailTotal = 0, hmBufFailStreak = 0;\n'
+     '\t_buffer = hakios_metal_buffer_new([device hakiosDevice], length);\n'
+     '\tif (_buffer == NULL) {\n'
+     '\t\tuint32_t tot = __atomic_add_fetch(&hmBufFailTotal, 1, __ATOMIC_RELAXED);\n'
+     '\t\tuint32_t stk = __atomic_add_fetch(&hmBufFailStreak, 1, __ATOMIC_RELAXED);\n'
+     '\t\tif (tot <= 8 || (tot <= 4096 && (tot & (tot - 1)) == 0) || (tot % 65536) == 0) {\n'
+     '\t\t\thm_print("refused: a buffer of %lu bytes (#%u): %s\\n", (unsigned long)length, tot, hakios_metal_error());\n'
+     '\t\t}\n'
+     '\t\tif (stk >= 64) {\n'
+     '\t\t\tusleep(1000);\n'
+     '\t\t}\n'
+     '\t\t[self release];\n'
+     '\t\treturn nil;\n'
+     '\t}\n'
+     '\t__atomic_store_n(&hmBufFailStreak, 0, __ATOMIC_RELAXED);\n'),
+    ('\t\t\t\tdispatch_resume(hmPressureSrc);\n'
+     '\t\t\t}\n'
+     '\t\t});\n'
+     '\t}\n',
+     '\t\t\t\tdispatch_resume(hmPressureSrc);\n'
+     '\t\t\t}\n'
+     '\t\t\t[[NSNotificationCenter defaultCenter] addObserverForName:@"UIApplicationDidEnterBackgroundNotification"\n'
+     '\t\t\t    object:nil queue:nil usingBlock:^(NSNotification *note) {\n'
+     '\t\t\t\t(void)note;\n'
+     '\t\t\t\tint availMb = 9999;\n'
+     '\t\t\t\tsize_t sz = sizeof(availMb);\n'
+     '\t\t\t\tif (sysctlbyname("kern.sweet_gpu_pool_avail_mb", &availMb, &sz, NULL, 0) == 0 && availMb < 384) {\n'
+     '\t\t\t\t\tunsigned purged = 0;\n'
+     '\t\t\t\t\tuint64_t trimmed = 0;\n'
+     '\t\t\t\t\tuint64_t freed = hakios_metal_device_purge(gpuForPressure, &purged, &trimmed);\n'
+     '\t\t\t\t\tif (freed != 0 || trimmed != 0) {\n'
+     '\t\t\t\t\t\thm_print("HM_PURGE: background (pool %d MB free): purged %u resources (%.2f MiB), trimmed %.2f MiB\\n",\n'
+     '\t\t\t\t\t\t    availMb, purged, (double)freed / (1024.0 * 1024.0), (double)trimmed / (1024.0 * 1024.0));\n'
+     '\t\t\t\t\t}\n'
+     '\t\t\t\t} else {\n'
+     '\t\t\t\t\t(void)hakios_metal_device_trim(gpuForPressure);\n'
+     '\t\t\t\t}\n'
+     '\t\t\t}];\n'
+     '\t\t});\n'
+     '\t}\n'),
+]
+
+
 def main():
     src = apply(open(sys.argv[1]).read())
     src, scopes = hmt_scopes(src)   # (redfin hm-trace)
@@ -6094,6 +6150,7 @@ def main():
     src = apply(src, HM_GPU12_EDITS)   # (GPU-12) HM_MEMLESS_LAZY zero-allocation memoryless textures
     src = apply(src, HM_GPU08_EDITS)   # (GPU-08) HM_NONUNIFORM_TG, HM_APPLE3, HM_QUAD_OPS
     src = apply(src, HM_GPU13_EDITS)   # (GPU-13) supportsSampleCount: and maxThreadgroupMemoryLength
+    src = apply(src, HM_GPU16_EDITS)   # (GPU-16) buffer-refusal rate-limit/backoff + background GPU pool purge
     open(sys.argv[2], 'w').write(src)
     print('plugin.py: %d edits, %d hm-trace scopes, %d plug-fast edits, %d nouc edits, %d phase2 edits' % (
         len(EDITS), sum(scopes.values()), len(HM_PLUGCPU_EDITS), len(HM_NOUC_EDITS), len(PHASE2_EDITS)))

@@ -557,6 +557,10 @@ public:
     static void setYcbcrSyncForTesting(int v);   // tests: 0 / 3, -1 the environment's again
     // [0] copies made (new buffers), [1] of them into an empty slot, [2] decodes into a copy reused in place, [3] 0
     static void ycbcrCopyStats(uint64_t out[4]);
+    // (GPU-16) evict idle (use_count==1) decoded XR/YCbCr copies: budgetBytes==0 drops all idle,
+    // budgetBytes>0 trims oldest-used idle copies until total cached decoded copy bytes <= budgetBytes.
+    static uint64_t purgeDecodedCopies(uint64_t budgetBytes = 0, const Texture* keep = nullptr);
+    uint64_t dropIdleDecodedCopies(bool forceAll = true) const;
 
 private:
     // (redfin ws-hm-ubwc) a surface the kernel made compressed, as a compressed texture over it (HM_UBWC_DISPLAY=1)
@@ -615,6 +619,8 @@ private:
     mutable std::shared_ptr<Texture> ycCopy_[kYcSlots];   // the copies decoded into, by turns
     mutable int ycDoneSlot_ = -1;                    // the slot decoded last (sent), and of which generation
     mutable uint64_t ycDoneGen_ = 0;
+    mutable std::atomic<uint64_t> xrUseSeq_{0};      // (GPU-16) LRU stamp for decoded XR copy eviction
+    mutable std::atomic<uint64_t> ycUseSeq_{0};      // (GPU-16) LRU stamp for decoded YCbCr copy eviction
 public:
     const Texture* staging() const { return staging_.get(); }
     bool takeStale() const { return stale_.exchange(false); }   // true once a draw is to copy the rows in

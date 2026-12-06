@@ -1075,14 +1075,16 @@ uint64_t poolPurgeForGpu(Gpu& gpu) {
             if (d != nullptr && d->gpu.get() == &gpu) { target = d; break; }
         }
     }
-    return target != nullptr ? purgeVolatileOnly(target, nullptr) : 0;
+    uint64_t freed = target != nullptr ? purgeVolatileOnly(target, nullptr) : 0;
+    freed += Texture::purgeDecodedCopies(0);   // (GPU-16) drop all idle XR/YCbCr copies on OOM
+    return freed;
 }
 }  // namespace
 extern "C" {
 
 uint64_t hakios_metal_device_purge(hakios_metal_device* d, unsigned* purgedCount, uint64_t* trimmedBytes) {
     unsigned count = 0;
-    const uint64_t freed = purgeVolatileOnly(d, &count);
+    const uint64_t freed = purgeVolatileOnly(d, &count) + Texture::purgeDecodedCopies(0);
     const uint64_t trimmed = hakios_metal_device_trim(d);
     if (purgedCount != nullptr) *purgedCount = count;
     if (trimmedBytes != nullptr) *trimmedBytes = trimmed;
