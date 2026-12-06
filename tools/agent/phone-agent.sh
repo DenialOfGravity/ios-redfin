@@ -216,8 +216,10 @@ auto_usb() {
 				echo "$(date +%T) auto: $ifc up (192.168.7.1)"
 			fi
 			if [ "$ios_net" = 0 ]; then	# iOS (re)appeared: which kernel is it? (manual boots, resets, power presses)
-				P="$P" PA_ACTOR=phone-agent setsid nohup python3 -I "$T/phonelog.py" observe --wait 180 --source agent --quiet \
-					>>"$P/logs/phonelog-observe.log" 2>&1 </dev/null &
+				if ! P="$P" python3 -I "$T/palock.py" is-locked train 2>/dev/null; then
+					P="$P" PA_ACTOR=phone-agent setsid nohup python3 -I "$T/phonelog.py" observe --wait 180 --source agent --quiet \
+						>>"$P/logs/phonelog-observe.log" 2>&1 </dev/null &
+				fi
 			fi
 			ios_net=1 seen_ios=1
 			live_start
@@ -300,7 +302,7 @@ LB=$T/localbuild/lb.sh
 BUILD_APT="build-essential pkg-config ninja-build python3 python3-dev python3-venv python3-pip xz-utils libssl-dev
  zlib1g-dev libbsd-dev uuid-dev llvm llvm-dev libclang-dev clang lld device-tree-compiler git patch flex bison bzip2
  cpio rsync curl wget ca-certificates tcsh unifdef cmake mtools lz4 m4 jq file libxml2-dev glslang-tools meson
- libplist-dev libplist-2.0-dev ldid rustup ruby"
+ libplist-dev libplist-2.0-dev ldid rustup ruby ccache"
 lb_bg() {	# KIND ARGS...: start lb.sh detached, log in builds/logs
 	mkdir -p "$P/builds/logs"
 	local log=$P/builds/logs/$1-$(echo "${*:2}" | tr ' /' '__')-$(date +%Y%m%d-%H%M%S).log
@@ -389,6 +391,18 @@ cycle_job() {	# NAME SRC BASE CLFILE SETTLE CHECK   (runs in a background subshe
 	[ -f "$P/$name/redfin-$name.img" ] || cy_fail "mkimage made no image"
 	cy_stop
 
+	# HK-05: acquire crash-safe want-train -> train.lock(EX) only once build+image succeeded
+	local ldir=${PA_LOCK_DIR:-/tmp/pa-locks}
+	mkdir -p "$ldir"
+	exec 7>"$ldir/want-train.lock"
+	flock -w "${PA_LOCK_WAIT:-900}" 7 || cy_fail "reboot barrier timeout"
+	exec 9>"$ldir/train.lock"
+	flock -w "${PA_LOCK_WAIT:-900}" 9 || { exec 7>&-; cy_fail "train lock timeout"; }
+	exec 7>&-
+	printf '{"pid":%d,"task":"cycle","label":"cycle %s","since":%d}\n' "$$" "$name" "$(date +%s)" > "$ldir/train.owner"
+	export PA_LOCK_HELD="train:EX" PA_HAVE_LOCK=1 PA_HAVE_SCREEN_LOCK=1
+	trap 'rm -f "$ldir/train.owner"; exec 9>&- 2>/dev/null' EXIT
+
 	cy_stage fastboot
 	if fb_here; then echo "already in fastboot"
 	elif to_fastboot_any; then
@@ -417,19 +431,27 @@ cycle_job() {	# NAME SRC BASE CLFILE SETTLE CHECK   (runs in a background subshe
 	cy_stage verify
 	vr=$(P="$P" python3 -I "$T/phonelog.py" observe --wait 120 --source "cycle $name" 2>&1); echo "$vr"
 	case $vr in *MISMATCH*|*UNEXPECTED*|*"NOT REBOOTED"*|*"did not answer"*) cy_fail "the phone does not run $name's kernel (pa log)";; esac
+	pa=$(grep -o -m1 '0x[0-9a-fA-F]*' "$P/$kdir/KLOG_PA.txt" 2>/dev/null | head -1)
+	[ -n "$pa" ] && mon_running && timeout 15 python3 -I "$MON" ctl klog-pa "$pa" >/dev/null 2>&1 || true
 
 	cy_stage settle
 	cy_wait "$settle" false || true
+	# Re-apply runtime sysctls for any active userspace overlays after reboot
+	if [ -d "$P/state/overlays" ]; then
+		PHONE_AGENT_INSIDE=1 PF="$P" REPO="$REPO" timeout 60 python3 -I "$T/state.py" overlay sync-post-boot 2>&1 | tail -5 || true
+	fi
 
 	cy_stage klog
-	pa=$(grep -o -m1 '0x[0-9a-fA-F]*' "$P/$kdir/KLOG_PA.txt" 2>/dev/null | head -1)
 	if [ -n "$pa" ]; then
-		(cd "$REPO" && timeout 300 python3 "$T/klog.py" "$pa") 2>&1 | tail -2
 		kl=$P/logs/cycle-$name-klog.txt
-		cp -f "$P/logs/klog.txt" "$kl" 2>/dev/null && {
+		(cd "$REPO" && timeout 300 python3 "$T/klog.py" "$pa" --out "$kl" --also-default) 2>&1 | tail -2
+		[ -f "$kl" ] && {
 			echo "klog PA $pa -> ${kl#$P/}: panic $(grep -c 'panic(' "$kl"), CRASH $(grep -c CRASH "$kl"), watchdog $(grep -c -i watchdog "$kl")"
 			grep -m3 -E 'panic\(|CRASH' "$kl" | cut -c1-160; }
 	else echo "no KLOG_PA.txt in $kdir: klog skipped"; fi
+
+	# Release train.lock(EX) before running optional user check
+	rm -f "$ldir/train.owner"; exec 9>&- 2>/dev/null; unset PA_LOCK_HELD PA_HAVE_LOCK PA_HAVE_SCREEN_LOCK; trap - EXIT
 
 	if [ -n "$check" ]; then
 		cy_stage check
@@ -438,26 +460,37 @@ cycle_job() {	# NAME SRC BASE CLFILE SETTLE CHECK   (runs in a background subshe
 	cy_end ok
 }
 
-# Phone lock (shared by this agent and tools/agent/pa): actions that drive the screen or the boot state take
-# /tmp/pa-phone.lock so that two of them never overlap; everything else runs at once. PA_LOCK_WAIT s (default 900).
-PHONE_LOCKED_ACTIONS=" boot flash-boot boot-twrp to-fastboot adb-to-fastboot fb-reboot-bootloader fpsbench poke install-audio "
-run() {	# one request line, under the phone lock when it needs one
+# Resource-scoped lock routing (HK-05, tools/agent/palock.py):
+#   reboot (Class 4): boot flash-boot boot-twrp to-fastboot adb-to-fastboot fb-reboot-bootloader
+#   perf   (Class 3): fpsbench
+#   screen (Class 2): poke install-audio
+#   state  (Class 1): state apply|set|revert|put|overlay
+REBOOT_ACTIONS=" boot flash-boot boot-twrp to-fastboot adb-to-fastboot fb-reboot-bootloader "
+SCREEN_ACTIONS=" poke install-audio "
+run() {	# one request line, routed through palock.py when needed
 	local a s; read -r a s _ <<<"$1"
-	# state changes on the phone (apply/set/revert/put) take their own lock: one writer at a time
-	if [[ $a == state && $s =~ ^(apply|set|revert|put)$ && -z ${PA_HAVE_SLOCK:-} ]]; then
-		(
-			flock -w "${PA_LOCK_WAIT:-900}" 8 || { echo "state busy: $(cat /tmp/pa-state.owner 2>/dev/null)"; exit 75; }
-			echo "pid $$/$BASHPID '$1' since $(date +%T)" > /tmp/pa-state.owner
-			PA_HAVE_SLOCK=1 run_action "$1"
-		) 8>>/tmp/pa-state.lock
+	if [[ $a == state && $s =~ ^(apply|set|revert|put|overlay)$ && -z ${PA_HAVE_SLOCK:-} ]]; then
+		P="$P" PA_HAVE_SLOCK=1 python3 -I "$T/palock.py" exec --class state --state -- bash -c '
+			T=$1; P=$2; REPO=$3; PA_LIB=1 source "$T/phone-agent.sh" && run_action "$4"
+		' _ "$T" "$P" "$REPO" "$1"
 		return
 	fi
-	if [[ $PHONE_LOCKED_ACTIONS == *" $a "* && -z ${PA_HAVE_LOCK:-} ]]; then
-		(
-			flock -w "${PA_LOCK_WAIT:-900}" 9 || { echo "phone busy: $(cat /tmp/pa-phone.owner 2>/dev/null)"; exit 75; }
-			echo "pid $$/$BASHPID '$1' since $(date +%T)" > /tmp/pa-phone.owner
-			PA_HAVE_LOCK=1 run_action "$1"
-		) 9>>/tmp/pa-phone.lock
+	if [[ $REBOOT_ACTIONS == *" $a "* && "${PA_LOCK_HELD:-}" != *"train:EX"* ]]; then
+		P="$P" python3 -I "$T/palock.py" exec --class reboot -- bash -c '
+			T=$1; P=$2; REPO=$3; PA_LIB=1 source "$T/phone-agent.sh" && run_action "$4"
+		' _ "$T" "$P" "$REPO" "$1"
+		return
+	fi
+	if [[ $a == fpsbench && "${PA_LOCK_HELD:-}" != *"perf:EX"* ]]; then
+		P="$P" python3 -I "$T/palock.py" exec --class perf -- bash -c '
+			T=$1; P=$2; REPO=$3; PA_LIB=1 source "$T/phone-agent.sh" && run_action "$4"
+		' _ "$T" "$P" "$REPO" "$1"
+		return
+	fi
+	if [[ $SCREEN_ACTIONS == *" $a "* && -z ${PA_HAVE_SCREEN_LOCK:-} && -z ${PA_HAVE_LOCK:-} ]]; then
+		P="$P" python3 -I "$T/palock.py" exec --class screen -- bash -c '
+			T=$1; P=$2; REPO=$3; PA_LIB=1 source "$T/phone-agent.sh" && run_action "$4"
+		' _ "$T" "$P" "$REPO" "$1"
 		return
 	fi
 	run_action "$1"
@@ -809,7 +842,7 @@ run_action() {	# one request line
 }
 
 [ -n "${PA_LIB:-}" ] && return 0
-echo "phone-agent: watching $IN"
+echo "phone-agent: watching $IN (concurrent dispatch enabled)"
 while true; do
 	for r in "$IN"/*.req; do
 		[ -e "$r" ] || continue
@@ -817,17 +850,32 @@ while true; do
 		line=$(head -1 "$r" | tr -d '\r')
 		rm -f "$r"
 		echo "$(date +%T) $n: $line"
-		{
-			echo "\$ $line"
-			run "$line" 2>&1
-			echo "== exit $? at $(date +%T)"
-		} > "$OUT/$n.tmp"
-		mv "$OUT/$n.tmp" "$OUT/$n.out"
-		tail -1 "$OUT/$n.out"
-		if [ "${RELOAD:-0}" = 1 ]; then
-			kill $KEEP $AUTO 2>/dev/null
-			exec bash "$T/phone-agent.sh"
-		fi
+		# Only `reload`, `mon-*`, `netlog-*`, `cycle`, `exp` mutate agent-owned PIDs inline; everything else runs concurrently in a subshell
+		case $line in
+		reload|mon-start|mon-stop|netlog-start|netlog-stop|cycle*|exp*)
+			{
+				echo "\$ $line"
+				run "$line" 2>&1
+				echo "== exit $? at $(date +%T)"
+			} > "$OUT/$n.tmp"
+			mv "$OUT/$n.tmp" "$OUT/$n.out"
+			tail -1 "$OUT/$n.out"
+			if [ "${RELOAD:-0}" = 1 ]; then
+				wait
+				kill $KEEP $AUTO 2>/dev/null
+				exec bash "$T/phone-agent.sh"
+			fi;;
+		*)
+			(
+				{
+					echo "\$ $line"
+					run "$line" 2>&1
+					echo "== exit $? at $(date +%T)"
+				} > "$OUT/$n.tmp"
+				mv "$OUT/$n.tmp" "$OUT/$n.out"
+				tail -1 "$OUT/$n.out"
+			) </dev/null & ;;
+		esac
 	done
-	sleep 1
+	sleep 0.5
 done

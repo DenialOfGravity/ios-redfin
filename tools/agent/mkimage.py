@@ -245,15 +245,26 @@ def main():
         shutil.move(img, os.path.join(tmp_out, f'redfin-{name}.img'))
     open(os.path.join(tmp_out, f'redfin-{name}.sha256'), 'w').write(f'{isha}  redfin-{name}.img\n')
     open(os.path.join(tmp_out, f'{name}.cmdline'), 'w').write(cl + '\n')
-    klog = open(os.path.join(kdir, 'KLOG_PA.txt')).read().strip() if os.path.exists(os.path.join(kdir, 'KLOG_PA.txt')) \
+    klog = open(os.path.join(kdir, 'KLOG_PA.txt')).read().strip() if os.path.join(kdir, 'KLOG_PA.txt') and os.path.exists(os.path.join(kdir, 'KLOG_PA.txt')) \
         else 'unknown (no KLOG_PA.txt)'
     build = open(os.path.join(kdir, 'BUILD.txt')).read().strip() if os.path.exists(os.path.join(kdir, 'BUILD.txt')) else ''
+    train_note = ''
+    tm_path = os.path.join(kdir, 'TRAIN-MANIFEST.json')
+    if os.path.isfile(tm_path):
+        shutil.copyfile(tm_path, os.path.join(tmp_out, 'TRAIN-MANIFEST.json'))
+        try:
+            import json as _json
+            tm = _json.load(open(tm_path))
+            cs = ', '.join(f"{c['task']}({c.get('ref','')}@{c.get('sha','')[:10]})" for c in tm.get('constituents', []))
+            train_note = f"train          {tm.get('train_id', name)} base main@{tm.get('base_main_sha', '')[:10]}: {cs}\n"
+        except Exception:
+            pass
     readme = f"""redfin-{name}.img  made {time.strftime('%Y-%m-%d %H:%M:%S %z')} by tools/agent/mkimage.py (local repack)
 image sha256   {isha}
 base           {base} (redfin-{base}.img sha256 {bsha}): boot header, shim, ADT (GPU firmware, poke script),
                {'payload cmdline' if not clfile else 'cmdline from ' + clfile}, AVB footer parameters (salt {bi['Salt']})
 kernel         {os.path.relpath(kdir, P)}/kernel.development.sweet  sha256 {ksha}
-KLOG_PA        {klog}
+{train_note}KLOG_PA        {klog}
 {adt_note}
 compiler       {open(os.path.join(kdir, 'COMPILER.txt')).read().strip()}
 {('build          ' + build.replace(chr(10), chr(10) + '               ')) if build else ''}

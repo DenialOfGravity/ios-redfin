@@ -14,9 +14,21 @@
 #                             Done automatically for actions that need its sudo or must outlive this command:
 #                             cycle exp mon-start mon-stop netlog-start netlog-stop reload attach net net-use build-apt
 #
-# Who did what, and what runs (2026-11-30, tools/agent/phonelog.py; files in PF: logs/journal.jsonl, state/booted.json):
-#   pa start TASK [--agent NAME] [--force]   take the phone for TASK: shown in pa snap; refused while another holds it
-#   pa end                    release the phone        pa holder   who holds it (old name: pa lock)
+# Who did what, and what runs (2026-11-30, HK-05 2026-12-06; tools/agent/phonelog.py + palock.py):
+#   pa start TASK [--agent NAME] [--exclusive [--ttl S]] [--force]
+#                             register active session for TASK (concurrent by default; --exclusive takes a short full lock)
+#   pa end [TASK]             end session (and release any lease)     pa holder   active sessions, leases & locks
+#   pa run [--class shared|daemon:NAME|screen|perf|reboot] [--task T] [--wait S] -- CMD...
+#                             run CMD (or a quoted shell pipeline) holding only that resource lock for CMD's duration
+#   pa lease acquire TASK --class screen|perf|exclusive [--ttl 180] [--wait 300] | renew TASK | release [TASK|--all] | status
+#                             short auto-expiring scoped reservation (escape hatch for multi-turn debugging)
+#   pa locks [--json]         live flock + lease status
+#   pa overlay add|put|set|drop|suspend|resume|status|promote ...
+#                             composable task-scoped userspace overlays on top of main's state/redfin.toml (Phase 2)
+#   pa train enqueue|status|boot|drop ...
+#                             coalesced multi-branch kernel RAM-boot trains with auto-bisect on boot panic (Phase 3)
+#   pa test submit|status|wait|result|list|cancel ...
+#                             declarative multi-agent build + overlay/train + partitioned klog/oslog test runner (Phase 3)
 #   pa log [N] [--task T]     the journal: every action that changed the phone, every boot seen, notes
 #   pa note TEXT              journal something done by hand ("pressed power", "cellular data off")
 #   pa flashed [NAME] [--manifest FILE]
@@ -189,18 +201,20 @@ klog_pa() {	# the PA for the running kernel, best guess
 	echo "$pa"
 }
 pa_klog() {
-	local pa= tail=15 grep= count= f=$P/logs/klog.txt dg= win=()
+	local pa= tail=15 grep= count= dg= win=() f="/tmp/pa-klog-$$.txt" rc=0
 	while [ $# -gt 0 ]; do case $1 in --tail) tail=$2; shift 2;; --grep) grep=$2; shift 2;; --count) count=$2; shift 2;;
 		--last|--after|--max) win+=("$1" "$2"); shift 2;; --digest) dg=1; shift;; 0x*) pa=$1; shift;;
 		*) echo "pa klog [PA] [--tail N] [--grep RE] [--count RE] [--last S] [--after RE] [--digest]"; return 2;; esac; done
 	[ -n "$pa" ] || pa=$(klog_pa)
 	[ -n "$pa" ] || { echo "no KLOG_PA known (last-boot.txt / collector): give it"; return 2; }
-	run "klog $pa" | tail -2
-	[ -s "$f" ] || return 1
+	run "klog $pa --out $f --also-default" | tail -2
+	[ -s "$f" ] || { rm -f "$f"; return 1; }
 	echo "PA $pa: $(wc -l < "$f") lines, panic $(grep -c 'panic(' "$f"), CRASH $(grep -c CRASH "$f"), watchdog $(grep -ci watchdog "$f") -> logs/klog.txt"
-	if [ -n "$dg" ]; then python3 "$T/logdigest.py" "$f" --label logs/klog.txt "${win[@]}" ${grep:+--grep "$grep"}
+	if [ -n "$dg" ]; then python3 "$T/logdigest.py" "$f" --label logs/klog.txt "${win[@]}" ${grep:+--grep "$grep"} || rc=$?
 	elif [ -n "$count" ]; then echo "count /$count/: $(python3 "$T/logdigest.py" "$f" "${win[@]}" --grep "$count" --lines 1 | tail -1 | sed 's/^(\([0-9]*\) of.*/\1/')"
-	else python3 "$T/logdigest.py" "$f" --label logs/klog.txt "${win[@]}" ${grep:+--grep "$grep"} --lines "$tail"; fi
+	else python3 "$T/logdigest.py" "$f" --label logs/klog.txt "${win[@]}" ${grep:+--grep "$grep"} --lines "$tail" || rc=$?; fi
+	rm -f "$f"
+	return $rc
 }
 pa_digest() {	# klog|FILE [logdigest options]
 	local f=${1:-}; shift 2>/dev/null
@@ -467,11 +481,13 @@ pk() { PA_POKE_WAIT=${PA_POKE_WAIT:-0.3} run "poke $*"; }	# UI injection / FB co
 # The display power is one flag in the framebuffer (fPowerOff). Kernels with 1162 set it with `p disp on|off`
 # (same path as backboardd's power button); older kernels only have the toggling power key (`key 0`).
 
-klog_line() {	# REGEX -> the newest kernel-log line matching it (reads the ring; quiet)
-	local pa_; pa_=$(klog_pa)
+klog_line() {	# REGEX -> the newest kernel-log line matching it (reads the ring into per-PID temp; quiet)
+	local pa_ tf="/tmp/pa-klogline-$$.txt" out; pa_=$(klog_pa)
 	[ -n "$pa_" ] || return 1
-	run "klog $pa_" >/dev/null 2>&1
-	grep -aE -- "$1" "$P/logs/klog.txt" 2>/dev/null | tail -1
+	run "klog $pa_ --out $tf" >/dev/null 2>&1
+	out=$(grep -aE -- "$1" "$tf" 2>/dev/null | tail -1)
+	rm -f "$tf"
+	printf '%s\n' "$out"
 }
 
 disp_state() {	# -> on | off | unknown, from a fresh `p disp` line
@@ -789,18 +805,21 @@ to_bridge() {	# 0 when stdout goes straight back to the WSL bridge (Claude's wsl
 }
 CAP_PID=
 case $act in session|session-stop|help|-h|--help) ;; *)
-	if [ "${PA_FULL:-0}" != 1 ] && to_bridge; then
+	if [ "${PA_FULL:-0}" != 1 ] && [ "${PA_CAP_SKIP:-0}" != 1 ] && to_bridge; then
 		exec 3>&1 > >(python3 "$T/pa-cap.py" "$P/logs/pa-out/$act-$(date +%m%d-%H%M%S)-$$.txt" "${PA_MAX_LINES:-40}" >&3) 2>&1
 		CAP_PID=$!
 	fi;;
 esac
 cap_done() { local rc=$?; [ -n "$CAP_PID" ] && { exec >&- 2>&-; wait "$CAP_PID" 2>/dev/null; }; exit $rc; }
 trap cap_done EXIT
-JOURNALED=" revert keep wake sleep key boot-twrp to-fastboot adb-to-fastboot fb-reboot-bootloader install-audio cycle exp "
+JOURNALED=" revert keep wake sleep key boot-twrp to-fastboot adb-to-fastboot fb-reboot-bootloader install-audio cycle exp overlay train "
 pa_journal() {	# RC ARGS: journal the actions that change the phone (pa put and pa boot journal themselves)
 	local rc=$1; shift
+	[ "${PA_INNER_LOCKED:-0}" = 1 ] && return 0
 	case $act in
 	state) [[ ${1:-} =~ ^(apply|set|revert|promote|put)$ ]] || return 0;;
+	overlay) [[ ${1:-} =~ ^(add|put|set|drop|suspend|resume|promote)$ ]] || return 0;;
+	train) [[ ${1:-} =~ ^(enqueue|boot|drop)$ ]] || return 0;;
 	files) [[ ${1:-} =~ ^(put|mkdir|chmod|link)$ ]] || return 0;;
 	disp|perf) [ -n "${1:-}" ] && [ "$1" != status ] || return 0;;
 	fallback) [[ ${1:-} =~ ^(clear|test)$ ]] || return 0;;
@@ -809,7 +828,49 @@ pa_journal() {	# RC ARGS: journal the actions that change the phone (pa put and 
 	esac
 	P="$P" python3 -I "$T/phonelog.py" add "$act" --args "$*" --rc "$rc" >/dev/null	# stderr: a note when you are not the holder
 }
+pa_run_scoped() {
+	local cls=shared task= wait_s= cmd=()
+	while [ $# -gt 0 ]; do
+		case $1 in
+		--class) cls=$2; shift 2;;
+		--task) task=$2; shift 2;;
+		--wait) wait_s=$2; shift 2;;
+		--) shift; cmd=("$@"); break;;
+		*) cmd=("$@"); break;;
+		esac
+	done
+	[ ${#cmd[@]} -gt 0 ] || { echo "usage: pa run [--class shared|daemon:NAME|screen|perf|reboot] [--task T] [--wait S] -- CMD..."; return 2; }
+	local pargs=(exec --class "$cls")
+	[ -n "$task" ] && pargs+=(--task "$task")
+	[ -n "$wait_s" ] && pargs+=(--wait "$wait_s")
+	if [ ${#cmd[@]} -eq 1 ]; then
+		PATH="$T:$PATH" P="$P" python3 -I "$T/palock.py" "${pargs[@]}" -- bash -c "${cmd[0]}"
+	else
+		PATH="$T:$PATH" P="$P" python3 -I "$T/palock.py" "${pargs[@]}" -- "${cmd[@]}"
+	fi
+}
 pa_dispatch() {
+# Outer-boundary resource locks (HK-05): hold screen.lock across the whole wake/sleep/shot/tap/swipe/key sequence,
+# and hold shared train/perf locks across live phone reads so reboots & perf benches drain cleanly.
+if [ "${PA_INNER_LOCKED:-0}" != 1 ]; then
+	case $act in
+	disp|wake|sleep|shot|tap|swipe|key)
+		if [ "${PA_HAVE_SCREEN_LOCK:-0}" != 1 ]; then
+			PA_CAP_SKIP=1 PA_INNER_LOCKED=1 P="$P" python3 -I "$T/palock.py" exec --class screen -- "$T/pa" "$act" "$@"
+			return $?
+		fi;;
+	trace|session)
+		if [[ "${PA_LOCK_HELD:-}" != *"perf:EX"* ]]; then
+			PA_CAP_SKIP=1 PA_INNER_LOCKED=1 P="$P" python3 -I "$T/palock.py" exec --class perf -- "$T/pa" "$act" "$@"
+			return $?
+		fi;;
+	sh|get|klog|oslog|snap)
+		if [ -z "${PA_LOCK_HELD:-}" ]; then
+			PA_CAP_SKIP=1 PA_INNER_LOCKED=1 P="$P" python3 -I "$T/palock.py" exec --class shared -- "$T/pa" "$act" "$@"
+			return $?
+		fi;;
+	esac
+fi
 case $act in
 	help|-h|--help) pa_help "${1:-}";;
 	start)	local resume= a2=()
@@ -817,6 +878,12 @@ case $act in
 		P="$P" python3 -I "$T/phonelog.py" start "${a2[@]}" || return
 		if [ -n "$resume" ]; then P="$P" python3 -I "$T/track.py" resume "${a2[0]}"; fi;;
 	end|note|log|holder|flashed|approve) P="$P" python3 -I "$T/phonelog.py" "$act" "$@";;
+	run) pa_run_scoped "$@";;
+	lease) P="$P" python3 -I "$T/palock.py" lease "$@";;
+	locks) P="$P" python3 -I "$T/palock.py" status "$@";;
+	overlay) PHONE_AGENT_INSIDE=1 PF="$P" REPO="$REPO" python3 -I "$T/state.py" overlay "$@";;
+	train) PF="$P" P="$P" REPO="$REPO" python3 -I "$T/train.py" "$@";;
+	test) PF="$P" P="$P" REPO="$REPO" python3 -I "$T/testrunner.py" "$@";;
 	tasks|newtask|checkpoint|learn|learnings) P="$P" python3 -I "$T/track.py" "$act" "$@";;
 	q) queue "$@";;
 	sh) [ $# -gt 0 ] || { echo "pa sh CMD"; exit 2; }; ssh_to "$(pick_host)" "$*";;
@@ -837,15 +904,15 @@ case $act in
 	shot) pa_shot "$@";;
 	tap) [ $# -eq 2 ] || { echo "pa tap X Y   (panel pixels 1080x2340)"; exit 2; }; pk "tap $1 $2";;
 	swipe) [ $# -ge 4 ] || { echo "pa swipe X1 Y1 X2 Y2 [MS]"; exit 2; }; pk "swipe $1 $2 $3 $4 ${5:-250}";;
-	key) pk "key ${1:?pa key N (0 power, 1 vol+, 2 vol-, 3 home)} ${2:-100}";;
+	key) pk "key ${1:?pa key N (0 power, 1 vol+, 1 vol-, 3 home)} ${2:-100}";;
 	benchsum) [ $# -gt 0 ] || { echo "pa benchsum LABEL [LABEL ...]"; exit 2; }
 		python3 -I "$T/bench-pace.py" --summary "$P/logs/bench-pace.tsv" "$@";;
 	perf) pa_perf "$@";;
 	trace) pa_trace "$@";;
 	session) exec bash "$T/pa-session.sh" "$@";;
 	session-stop) touch /tmp/pa-session.stop; echo "stop requested (the session stops its current chunk, pulls and analyses)";;
-	lock) P="$P" python3 -I "$T/phonelog.py" holder; echo "(pa lock is retired: take the phone with pa start TASK, release it with pa end)"
-		flock -n /tmp/pa-phone.lock true 2>/dev/null || echo "a screen/boot action is running now: $(cat /tmp/pa-phone.owner 2>/dev/null)";;
+	lock) P="$P" python3 -I "$T/phonelog.py" holder; echo "(pa lock is retired: use automatic resource locks, pa run --class ..., or pa lease acquire TASK)"
+		P="$P" python3 -I "$T/palock.py" status;;
 	*)
 		if [[ $FORWARD == *" $act "* ]]; then queue "$act" "$@"
 		else run "$act $*"; fi;;

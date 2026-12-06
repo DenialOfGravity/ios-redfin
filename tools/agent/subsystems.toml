@@ -1,0 +1,136 @@
+# Subsystem classification & mutual-exclusion matrix for HK-05 kernel trains and concurrent test jobs.
+#
+# Rules:
+# 1. `merge_safe` globs (shared file lists) are allowed to co-exist whenever `git merge` succeeds cleanly,
+#    without adding a subsystem tag by themselves.
+# 2. Any modified path under `fail_closed_roots` (`xnu/src/**`, `shim/**`) that does NOT match `merge_safe`
+#    or any `[subsystems.*].paths` glob automatically maps to `core-exclusive` (conflicts with `*`).
+# 3. Userspace/docs/tooling paths outside `fail_closed_roots` that match no rule have empty kernel conflict tags.
+
+merge_safe = [
+  "xnu/src/iokit/conf/files*",
+  "xnu/src/bsd/conf/files*",
+  "xnu/src/osfmk/conf/files*",
+  "xnu/src/REDFIN.md",
+]
+
+fail_closed_roots = [
+  "xnu/src/**",
+  "shim/**",
+]
+
+[subsystems.mdp]
+paths = [
+  "xnu/src/iokit/Kernel/arm/SweetFramebuffer*",
+  "xnu/src/iokit/Kernel/arm/SweetM2Scaler*",
+  "xnu/src/iokit/Kernel/arm/SweetDisplayMask*",
+]
+conflicts = ["mdp", "gpu", "core-exclusive"]
+
+[subsystems.gpu]
+paths = [
+  "xnu/src/bsd/dev/sweet_gpool.c",
+  "xnu/src/bsd/dev/sweet_gpu.c",
+  "xnu/src/iokit/Kernel/arm/SweetMesa*",
+  "xnu/src/iokit/Kernel/arm/SweetAccelerator*",
+  "xnu/src/iokit/Kernel/arm/SweetSurface*",
+  "xnu/src/iokit/Kernel/arm/SweetGPUABI.h",
+  "phone/hmetal/**",
+  "phone/metal/**",
+  "phone/metal2/**",
+  "phone/turnip/**",
+  "phone/gpu/**",
+]
+conflicts = ["gpu", "mdp", "core-exclusive"]
+
+[subsystems.camera]
+paths = [
+  "xnu/src/iokit/Kernel/arm/SweetCam*",
+  "private/camera/**",
+]
+conflicts = ["camera", "video", "core-exclusive"]
+
+[subsystems.video]
+paths = [
+  "xnu/src/bsd/dev/sweet_vmmu.c",
+  "xnu/src/iokit/Kernel/arm/SweetVenus*",
+  "xnu/src/iokit/Kernel/arm/SweetVideoMMU*",
+  "phone/video/**",
+]
+conflicts = ["video", "camera", "core-exclusive"]
+
+[subsystems.audio]
+paths = [
+  "phone/audio/**",
+  "phone/haptics/**",
+]
+conflicts = ["audio", "telephony", "core-exclusive"]
+
+[subsystems.telephony]
+paths = [
+  "xnu/src/bsd/dev/sweet_abp.c",
+  "xnu/src/bsd/dev/sweet_bb.c",
+  "xnu/src/bsd/dev/sweet_qmux.c",
+  "xnu/src/iokit/Kernel/arm/SweetABP*",
+  "xnu/src/iokit/Kernel/arm/SweetACM*",
+  "phone/cc/**",
+]
+conflicts = ["telephony", "audio", "core-exclusive"]
+
+[subsystems.wifi]
+paths = [
+  "xnu/src/iokit/Kernel/arm/RedwoodWLAN*",
+  "phone/wifi/**",
+]
+conflicts = ["wifi", "core-exclusive"]
+
+[subsystems.bt]
+paths = [
+  "xnu/src/iokit/Kernel/arm/SweetBTNub*",
+  "phone/bt/**",
+]
+conflicts = ["bt", "core-exclusive"]
+
+[subsystems.sensors]
+paths = [
+  "xnu/src/bsd/dev/sweet_loc.c",
+  "xnu/src/iokit/Kernel/arm/hid/**",
+  "xnu/src/iokit/Kernel/arm/SweetNFC*",
+  "phone/sensors/**",
+  "phone/locd/**",
+  "phone/fpc/**",
+  "phone/qsee/**",
+  "phone/fastrpc/**",
+]
+conflicts = ["sensors", "core-exclusive"]
+
+[subsystems.store]
+paths = [
+  "xnu/src/iokit/Kernel/arm/SweetFairPlay*",
+  "xnu/src/iokit/Kernel/arm/SweetAMFI*",
+  "xnu/src/iokit/Kernel/arm/SweetEntitlements*",
+  "xnu/src/iokit/Kernel/arm/SweetKeyStore*",
+  "phone/appleid/**",
+  "phone/sweetstore/**",
+]
+conflicts = ["store", "core-exclusive"]
+
+[subsystems.power]
+paths = [
+  "xnu/src/iokit/Kernel/arm/SweetBattery*",
+  "xnu/src/iokit/Kernel/arm/SweetCPU*",
+  "xnu/src/iokit/Kernel/arm/SweetPlatformExpert*",
+  "xnu/src/iokit/Kernel/arm/SweetWatchdog*",
+  "xnu/src/iokit/Kernel/arm/AppleARMSMP*",
+]
+conflicts = ["power", "core-exclusive"]
+
+[subsystems.core-exclusive]
+paths = [
+  "xnu/src/osfmk/**",
+  "xnu/src/bsd/kern/**",
+  "xnu/src/bsd/vm/**",
+  "xnu/src/pexpert/**",
+  "shim/**",
+]
+conflicts = ["*"]
