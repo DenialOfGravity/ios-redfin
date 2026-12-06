@@ -292,6 +292,20 @@ def publish_train_ref(repo: str, work_dir: str, train_name: str, head_sha: str) 
     return ref
 
 
+def default_base_image(repo: str) -> str:
+    """Prefer `[boot].image` from `git:main:state/redfin.toml` (has current bootargs/ADT), else `pa flashed --name`."""
+    try:
+        raw = subprocess.run(['git', '-C', repo, 'show', 'main:state/redfin.toml'], capture_output=True, check=True).stdout
+        m = tomllib.loads(raw.decode())
+        bimg = (m.get('boot') or {}).get('image', '')
+        if bimg and os.path.isfile(os.path.join(PF, bimg, f'redfin-{bimg}.img')):
+            return bimg
+    except Exception:
+        pass
+    return subprocess.run([sys.executable, '-I', os.path.join(HERE, 'phonelog.py'), 'flashed', '--name'],
+                          capture_output=True, text=True).stdout.strip() or '-'
+
+
 # --------------------------------------------------------------------------- Build, Image, Boot & Auto-Bisect
 def _Suspect_first_split(items: list[dict], panic_text: str) -> tuple[list[dict], list[dict]]:
     """Split `items` in half, putting the NON-suspected half first so innocent agents recover on the first boot."""
@@ -358,10 +372,7 @@ def build_and_boot_subset(
     palock.atomic_save_json(os.path.join(PF, kdir, 'TRAIN-MANIFEST.json'), manifest)
 
     # 2) Build boot image via mkimage.py
-    base_img = subset[0].get('base_image') or ''
-    if not base_img:
-        base_img = subprocess.run([sys.executable, '-I', os.path.join(HERE, 'phonelog.py'), 'flashed', '--name'],
-                                  capture_output=True, text=True).stdout.strip() or '-'
+    base_img = subset[0].get('base_image') or default_base_image(repo)
     cmdline_file = ''
     merged_kv = {}
     for it in subset:
@@ -472,8 +483,8 @@ def run_train_with_bisect(
         nonlocal boots_used
         boots_used += 1
         ok, info = build_and_boot_subset(repo, work_dir, subset, base_ref=base_ref, boot_runner=boot_runner)
-        # Single-patch spontaneous reset guard (SYS-02): retry once if no deterministic panic string
-        if not ok and len(subset) == 1 and not info.get('deterministic_panic', True) and not info.get('hardware_abort') and boots_used < max_boots:
+        # Spontaneous reset / ABL slot-retry guard (SYS-02): if no deterministic panic( string appeared, retry once
+        if not ok and not info.get('deterministic_panic', True) and not info.get('hardware_abort') and boots_used < max_boots:
             boots_used += 1
             ok, info = build_and_boot_subset(repo, work_dir, subset, base_ref=base_ref, boot_runner=boot_runner)
         return ok, info
@@ -486,7 +497,6 @@ def run_train_with_bisect(
     if len(selected) == 1:
         return {'ok': False, 'booted': [], 'evicted': [(selected[0], info)], 'boots_used': boots_used}
 
-    # Verify main itself is healthy if budget gets tight? Instead bisect directly: innocent half is ordered FIRST!
     evicted: list[tuple[dict, dict]] = []
     surviving: list[dict] = []
     last_good_image = None
@@ -505,17 +515,24 @@ def run_train_with_bisect(
         if ok1:
             surviving.extend(first_half)
             last_good_image = inf1.get('image')
-            # First half is clean! Therefore second_half contains the culprit(s)
-            if len(second_half) == 1:
+            # Never convict a single patch in second_half without confirming it actually fails on its own
+            # unless panic_text explicitly named one of its modified files or boot budget is exhausted.
+            named_in_panic = any(
+                os.path.basename(f) in (fail_info.get('panic_text') or '')
+                for it in second_half for f in it.get('files', [])
+            )
+            if len(second_half) == 1 and (named_in_panic or boots_used >= max_boots):
                 evicted.append((second_half[0], fail_info))
             elif boots_used < max_boots:
                 ok2, inf2 = _try(second_half)
                 if ok2:
-                    # Pairwise interaction bug between first_half and second_half! Keep first_half booted, defer second_half
                     for it in second_half:
                         evicted.append((it, {'reason': 'pairwise-interaction-with-co-resident-patch', 'requeue': True}))
                 else:
                     _bisect(second_half, inf2)
+            else:
+                for it in second_half:
+                    evicted.append((it, fail_info))
         else:
             _bisect(first_half, inf1)
             if boots_used < max_boots:

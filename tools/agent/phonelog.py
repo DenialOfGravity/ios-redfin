@@ -643,13 +643,17 @@ def cmd_slot_check(a):
         print('slot-check: fastboot did not answer (phone not in fastboot?)')
         return
     b = load(BOOTED)
-    if unb == 'yes':
+    # HK-05 hardware fix: ABL decrements slot-retry-count during `fastboot boot` too; when retry==1 before boot,
+    # ABL hits 0 and drops right back to fastboot! Proactively reset `--set-active` when retry <= 2 or unbootable.
+    low_retry = retry is not None and retry.isdigit() and int(retry) <= 2
+    if unb == 'yes' or low_retry:
         r = subprocess.run([fb, f'--set-active={slot}'], capture_output=True, text=True, timeout=30)
         ok = r.returncode == 0
+        why = f'marked unbootable (retry {retry})' if unb == 'yes' else f'low retry count ({retry} <= 2)'
         journal('slot-reset', args=slot, rc=r.returncode,
-                detail=f'{a.when}: slot {slot} was marked unbootable (retry count {retry}); fastboot --set-active={slot} '
+                detail=f'{a.when}: slot {slot} had {why}; fastboot --set-active={slot} '
                        + ('done' if ok else 'FAILED: ' + (r.stderr or r.stdout).strip()[:160]))
-        print(f'slot {slot} was marked unbootable -> --set-active={slot}: {"ok" if ok else "FAILED"}')
+        print(f'slot {slot} had {why} -> --set-active={slot}: {"ok" if ok else "FAILED"}')
     elif unb is None:
         print(f'slot-check: no slot-unbootable answer for slot {slot} (fastboot not reachable?)')
         return

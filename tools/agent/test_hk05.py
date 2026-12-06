@@ -460,6 +460,20 @@ class Phase3TrainAndTestRunnerTests(unittest.TestCase, SandboxMixin):
         self.assertTrue(res_sp['ok'])
         self.assertEqual(calls['n'], 2)
 
+        # Test multi-patch ABL/spontaneous reset guard: [DSP-07, NET-04] resets once with NO panic, succeeds on retry with 0 evictions!
+        mcalls = {'n': 0}
+
+        def mock_multi_spontaneous_once(train_name, subset, manifest):
+            mcalls['n'] += 1
+            if mcalls['n'] == 1:
+                return False, {'reason': 'reset-to-fastboot', 'panic_text': 'ABL slot-retry-count drop', 'deterministic_panic': False}
+            return True, {'image': train_name, 'manifest': manifest}
+
+        res_msp = self.train_mod.run_train_with_bisect(self.repo, self.work, pair, boot_runner=mock_multi_spontaneous_once)
+        self.assertTrue(res_msp['ok'])
+        self.assertEqual([x['task'] for x in res_msp['booted']], ['DSP-07', 'NET-04'])
+        self.assertEqual(res_msp['evicted'], [])
+
     def test_testrunner_klog_slicing_fallback_diff_and_coresident_recheck(self):
         # 1) Pure klog window slicing (handles ring order, crashes, and grep)
         klog_sample = '\n'.join([
