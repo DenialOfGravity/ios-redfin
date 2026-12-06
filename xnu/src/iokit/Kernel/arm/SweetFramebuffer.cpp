@@ -1569,11 +1569,10 @@ AppleCLCD::start(IOService *provider)
 		uint32_t ds = 1;
 		PE_parse_boot_argn("sweetmdpds", &ds, sizeof(ds));
 		if (ds != 0) {
-			uint32_t dp = sweet_mdp_ds_phase;
-			PE_parse_boot_argn("sweetdsphase", &dp, sizeof(dp));
-			sweet_mdp_ds_phase = dp ? 1u : 0u;
+			/* DSP-07 B.4: SM7250 DPU 6.2 requires symmetric LM0==LM1 widths (563|563); asymmetric 562|563 wedges CTL0/INTF1 */
+			sweet_mdp_ds_phase = 0;
 			sweet_mdp_ds_mode = 1;                          /* DSP-04: validated again at the first take */
-			sweet_mdp_lm_half = (sweet_mdp_ds_phase != 0 && (fLogicalW & 1u)) ? (fLogicalW >> 1) : ((fLogicalW + 1u) >> 1);
+			sweet_mdp_lm_half = (fLogicalW + 1u) >> 1;      /* 563 */
 			sweet_mdp_layers |= 8u;                         /* full-canvas 1:1 layers on DMA0/DMA1 */
 		}
 	}
@@ -5397,19 +5396,9 @@ AppleCLCD::mdpCmd(const char *s, const char *end)
 	} else if (wl == 2 && !strncmp(w, "wb", 2)) {
 		sweet_mdp_wb_proof();
 	} else if (wl == 7 && !strncmp(w, "dsphase", 7)) {
-		if (nums >= 1) {
-			IOLockLock(fLock);
-			sweet_mdp_ds_phase = num[0] ? 1u : 0u;
-			if (sweet_mdp_ds_mode != 0) {
-				uint32_t lw = SWEET_FB_LOGICAL_W;
-				sweet_mdp_lm_half = (sweet_mdp_ds_phase != 0 && (lw & 1u)) ? (lw >> 1) : ((lw + 1u) >> 1);
-			}
-			if (sweet_mdp.ds_on) {
-				sweet_mdp.ds_on = false;
-				sweet_mdp_ds_set(true);
-				sweet_mdp_wr(MDP_CTL(0) + MDP_CTL_FLUSH, MDP_FLUSH_LM01_CTL);
-			}
-			IOLockUnlock(fLock);
+		if (nums >= 1 && num[0] != 0) {
+			/* DSP-07 B.4: verified on rtr-0006 (30D21C14): asymmetric LM0=562|LM1=563 wedges CTL0/INTF1 on SM7250 DPU 6.2 */
+			IOLog("SWEET MDP: dsphase=1 refused (SM7250 DPU 6.2 requires symmetric LM0==LM1=563; asymmetric 562|563 hangs CTL0/INTF1)\n");
 		}
 		IOLog("SWEET MDP: dsphase=%u lm_half=%u (ds_on=%u)\n", sweet_mdp_ds_phase, sweet_mdp_lm_half, sweet_mdp.ds_on ? 1u : 0u);
 	} else if (wl == 7 && !strncmp(w, "restore", 7)) {
