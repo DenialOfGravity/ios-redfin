@@ -387,12 +387,12 @@ note = "vmd disabled 2026-10-29; job restored into /System/Library/xpc/launchd.p
 
 [[file]]
 path = "/System/Library/xpc/launchd.plist"
-source = "state/files/str11/launchd.plist.sweetipad"
-sha256 = "ff6b675891cc0c2ec5cf4c45bd434f42704030ddf13832a41f72485a36f80d0e"
+source = "state/files/kmv07/launchd.plist"
+sha256 = "8a12649403cc0947ae231214d70d1a9c8aec3dec7008966bcf13d8bfbe3ca4c6"
 mode = "644"
 owner = "0:0"
 restart = "reboot"
-note = "Apple's launchd.plist (binary) + the org.iosonpixel jobs, com.apple.biometrickitd.mesa (Touch ID, 2026-11-18) and com.redfin.sweetfpcd (phone/fpc, ws-fpcd-d); made by tools/launchd-add-job.py from the phone copy (state/files/tid-i/launchd.plist-phone-1bca506365); 2026-11-19 + org.iosonpixel.sweetlocd; 2026-11-20 + org.iosonpixel.venusd; 2026-11-24 + com.apple.voicemail.vmd restored (9a22e4d834); 2026-11-24 + org.iosonpixel.sweetearly (phone/boot/org.iosonpixel.sweetearly.plist, root Nice -20); 2026-12-02 + com.apple.fairplayd.H2 restored (STR-03); 2026-12-04 + org.iosonpixel.sweetipad (STR-11)"
+note = "Apple's launchd.plist (binary) + the org.iosonpixel jobs, com.apple.biometrickitd.mesa (Touch ID, 2026-11-18) and com.redfin.sweetfpcd (phone/fpc, ws-fpcd-d); made by tools/launchd-add-job.py from the phone copy (state/files/tid-i/launchd.plist-phone-1bca506365); 2026-11-19 + org.iosonpixel.sweetlocd; 2026-11-20 + org.iosonpixel.venusd; 2026-11-24 + com.apple.voicemail.vmd restored (9a22e4d834); 2026-11-24 + org.iosonpixel.sweetearly (phone/boot/org.iosonpixel.sweetearly.plist, root Nice -20); 2026-12-02 + com.apple.fairplayd.H2 restored (STR-03); 2026-12-04 + org.iosonpixel.sweetipad (STR-11); 2026-12-06 - org.iosonpixel.fstypeovr (KMV-07: the kernel reports the root as apfs from mountroot)"
 
 [[file]]
 path = "/var/local/bin/a2s"

@@ -1206,8 +1206,12 @@ vfs_rootmountalloc(const char *fstypename, const char *devname, mount_t *mpp)
  * ATTR_VOL_FSTYPENAME). It used to be set from user space after boot by the org.iosonpixel.fstypeovr job, which then
  * had to restart fileproviderd for having asked too early.
  * Only on a read-write root: XNU refuses a later read-only -> read-write upgrade of an overridden mount (EPERM).
- * Boot-arg sweetrootapfs=0 keeps the real name; kern.sweet_hfs_fstype_apfs (1 / 0) sets or clears it at runtime.
+ * launchd's mount phase 1 (mount -P 1) runs mount_hfs -u on an "hfs" root, which made it noatime (hot files off)
+ * and named it /dev/ufsroot0; it leaves an "apfs" root alone, so the root is mounted that way here instead.
+ * Boot-arg sweetrootapfs=0 keeps the real name (and leaves the update to mount_hfs); kern.sweet_hfs_fstype_apfs
+ * (1 / 0) sets or clears the name at runtime.
  */
+extern char rootdevice[];
 static mount_t sweet_root_mp;
 static int sweet_hfs_fstype_apfs = 1;
 
@@ -1327,6 +1331,14 @@ vfs_mountroot(void)
 				mp->mnt_flag &= ~MNT_RDONLY;
 			}
 		}
+		if (strcmp(vfsp->vfc_name, "hfs") == 0) {       /* KMV-07: see sweet_root_fstype_apply */
+			uint32_t on = 1;
+			PE_parse_boot_argn("sweetrootapfs", &on, sizeof(on));
+			sweet_hfs_fstype_apfs = on ? 1 : 0;
+			if (sweet_hfs_fstype_apfs && !(mp->mnt_flag & MNT_RDONLY)) {
+				mp->mnt_flag |= MNT_NOATIME;
+			}
+		}
 #endif
 
 		if (vfsp->vfc_mountroot) {
@@ -1356,12 +1368,11 @@ vfs_mountroot(void)
 
 			mount_list_add(mp);
 #if defined(ARM64_BOARD_CONFIG_SWEET)
-			if (strcmp(mp->mnt_vfsstat.f_fstypename, "hfs") == 0) {
-				uint32_t on = 1;
-				PE_parse_boot_argn("sweetrootapfs", &on, sizeof(on));
-				sweet_hfs_fstype_apfs = on ? 1 : 0;
+			if (strcmp(vfsp->vfc_name, "hfs") == 0) {
 				sweet_root_mp = mp;
-				if (sweet_hfs_fstype_apfs) {
+				if (sweet_hfs_fstype_apfs && !(mp->mnt_flag & MNT_RDONLY)) {
+					snprintf(mp->mnt_vfsstat.f_mntfromname, sizeof(mp->mnt_vfsstat.f_mntfromname), "/dev/%s",
+					    rootdevice);
 					sweet_root_fstype_apply();
 				}
 			}
