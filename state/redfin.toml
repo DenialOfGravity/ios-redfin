@@ -525,28 +525,28 @@ note = "STR-06: native on-device FairPlay Mach-O decryptor (SINF/SUPF v3/v5); so
 
 [[file]]
 path = "/var/local/bin/sweetadhocsign"
-source = "builds/userland/str06-tools/sweetadhocsign"
-sha256 = "858aad2ee3bd03ea7f152ae58f13d4eaf3c672097f7157c77298fe1b1d93145d"
+source = "builds/userland/str08-tools/sweetadhocsign"
+sha256 = "bf2933863d4fadb25476afc3c59002db364c09b66c6ccc80e0b5fa875427affe"
 mode = "755"
 owner = "0:0"
-note = "STR-06: native on-device ad-hoc Mach-O & bundle re-signer (CS_ADHOC=0x2 + CodeResources update); source phone/tools/sweetadhocsign.m"
+note = "STR-06/STR-08: native on-device ad-hoc Mach-O & bundle re-signer (CS_ADHOC=0x2 + preserved teamOffset/CS_OPS_TEAMID + CodeResources update); source phone/tools/sweetadhocsign.m"
 
 [[file]]
 path = "/var/local/bin/sweetipa"
-source = "builds/userland/str12-sweetipa/sweetipa"
-sha256 = "931a907eb08f5fad52b70a88735a529eb61e248f589eac03419b9375d11e8d59"
+source = "builds/userland/str08-tools/sweetipa"
+sha256 = "24389146b06f48a42458a3121dd787bc37e5efe5c5550dc0ff4726d8bff6227a"
 mode = "755"
 owner = "0:0"
 restart = "sweetipa"
-note = "STR-06: end-to-end on-device IPA extractor -> sweetfpdecrypt -> sweetadhocsign -> ipainstall; source phone/tools/sweetipa.m. 2026-12-06 STR-12: no per-entry ObjC in the extractor (flat memory), crash-safe queue claim (.json.running), stale staging sweep at watch start, raises its own jetsam limit to 128 MB (launchd gives 6 MB). Previous f460b56afb (str06-tools)."
+note = "STR-06/STR-08/STR-12: end-to-end on-device IPA extractor -> sweetfpdecrypt -> sweetadhocsign -> ipainstall (forwards iTunesMetadata.plist & iTunesArtwork, flat-memory extractor, crash-safe queue claim, 128 MB jetsam limit); source phone/tools/sweetipa.m"
 
 [[file]]
 path = "/var/local/bin/ipainstall"
-source = "builds/userland/str07-ipainstall/ipainstall"
-sha256 = "0bf66c16a3995ad98a9999aaad653f7100d564d729958ebb861cef95b1636bcd"
+source = "builds/userland/str08-tools/ipainstall"
+sha256 = "2da28ae6a5f5af5e23010793411fcddf39d2b2dd2553b75890016d56ee1f6a4b"
 mode = "755"
 owner = "0:0"
-note = "STR-07: drive installd/LaunchServices (install/uninstall/path) with trimmed ipainstall-ents.plist; source phone/tools/ipainstall.m"
+note = "STR-07/STR-08: drive installd/LaunchServices (install/uninstall/path, supports KEY=@PATH NSData options for iTunesMetadata/iTunesArtwork) with trimmed ipainstall-ents.plist; source phone/tools/ipainstall.m"
 
 [[file]]
 path = "/var/local/bin/lsreg"
