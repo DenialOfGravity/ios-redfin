@@ -145,6 +145,7 @@ enum {
 	kSweetFBGetGammaTable           = 27,   /* 1116: the stored table with kern.sweet_cm & 1 */
 	kSweetFBGetDotPitch             = 28,
 	kSweetFBSetBrightnessCorrection = 50,   /* 1116: stored */
+	kSweetFBSetCanvasSize           = 53,   /* DSP-09 C: IOMobileFramebufferSetCanvasSize (2 scalars: w, h) */
 	kSweetFBGetMatrix               = 54,   /* 1116: the stored matrix with kern.sweet_cm & 1 */
 	kSweetFBSetMatrix               = 55,   /* 1116: DSPP PCC with kern.sweet_cm & 1 */
 	kSweetFBNotifications           = 72,
@@ -407,6 +408,8 @@ public:
 	uint32_t      fLogicalW, fLogicalH;     /* size reported to userland */
 	uint32_t      fDotPitch;                /* ppi reported to IOMFB/MobileGestalt */
 	int32_t       fOffX, fOffY;             /* logical origin of the panel */
+	IOService    *fProvider;                /* DSP-09 C: /arm-io/disp0 for dynamic canvas-width/height */
+	bool          applyCanvasSize(uint32_t w, uint32_t h, const char *who); /* DSP-09 C */
 	uint32_t      fCornerRadius;    /* panel pixels; boot-arg sweetfb_corner_radius */
 	uint32_t      fCornerExt;       /* rows/columns a corner covers */
 	uint8_t      *fCornerCov;       /* fCornerExt^2 coverage, top-left corner (CPU copy) */
@@ -1530,6 +1533,8 @@ AppleARMBacklight::setProperties(OSObject *properties)
 
 extern "C" uint32_t sweet_mdp_layers;
 
+static bool sweet_hw_corners_enable_boot(AppleCLCD *fb);
+
 bool
 AppleCLCD::start(IOService *provider)
 {
@@ -1547,40 +1552,60 @@ AppleCLCD::start(IOService *provider)
 		IOLog("SWEET FB: no boot framebuffer\n");
 		return false;
 	}
+	fProvider = provider;
 	int native = 0;
-	uint32_t fbx0 = 0;
+	uint32_t fbx0 = 0, canvas_pt = 0;
 	PE_parse_boot_argn("sweetfb_native", &native, sizeof(native));
 	PE_parse_boot_argn("sweetfbx", &fbx0, sizeof(fbx0));
+	PE_parse_boot_argn("sweetfb_canvas", &canvas_pt, sizeof(canvas_pt));
 	if (fbx0 & SWEET_FBX_NATIVE) {
 		native = 1;
 	}
 	fLogicalW = fWidth;
 	fLogicalH = fHeight;
-	if (!native && fWidth <= SWEET_FB_LOGICAL_W && fHeight <= SWEET_FB_LOGICAL_H) {
+	if (!native && fWidth == 1080u && fHeight == 2340u) {
+		if (canvas_pt == 360u) {
+			fLogicalW = 1080u;
+			fLogicalH = 2340u;
+			native = 1;
+		} else if (canvas_pt == 390u) {
+			fLogicalW = 1170u;
+			fLogicalH = 2532u;
+		} else if (canvas_pt == 320u) {
+			fLogicalW = 960u;
+			fLogicalH = 2080u;
+		} else {
+			fLogicalW = SWEET_FB_LOGICAL_W;
+			fLogicalH = SWEET_FB_LOGICAL_H;
+		}
+	} else if (!native && fWidth <= SWEET_FB_LOGICAL_W && fHeight <= SWEET_FB_LOGICAL_H) {
 		fLogicalW = SWEET_FB_LOGICAL_W;
 		fLogicalH = SWEET_FB_LOGICAL_H;
 	}
-	fDotPitch = (fLogicalW == 1080u && fLogicalH == 2340u) ? 476u : SWEET_FB_DOT_PITCH;
+	fDotPitch = (fLogicalW == 1080u && fLogicalH == 2340u) ? 476u :
+	    (fLogicalW == SWEET_FB_LOGICAL_W && fLogicalH == SWEET_FB_LOGICAL_H) ? SWEET_FB_DOT_PITCH :
+	    (uint32_t)((476ULL * fWidth + fLogicalW / 2u) / fLogicalW);
 	fOffX = (int32_t)(fLogicalW - fWidth) / 2;
 	fOffY = (int32_t)(fLogicalH - fHeight) / 2;
-	if (native) {
+	if (fLogicalW == fWidth && fLogicalH == fHeight) {
+		sweet_mdp_ds_mode = 0;
+		sweet_mdp_lm_half = fWidth / 2u;
 		sweet_mdp_layers |= 8u; /* DSP-02: route 1:1 layers to DMA0/DMA1, freeing VIG0/VIG1 */
-	} else if (fWidth == 1080u && fHeight == 2340u && fLogicalW == SWEET_FB_LOGICAL_W && fLogicalH == SWEET_FB_LOGICAL_H) {
+	} else if (fWidth == 1080u && fHeight == 2340u) {
 		uint32_t ds = 1;
 		PE_parse_boot_argn("sweetmdpds", &ds, sizeof(ds));
 		if (ds != 0) {
-			/* DSP-07 B.4: SM7250 DPU 6.2 requires symmetric LM0==LM1 widths (563|563); asymmetric 562|563 wedges CTL0/INTF1 */
+			/* DSP-07 B.4 / DSP-09 C: SM7250 DPU 6.2 requires symmetric LM0==LM1 widths */
 			sweet_mdp_ds_phase = 0;
 			sweet_mdp_ds_mode = 1;                          /* DSP-04: validated again at the first take */
-			sweet_mdp_lm_half = (fLogicalW + 1u) >> 1;      /* 563 */
+			sweet_mdp_lm_half = (fLogicalW + 1u) >> 1;      /* 563 / 585 / 480 */
 			sweet_mdp_layers |= 8u;                         /* full-canvas 1:1 layers on DMA0/DMA1 */
 		}
 	}
-	if (native && provider != NULL) {
+	if ((fLogicalW != SWEET_FB_LOGICAL_W || fLogicalH != SWEET_FB_LOGICAL_H) && provider != NULL) {
 		/*
-		 * DSP-02: IOMobileFramebuffer reads canvas-width/canvas-height from /arm-io/disp0
-		 * (our IOService parent) and QuartzCore renders at the last canvas size. Override
-		 * them to fLogicalW/fLogicalH so sweetfb_native=1 renders true 1:1 native.
+		 * DSP-02 / DSP-09 C: IOMobileFramebuffer reads canvas-width/canvas-height from /arm-io/disp0
+		 * (our IOService parent) and QuartzCore renders at the published canvas size.
 		 */
 		OSData *cw = OSData::withBytes(&fLogicalW, sizeof(fLogicalW));
 		OSData *ch = OSData::withBytes(&fLogicalH, sizeof(fLogicalH));
@@ -1792,6 +1817,13 @@ AppleCLCD::start(IOService *provider)
 	sweet_fb_instance = this;
 	PE_parse_boot_argn("sweetwakefix", &sweet_wakefix, sizeof(sweet_wakefix));  /* 1264 */
 	sweet_surface_scan_reserve();   /* 0979: the scanout slots' memory before userland (sweetscanout) */
+	{
+		uint32_t sc = 0;
+		PE_parse_boot_argn("sweetcorners", &sc, sizeof(sc));
+		if (sc != 0) {
+			(void)sweet_hw_corners_enable_boot(this);
+		}
+	}
 	if (sweet_surface_scan_mode() == 1) {
 		sweet_scan_set(this, true, "boot-arg sweetscanout=1");  /* 0976 */
 	} else if (sweet_surface_scan_mode() == 2) {
@@ -4001,10 +4033,12 @@ sweet_mdp_ds_set(bool on)
 		return;
 	}
 	if (on) {
+		AppleCLCD *fb = sweet_fb_instance;
 		uint32_t dw = sweet_mdp.old_lm_out[0] & 0xffffu, dh = sweet_mdp.old_lm_out[0] >> 16;
-		uint32_t lw = SWEET_FB_LOGICAL_W, lh = SWEET_FB_LOGICAL_H;
-		uint32_t step_x = (uint32_t)(((1ULL << 21) * lw + dw) / (2u * dw));     /* 2^21 x 1125 / 1080 */
-		uint32_t step_y = (uint32_t)(((1ULL << 21) * lh + dh / 2) / dh);        /* 2^21 x 2436 / 2340 */
+		uint32_t lw = (fb != NULL && fb->fLogicalW != 0) ? fb->fLogicalW : SWEET_FB_LOGICAL_W;
+		uint32_t lh = (fb != NULL && fb->fLogicalH != 0) ? fb->fLogicalH : SWEET_FB_LOGICAL_H;
+		uint32_t step_x = (uint32_t)(((1ULL << 21) * lw + dw) / (2u * dw));     /* 2^21 x lw / (2*dw) */
+		uint32_t step_y = (uint32_t)(((1ULL << 21) * lh + dh / 2) / dh);        /* 2^21 x lh / dh */
 		uint32_t dst = dh << 16 | dw;
 		for (uint32_t n = 0; n < 2; n++) {
 			uint32_t b = MDP_DS(n);
@@ -6626,6 +6660,86 @@ sweet_scan_leave(AppleCLCD *fb, const char *why)
 	if (sweet_mdpmmu_active()) {
 		sweet_mdpmmu_reap(true);                /* DSP-01: unpin idle SMMU slots when leaving direct scanout */
 	}
+}
+
+static bool
+sweet_hw_corners_enable_boot(AppleCLCD *fb)
+{
+	uint32_t fw = sweet_mdp_ds_mode ? fb->fLogicalW : fb->fWidth;
+	uint32_t fh = sweet_mdp_ds_mode ? fb->fLogicalH : fb->fHeight;
+	if (!sweet_hw_corners_build(fb, fw, fh)) {
+		return false;
+	}
+	sweet_scan.corners = true;
+	return true;
+}
+
+/*
+ * DSP-09 C: dynamically change the logical canvas size (320pt 960x2080, 360pt 1080x2340 1:1 bypass,
+ * 375pt 1125x2436 standard, 390pt 1170x2532 more-space, or custom WxH within DS0/DS1 QSEED3LITE limits).
+ * Updates /arm-io/disp0 canvas-width/height, DS0/DS1 mode & symmetric lm_half, IOMFB properties, and
+ * DMA2 hardware corners. Caller/userland restarts backboardd (as iOS Display Zoom does) to adopt new bounds.
+ */
+bool
+AppleCLCD::applyCanvasSize(uint32_t w, uint32_t h, const char *who)
+{
+	if (fWidth == 0 || fHeight == 0 || w < 720u || w > 1440u || h < 1560u || h > 3120u) {
+		IOLog("SWEET FB: canvas %ux%u refused via %s (bounds 720..1440 x 1560..3120)\n", w, h, who);
+		return false;
+	}
+	if (w == fLogicalW && h == fLogicalH) {
+		IOLog("SWEET FB: canvas already %ux%u (%u ppi, ds=%u lm_half=%u) via %s\n",
+		    fLogicalW, fLogicalH, fDotPitch, sweet_mdp_ds_mode, sweet_mdp_lm_half, who);
+		return true;
+	}
+	/* Exit direct scanout cleanly so DS0/DS1 and LM0/LM1 reset to ABL/DMA0 before changing geometry */
+	if (sweet_scan_live()) {
+		sweet_scan_leave(this, who);
+	}
+	IOLockLock(fLock);
+	fLogicalW = w;
+	fLogicalH = h;
+	fDotPitch = (w == 1080u && h == 2340u) ? 476u :
+	    (w == SWEET_FB_LOGICAL_W && h == SWEET_FB_LOGICAL_H) ? SWEET_FB_DOT_PITCH :
+	    (uint32_t)((476ULL * fWidth + w / 2u) / w);
+	fOffX = (int32_t)(fLogicalW - fWidth) / 2;
+	fOffY = (int32_t)(fLogicalH - fHeight) / 2;
+	if (w == fWidth && h == fHeight) {
+		sweet_mdp_ds_mode = 0;
+		sweet_mdp_lm_half = fWidth / 2u;
+		sweet_mdp_layers |= 8u;
+	} else if (fWidth == 1080u && fHeight == 2340u) {
+		sweet_mdp_ds_phase = 0;
+		sweet_mdp_ds_mode = 1;
+		sweet_mdp_lm_half = (w + 1u) >> 1;
+		sweet_mdp_layers |= 8u;
+	}
+	fDirty = true;
+	IOLockUnlock(fLock);
+	if (fProvider != NULL) {
+		OSData *cw = OSData::withBytes(&fLogicalW, sizeof(fLogicalW));
+		OSData *ch = OSData::withBytes(&fLogicalH, sizeof(fLogicalH));
+		if (cw != NULL) {
+			fProvider->setProperty("canvas-width", cw);
+			cw->release();
+		}
+		if (ch != NULL) {
+			fProvider->setProperty("canvas-height", ch);
+			ch->release();
+		}
+	}
+	publishScalingLimits(true);
+	if (sweet_fbx & SWEET_FBX_MODES) {
+		publishModes();
+	}
+	if (sweet_scan.corners) {
+		uint32_t fw = sweet_mdp_ds_mode ? fLogicalW : fWidth;
+		uint32_t fh = sweet_mdp_ds_mode ? fLogicalH : fHeight;
+		(void)sweet_hw_corners_build(this, fw, fh);
+	}
+	IOLog("SWEET FB: canvas %ux%u (%u ppi, ds=%u lm_half=%u) via %s\n",
+	    fLogicalW, fLogicalH, fDotPitch, sweet_mdp_ds_mode, sweet_mdp_lm_half, who);
+	return true;
 }
 
 static uint32_t sweet_scan_surf_busy_locked(uint32_t id);      /* 1105 */
@@ -9289,6 +9403,45 @@ AppleCLCD::fbCmd(const char *s, const char *end)
 		IOLog("SWEET FB: pace now %u min %u us\n", sweet_pace, sweet_pace_min);
 		return;
 	}
+	if (end - s >= 6 && !strncmp(s, "canvas", 6)) {
+		/* DSP-09 C: p canvas [320|360|375|390 | W H] (dynamic logical canvas / Display Zoom via DS0/DS1) */
+		const char *q = s + 6;
+		uint32_t a = 0, b = 0;
+		while (q < end && *q == ' ') {
+			q++;
+		}
+		while (q < end && *q >= '0' && *q <= '9') {
+			a = a * 10u + (uint32_t)(*q++ - '0');
+		}
+		while (q < end && *q == ' ') {
+			q++;
+		}
+		while (q < end && *q >= '0' && *q <= '9') {
+			b = b * 10u + (uint32_t)(*q++ - '0');
+		}
+		if (a == 0) {
+			IOLog("SWEET FB: canvas %ux%u (%u ppi, ds=%u lm_half=%u, panel %ux%u); presets: 320(960x2080) 360(1080x2340) 375(1125x2436) 390(1170x2532)\n",
+			    fLogicalW, fLogicalH, fDotPitch, sweet_mdp_ds_mode, sweet_mdp_lm_half, fWidth, fHeight);
+			return;
+		}
+		uint32_t w = a, h = b;
+		if (b == 0) {
+			if (a == 360u) {
+				w = 1080u; h = 2340u;
+			} else if (a == 375u) {
+				w = 1125u; h = 2436u;
+			} else if (a == 390u) {
+				w = 1170u; h = 2532u;
+			} else if (a == 320u) {
+				w = 960u; h = 2080u;
+			} else {
+				IOLog("SWEET FB: unknown canvas preset %u (use 320|360|375|390 or W H)\n", a);
+				return;
+			}
+		}
+		(void)applyCanvasSize(w, h, "p canvas");
+		return;
+	}
 	if (end - s >= 7 && !strncmp(s, "scanout", 7)) {
 		/* 0976: p scanout 0|1 */
 		const char *q = s + 7;
@@ -10813,6 +10966,13 @@ IOMobileFramebufferUserClient::externalMethod(uint32_t selector, IOExternalMetho
 	case kSweetFBGetDotPitch:
 		out[0] = fFB->fDotPitch ? fFB->fDotPitch : SWEET_FB_DOT_PITCH;
 		outCount = 1;
+		break;
+	case kSweetFBSetCanvasSize:
+		if (args->scalarInputCount >= 2) {
+			if (!fFB->applyCanvasSize((uint32_t)args->scalarInput[0], (uint32_t)args->scalarInput[1], "IOMFBSetCanvasSize")) {
+				ret = kIOReturnBadArgument;
+			}
+		}
 		break;
 	case kSweetFBNotifications:
 		if (args->scalarInputCount >= 3 && args->scalarInput[2] < SWEET_FB_NOTIFY_TYPES) {
