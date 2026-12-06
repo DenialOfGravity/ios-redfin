@@ -1,0 +1,13 @@
+#!/bin/bash
+# Wrapper for $XNU_CLANG invoked by UniXNU's $CLT/bin/clang shim ($CROSS_CLANG).
+# Wraps `-c` compile steps in ccache when PA_CCACHE!=0; passes link/preprocess/probe steps straight through.
+REAL=${XNU_REAL_CLANG:-${LB_TC:-$HOME/redfin-build/toolchain}/llvm/bin/clang}
+if [ "${PA_CCACHE:-1}" != 0 ] && command -v ccache >/dev/null 2>&1; then
+	for a in "$@"; do
+		case $a in
+		-c) exec ccache "$REAL" "$@";;
+		-E|-S|-M|-MM|-fsyntax-only|--version|-print-*|-v) exec "$REAL" "$@";;
+		esac
+	done
+fi
+exec "$REAL" "$@"

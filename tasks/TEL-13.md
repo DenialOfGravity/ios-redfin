@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| State | doing |
+| State | done |
 | Owner | TEL-13/antigravity |
 | Branch | `task/TEL-13` (worktree `~/wt/TEL-13`) |
 | Priority | - |
@@ -55,3 +55,4 @@ Restore `cellularRadioCapabilityEnabled = YES` and accurate cellular registratio
 
 ## Result log
 - 2026-12-06 11:44 TEL-13/antigravity [rgpu16c (B5AF667C)]: starting: created worktree ~/wt/TEL-13; phone held by STR-10/antigravity so starting offline analysis on logs/dsp04-cell and xnu/src
+- 2026-12-06 12:21 TEL-13/antigravity [rtel13a (2811D8E1)]: merged (82121633): task/TEL-13 (3c5504dd, e43f4555) into main. Root cause: IODeviceTreeSupport.cpp:272 called bb->setName("baseband", gIODTPlane) instead of bb->setName("baseband"), leaving default gIONameKey unset so IORegistryEntryGetName() returned 'IOPlatformDevice' (breaking MobileGestalt HasBaseband / contains-cellular-radio / cellular-data and SweetPlatformExpert::excludeList), plus stale pre-1440 CacheData in com.apple.MobileGestalt.plist. Fix: changed to bb->setName("baseband") (matching MakeStub) and natively rebuilt com.apple.MobileGestalt.plist via _MGWriteCache on rtel13a (sha256 eaf3f776485e71b490aa40f52ab54a47540aae33b52bf5760c6bfe39dfe6ca39, 8012 B; zero manual CacheExtra overrides; all 8 slots native in CacheData). Verified on rtel13a (builds/xnu/task_TEL-13-3c5504ddac, kern.uuid 2811D8E1-1A37-3141-BDE2-83CC00F1A6DF): cold boot SB[26] + 3/3 consecutive resprings SB[547/587/620] all report containsCellularRadio=YES, cellularRadioCapabilityEnabled=YES, suppressesCellIndicators=false, bootstrap=NO, serviceState=Service, cellularServiceState=Service, serviceDescription=Proximus, signalStrengthBars=4, dataNetworkType=4G, CTServerConnection errors=0; biometrickitd isTouchIDPlatform()=1 sensorReady=1; ABM complete 1 resets 0, bbresets 0, IPA dp stage 2 (rx 202 pkts / 139659 B err 0, tx 335 pkts), wlan_kernel=1, cs_invalid_page=0; 10-min smoke passed (uptime 601.9s, temp max 53.1 C, thermal 0, metal all on hm, panic 0). state diff: DRIFT 3 item(s): hash 3 (only unrelated STR-10 appleid-construct/accountsd_wrap/fix_cansave.dylib + flashed rstr07c + retired 2 + temp 2; zero TEL-13 drift).

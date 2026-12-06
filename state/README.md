@@ -19,8 +19,10 @@ phone and fixes the difference. The phone is not the source of truth any more; t
 | `state snapshot [LABEL]` | dated dump + diff + summary in `PF/state/snapshots/`; prints the line for the status doc |
 | `state summary` | the manifest in a few lines (what KNOWN-GOOD.txt used to say) |
 | `state adopt --out FILE` | writes the phone's current state as a manifest (bootstrap or a deliberate re-baseline); unknown provenance shows as `source = "unknown"` |
+| `pa overlay add <TASK> [--manifest F]` | (`HK-05`) mounts only `<TASK>`'s delta vs `main` (`PF/state/overlays/<TASK>.json`), composing KV flag files by key, rendering `/var/local/sweet-sysctl.conf`, rejecting cross-task collisions (`exit 75`), and verifying touched paths in ~2 s |
+| `pa overlay put/set/drop/suspend/resume/status/promote` | quick task-scoped file/key overlays, clean single-task rollback (`drop <TASK>`), temporary stash for `--isolated` runs (`suspend`/`resume`), and manifest promotion |
 
-Which manifest: `state/redfin.toml` on the local `main` (`git:main:state/redfin.toml`), or `--manifest PATH|git:REF:PATH`
+Which manifest: `state/redfin.toml` on the local `main` (`git:main:state/redfin.toml`, automatically composed with active `PF/state/overlays/*.json` during `state diff` unless `--against-main` is passed), or `--manifest PATH|git:REF:PATH`
 on the command line: a task tests its own with `git:task/<ID>:state/redfin.toml` (committed) or
 `~/wt/<ID>/state/redfin.toml` (the working file). Nothing goes through GitHub; it merges into main with the task.
 

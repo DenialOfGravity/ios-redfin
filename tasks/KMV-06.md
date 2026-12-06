@@ -12,7 +12,7 @@
 | Phone use | heavy |
 | Owner needed | no |
 | Depends on | nothing |
-| Overlaps (coordinate) | MED-04a/b, MED-05, KMV-05 |
+| Overlaps (coordinate) | MED-04a/b, MED-05, KMV-05, KMV-09 |
 | Kernel changes | commits on `task/KMV-06` in `xnu/src` |
 
 ## Read
@@ -38,6 +38,6 @@ The kernel applies sensor exposure/gain/focus at the right frame boundary (from 
 Working continuous AF and tap-to-focus verified on near/far subjects (userland + kernel `LC898129`), stable AE convergence in video (owner glance), and per-frame metadata correct.
 
 ## Out of scope
-Full 3A in firmware.
+Full 3A in firmware, or replacing `phone/audio/{camera_device.c,inject_media.c}` by emulating Apple's closed `AppleH10CamIn` IOKit/ISP protocol (note: `KMV-09` tracks splitting audio/haptics and `vtvenc.dylib` loading out of `RedwoodAudio.driver` / `inject_media.c`).
 
 ## Result log

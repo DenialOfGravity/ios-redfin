@@ -64,8 +64,8 @@ For a permanent named Cloudflare Tunnel:
 - **Context (`redfin-ctx`)**:
   - `ctx_run(args, full=False)`
 - **Phone & Builds (`redfin-pa`)**:
-  - `pa_run(args, timeout_s=60, full=False)` — short commands (`snap`, `status`, `klog`, `digest`, `oslog`, `sh`, `put`, `get`, `revert`, `lock`, `wake`, `sleep`, `tap`, `crashdump`). Rejects long actions (`build`, `cycle`, `session`, `trace`).
-  - `pa_start_job(args, label='')` — background jobs for `build`, `cycle`, `session`, `trace`, `fpsbench`.
+  - `pa_run(args, timeout_s=60, full=False)` — short commands (`snap`, `status`, `klog`, `digest`, `oslog`, `sh`, `overlay`, `put`, `get`, `revert`, `locks`, `wake`, `sleep`, `tap`, `crashdump`, `test status/result/list`, `train status`). Long actions (`build`, `cycle`, `session`, `trace`, `fpsbench`, `train boot`, `test wait` / `test submit --wait`) auto-start via `job_manager` and wait up to 90 s.
+  - `pa_start_job(args, label='')` — background jobs for `build`, `cycle`, `session`, `trace`, `fpsbench`, `train boot`, `test submit --wait`.
   - `pa_shot(name='mcp', full_res=False)` — captures a phone screenshot and returns viewable MCP `ImageContent` (360 px `.thumb.jpg` by default).
 - **Files (sandboxed to `pf`, `repo`, active git worktrees, plus `REDFIN_MCP_EXTRA_ROOTS`)**:
   - `fs_list(root, path, max_entries=80, glob='')`, `fs_read(root, path, start_line=1, end_line=120)`, `fs_read_image`, `fs_write`, `fs_edit`, `fs_manage(action='move'|'delete', ...)`, `fs_search` (extended regex `a|b`, single-file support)

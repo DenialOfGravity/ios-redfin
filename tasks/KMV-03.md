@@ -20,10 +20,13 @@
 - ctx find fastrpc
 
 ## Where it stands (2026-11-26; verify on the phone before relying on it)
-fastrpcd is one of three userland hardware daemons left (with venusd and sweetfpcd). Unknown what uses it now that sensors moved into the kernel (1306).
+Audit update (2026-12-06, `main` `82ba1b25`): after `KMV-01` retired `venusd`, `fastrpcd` is now **one of the last 2 active userland hardware daemons** (with `sweetfpcd`) and **one of the last 2 runtime `/dev/pmem` users** (`phone/fastrpc/transport.c:687`).
+- **Who uses it:** `phone/fastrpc/fastrpcd.c` serves the ADSP sensors PD's `apps_std` file RPCs from `/private/var/local/hexagon` over `/dev/redwood-fastrpc` (`sweet_adsp.c`); without it, the sensors PD dies ~10 s after DSP boot (`sar.cc chre_utils fatal`) and takes down the entire ADSP (breaking audio as well as sensors).
+- **Provenance gap:** `/var/local/bin/fastrpcd` in `state/redfin.toml` is still flagged `unknown-binary` (not reproducible from the current toolchain).
+- **Recommended kernel path:** implement a small in-kernel read-only `apps_std` VFS listener directly in `xnu/src/bsd/dev/sweet_adsp.c` (using the same VFS read pattern already proven in `sweet_efs.c` / `sweet_mpss.c`) so `fastrpcd` and its `/dev/pmem` dependency can be retired completely.
 
 ## Goal
-Know who uses fastrpcd and whether it can be dropped, moved into the kernel (Linux keeps FastRPC transport in the kernel and only the remote-call library in userland), or left.
+Verify live `fastrpcd` `apps_std` RPC calls on the phone (open/read/stat/readdir only vs write/mmap) and move the `apps_std` listener into `xnu/src/bsd/dev/sweet_adsp.c` (retiring `org.iosonpixel.fastrpcd` and its `/dev/pmem` usage), or document why any call must stay in userland.
 
 ## Steps
 1. Check its clients (open sockets/devices, logs, which features break when it's stopped for 2 min: audio, sensors, camera?).

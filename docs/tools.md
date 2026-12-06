@@ -11,8 +11,14 @@ Every phone action goes through `pa` (tools/agent/pa + phone-agent.sh). `pa help
 ```
 pa help [ACTION|--brief]  this text, the agent's line(s) for ACTION, or one line per action (--brief)
 pa q ACTION ARGS  send ACTION through the running agent's queue instead (needs phone-agent.sh running).
-pa start TASK [--agent NAME] [--force]  take the phone for TASK: shown in pa snap; refused while another holds it
-pa end  release the phone        pa holder   who holds it (old name: pa lock)
+pa start TASK [--agent NAME] [--exclusive [--ttl S]] [--force]
+pa end [TASK]  end session (and release any lease)     pa holder   active sessions, leases & locks
+pa run [--class shared|daemon:NAME|screen|perf|reboot] [--task T] [--wait S] -- CMD...
+pa lease acquire TASK --class screen|perf|exclusive [--ttl 180] [--wait 300] | renew TASK | release [TASK|--all] | sta
+pa locks [--json]  live flock + lease status
+pa overlay add|put|set|drop|suspend|resume|status|promote ...
+pa train enqueue|status|boot|drop ...
+pa test submit|status|wait|result|list|cancel ...
 pa log [N] [--task T]  the journal: every action that changed the phone, every boot seen, notes
 pa note TEXT  journal something done by hand ("pressed power", "cellular data off")
 pa flashed [NAME] [--manifest FILE]
@@ -147,6 +153,7 @@ Output over CTX_MAX (60) lines is cut; the full text goes to logs/ctx-out/ (path
 | `pa-snap.sysctls` | sysctls `pa snap` reads (one per line; edit freely; missing ones show an sctl error line) |
 | `pa-tidy.py` | pa-tidy.py: find what can be archived in the project folder and WSL, and (only with --apply) move it to an attic. |
 | `pace-k5.py` | pace-k5.py KLOG [RUN]: xnu 1114 pacing ring (SWEET PACE: f lines from kern.sweet_pace_dump=1) per fpsbench phase. |
+| `palock.py` | palock.py: deadlock-free resource-scoped POSIX locks, crash-safe barriers, and short TTL leases for WSL `pa`. |
 | `phone-agent.sh` | phone-agent: lets Claude drive the phone from this WSL session through the shared project folder. |
 | `phonelog.py` | phonelog: what was done to the phone, by whom, and which kernel is really running. |
 | `prof/` | files: abshots-ctl.sh, abshots-diff.py, abshots.sh, drawcost.py, frame.py, ir3sweep-diff.py, ir3sweep.cpp, ir3sweep.sh, ... |
@@ -168,10 +175,12 @@ Output over CTX_MAX (60) lines is cut; the full text goes to logs/ctx-out/ (path
 | `swtr-reduce.py` | swtr-reduce.py IN.swtr OUT.swtr [PROC ...]: keep only what sweet-trace.py needs for the frame chain of the given |
 | `swtr_perfetto.py` | swtr_perfetto.py TRACE.swtr OUT.json [--procs NAME,...] [--from MS] [--to MS] |
 | `sym-setup.sh` | 2026-10-28: symbolication kit in WSL: ipsw (blacktop) + the phone's iOS 16.7 dyld shared cache, from the IPSW dmgs. |
+| `testrunner.py` | testrunner.py: Phase 3 declarative multi-agent build + overlay/train + partitioned test runner (`pa test`). |
 | `tid-bringup.sh` | Touch ID bring-up for ws-tid-g/h kernels. sweetfpcd is started BEFORE biometrickitd's first catacomb load |
 | `token-ledger.py` | token-ledger.py: tokens the phone agent hands back to Claude, per kernel cycle. |
 | `tools-doc.py` | Make docs/tools.md from the tools' own help text, so the list of tools is never out of date. |
 | `track.py` | track: task checkpoints and learnings, committed straight to main so every session sees them at once. |
+| `train.py` | train.py: Phase 3 ephemeral multi-patch kernel train packer, coalescer, ctx ref publisher, and bounded auto-bisect. |
 | `vendor/` | files: avb, mkbootimg |
 | `wake-top.sh` | wake-top.sh [--kernel BUILD_DIR] [--file SAVED] [--irq] [--reset] [--secs N] |
 | `xnu-tree-convert.sh` | Used once on 2026-11-18 (redfin-int d07a2b7 -> xnu-main af6d91e). Env: PRISTINE, DXB, REDFIN_MD. |
