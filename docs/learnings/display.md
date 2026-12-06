@@ -37,3 +37,7 @@ Evidence: rtr-0006 (30D21C14) 2026-12-06: p mdp dsphase 1 hung CTL0 immediately;
 ### L9 · 2026-12-06 14:05 · DSP-07/antigravity · rtr-0007 (3B9F4BAA) · observed
 iOS 16.7 IOSurfaceSetValue(s, kIOSurfaceYCbCrMatrix, ...) routes via IOSurfaceRootUserClient sel 0x1b (SetBulkAttachments, 0x88 struct: +0x3a u8 CICP matrix 1=BT.709/6=BT.601/7=240M/9=BT.2020, +0x78 u64 changedMask bit 5 0x20, +0x80 u32 id) -> shared state page +0x6a (0x30+0x3a), read back by IOSurfaceCopyValue.
 Evidence: iOS 16.7 DSC IOSurface _sniffYCbCrMatrixKeyToStruct/_IOSurfaceClientSetBulkAttachments + round-trip verified live on rtr-0007 (3B9F4BAA)
+
+### L10 · 2026-12-06 18:06 · DSP-08/antigravity · rtr-0009 (4C0FD015) · observed
+QuartzCore CA_HEARTBEAT_RATE=90 is redundant once AppleCLCD publishes IOMFBDisplayRefresh.displayMinRefreshInterval (1321 default on), but CA_FORCE_TIMER=1 is mandatory on A11/D22AP: ___CADeviceUseVBL_block_invoke (0x18836d0e4) only enables kernel VBL vsync notifications for ChipID A8-A10 (0x18856e5c0, A11 0x8015 excluded), so CA_FORCE_TIMER=1 is what enables IOMobileFramebufferGetVSyncRunLoopSource.
+Evidence: iOS 16.7.16 QuartzCore disasm (0x1882dc324, 0x18836d0e4, 0x1882d9f10); live rtr-0009 (4C0FD015) boot with dsp08/launchd.plist (CA_FORCE_TIMER=1 only): CADisplay heartbeatRate 90.00 Hz, v4 fpsbench dsp08-base vs dsp08-nohb2 neutral/better (pages 80.1->83.1%, settings 97.8->97.6%)
