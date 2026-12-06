@@ -27,7 +27,7 @@ The task file is the truth. Live view with activity and STALE flags: `pa tasks` 
 | [MED-04b](MED-04b.md) | Camera back end M1: ICP alive | MED-04b/gemini | tier 3 of 4 | 4/5 / 5/5 | heavy | no | MED-04a |
 | [TEL-06b](TEL-06b.md) | Bluetooth HFP call audio | unassigned | tier 4 of 4 | 3/5 / 5/5 | heavy | Several calls with a BT headset. | TEL-06a |
 
-## todo (28)
+## todo (29)
 
 | Task | Title | Owner | Priority | Value / complexity | Phone | Owner needed | Depends on |
 |---|---|---|---|---|---|---|---|
@@ -58,6 +58,7 @@ The task file is the truth. Live view with activity and STALE flags: `pa tasks` 
 | [SYS-07](SYS-07.md) | Research & design: Hardware-backed AppleKeyStore (SEP replacement) via QSEE / Titan M | unassigned | tier 4 of 4 | 3/5 (real hardware-sealed Keychain / Data Protection keys instead of stub keystore) / 5/5 | none for Phase 1 (research & security design); heavy for Phase 2 (QSEE/Titan M integration + boot/lock tests) | yes (sign-off on any key-wrapping / data-protection migration before touching persisted keychain data) | KMV-02 (kernel QSEECOM path makes QSEE Keymaster/Gatekeeper access much cleaner; helpful, not required for Phase 1) |
 | [TEL-09](TEL-09.md) | Visual Voicemail revisit | unassigned | tier 4 of 4 | 1/5 / 2/5 | light | no | nothing |
 | [TEL-10](TEL-10.md) | VoLTE / Wi-Fi calling research | unassigned | tier 4 of 4 | 2/5 / 5/5 | none | no | nothing |
+| [DSP-09](DSP-09.md) | Display unlocked opportunities: DMA2 hardware corners, VIG0 10-bit P010 HDR scanout, and DS0/DS1 Display Zoom | unassigned | - | ?/5 / ?/5 | none / light / heavy | no | nothing |
 | [TEL-11](TEL-11.md) | Mobile data activation retry storm (CommCenter ~290 % CPU, phone at 75-78 °C) | unassigned | - | 5 / 3 | light (read-only diagnosis first; one owner action) | yes: toggle Cellular Data off/on once (step 1); confirm the SIM's data plan still has allowance | nothing |
 
 ## done (69)
@@ -103,7 +104,7 @@ The task file is the truth. Live view with activity and STALE flags: `pa tasks` 
 | [TEL-01](TEL-01.md) | Modem survives offline/LPM (AOSS QMP) | unassigned | tier 2 of 4 | 5/5 / 4/5 | heavy (modem resets need reboots) | no | nothing |
 | [TEL-02](TEL-02.md) | Native SOS / baseband node in the device tree | unassigned | tier 2 of 4 | 4/5 / 3/5 | heavy (boots) | no | nothing |
 | [TEL-03](TEL-03.md) | Signal bars on home and lock screen | unassigned | tier 2 of 4 | 3/5 / 3/5 | light | no | TEL-02 (do after; may fix this) |
-| [DSP-08](DSP-08.md) | Native 90 Hz IOMobileFramebuffer timing advertisement (retire SweetFPS CADisplayLink swizzle) | unassigned | tier 3 of 4 | 3/5 (eliminates global DYLD_INSERT_LIBRARIES injection of SweetFPS.dylib into every UI app and backboardd env overrides) / 3/5 | light (research first, then RAM boot + v4 fpsbench / scroll-settle 90 Hz check) | no | nothing |
+| [DSP-08](DSP-08.md) | Native 90 Hz IOMobileFramebuffer timing advertisement (retire SweetFPS CADisplayLink swizzle) | DSP-08/antigravity | tier 3 of 4 | 3/5 (eliminates global DYLD_INSERT_LIBRARIES injection of SweetFPS.dylib into every UI app and backboardd env overrides) / 3/5 | light (research first, then RAM boot + v4 fpsbench / scroll-settle 90 Hz check) | no | nothing |
 | [GPU-07](GPU-07.md) | Research & design: AppleM2ScalerCSCDriver (IOSurfaceAccelerator) backed by Adreno / DPU | unassigned | tier 3 of 4 | 3/5 (hardware 2D scale/CSC offload for high-res video, camera, Photos, and IOSurfaceAccelerator callers) / 4/5 | none for Phase 1 (research & ABI spec); heavy for Phase 2 (kernel prototype + benchmarks) | no | GPU-06 (baseline numbers for `VTPixelTransferSession` NEON CPU vs `VTMetalTransferSession`) |
 | [GPU-08](GPU-08.md) | Research & design: Metal Apple4+ / GMEM framebuffer fetch and XR10 10-bit support in HakiosMetal | antigravity | tier 3 of 4 | 3/5 (faster CoreImage/MPS/Metal apps via GMEM programmable blending + optional true 10-bit P3/XR10) / 4/5 | none for Phase 1 (research & audit); heavy for Phase 2 (HakiosMetal + hmbench + v4 bench + visual diffs) | no (optional visual check if 10-bit P3/XR10 is enabled) | GPU-06 (baseline `HakiosMetal` `fc166227a3`) |
 | [GPU-14](GPU-14.md) | Integer framebuffer fetch (Spotify/Rive PLS), optional unbound buffer tolerance (`HM_ZERO_UNBOUND`), and A620 `W5`/`W8` colour-shader root cause | antigravity | tier 3 of 4 | 4/5 / 3/5 | medium | no (remaining `GPU-03` `HM_PREFIX_CACHE` owner decision moved to `tasks/GPU-15.md`) | GPU-13 |
