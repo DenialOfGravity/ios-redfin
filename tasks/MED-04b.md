@@ -2,8 +2,8 @@
 
 | | |
 |---|---|
-| State | todo |
-| Owner | unassigned |
+| State | doing |
+| Owner | MED-04b/gemini |
 | Branch | `task/MED-04b` (worktree `~/wt/MED-04b`) |
 | Priority | tier 3 of 4 (2026-11-26 ranking) |
 | Category | Not implemented |
@@ -40,3 +40,4 @@ Any secure-boot/TZ authentication failure on firmware load: stop and report (don
 M2/M3.
 
 ## Result log
+- 2026-12-06 01:45 MED-04b/gemini [rdsp06h (C2481E92)]: starting (desk research, no phone lease): auditing M1 icpctl, XNU sweet_vmmu/sweet_cam/sweet_venus, carve-outs/SYS-06 overlap, and designing kern.sweet_icp kernel driver architecture
