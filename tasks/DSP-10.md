@@ -2,8 +2,8 @@
 
 | | |
 |---|---|
-| State | todo |
-| Owner | unassigned |
+| State | doing |
+| Owner | DSP-10/antigravity |
 | Branch | `task/DSP-10` (worktree `~/wt/DSP-10`) |
 | Priority | tier 3 of 4 |
 | Category | Display / Media / Kernel |
@@ -60,3 +60,4 @@
 - Changing `S6E3HC2` `PPS` / `DSC` to 10-bpc blanks or corrupts the panel and requires full DSI PHY/panel re-initialization beyond ABL handoff (stop on 10-bpc DSC, keep 8-bpc DSC + `PP_DITHER`, and document).
 
 ## Result log
+- 2026-12-06 23:19 DSP-10/antigravity [rdsp09a (FC9F3A5D)]: starting: Part A (SweetVenus HEVC Main10 + vtvenus P010/TP10) and Part B (S6E3HC2 10-bpc DSC / PP_DITHER audit)
