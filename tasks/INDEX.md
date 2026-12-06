@@ -28,7 +28,7 @@ The task file is the truth. Live view with activity and STALE flags: `pa tasks` 
 | [MED-04b](MED-04b.md) | Camera back end M1: ICP alive | MED-04b/gemini | tier 3 of 4 | 4/5 / 5/5 | heavy | no | MED-04a |
 | [TEL-06b](TEL-06b.md) | Bluetooth HFP call audio | unassigned | tier 4 of 4 | 3/5 / 5/5 | heavy | Several calls with a BT headset. | TEL-06a |
 
-## todo (32)
+## todo (31)
 
 | Task | Title | Owner | Priority | Value / complexity | Phone | Owner needed | Depends on |
 |---|---|---|---|---|---|---|---|
@@ -52,7 +52,6 @@ The task file is the truth. Live view with activity and STALE flags: `pa tasks` 
 | [SYS-06](SYS-06.md) | Give iOS all 8 GB of RAM | unassigned | tier 3 of 4 | 3/5 / 4/5 | heavy (boots) | no | nothing |
 | [TEL-07](TEL-07.md) | MMS send and receive | unassigned | tier 3 of 4 | 3/5 / 3/5 | heavy | Owner sends an MMS to the port and receives one (SFR data cap: tiny images). | nothing |
 | [TEL-08](TEL-08.md) | Personal Hotspot | unassigned | tier 3 of 4 | 3/5 / 4/5 | heavy | Owner connects a second device to the hotspot. | NET-02 (helps) |
-| [GPU-15](GPU-15.md) | Owner decision on `GPU-03` `HM_PREFIX_CACHE` policy & residual `Measure` depth-clear store action | unassigned | tier 4 of 4 | 2/5 / 2/5 | light | yes (decision on `GPU-03` `HM_PREFIX_CACHE` stale-pixel / parallax policy) | GPU-14 |
 | [MED-07](MED-07.md) | Research & design: AppleJPEGDriver hardware JPEG codec backed by SM7250 cam_jpeg | unassigned | tier 4 of 4 | 2/5 (hardware JPEG offload for 12 MP Camera bursts & Photos; Kryo 475 NEON CPU JPEG is already fast) / 4/5 | none for Phase 1 (research & benchmark planning); heavy for Phase 2 (SM7250 cam_jpeg bring-up + tests) | no | nothing |
 | [NET-05](NET-05.md) | AirDrop / AWDL research | unassigned | tier 4 of 4 | 2/5 / 5/5 | none | no | nothing |
 | [PWR-05](PWR-05.md) | Wireless and reverse charging research | unassigned | tier 4 of 4 | 1/5 / 4/5 | none | no | PWR-04 |
@@ -65,7 +64,7 @@ The task file is the truth. Live view with activity and STALE flags: `pa tasks` 
 | [TEL-11](TEL-11.md) | Mobile data activation retry storm (CommCenter ~290 % CPU, phone at 75-78 °C) | unassigned | - | 5 / 3 | light (read-only diagnosis first; one owner action) | yes: toggle Cellular Data off/on once (step 1); confirm the SIM's data plan still has allowance | nothing |
 | [TEL-13](TEL-13.md) | Status bar missing cellular item (cellularRadioCapabilityEnabled = NO) | unassigned | - | 3/5 / 3/5 | light (oslog CommCenter + SpringBoard, possible kernel/DT/baseband check) | no | nothing |
 
-## done (55)
+## done (56)
 
 | Task | Title | Owner | Priority | Value / complexity | Phone | Owner needed | Depends on |
 |---|---|---|---|---|---|---|---|
@@ -107,6 +106,7 @@ The task file is the truth. Live view with activity and STALE flags: `pa tasks` 
 | [MED-06](MED-06.md) | Speaker sound quality (tuning / CS35L41 DSP) | antigravity | tier 3 of 4 | 3/5 / 4/5 | light | Owner listening tests (Phase 1 A/B sweep + Phase 3/4 sign-off). | nothing |
 | [SEN-02](SEN-02.md) | True Tone feasibility | unassigned | tier 3 of 4 | 2/5 / 3/5 | light | no | SEN-01 |
 | [SYS-05](SYS-05.md) | Design: booting the kernel without the PC | unassigned | tier 3 of 4 | 4/5 / 4/5 | none | Owner decision required before ANY implementation (safety rule: boot images RAM-only). | nothing |
+| [GPU-15](GPU-15.md) | Owner decision on `GPU-03` `HM_PREFIX_CACHE` policy & residual `Measure` depth-clear store action | unassigned | tier 4 of 4 | 2/5 / 2/5 | light | yes (decision on `GPU-03` `HM_PREFIX_CACHE` stale-pixel / parallax policy) | GPU-14 |
 | [STR-01](STR-01.md) | Observe and spec the App Store stack's missing-hardware calls | mcp | tier 4 of 4 | 2/5 / 3/5 | heavy (one RAM boot + interactive: launch AppStore, attempt sign-in, capture logs) | yes: approve the `fastboot boot` of the observation image; optionally sign in once with the owner's own Apple ID typed on the phone (never by the agent) | nothing |
 | [STR-02](STR-02.md) | On-device App Store (browse → download → install → run) — implementation strategy | STR-02/antigravity | tier 4 of 4 | 3/5 / 5/5 | none for the plan itself (its child tasks are heavy) | yes: sign off on the research-build scope below; later, perform the one-time credential extraction on the owner's own jailbroken device and the on-phone Apple ID sign-in | STR-01 (its shim spec is Stage A's input) |
 | [STR-04](STR-04.md) | App Store Stage B — standalone on-device Apple ID sign-in (no Mac) | mcp | tier 4 of 4 | 3/5 / 4/5 | heavy | yes: enter the owner's designated research Apple ID password and 2FA code directly on the phone (agent never handles them) | STR-03 |
