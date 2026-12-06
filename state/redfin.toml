@@ -480,13 +480,6 @@ mode = "755"
 owner = "0:0"
 
 [[file]]
-path = "/var/local/bin/fstypeovr"
-source = "agent/stage/fstypeovr"
-sha256 = "2ba42b9e77fd62da209e148f3311dfdbd58e93e66112bc5b146aea0518dcbffb"
-mode = "755"
-owner = "0:0"
-
-[[file]]
 path = "/var/local/bin/g-quick.sh"
 source = "agent/stage/g-quick.sh"
 sha256 = "c589c517b48d4480fb29c12125280a22eff5e6c7e3f9b6695c8414d39e1986ea"
@@ -799,13 +792,6 @@ target = "userland"
 ref = "privr-pm"
 sha = "6cf7951afc"
 note = "2026-11-25 (1308): auto_up() returns 0 early when kern.sweet_wlan_kernel=1 (WCN3990 Wi-Fi driver in XNU). Previous e9a91ce2."
-
-[[file]]
-path = "/var/local/lib/FPAPFS.dylib"
-source = "agent/stage/FPAPFS.dylib"
-sha256 = "8a3d315a26c7ba07b07f96a1ceddfdb9be66ceb85af1a1c97bd0c010c8af9d15"
-mode = "644"
-owner = "0:0"
 
 [[file]]
 path = "/var/local/lib/SweetFPS.dylib"
@@ -1742,6 +1728,14 @@ note = "empty marker file: sweetfpcd allows matching"
 
 
 # Must NOT exist. diff lists them while present; `apply --retire` moves them to /var/local/scratch/retired-DATE/.
+[[retired]]
+path = "/var/local/lib/FPAPFS.dylib"
+reason = "KMV-07 (owner OK 2026-12-06): the kernel reports the root as apfs from mountroot; the fstypeovr job and the unused FPAPFS interposer are gone"
+
+[[retired]]
+path = "/var/local/bin/fstypeovr"
+reason = "KMV-07 (owner OK 2026-12-06): the kernel reports the root as apfs from mountroot; the fstypeovr job and the unused FPAPFS interposer are gone"
+
 [[retired]]
 path = "/System/Library/xpc/launchd.plist.before-bt"
 reason = "pre-change backup: the git manifest history is the backup now"
