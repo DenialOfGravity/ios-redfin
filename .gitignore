@@ -38,3 +38,6 @@ fw-*/
 .env.*
 cli.mjs
 TRACKER_QUEUE.md
+
+# FairPlay account credential (STR-02 Stage D) — per-device secret, never committed
+secrets/
