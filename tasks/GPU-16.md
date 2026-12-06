@@ -82,3 +82,4 @@ Owner eyeball testing on `rdsp06g` and `rdsp06h` (`kern.uuid C2481E92`, 2026-12-
 ## Result log
 
 - 2026-12-06 00:19 DSP-06/gemini [rdsp06h (C2481E92)]: Created from owner eyeball videos (`logs/eyeball-rdsp06h/`) and logs (`logs/netlog-20261206-000910.txt`, `logs/klog-rdsp06h-eyeball.txt`).
+- 2026-12-06 02:51 GPU-16/gemini [rgpu16b (E9E0708E)]: rgpu16b (a24234e3) + hmetal-mesa (3186691c) verified on device: 48MB SG IOMultiMemoryDescriptor hardware test passed (0 bad pages, 0 leak, dc zva WC ok), Safari backboardd bounded ~201-234MB with reuse hits, mediaserverd peak 257MB with 0 refusals under Safari+Photos+Camera, HM_YCBCR_SYNC=3 + HM_PURGE background live; ready for owner eyeball check
