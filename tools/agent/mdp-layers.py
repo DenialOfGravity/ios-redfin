@@ -7,12 +7,13 @@
   mdp-layers.py compose REGS DIR OUT     DIR/surf-0xADDR.bin (the reads) -> OUT: the composed panel frame, raw BGRA
                                          (W x H, 4*W-byte rows; prints "frame WxH:STRIDE" then the layer lines)
 
-How the panel is fed (redfin, ABL's topology; the kernel never rewrites CTL_LAYER): CTL0 stages VIG0 on LM0 and VIG1 on
-LM1 (source split: each pipe fetches one half of the same surface, OUT_XY in full-panel coordinates), DMA0-2 unused.
-Kernel multi-layer presents (xnu 1262/1263, kern.sweet_present_layers) are composited by the GPU's 2D engine into a
-panel buffer, which the VIG pipes then scan: a shot of what VIG0/VIG1 fetch is the composed frame. This script still
-stages every pipe the CTL names (any stage order, the mixer's blend op per stage), so a frame the mixer blends from
-several pipes comes out composed too.
+How the panel is fed (redfin, DSP-01..05): under direct scanout with DS0/DS1 destination scaling (default), CTL0 stages
+1:1 canvas layers on DMA0-2 and scaled/NV12 layers on VIG0 in Source Split across LM0+LM1 (OUT_XY in canvas
+coordinates), keeping VIG1 free for AppleM2ScalerCSCDriver (CTL1 -> WB2). On fallback or sweetmdpds=0, CTL0 either
+stages DMA0 on the 1080x2340 panel buffer or falls back to ABL's split-panel dual-VIG (VIG0 on LM0, VIG1 on LM1).
+Kernel multi-layer GPU presents (xnu 1262/1263, kern.sweet_present_layers) composite into the panel buffer scanned by
+DMA0/VIG0. This script stages every pipe CTL0 names (any stage order, with the mixer's blend op per stage), so multi-
+pipe MDP frames and single-pipe frames alike come out composed cleanly.
 
 Register layout (msm DPU, sm8250-class; offsets the kernel uses in 0948/1111): SSPP +0x00 SRC_SIZE, +0x04 SRC_IMG,
 +0x08 SRC_XY, +0x0c OUT_SIZE, +0x10 OUT_XY, +0x14 SRC0, +0x1c SRC2 (UBWC meta), +0x24 YSTRIDE0, +0x30 FORMAT (bits

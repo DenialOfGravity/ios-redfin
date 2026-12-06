@@ -54,6 +54,12 @@ constexpr uint32_t kNoConstRegid = 0xff;
 // own IR3_MAX_UBO_PUSH_RANGES: ir3 decides how many ranges to push within the constant budget, and a Kernel holding
 // fewer refused what ir3 had compiled (Resident Evil 4's tonemap and deferred lighting push 9 and 11).
 constexpr uint32_t kMaxUboRanges = 32;
+// Adreno A620 bindful ST6_UBO hardware table holds 20 descriptors (0..19; ldc >= 20 silently clamps to slot 19,
+// measured on A620). When a shader addresses UBO indices >= kMaxHwUbos (e.g. Metal [[buffer(25..30)]] or
+// argument-buffer members allocated above direct buffers), compiler.cpp remaps its distinct UBO blocks into
+// dense slots 0..N-1 (< kMaxHwUbos) and records each slot's Bindings::buffers index in Kernel::uboMap[].
+constexpr uint32_t kMaxHwUbos = 20;
+constexpr uint32_t kMaxUboBuffers = 64;
 constexpr uint32_t kMaxBufs = 4;
 constexpr uint32_t kMaxTextureSlots = 16;
 
@@ -163,6 +169,12 @@ struct Kernel {
     // program was uploaded (render.cpp: pushedRanges, uboDescriptors). Plus one so that a fixture written before the
     // field, which leaves it zero, says none.
     uint32_t constantDataUbo;
+    // (GPU-18) Dense hardware UBO slot (0..kMaxHwUbos-1) -> Bindings::buffers index when uboMapped != 0.
+    // Trailing fields default-initialize in pre-GPU-18 Kernel fixtures (uboMapped == 0 -> identity slot == buffer index;
+    // bufferWriteMask == ~0ull -> conservative write-all for unannotated hand-assembled kernels).
+    uint8_t uboMap[kMaxHwUbos] = {};
+    uint8_t uboMapped = 0;
+    uint64_t bufferWriteMask = ~0ull;   // bit i: buffer slot i may be written by this kernel/stage
 };
 
 } // namespace hakios::metal

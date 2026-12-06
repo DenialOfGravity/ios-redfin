@@ -1368,6 +1368,32 @@ TEST(a_dispatch_loads_the_ubo_descriptors_an_ldc_reads_through) {
     }
     CHECK_EQ(raw.submit(words), ETIMEDOUT);
     CHECK(has(r.fake->stats().lastFault, "UBO descriptor 1 of the compute stage: 32767 vec4 at"));
+
+    // (GPU-18) Dense UBO remapping (uboMapped=1) within Adreno's 20-slot ST6_UBO hardware limit + >kMaxHwUbos refusal
+    {
+        Kernel kh = kernels::fill_id;
+        kh.numUbos = 3;
+        kh.constantDataUbo = 3;
+        kh.constantDataOffset = 0;
+        kh.constantDataSize = 16;
+        kh.uboMapped = 1;
+        kh.uboMap[0] = 25;
+        kh.uboMap[1] = 34;
+        std::vector<Binding> b(35);
+        b[0] = Binding{out.get(), 0};
+        b[25] = Binding{u0.get(), 0};
+        b[34] = Binding{u0.get(), 16};
+        Encoded eh(r, kh, kGroups16, nullptr, b);
+        CHECK(eh.ok);
+        if (!eh.ok) std::printf("       %s\n", eh.error.c_str());
+        CHECK_EQ(raw.submit(eh.stream.words()), 0);
+
+        Kernel ko = kernels::fill_id;
+        ko.numUbos = kMaxHwUbos + 1;
+        Encoded eo(r, ko, kGroups16, nullptr, b);
+        CHECK(!eo.ok);
+        CHECK(has(eo.error, "fill_id indexes 21 constant buffers: Adreno's UBO descriptor table holds 20"));
+    }
 }
 
 // A kernel longer than the instruction cache gets Mesa's workaround for the A6xx fetch that bounds-checks against the
@@ -1426,5 +1452,20 @@ TEST(a_kernel_longer_than_the_instruction_cache_gets_the_instrlen_workaround) {
         Encoded f(r, kernels::chain160_air, kGroups16, local, b, cut);
         CHECK(f.ok);
         CHECK(f.findReg(a6xx::REG_A6XX_SP_FS_INSTRLEN) != size_t(-1));
+    }
+    // (GPU-18) bufferWriteMask keeps read-only compute input buffers (e.g. ycbcr_decode's YCbCr IOSurface)
+    // marked read-only so the kernel does not spuriously bump their IOSurface seed every frame.
+    {
+        Kernel km = kernels::chain160_air;
+        km.bufferWriteMask = 1ull << 0;   // only buffer 0 (out) is written; buffer 1 (c) is read-only
+        const uint64_t gOut0 = out->writeGen();
+        const uint64_t gC0 = c->writeGen();
+        auto cb = r.queue->commandBuffer();
+        CHECK(cb->dispatch(km, kGroups16, local, {Binding{out.get(), 0}, Binding{c.get(), 0}}));
+        cb->commit();
+        cb->waitUntilCompleted();
+        CHECK(cb->status() == CommandBuffer::kCompleted);
+        CHECK(out->writeGen() > gOut0);
+        CHECK_EQ(c->writeGen(), gC0);
     }
 }

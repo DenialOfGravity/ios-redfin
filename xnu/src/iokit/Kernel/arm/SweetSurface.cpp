@@ -49,6 +49,7 @@ enum {
 	kSweetSurfaceCreate             = 0,
 	kSweetSurfaceLookup             = 4,
 	kSweetSurfaceLimits             = 13,
+	kSweetSurfaceSetBulkAttachments = 27,   /* 0x1b: IOSurfaceClientSetBulkAttachments (struct 0x88) */
 	kSweetSurfaceLookupFromPort     = 34,
 	kSweetSurfaceCreatePort         = 35,
 };
@@ -787,6 +788,28 @@ sweet_surface_layout(SweetSurface *s, OSDictionary *props)
 	}
 	s->cacheMode = sweet_dict_u32(props, "IOSurfaceCacheMode", 0);
 	s->offset = sweet_dict_u32(props, "IOSurfaceOffset", 0);
+	/* DSP-07 B.1: capture initial YCbCrMatrix property if provided at create() */
+	if (OSString *ym = OSDynamicCast(OSString, props->getObject("IOSurfaceYCbCrMatrix"))) {
+		const char *ms = ym->getCStringNoCopy();
+		if (ms != NULL) {
+			uint8_t code = 0;
+			if (strnstr(ms, "709", 64) != NULL) {
+				code = 1;       /* CICP ITU-R BT.709 */
+			} else if (strnstr(ms, "601", 64) != NULL) {
+				code = 6;       /* CICP ITU-R BT.601 */
+			} else if (strnstr(ms, "2020", 64) != NULL) {
+				code = 9;       /* CICP ITU-R BT.2020 */
+			} else if (strnstr(ms, "240", 64) != NULL) {
+				code = 7;       /* CICP SMPTE 240M */
+			}
+			if (code != 0) {
+				__atomic_store_n(&s->ycbcrMatrix, code, __ATOMIC_RELEASE);
+				if (s->state != NULL && s->state->getBytesNoCopy() != NULL) {
+					((uint8_t *)s->state->getBytesNoCopy())[0x30 + 0x3a] = code;
+				}
+			}
+		}
+	}
 	if (s->width > SWEET_SURFACE_MAX_DIM || s->height > SWEET_SURFACE_MAX_DIM ||
 	    s->bytesPerElement > 64 || s->elementWidth == 0 || s->elementHeight == 0) {
 		return kIOReturnBadArgument;
@@ -1447,6 +1470,38 @@ IOSurfaceRootUserClient::externalMethod(uint32_t selector, IOExternalMethodArgum
 		args->scalarOutput[0] = sweet_surface_port_in_task(s, fTask);
 		args->scalarOutputCount = 1;
 		s->release();
+		sweet_surf_log_once("sel", selector);
+		return kIOReturnSuccess;
+	}
+	case kSweetSurfaceSetBulkAttachments: {
+		/* DSP-07 B.1: IOSurfaceClientSetBulkAttachments (struct 0x88):
+		 * +0x00..0x6f bulk struct (+0x3a = u8 CICP YCbCrMatrix: 1=BT.709, 6=BT.601, 7=240M, 9=BT.2020),
+		 * +0x70 validSize, +0x78 changedMask (bit 5 = 0x20 = YCbCrMatrix), +0x80 surfaceID. */
+		uint8_t tmp[0x88];
+		const uint8_t *in = NULL;
+		if (args->structureInput != NULL && args->structureInputSize >= 0x84) {
+			in = (const uint8_t *)args->structureInput;
+		} else if (args->structureInputDescriptor != NULL && args->structureInputDescriptor->getLength() >= 0x84) {
+			args->structureInputDescriptor->readBytes(0, tmp, 0x84);
+			in = tmp;
+		}
+		if (in != NULL) {
+			uint64_t mask = 0;
+			uint32_t sid = 0;
+			memcpy(&mask, in + 0x78, sizeof(mask));
+			memcpy(&sid, in + 0x80, sizeof(sid));
+			if ((mask & (1ULL << 5)) != 0) {
+				SweetSurface *s = sweet_surface_copy(sid);
+				if (s != NULL) {
+					uint8_t code = in[0x3a];
+					__atomic_store_n(&s->ycbcrMatrix, code, __ATOMIC_RELEASE);
+					if (s->state != NULL && s->state->getBytesNoCopy() != NULL) {
+						((uint8_t *)s->state->getBytesNoCopy())[0x30 + 0x3a] = code;
+					}
+					s->release();
+				}
+			}
+		}
 		sweet_surf_log_once("sel", selector);
 		return kIOReturnSuccess;
 	}

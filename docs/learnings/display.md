@@ -29,3 +29,11 @@ Evidence: rdsp06d/rdsp06f klog + rdsp06g 159/159 HW frames to=0 across p mdp wb 
 ### L7 · 2026-12-05 23:31 · DSP-06/gemini · rdsp06g (E155B2F2) · observed
 IOSurfaceAccelerator TransformSurfaceData (sel 1, 0x170B): +0x08..0x1f is {callback, refCon1, refCon2} delivered via sendAsyncResult64(arg0=refCon2); +0x28..0x47 are 4x uint64 16.16 srcRect; +0x20 options has bit0=FlipV, bit1=FlipH, bit2=RotCW90, bit30=ZeroFill (border zero-fill outside dstRect, NOT skip-copy); IOSurfaceAcceleratorCapabilitiesDict entries must all be OSNumber (64-bit)
 Evidence: iOS 16.7.16 IOSurfaceAccelerator/VideoToolbox/AppleJPEG/QuartzCore disasm + verified live on rdsp06g
+
+### L8 · 2026-12-06 14:05 · DSP-07/antigravity · rtr-0007 (3B9F4BAA) · observed
+SM7250 DPU 6.2 Source Split + DS0/DS1 requires symmetric LM0==LM1 widths (563x2436 each): setting asymmetric LM0=562 | LM1=563 (dsphase=1) permanently wedges CTL0/INTF1 (CTL0 flush stuck at 0x800/0x10278c0, intf1 frames +0 even across sleep/wake) until reboot.
+Evidence: rtr-0006 (30D21C14) 2026-12-06: p mdp dsphase 1 hung CTL0 immediately; guarded dsphase=1 refusal on rtr-0007 (3B9F4BAA)
+
+### L9 · 2026-12-06 14:05 · DSP-07/antigravity · rtr-0007 (3B9F4BAA) · observed
+iOS 16.7 IOSurfaceSetValue(s, kIOSurfaceYCbCrMatrix, ...) routes via IOSurfaceRootUserClient sel 0x1b (SetBulkAttachments, 0x88 struct: +0x3a u8 CICP matrix 1=BT.709/6=BT.601/7=240M/9=BT.2020, +0x78 u64 changedMask bit 5 0x20, +0x80 u32 id) -> shared state page +0x6a (0x30+0x3a), read back by IOSurfaceCopyValue.
+Evidence: iOS 16.7 DSC IOSurface _sniffYCbCrMatrixKeyToStruct/_IOSurfaceClientSetBulkAttachments + round-trip verified live on rtr-0007 (3B9F4BAA)

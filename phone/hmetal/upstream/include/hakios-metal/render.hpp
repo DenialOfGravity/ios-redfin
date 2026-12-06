@@ -306,9 +306,9 @@ struct Program {
     // found in the NIR: a stage that only reads them may be replayed tile by tile (gmemDrawOk). A program not made by
     // linkProgram says all: unknown is taken as writing.
     uint8_t ssboWrites = 3;
-    // (redfin hmv2) each stage's (0 the VS, 1 the FS) constant buffers at Metal index n < 32: the end of the furthest byte
+    // (redfin hmv2) each stage's (0 the VS, 1 the FS) constant buffers at buffer index n < kMaxUboBuffers: the end of the furthest byte
     // its loads read (Resource::readEnd; 0 not known), for the short-binding padding (pushedRanges, HM_CB_PAD)
-    uint32_t cbReadEnd[2][32]{};
+    uint32_t cbReadEnd[2][kMaxUboBuffers]{};
     ProgramMemoSlot memo{};   // (redfin hm-perf) HM_LINK_MEMO
 };
 

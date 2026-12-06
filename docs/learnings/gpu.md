@@ -55,3 +55,19 @@ Evidence: tools/agent/prof/perfrun.sh on A620 (HM_GMEM=0): W5 20.04 ms (1.04 wav
 HM_GATE_FLAG_SURF (and HM_FLUSH_AFTER_SURF) in phone/hmetal/redfin/native_adreno_transport.cpp default to 1125x2436; under native 1080x2340 display, /var/local/hmetal/env MUST set HM_GATE_FLAG_SURF=1080x2340 or backboardd submits unflagged, leaving scangate_flag_pid==0 and causing sweet_app_gpu_gate to throttle backboardd itself.
 Evidence: rdsp02c fpsbench2.tsv (dsp02-dma-gate2) + rdsp02d klog: flag display 200/98/144 unflagged 0; open2 on-time 35.3%->73.6%, GPU ms/fr 5.30->4.42 (-16.6%)
 - CONTRADICTED 2026-12-05 22:38 by audit/gemini on rdsp06a1 (94802A4F): Superseded by DSP-05 (d285922f): HakiosMetal now queries canvas-width/height from IOMobileFramebuffer/disp0 automatically; HM_GATE_FLAG_SURF is override-only and dropped from /var/local/hmetal/env
+
+### L14 · 2026-12-06 13:49 · GPU-17/antigravity · rtr-0005 (C1A0BF6E) · observed
+GPU-17: On A620 (v->mergedregs=true), ir3.c:99-105 accounts IR3_REG_HALF into v->info.max_reg (max >> 3, two half regs per full reg), leaving v->info.max_half_reg=-1 (half_regs=0 in ir3sweep for all 8,566 compiled shaders). Direct AIR->NIR vs ir3 ISA audit confirms 3,268/3,268 (100%) live 16-bit shaders (55/55 QuartzCore) emit native hr* registers with zero unintended widening.
+Evidence: GPU-17 Step 1 corpus audit (105 MTLB metallibs, 10,282 shaders, 8,566 ok, research/gpu17/step1_half.tsv)
+
+### L15 · 2026-12-06 13:49 · GPU-17/antigravity · rtr-0005 (C1A0BF6E) · observed
+GPU-17: On A620, forced GMEM (HM_GMEM=2,128) is 1.76-2.20x slower than sysmem on full-screen overlapping float framebuffer fetch (2.81 vs 1.59 ms/draw at 1080x2340; 310 vs 141 us/draw at 360x640) due to FLUSH_PER_OVERLAP per-tile serialization on a single CCU; HM_GMEM=auto correctly selects sysmem. Integer R32Uint fb-fetch passes (Rive Metal PLS) are unconditionally refused by gmemPlan (render.cpp:2888, f.element != kElemFloat) and run in sysmem at 3.39 ms/draw full-screen (2 attachments).
+Evidence: GPU-17 Step 4 on-device gpu17_fbb A/B on rtr-0004 (tri_fb_fs + tri_fb_uint_fs, bit-exact ok=1 across HM_GMEM=0/auto/auto,128/2,128)
+
+### L16 · 2026-12-06 13:49 · GPU-17/antigravity · rtr-0005 (C1A0BF6E) · observed
+GPU-17: Across 16,719 iOS 16.7 metallib modules, 0 call air.simd_ballot/simd_all/simd_any and all 388 translate=ok non-helper SIMD callers are compute kernels (0 VS/FS, so A620 lacking a6xx_gen4 has_getfiberid in ir3_nir.c:844 affects 0 translated Apple graphics shaders). A small set of non-UI compute kernels hardcode Apple's 32-lane SIMD width (5-step simd_shuffle_xor 1..16 + simd_is_first, lane==31, or [32 x float] shared arrays indexed by thread_index_in_simdgroup), which drops/overreads lanes 32-63 on A620's 64-lane minimum wave size.
+Evidence: GPU-17 Step 5 air2nir --report + --ll audit across 132 iOS 16.7 metallibs (16,719 modules)
+
+### L17 · 2026-12-06 14:08 · GPU-18/antigravity · rtr-0007 (3B9F4BAA) · observed
+Adreno A620 bindful ST6_UBO hardware descriptor table holds exactly 20 slots (0..19); ldc with UBO index >= 20 silently clamps to slot 19 on A620 (so sparse Metal [[buffer(25..30)]] or flattened argument-buffer UBO indices >= 20 read slot 19 unless compacted into 0..19 in NIR before ir3).
+Evidence: GPU-18 live A620 ubo_probe compute test: slots 15..19 PASS exact canary, slots 20..34/47/63 all returned slot 19's buffer (0x20130000); Google Maps Filament shaders use argbuf members at UBO 26..34

@@ -186,8 +186,8 @@ bool checkStage(const Stage& s, std::string* why) {
     if (k.numIbos > k.numSsbos || k.numSsbos > kMaxVertexBuffers) {
         return refuse(why, name() + " has " + n(k.numIbos) + " IBO slots for " + n(k.numSsbos) + " device buffer(s): images in a draw are not served");
     }
-    if (k.numUbos > kMaxVertexBuffers) {
-        return refuse(why, name() + " indexes " + n(k.numUbos) + " constant buffers: Metal's buffer table has " + n(kMaxVertexBuffers));
+    if (k.numUbos > kMaxHwUbos) {
+        return refuse(why, name() + " indexes " + n(k.numUbos) + " constant buffers: Adreno's UBO descriptor table holds " + n(kMaxHwUbos));
     }
     for (uint32_t i = 0; i < kMaxTextureSlots; i++) {
         if (k.textures[i].kind == kTexImage) {
@@ -295,18 +295,19 @@ bool pushedRanges(const Stage& s, const Bindings& b, std::vector<PushedRange>* o
             out->push_back(std::move(p));
             continue;
         }
-        if (r.block >= b.buffers.size() || b.buffers[r.block].buffer == nullptr) {
+        const uint32_t bufIdx = (k.uboMapped && r.block < kMaxHwUbos) ? k.uboMap[r.block] : r.block;
+        if (bufIdx >= b.buffers.size() || b.buffers[bufIdx].buffer == nullptr) {
             if (zeroUnboundOn() && r.sizeDwords != 0 && r.sizeDwords % 4 == 0 && r.offsetVec4 + r.sizeDwords / 4 <= k.constlen) {
-                noticeOnce(key, s.kind, r.block,
-                           std::string("zero-unbound: ") + name() + " pushes " + n(r.sizeDwords * 4) + " zero bytes for unbound constant buffer " + n(r.block));
+                noticeOnce(key, s.kind, bufIdx,
+                           std::string("zero-unbound: ") + name() + " pushes " + n(r.sizeDwords * 4) + " zero bytes for unbound constant buffer " + n(bufIdx));
                 out->push_back(PushedRange{r.offsetVec4, r.sizeDwords / 4, 0, std::vector<uint32_t>(r.sizeDwords, 0u)});
                 continue;
             }
-            return refuse(why, name() + ": no buffer bound at index " + n(r.block) + " (its constant buffer)");
+            return refuse(why, name() + ": no buffer bound at index " + n(bufIdx) + " (its constant buffer)");
         }
-        const Binding& x = b.buffers[r.block];
+        const Binding& x = b.buffers[bufIdx];
         if (x.offset % 4 != 0 || x.offset > x.buffer->length()) {
-            return refuse(why, name() + ": buffer " + n(r.block) + ": offset " + n(x.offset) + " is not a multiple of 4 inside it");
+            return refuse(why, name() + ": buffer " + n(bufIdx) + ": offset " + n(x.offset) + " is not a multiple of 4 inside it");
         }
         uint64_t bytes = x.buffer->length() - x.offset, mapped = x.buffer->bo().size() - x.offset;
         if (r.sizeDwords == 0 || r.sizeDwords % 4 != 0) {
@@ -322,18 +323,18 @@ bool pushedRanges(const Stage& s, const Bindings& b, std::vector<PushedRange>* o
             const uint64_t have = bytes > from ? std::min<uint64_t>(bytes - from, uint64_t(r.sizeDwords) * 4) : 0;
             padded = true;
             padDwords = uint32_t(have / 4);
-            const uint32_t re = readEnd != nullptr && r.block < 32 ? readEnd[r.block] : 0;
-            noticeOnce(key, s.kind, r.block,
-                       std::string("padded: ") + name() + " pushes " + n(r.sizeDwords * 4) + " bytes at " + n(from) + " of constant buffer " + n(r.block) +
+            const uint32_t re = readEnd != nullptr && bufIdx < kMaxUboBuffers ? readEnd[bufIdx] : 0;
+            noticeOnce(key, s.kind, bufIdx,
+                       std::string("padded: ") + name() + " pushes " + n(r.sizeDwords * 4) + " bytes at " + n(from) + " of constant buffer " + n(bufIdx) +
                            ", " + n(bytes) + " bound: the bound bytes and zeros past them; its loads reach " +
                            (re == 0 ? std::string("? (not known)") : re == ~0u ? std::string("an unbounded offset") : "byte " + n(re)) + ": " +
                            (re != 0 && re != ~0u && re <= bytes ? "exact (the zeros are never read)" : "NOT exact (a load reads past the binding)"));
         } else if (uint64_t(r.startDword) * 4 + uint64_t(r.sizeDwords) * 4 > mapped) {
-            return refuse(why, name() + " reads " + n(r.sizeDwords * 4) + " bytes at " + n(r.startDword * 4) + " of constant buffer " + n(r.block) + "; " +
+            return refuse(why, name() + " reads " + n(r.sizeDwords * 4) + " bytes at " + n(r.startDword * 4) + " of constant buffer " + n(bufIdx) + "; " +
                                    n(bytes) + " are bound and " + n(mapped) + " mapped behind the offset");
         }
         if (r.offsetVec4 + r.sizeDwords / 4 > k.constlen) {
-            return refuse(why, name() + ": constant buffer " + n(r.block) + "'s range at vec4 " + n(r.offsetVec4) + " runs past its constlen of " + n(k.constlen));
+            return refuse(why, name() + ": constant buffer " + n(bufIdx) + "'s range at vec4 " + n(r.offsetVec4) + " runs past its constlen of " + n(k.constlen));
         }
         PushedRange p{r.offsetVec4, r.sizeDwords / 4, x.buffer->gpuAddress() + x.offset + 4ull * r.startDword, {}};
         p.padded = padded;
@@ -462,15 +463,15 @@ bool vertexFetch(const Stage& vs, const VertexDescriptor& vd, const Draw& draw, 
             return refuse(why, name + ": [[attribute(" + n(loc) + ")]] at offset " + n(a.offset) + ": VFD_DECODE_INSTR.OFFSET holds 12 bits");
         }
         const VertexLayout& l = vd.layouts[a.bufferIndex];
+        const bool constant = l.step == VertexStep::kConstant;
         const bool perInstance = l.step == VertexStep::kPerInstance;
-        if (l.step != VertexStep::kPerVertex && !perInstance) {
-            return refuse(why, name + ": buffer " + n(a.bufferIndex) + " steps " + (l.step == VertexStep::kConstant ? "constantly" : "in an unknown way") +
-                                   ": per-vertex and per-instance fetch are served");
+        if (l.step != VertexStep::kPerVertex && !perInstance && !constant) {
+            return refuse(why, name + ": buffer " + n(a.bufferIndex) + " steps in an unknown way: constant, per-vertex and per-instance fetch are served");
         }
         if (perInstance && l.stepRate == 0) {
             return refuse(why, name + ": buffer " + n(a.bufferIndex) + " steps per instance at a rate of 0: Metal's step rate is 1 or more");
         }
-        if (l.stride == 0 || l.stride > 0xfff) {
+        if ((!constant && l.stride == 0) || l.stride > 0xfff) {
             return refuse(why, name + ": buffer " + n(a.bufferIndex) + "'s stride of " + n(l.stride) + ": 1 to 4095 bytes (VFD_FETCH_STRIDE holds 12 bits)");
         }
         if (a.bufferIndex >= b.buffers.size() || b.buffers[a.bufferIndex].buffer == nullptr) {
@@ -481,24 +482,27 @@ bool vertexFetch(const Stage& vs, const VertexDescriptor& vd, const Draw& draw, 
             return refuse(why, name + ": buffer " + n(a.bufferIndex) + ": offset " + n(x.offset) + " lies past its end");
         }
         const uint64_t bytes = x.buffer->length() - x.offset;
-        // the last element the draw fetches: for a per-instance attribute baseInstance + (instanceCount - 1) / stepRate
-        // (VFD_INSTANCE_START_OFFSET is added after the divisor, as Vulkan's firstInstance is); for a per-vertex
-        // one the last vertex, which an indexed draw names only in its index buffer -- there the check is the GPU's own
-        // (VFD_FETCH_SIZE bounds the fetch: an index past it reads zeros, robust-buffer style, not what follows)
+        const uint32_t hwStride = constant ? 0 : l.stride;
+        // the last element the draw fetches: for a constant attribute element 0 (VFD_FETCH_STRIDE 0); for a per-instance
+        // attribute baseInstance + (instanceCount - 1) / stepRate (VFD_INSTANCE_START_OFFSET is added after the divisor,
+        // as Vulkan's firstInstance is); for a per-vertex one the last vertex, which an indexed draw names only in its
+        // index buffer -- there the check is the GPU's own (VFD_FETCH_SIZE bounds the fetch: an index past it reads zeros,
+        // robust-buffer style, not what follows)
         // (an indirect draw's counts are the GPU's to read: every attribute is bounded by the fetch size alone, as above)
-        if ((!perInstance && draw.indexBuffer != nullptr) || draw.indirect != nullptr) {
+        if ((!perInstance && !constant && draw.indexBuffer != nullptr) || draw.indirect != nullptr) {
             f->decode[loc] = vfdDecodeInstr(a.bufferIndex, a.offset, perInstance, fi->fmt6, fi->swap, fi->isFloat);
             f->stepRate[loc] = perInstance ? l.stepRate : 0;
         } else {
-            const uint64_t last = perInstance ? uint64_t(draw.baseInstance) + uint64_t(draw.instanceCount == 0 ? 0 : draw.instanceCount - 1) / l.stepRate
-                                              : uint64_t(draw.vertexStart) + (draw.vertexCount == 0 ? 0 : draw.vertexCount - 1);
-            const uint64_t need = last * l.stride + a.offset + fi->bytes;
+            const uint64_t last = constant ? 0
+                                           : perInstance ? uint64_t(draw.baseInstance) + uint64_t(draw.instanceCount == 0 ? 0 : draw.instanceCount - 1) / l.stepRate
+                                                         : uint64_t(draw.vertexStart) + (draw.vertexCount == 0 ? 0 : draw.vertexCount - 1);
+            const uint64_t need = last * hwStride + a.offset + fi->bytes;
             if (need > bytes) {
-                return refuse(why, name + ": [[attribute(" + n(loc) + ")]] of " + (perInstance ? "instance step " : "vertex ") + n(uint32_t(last)) + " ends at byte " +
+                return refuse(why, name + ": [[attribute(" + n(loc) + ")]] of " + (constant ? "constant step " : perInstance ? "instance step " : "vertex ") + n(uint32_t(last)) + " ends at byte " +
                                        n(need) + " of buffer " + n(a.bufferIndex) + "; " + n(bytes) + " are bound");
             }
             // per instance: INSTANCED and the divisor in VFD_DECODE_STEP_RATE (tu6_emit_vertex_input, tu_pipeline.cc:2345-2354);
-            // per vertex: turnip's divisor 0, unread when not INSTANCED (fd6 writes 1, fd6_context.cc:97-98)
+            // per vertex / constant: turnip's divisor 0, unread when not INSTANCED (fd6 writes 1, fd6_context.cc:97-98)
             f->decode[loc] = vfdDecodeInstr(a.bufferIndex, a.offset, perInstance, fi->fmt6, fi->swap, fi->isFloat);
             f->stepRate[loc] = perInstance ? l.stepRate : 0;
         }
@@ -507,7 +511,7 @@ bool vertexFetch(const Stage& vs, const VertexDescriptor& vd, const Draw& draw, 
         f->used[a.bufferIndex] = true;
         f->base[a.bufferIndex] = x.buffer->gpuAddress() + x.offset;
         f->size[a.bufferIndex] = uint32_t(std::min<uint64_t>(bytes, 0xffffffffu));
-        f->stride[a.bufferIndex] = l.stride;
+        f->stride[a.bufferIndex] = hwStride;
     }
     // the unused decode entries below the count: VFD_DEST_CNTL_INSTR writes no register (turnip :1606-1610)
     for (uint32_t loc = 0; loc < f->count; loc++) {
@@ -853,19 +857,20 @@ bool uboDescriptors(const Stage& s, const Bindings& b, uint64_t program, std::ve
             out->push_back(d[1]);
             continue;
         }
-        if (u >= b.buffers.size() || b.buffers[u].buffer == nullptr) {
+        const uint32_t bufIdx = (s.k.uboMapped && u < kMaxHwUbos) ? s.k.uboMap[u] : u;
+        if (bufIdx >= b.buffers.size() || b.buffers[bufIdx].buffer == nullptr) {
             if (u + 1 == s.k.numUbos && !zeroUnboundOn()) {
-                return refuse(why, name() + ": no buffer bound at index " + n(u) + " (a constant buffer it indexes)");
+                return refuse(why, name() + ": no buffer bound at index " + n(bufIdx) + " (a constant buffer it indexes)");
             }
             out->push_back(0);
             out->push_back(0);
             continue;
         }
-        const Binding& x = b.buffers[u];
+        const Binding& x = b.buffers[bufIdx];
         // a multiple of 4, Metal's rule for a constant buffer's offset on iOS: probe 9o2 measured the ldc reading from
         // the descriptor's address as given at offsets 4, 8 and 120, not rounded to a vec4
         if (x.offset % 4 != 0 || x.offset > x.buffer->length()) {
-            return refuse(why, name() + ": buffer " + n(u) + ": offset " + n(x.offset) + " is not a multiple of 4 inside it");
+            return refuse(why, name() + ": buffer " + n(bufIdx) + ": offset " + n(x.offset) + " is not a multiple of 4 inside it");
         }
         const uint64_t vec4s = (x.buffer->length() - x.offset + 15) / 16;
         uint32_t d[2];
@@ -3353,8 +3358,8 @@ void encodeGmem(pm4::Stream& stream, const RenderPass& pass, const GmemPlan& pla
             for (uint32_t i = 0; i < kMaxColorOutputs; i++) {
                 if ((store >> i) & 1) blit(i, BLIT_EVENT_STORE);
             }
-            if (pass.depth != nullptr && pass.depthStore == StoreAction::kStore) blitDepth(BLIT_EVENT_STORE);
-            if (pass.stencil != nullptr && pass.stencilStore == StoreAction::kStore) blitStencil(BLIT_EVENT_STORE);
+            if (pass.depth != nullptr && (pass.depthStore == StoreAction::kStore || ((store >> 8) & 1))) blitDepth(BLIT_EVENT_STORE);
+            if (pass.stencil != nullptr && (pass.stencilStore == StoreAction::kStore || ((store >> 9) & 1))) blitStencil(BLIT_EVENT_STORE);
             if (o.gmemTileWfi) stream.waitForIdle();
             command1(stream, CP_SET_MARKER, setMarker0(RM6_BIN_RENDER_END));
             crumb(0x400 + ty * plan.cols + tx);
@@ -5225,6 +5230,11 @@ bool CommandBuffer::draw(const Program& program, const RenderPass& passGiven, co
         joins = false;
         open_->goesOn = true;
     }
+    if (!joins && open_ != nullptr && open_->gmem &&
+        ((open_->pass.depth != nullptr && open_->pass.depth == pass.depth && pass.depthLoad == LoadAction::kLoad) ||
+         (open_->pass.stencil != nullptr && open_->pass.stencil == pass.stencil && pass.stencilLoad == LoadAction::kLoad))) {
+        open_->goesOn = true;
+    }
     if (!joins) {
         // (redfin hmv4) why a pass on the same target as the last did not go on (CommandBuffer::passSplits)
         const Texture* before = open_ != nullptr ? open_->pass.color0 : lastClosed_;
@@ -5762,10 +5772,12 @@ bool CommandBuffer::draw(const Program& program, const RenderPass& passGiven, co
     }
     counts_.draws++;
     if ((profile_ || tuning_) && !profiled_.empty()) profiled_.back().draws++;
-    // a stage with device buffers may write them (ldib's table is stib's): its whole table is used for writing
-    for (const auto& [b, writes] : {std::pair<const Bindings*, bool>{vsb, program.vs.k.numSsbos != 0}, {fsb, program.fs.k.numSsbos != 0}}) {
-        for (const Binding& x : b->buffers) {
+    // a stage with device buffers may write them (ldib's table is stib's): respect per-slot bufferWriteMask
+    for (const auto& [k, b] : {std::pair<const Kernel*, const Bindings*>{&program.vs.k, vsb}, {&program.fs.k, fsb}}) {
+        for (size_t i = 0; i < b->buffers.size(); i++) {
+            const Binding& x = b->buffers[i];
             if (x.buffer != nullptr) {
+                const bool writes = k->numSsbos != 0 && (i >= 64 || ((k->bufferWriteMask >> i) & 1ull) != 0);
                 use(*x.buffer, writes);
             }
         }
@@ -5810,6 +5822,29 @@ bool CommandBuffer::blit(const Texture& src, uint32_t srcLevel, render::BlitRect
 bool CommandBuffer::freshen(const Bindings& b, const render::Options& options) {
     for (const Texture* t : b.textures) {
         if (t == nullptr || t->staging() == nullptr || !t->takeStale()) continue;
+        // (GPU-18) If a render pass is already open and nothing earlier in this command buffer wrote staging_ on the GPU
+        // (it was updated by CPU Texture::replace() before this buffer), defer the UBWC blit to a pre-submit command buffer
+        // so we do not split an open GMEM pass mid-encoder (Photos thumbnail pop-in).
+        bool gpuWroteStaging = false;
+        if (open_ != nullptr && t->staging()->buffer() != nullptr) {
+            const Bo* bo = &t->staging()->buffer()->bo();
+            for (const BoUse& u : uses_) {
+                if (u.write && u.bo == bo) {
+                    gpuWroteStaging = true;
+                    break;
+                }
+            }
+        }
+        if (open_ != nullptr && !gpuWroteStaging) {
+            if (std::shared_ptr<Texture> self = Texture::byResourceId(t->resourceId())) {
+                freshenLate_.push_back(FreshenLate{self, options});
+                keepAlive(self);
+                if (self->buffer() != nullptr) keep(self->buffer());
+                if (self->staging() != nullptr && self->staging()->buffer() != nullptr) keep(self->staging()->buffer());
+                continue;
+            }
+        }
+        if (open_ != nullptr) open_->goesOn = true;   // mid-encoder split: preserve DontCare color/depth/stencil
         const render::BlitRect all{0, 0, t->width(), t->height()};
         if (!blitInto(*t->staging(), 0, all, *t, 0, all, false, options)) {
             t->markStale();
@@ -5817,6 +5852,20 @@ bool CommandBuffer::freshen(const Bindings& b, const render::Options& options) {
         }
     }
     return true;
+}
+
+std::shared_ptr<CommandBuffer> CommandBuffer::freshenDeferred() {
+    if (freshenLate_.empty()) return nullptr;
+    std::shared_ptr<CommandBuffer> pre = queue_.commandBuffer();
+    for (const FreshenLate& f : freshenLate_) {
+        if (f.tex == nullptr || f.tex->staging() == nullptr) continue;
+        const render::BlitRect all{0, 0, f.tex->width(), f.tex->height()};
+        if (!pre->blitInto(*f.tex->staging(), 0, all, *f.tex, 0, all, false, f.options)) {
+            f.tex->markStale();
+        }
+    }
+    freshenLate_.clear();
+    return pre->counts().copies != 0 ? pre : nullptr;
 }
 
 bool CommandBuffer::blitInto(const Texture& src, uint32_t srcLevel, render::BlitRect s, const Texture& dst, uint32_t dstLevel, render::BlitRect d, bool linear,
@@ -6826,6 +6875,8 @@ void CommandBuffer::closePass(bool lazy) {
         }
         // (upstream 6d7ddb062) hardware binning grid starts at (0,0); partial-screen tiled passes must not use visibility streams
         logLoad = load, logStore = store;
+        if (open_->pass.depth != nullptr && (open_->pass.depthStore == StoreAction::kStore || open_->goesOn)) store |= 1u << 8;
+        if (open_->pass.stencil != nullptr && (open_->pass.stencilStore == StoreAction::kStore || open_->goesOn)) store |= 1u << 9;
         uint64_t vsc = 0;
         if ((open_->options.gmemBinning || gmemBinning_) && queue_.binningOk() && plan.x0 == 0 && plan.y0 == 0) {
             std::shared_ptr<Buffer> v = queue_.vscBuffer(&why);
