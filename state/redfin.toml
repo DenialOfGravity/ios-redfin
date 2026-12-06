@@ -1040,21 +1040,24 @@ mode = "755"
 
 [[file]]
 path = "/var/local/appleid-construct"
-source = "state/files/str04/appleid-construct"
-sha256 = "d4acb9675babb3119aac51a3191e12ce9eee80c2bd95feffe28429e25a3e8844"
+source = "builds/userland/str10-appleid/appleid-construct"
+sha256 = "8073f3ba5f6c2fc13094c5c45824568b8f3cbbfab8d11908a0f774ef91afeaf3"
 mode = "755"
+note = "STR-04/STR-10: type-20 AppleAccount wiring with doVerify:NO + structural convergence (no auth=0 rewire loop, no synthetic token-less type-36 iTunesStore, no store-daemon bounce, quiet no-op polls)"
 
 [[file]]
 path = "/var/local/accountsd_wrap"
-source = "state/files/str04/accountsd_wrap"
-sha256 = "12b44682abb02420978c73ba561e50977c071d9bd0687b04ad2d8340b10c943f"
+source = "builds/userland/str10-appleid/accountsd_wrap"
+sha256 = "72e4a202e55a160ddb594d1c2555b1ffe6abb9fab7cceb4b947ac397f456ba4b"
 mode = "755"
+note = "STR-04/STR-10: accountsd DYLD_INSERT_LIBRARIES wrapper (removed dead /var/local log write)"
 
 [[file]]
 path = "/var/local/fix_cansave.dylib"
-source = "state/files/str04/fix_cansave.dylib"
-sha256 = "f8ff166e1121ffa14c700fc4e802bd590b111da361e7162e11bdcca0f2eae417"
+source = "builds/userland/str10-appleid/fix_cansave.dylib"
+sha256 = "400248e149a2f8b4ff49d3354d6e91329037ebf493dc6a5915dd120f9f26ab12"
 mode = "755"
+note = "STR-04/STR-10: accountsd AAAccountNotificationPlugin canSaveAccount gate (64 KB log cap)"
 
 
 # Bundle directories: every file with its sha256; apply installs the whole bundle from source.
