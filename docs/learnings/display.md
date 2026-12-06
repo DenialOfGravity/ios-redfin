@@ -33,3 +33,7 @@ Evidence: iOS 16.7.16 IOSurfaceAccelerator/VideoToolbox/AppleJPEG/QuartzCore dis
 ### L8 · 2026-12-06 14:05 · DSP-07/antigravity · rtr-0007 (3B9F4BAA) · observed
 SM7250 DPU 6.2 Source Split + DS0/DS1 requires symmetric LM0==LM1 widths (563x2436 each): setting asymmetric LM0=562 | LM1=563 (dsphase=1) permanently wedges CTL0/INTF1 (CTL0 flush stuck at 0x800/0x10278c0, intf1 frames +0 even across sleep/wake) until reboot.
 Evidence: rtr-0006 (30D21C14) 2026-12-06: p mdp dsphase 1 hung CTL0 immediately; guarded dsphase=1 refusal on rtr-0007 (3B9F4BAA)
+
+### L9 · 2026-12-06 14:05 · DSP-07/antigravity · rtr-0007 (3B9F4BAA) · observed
+iOS 16.7 IOSurfaceSetValue(s, kIOSurfaceYCbCrMatrix, ...) routes via IOSurfaceRootUserClient sel 0x1b (SetBulkAttachments, 0x88 struct: +0x3a u8 CICP matrix 1=BT.709/6=BT.601/7=240M/9=BT.2020, +0x78 u64 changedMask bit 5 0x20, +0x80 u32 id) -> shared state page +0x6a (0x30+0x3a), read back by IOSurfaceCopyValue.
+Evidence: iOS 16.7 DSC IOSurface _sniffYCbCrMatrixKeyToStruct/_IOSurfaceClientSetBulkAttachments + round-trip verified live on rtr-0007 (3B9F4BAA)
