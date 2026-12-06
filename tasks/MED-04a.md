@@ -2,8 +2,8 @@
 
 | | |
 |---|---|
-| State | todo |
-| Owner | unassigned |
+| State | doing |
+| Owner | MED-04a/gemini |
 | Branch | `task/MED-04a` (worktree `~/wt/MED-04a`) |
 | Priority | tier 2 of 4 (2026-11-26 ranking) |
 | Category | Not implemented |
@@ -37,3 +37,4 @@ Generator output byte-matches the vendor lib for 2 configs.
 Touching the phone (M1).
 
 ## Result log
+- 2026-12-06 01:09 MED-04a/gemini [rdsp06h (C2481E92)]: starting: M0 desk work - DWARF striping struct layout, Unicorn ground-truth dumps, and standalone host-side generator in private/camera (no phone lease)
