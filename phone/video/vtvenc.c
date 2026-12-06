@@ -52,6 +52,7 @@
 #include <time.h>
 #include <unistd.h>
 #include "venus_proto.h"
+#include "venus_xport.h"
 #pragma clang diagnostic ignored "-Wdeprecated-declarations"	/* CVBufferGetAttachment: iOS 16.7 has it */
 
 #define LOG_PATH	"/var/local/vtvenc.log"
@@ -217,7 +218,8 @@ struct ve {
 	pthread_mutex_t mu, txmu;
 	pthread_cond_t cv;
 	pthread_t reader;
-	int reader_on, stop, fd, failed, opened, open_wait, invalid;
+	struct venus_xport xp;
+	int reader_on, stop, failed, opened, open_wait, invalid;
 	int32_t open_status;
 	VTEncoderSessionRef session;
 	FourCharCode codec;
@@ -263,8 +265,7 @@ static void ve_unref(struct ve *v)
 		CFRelease(v->transfer_s);
 	if (v->matrix_s)
 		CFRelease(v->matrix_s);
-	if (v->fd >= 0)
-		close(v->fd);
+	vx_close(&v->xp);
 	pthread_mutex_destroy(&v->mu);
 	pthread_mutex_destroy(&v->txmu);
 	pthread_cond_destroy(&v->cv);
@@ -277,51 +278,16 @@ static struct ve *ve_of(CMBaseObjectRef o)
 	return s ? s->v : NULL;
 }
 
-static int wr_all(int fd, const void *b, size_t n)
-{
-	const uint8_t *p = b;
-	double t0 = mono();
-	while (n) {
-		ssize_t k = write(fd, p, n);
-		if (k < 0 && errno == EINTR)
-			continue;
-		if (k < 0 && (errno == EAGAIN || errno == EWOULDBLOCK) && mono() - t0 < 5) {
-			struct pollfd q = { .fd = fd, .events = POLLOUT };
-			poll(&q, 1, 50);
-			continue;
-		}
-		if (k <= 0)
-			return -1;
-		p += k, n -= (size_t)k;
-	}
-	return 0;
-}
 
-static int rd_all(int fd, void *b, size_t n, int *stop)
-{
-	uint8_t *p = b;
-	while (n) {
-		ssize_t k = read(fd, p, n);
-		if (k < 0 && (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK)) {
-			if (*stop)
-				return -1;
-			continue;
-		}
-		if (k <= 0)
-			return -1;
-		p += k, n -= (size_t)k;
-	}
-	return 0;
-}
 
 static int send_msg(struct ve *v, struct venusd_msg *m, const void *payload)
 {
 	m->magic = VENUSD_MAGIC;
 	m->version = VENUSD_VERSION;
 	pthread_mutex_lock(&v->txmu);
-	int r = v->fd < 0 || wr_all(v->fd, m, sizeof *m) || (m->len && wr_all(v->fd, payload, m->len));
+	int r = vx_send(&v->xp, m, payload, 5000);
 	pthread_mutex_unlock(&v->txmu);
-	return r ? -1 : 0;
+	return r;
 }
 
 /* (under mu) emit frame p as dropped or failed and forget it */
@@ -666,17 +632,16 @@ static void drop_all(struct ve *v, OSStatus st)
 static void *reader(void *arg)
 {
 	struct ve *v = arg;
-	uint8_t *buf = malloc(RX_MAX);
+	size_t cap = RX_MAX;
+	uint8_t *buf = malloc(cap);
 	struct venusd_msg m;
 	while (buf && !v->stop) {
-		struct pollfd q = { .fd = v->fd, .events = POLLIN };
-		int pr = poll(&q, 1, 250);
+		int pr = vx_recv(&v->xp, &m, &buf, &cap, RX_MAX, 250, 5000);
 		if (v->stop)
 			break;
-		if (pr <= 0)
+		if (pr == 0)
 			continue;
-		if (rd_all(v->fd, &m, sizeof m, &v->stop) || m.magic != VENUSD_MAGIC || m.len > RX_MAX ||
-		    (m.len && rd_all(v->fd, buf, m.len, &v->stop))) {
+		if (pr < 0) {
 			if (!v->stop)
 				say("venusd connection lost or bad message: frames out are dropped, errors from now on");
 			pthread_mutex_lock(&v->mu);
@@ -738,28 +703,6 @@ static void *reader(void *arg)
 	return NULL;
 }
 
-static int venusd_connect(void)
-{
-	struct sockaddr_un a = { .sun_family = AF_UNIX };
-	snprintf(a.sun_path, sizeof a.sun_path, "%s", VENUSD_SOCK);
-	int fd = socket(AF_UNIX, SOCK_STREAM, 0);
-	if (fd < 0)
-		return -1;
-	struct timeval tv = { 2, 0 };
-	int sz = 4 << 20, one = 1;
-	setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof tv);
-	setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
-	setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof one);
-	if (connect(fd, (struct sockaddr *)&a, sizeof a)) {
-		int e = errno;
-		close(fd);
-		errno = e;
-		return -1;
-	}
-	setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &sz, sizeof sz);
-	fcntl(fd, F_SETFD, FD_CLOEXEC);
-	return fd;
-}
 
 /* CoreVideo colour strings -> H.264/HEVC VUI codes */
 static int vui_code(CFStringRef s, int what)
@@ -1224,8 +1167,7 @@ static OSStatus enc_invalidate(CMBaseObjectRef o)
 	v->stop = 1;
 	drop_all(v, 0);
 	pthread_mutex_unlock(&v->mu);
-	if (v->fd >= 0)
-		shutdown(v->fd, SHUT_RDWR);
+	vx_shutdown(&v->xp);
 	if (v->reader_on && !pthread_equal(pthread_self(), v->reader))
 		pthread_join(v->reader, NULL);
 	else if (v->reader_on)
@@ -1288,7 +1230,7 @@ static OSStatus create_instance(FourCharCode codec, CFAllocatorRef alloc, CMBase
 {
 	struct stat sb;
 	char why[120] = "";
-	int fd = -1;
+	struct venus_xport xp = VENUS_XPORT_INIT;
 	if (!out)
 		return ERR_PARAM;
 	*out = NULL;
@@ -1299,10 +1241,10 @@ static OSStatus create_instance(FourCharCode codec, CFAllocatorRef alloc, CMBase
 		snprintf(why, sizeof why, "%s exists", OFF_FILE);
 	else if (!venus_on())
 		snprintf(why, sizeof why, "kern.sweet_venus_on=0 and no %s", ON_FILE);
-	else if ((fd = venusd_connect()) < 0)
-		snprintf(why, sizeof why, "no venusd at %s (%s)", VENUSD_SOCK, strerror(errno));
+	else if (vx_connect(&xp, VENUSD_SOCK) < 0)
+		snprintf(why, sizeof why, "no SweetVenus or venusd at %s (%s)", VENUSD_SOCK, strerror(errno));
 	say("CreateInstance %c%c%c%c: %s%s", codec >> 24, codec >> 16 & 255, codec >> 8 & 255, codec & 255,
-	    why[0] ? "refused: " : "venusd connected", why);
+	    why[0] ? "refused: " : (xp.is_kern ? "SweetVenus kernel connected" : "venusd connected"), why);
 	if (why[0])
 		return ERR_NO_ENCODER;
 	struct ve *v = calloc(1, sizeof *v);
@@ -1310,10 +1252,10 @@ static OSStatus create_instance(FourCharCode codec, CFAllocatorRef alloc, CMBase
 	if (!v || CMDerivedObjectCreate(alloc, &enc_vtable, VTVideoEncoderGetClassID(), &o) || !o) {
 		say("CreateInstance: no memory or no encoder object");
 		free(v);
-		close(fd);
+		vx_close(&xp);
 		return ERR_MALFUNCTION;
 	}
-	v->refs = 1, v->fd = fd, v->codec = codec, v->realtime = 1;
+	v->refs = 1, v->xp = xp, v->codec = codec, v->realtime = 1;
 	pthread_mutex_init(&v->mu, NULL);
 	pthread_mutex_init(&v->txmu, NULL);
 	pthread_cond_init(&v->cv, NULL);

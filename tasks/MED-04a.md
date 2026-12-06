@@ -2,8 +2,8 @@
 
 | | |
 |---|---|
-| State | todo |
-| Owner | unassigned |
+| State | done |
+| Owner | MED-04a/gemini |
 | Branch | `task/MED-04a` (worktree `~/wt/MED-04a`) |
 | Priority | tier 2 of 4 (2026-11-26 ranking) |
 | Category | Not implemented |
@@ -37,3 +37,5 @@ Generator output byte-matches the vendor lib for 2 configs.
 Touching the phone (M1).
 
 ## Result log
+- 2026-12-06 01:09 MED-04a/gemini [rdsp06h (C2481E92)]: starting: M0 desk work - DWARF striping struct layout, Unicorn ground-truth dumps, and standalone host-side generator in private/camera (no phone lease)
+- 2026-12-06 01:31 MED-04a/gemini [rdsp06h (C2481E92)]: done (desk-only, no phone lease): committed standalone Titan 175 IPE striping generator and DWARF-validated headers/spec to local-only private/camera (af72ef1; nothing added to public repo). Verified with cc -std=c11 -O2 -Wall -Wextra -Werror (34 DWARF _Static_asserts pass) and icp_stripe_gen.py --check-c: Python 28/28 and C11 28/28 exact byte-for-byte matches (0 diffs across outBufSize and exact blMemSize) against vendor lib under Unicorn across 1080p copy (t0/t5), 2x/1.5x/10x/12.6x downscales, 12MP, 4K dual DISPLAY+VIDEO, aspect-ratio crops, batch=4, UBWC NV12, and 1..4 stripe boundaries. Phone untouched; ready for MED-04b.

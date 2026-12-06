@@ -324,6 +324,7 @@ gpu_bus_vote(void)
 	gpu_bus_vote_level(false);
 }
 
+static void gpu_display_opp_sync(void);
 void sweet_gpu_bus_pm_tick(void);
 void
 sweet_gpu_bus_pm_tick(void)
@@ -335,6 +336,7 @@ sweet_gpu_bus_pm_tick(void)
 		} else if (!want_low && __atomic_exchange_n(&gpu_bus_sleep_voted, 0, __ATOMIC_ACQ_REL)) {
 			gpu_bus_vote_level(false);
 		}
+		gpu_display_opp_sync();
 		if (!sweet_display_off && gpu_slumbering) {
 			thread_wakeup((event_t)&dcvs_chan);
 		}
@@ -555,8 +557,21 @@ sweet_gpu_ready(void)
 int sweet_gpu_level_cap(unsigned max_lvl);
 static uint32_t gpu_boot_lvl;           /* 1036: sweetgpufreq's level (the fixed level with kern.sweet_gpu_dcvs 0) */
 static uint32_t gpu_tcap;               /* 1036: the thermal cap last asked for (0 = none) */
+static int gpu_off_level = 1;           /* GPU-10 (zizhan 17ccd80): screen-off min GPU OPP level (1 = 275 MHz LOW_SVS; 0 = display-on policy) */
 static int dcvs_on;                     /* 1036: kern.sweet_gpu_dcvs */
 static void dcvs_fixed_locked(void);
+static uint32_t
+gpu_fixed_target_locked(void)
+{
+	if (!gpu_boot_lvl) {
+		gpu_boot_lvl = gpu.perf_level ? gpu.perf_level : 1;
+	}
+	uint32_t lvl = (gpu_tcap && gpu_tcap < gpu_boot_lvl) ? gpu_tcap : gpu_boot_lvl;
+	if (gpu_off_level > 0 && sweet_display_off != 0 && (uint32_t)gpu_off_level < lvl) {
+		lvl = (uint32_t)gpu_off_level;
+	}
+	return lvl;
+}
 int
 sweet_gpu_level_cap(unsigned max_lvl)
 {
@@ -576,7 +591,7 @@ sweet_gpu_level_cap(unsigned max_lvl)
 		lck_mtx_unlock(&sweet_gpu_lock);
 		return rc;
 	}
-	uint32_t lvl = (max_lvl && max_lvl < gpu_boot_lvl) ? max_lvl : gpu_boot_lvl;
+	uint32_t lvl = gpu_fixed_target_locked();
 	if (lvl != gpu.perf_level) {
 		gpu.perf_level = lvl;   /* also what a reset/recovery brings the GPU up at */
 		rc = (gpu_ready && !gpu_slumbering) ? a6_perf_vote(&gpu, lvl) : 0;
@@ -610,10 +625,7 @@ static void
 dcvs_fixed_locked(void)
 {
 	extern int a6_perf_vote(struct a6_gpu *g, uint32_t lvl);
-	if (!gpu_boot_lvl) {
-		gpu_boot_lvl = gpu.perf_level ? gpu.perf_level : 1;
-	}
-	uint32_t lvl = (gpu_tcap && gpu_tcap < gpu_boot_lvl) ? gpu_tcap : gpu_boot_lvl;
+	uint32_t lvl = gpu_fixed_target_locked();
 	if (lvl != gpu.perf_level) {
 		gpu.perf_level = lvl;
 		if (gpu_ready && !gpu_slumbering) {
@@ -623,12 +635,34 @@ dcvs_fixed_locked(void)
 	gpu_mhz_now = (int)(a6_level_khz(gpu.perf_level) / 1000);
 }
 
+/* GPU-10 (zizhan 17ccd80): drop GPU OPP to gpu_off_level while display is off, restore immediately on wake. */
+static void
+gpu_display_opp_sync(void)
+{
+	lck_mtx_lock(&sweet_gpu_lock);
+	if (!(dcvs_on & 1)) {
+		uint32_t prev = gpu.perf_level;
+		dcvs_fixed_locked();
+		if (gpu.perf_level != prev) {
+			a6_log("display %s: perf level %u -> %u (%u MHz)\n",
+			    sweet_display_off ? "off" : "on", prev, gpu.perf_level,
+			    a6_level_khz(gpu.perf_level) / 1000);
+		}
+	} else {
+		thread_wakeup((event_t)&dcvs_chan);
+	}
+	lck_mtx_unlock(&sweet_gpu_lock);
+}
+
 void sweet_gpu_dcvs_boost(int why);
 void
 sweet_gpu_dcvs_boost(int why)
 {
 	/* why: 0 touch (SweetHID), 1 frames flowing (SwapEnds < 50 ms apart), 2 CPU present (0970's codes) */
 	if (!(dcvs_on & 1) || dcvs_boost_ms <= 0 || (why == 0 && (dcvs_on & 2)) || (why != 0 && (dcvs_on & 4))) {
+		return;
+	}
+	if (gpu_off_level > 0 && sweet_display_off != 0) {
 		return;
 	}
 	uint64_t now = mach_absolute_time(), d;
@@ -734,6 +768,23 @@ dcvs_thread(void *arg __unused, wait_result_t wr __unused)
 		while (floor < top && a6_level_khz(floor) < (uint32_t)dcvs_floor_mhz * 1000) {
 			floor++;
 		}
+		/* GPU-10 (zizhan 17ccd80): while display is off, pin DCVS to gpu_off_level (default 1: 275 MHz LOW_SVS) */
+		bool disp_off_pin = (gpu_off_level > 0 && sweet_display_off != 0);
+		{
+			static bool was_off_pin;
+			if (disp_off_pin) {
+				uint32_t off_lvl = (uint32_t)gpu_off_level;
+				if (off_lvl < top) {
+					top = off_lvl;
+				}
+				floor = top;
+			}
+			if (disp_off_pin != was_off_pin) {
+				was_off_pin = disp_off_pin;
+				a6_log("dcvs: display %s, levels %u..%u (%u MHz)\n",
+				    disp_off_pin ? "off" : "on", floor, top, a6_level_khz(top) / 1000);
+			}
+		}
 		busy_ms = pct >= 95 ? busy_ms + win_ms : 0;
 		idle_ms = pct < 3 ? idle_ms + win_ms : 0;
 		uint64_t need = (uint64_t)a6_level_khz(cur) * pct / 50 * 11 / 10;
@@ -741,7 +792,7 @@ dcvs_thread(void *arg __unused, wait_result_t wr __unused)
 		while (want < top && a6_level_khz(want) < need) {
 			want++;
 		}
-		bool boost = now < dcvs_boost_until;
+		bool boost = !disp_off_pin && (now < dcvs_boost_until);
 		if (boost && !boosting) {
 			boosts++;
 		}
@@ -909,6 +960,28 @@ sysctl_sweet_gpu_dcvs_boost_ms SYSCTL_HANDLER_ARGS
 }
 SYSCTL_PROC(_kern, OID_AUTO, sweet_gpu_dcvs_boost_ms, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED,
     0, 0, sysctl_sweet_gpu_dcvs_boost_ms, "I", "SWEET GPU: DCVS touch/SwapEnd boost at the top, ms (0 none)");
+
+static int
+sysctl_sweet_gpu_off_level SYSCTL_HANDLER_ARGS
+{
+#pragma unused(oidp, arg1, arg2)
+	int value = 0, changed = 0;
+	int error = sysctl_io_number(req, gpu_off_level, sizeof(value), &value, &changed);
+	if (error || !changed) {
+		return error;
+	}
+	if (value < 0 || value > 8) {
+		return EINVAL;
+	}
+	gpu_off_level = value;
+	printf("SWEET GPU: display-off level %d\n", value);
+	if (gpu_ready) {
+		gpu_display_opp_sync();
+	}
+	return 0;
+}
+SYSCTL_PROC(_kern, OID_AUTO, sweet_gpu_off_level, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED,
+    0, 0, sysctl_sweet_gpu_off_level, "I", "SWEET GPU: screen-off min OPP level (default 1 = 275 MHz LOW_SVS; 0 = display-on policy)");
 /*
  * 1043: kern.sweet_gpu_mhz read 0 from boot until kern.sweet_gpu_dcvs was written (gpu_mhz_now was only set by the
  * governor and dcvs_fixed_locked). Now computed on each read from the level the GPU is at (or comes up at):
@@ -1245,17 +1318,26 @@ SYSCTL_PROC(_kern, OID_AUTO, sweet_gpu_tlb, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_L
 
 #define MDP             0x0ae00000ULL
 #define SSPP_VIG(n)     (MDP + 0x5000 + 0x2000ULL * (n))
+#define SSPP_DMA0       (MDP + 0x25000ULL)
 #define SSPP_YSTRIDE0   0x24
 #define CTL0_FLUSH      (MDP + 0x2000 + 0x18)
+#define CTL0_FLUSH_DMA0 (1u << 11)
 
-/* ABL scans out through VIG0 + VIG1 (540 columns each); autorefresh picks a flushed change up. */
+static int panel_on_dma;                /* DSP-07 A.1: 1 when CTL0 panel fallback scans on DMA0 (VIG1 permanently free) */
+
+/* ABL scans out through VIG0 + VIG1 (540 columns each); after DSP-07 A.1 restore uses DMA0 Source Split. */
 void
 sweet_gpu_panel_stride(uint32_t stride)
 {
-	a6_wr(SSPP_VIG(0) + SSPP_YSTRIDE0, stride);
-	a6_wr(SSPP_VIG(1) + SSPP_YSTRIDE0, stride);
-	a6_wr(CTL0_FLUSH, 0x3);
-	a6_log("panel stride %u\n", stride);
+	if (panel_on_dma) {
+		a6_wr(SSPP_DMA0 + SSPP_YSTRIDE0, stride);
+		a6_wr(CTL0_FLUSH, CTL0_FLUSH_DMA0);
+	} else {
+		a6_wr(SSPP_VIG(0) + SSPP_YSTRIDE0, stride);
+		a6_wr(SSPP_VIG(1) + SSPP_YSTRIDE0, stride);
+		a6_wr(CTL0_FLUSH, 0x3);
+	}
+	a6_log("panel stride %u%s\n", stride, panel_on_dma ? " (dma0)" : "");
 }
 
 /*
@@ -1365,7 +1447,8 @@ fb_flip_on(void)
 static bool
 flip_latched_locked(void)
 {
-	if (!flip_abs || !(a6_rd(CTL0_FLUSH) & 0x3)) {
+	uint32_t fbit = panel_on_dma ? CTL0_FLUSH_DMA0 : 0x3u;
+	if (!flip_abs || !(a6_rd(CTL0_FLUSH) & fbit)) {
 		return true;
 	}
 	uint64_t ns;
@@ -1385,11 +1468,16 @@ flip_to_locked(uint32_t buf)
 		return;         /* 0948: the pipes show a test pattern; p mdp restore puts this buffer back */
 	}
 	uint64_t from = buf_pa(scan_buf), to = buf_pa(buf);    /* 1263: buffer 2 too */
-	for (uint32_t p = 0; p < 2; p++) {
-		uint32_t a = a6_rd(SSPP_VIG(p) + SSPP_SRC0_ADDR);
-		a6_wr(SSPP_VIG(p) + SSPP_SRC0_ADDR, (uint32_t)(a - (uint32_t)from + (uint32_t)to));
+	if (panel_on_dma) {
+		a6_wr(SSPP_DMA0 + SSPP_SRC0_ADDR, (uint32_t)to);
+		a6_wr(CTL0_FLUSH, CTL0_FLUSH_DMA0);
+	} else {
+		for (uint32_t p = 0; p < 2; p++) {
+			uint32_t a = a6_rd(SSPP_VIG(p) + SSPP_SRC0_ADDR);
+			a6_wr(SSPP_VIG(p) + SSPP_SRC0_ADDR, (uint32_t)(a - (uint32_t)from + (uint32_t)to));
+		}
+		a6_wr(CTL0_FLUSH, 0x3);
 	}
-	a6_wr(CTL0_FLUSH, 0x3);
 	flip_abs = mach_absolute_time();
 	prev_buf = scan_buf;    /* 1263 */
 	scan_buf = buf;
@@ -1531,6 +1619,23 @@ sweet_mdp_wr(uint32_t off, uint32_t v)
  * 0948: the poke p mdp test/scale (SweetFramebuffer.cpp) takes VIG0/VIG1 over: no flip touches them until it gives
  * them back. Under sweet_gpu_lock, so a flip in progress finishes first.
  */
+void sweet_gpu_panel_dma(int on);
+void
+sweet_gpu_panel_dma(int on)
+{
+	lck_mtx_lock(&sweet_gpu_lock);
+	panel_on_dma = on ? 1 : 0;
+	flip_abs = 0;
+	lck_mtx_unlock(&sweet_gpu_lock);
+}
+
+uint32_t sweet_gpu_scan_pa(void);
+uint32_t
+sweet_gpu_scan_pa(void)
+{
+	return (uint32_t)buf_pa(scan_buf);
+}
+
 void sweet_gpu_mdp_own(int on);
 void
 sweet_gpu_mdp_own(int on)
@@ -2668,7 +2773,7 @@ static LCK_MTX_DECLARE(sweet_gpool_lock, &sweet_gpu_grp);
  * kept sorted and coalesced on free. New allocations only.
  */
 static uint32_t gpool_fit = 0xffffffffu;
-static uint64_t gpool_fails, gpool_allocs;
+static uint64_t gpool_fails, gpool_allocs, gpool_sg_allocs;
 static uint32_t gpool_fail_logged;
 static uint32_t
 gpool_fit_mode(void)
@@ -2693,6 +2798,7 @@ void sweet_gbud_reset(void);
 void sweet_gbud_free_import(uint64_t pa, uint64_t size);
 void sweet_gbud_export(void (*cb)(uint64_t pa, uint64_t size));
 int sweet_gbud_alloc(uint64_t bytes, uint64_t *pa, int owner, int *zeroed);
+int sweet_gbud_alloc_sg(uint64_t bytes, uint64_t *pas, uint64_t *lens, uint32_t max_segs, uint32_t *nseg_out, int owner, int *zeroed);
 void sweet_gbud_free(uint64_t pa, uint64_t bytes);
 void sweet_gbud_stats(uint64_t *free_total, uint64_t *largest, uint32_t *nruns, uint64_t *zero_free);
 int sweet_gbud_info(char *buf, size_t len);
@@ -2834,7 +2940,37 @@ gpool_init_locked(void)
  * 0 = ok. owner: a process (1315: its pid) or -2 (the kernel's own: no zeroing). *zeroed (may be NULL): 1 = the memory
  * is zero or holds only owner's own old bytes (v2 zeroed what it had to); 0 = zeroing is the caller's.
  */
+static void
+gpool_list_free_locked(uint64_t pa, uint64_t size)
+{
+	uint32_t i = 0;
+	while (i < gpool_nfree && gpool_free[i].pa < pa) {
+		i++;
+	}
+	if (i > 0 && gpool_free[i - 1].pa + gpool_free[i - 1].size == pa) {
+		gpool_free[i - 1].size += size;
+		if (i < gpool_nfree && pa + size == gpool_free[i].pa) {
+			gpool_free[i - 1].size += gpool_free[i].size;
+			memmove(&gpool_free[i], &gpool_free[i + 1], (gpool_nfree - i - 1) * sizeof(gpool_free[0]));
+			gpool_nfree--;
+		}
+	} else if (i < gpool_nfree && pa + size == gpool_free[i].pa) {
+		gpool_free[i].pa = pa;
+		gpool_free[i].size += size;
+	} else if (gpool_nfree < GPOOL_FREE_MAX) {
+		memmove(&gpool_free[i + 1], &gpool_free[i], (gpool_nfree - i) * sizeof(gpool_free[0]));
+		gpool_free[i].pa = pa;
+		gpool_free[i].size = size;
+		gpool_nfree++;
+	} else {
+		a6_log("pool: free list full (%llu KB at 0x%llx leaked)\n", size >> 10, pa);
+	}
+}
+
 int sweet_gpu_pool_alloc_owned(uint64_t bytes, uint64_t *pa, int owner, int *zeroed);
+int sweet_gpu_pool_alloc_owned_quiet(uint64_t bytes, uint64_t *pa, int owner, int *zeroed, bool quiet);
+int sweet_gpu_pool_alloc_sg(uint64_t bytes, uint64_t *pas, uint64_t *lens, uint32_t max_segs, uint32_t *nseg_out, int owner, int *zeroed);
+void sweet_gpu_pool_free_sg(const uint64_t *pas, const uint64_t *lens, uint32_t nseg);
 int
 sweet_gpu_pool_alloc(uint64_t bytes, uint64_t *pa)
 {
@@ -2843,6 +2979,12 @@ sweet_gpu_pool_alloc(uint64_t bytes, uint64_t *pa)
 
 int
 sweet_gpu_pool_alloc_owned(uint64_t bytes, uint64_t *pa, int owner, int *zeroed)
+{
+	return sweet_gpu_pool_alloc_owned_quiet(bytes, pa, owner, zeroed, false);
+}
+
+int
+sweet_gpu_pool_alloc_owned_quiet(uint64_t bytes, uint64_t *pa, int owner, int *zeroed, bool quiet)
 {
 	uint64_t size = (bytes + GPOOL_UNIT - 1) & ~(GPOOL_UNIT - 1);
 	int rc = -1;
@@ -2893,6 +3035,111 @@ sweet_gpu_pool_alloc_owned(uint64_t bytes, uint64_t *pa, int owner, int *zeroed)
 			a6_log("pool: %llu MB in use (peak %llu)\n", gpool_used >> 20, gpool_peak >> 20);
 		}
 		rc = 0;
+	} else if (!quiet) {
+		gpool_fails++;
+		gpool_stats_locked(&free_total, &largest, &nb);
+		if (gpool_fail_logged < 8 || (gpool_fails & 63) == 0) {
+			gpool_fail_logged++;
+			dump = true;
+		}
+	}
+	lck_mtx_unlock(&sweet_gpool_lock);
+	if (rc && !quiet) {
+		/* 1097: free total and largest block tell a full pool from a fragmented one */
+		a6_log("pool: no %llu bytes free (%llu MB in use, %llu MB free, largest free block %llu KB in %u blocks)\n", size,
+		    gpool_used >> 20, free_total >> 20, largest >> 10, nb);
+		if (dump) {
+			sweet_gpu_pool_dump("refused");
+		}
+	}
+	return rc;
+}
+
+/*
+ * GPU-16: non-contiguous scatter-gather pool allocation for v2 buffers when no single
+ * contiguous block fits `bytes`. Preserves contiguous fast-path alignment and eliminates
+ * fragmentation-induced OOM refusals (e.g. 33 MB 4K YCbCr / 16.7 MB BGR10_XR copies).
+ */
+int
+sweet_gpu_pool_alloc_sg(uint64_t bytes, uint64_t *pas, uint64_t *lens, uint32_t max_segs, uint32_t *nseg_out, int owner, int *zeroed)
+{
+	uint64_t size = (bytes + GPOOL_UNIT - 1) & ~(GPOOL_UNIT - 1);
+	int rc = -1;
+	bool dump = false;
+	uint64_t free_total = 0, largest = 0;
+	uint32_t nb = 0, nseg = 0;
+	if (zeroed) {
+		*zeroed = 0;
+	}
+	if (nseg_out) {
+		*nseg_out = 0;
+	}
+	if (size == 0 || max_segs == 0) {
+		return -1;
+	}
+	lck_mtx_lock(&sweet_gpool_lock);
+	gpool_init_locked();
+	if (gpool_v2()) {
+		rc = sweet_gbud_alloc_sg(size, pas, lens, max_segs, &nseg, owner, zeroed);
+	} else {
+		gpool_stats_locked(&free_total, &largest, &nb);
+		if (free_total >= size) {
+			uint64_t rem = size;
+			while (rem > 0 && nseg < max_segs && gpool_nfree > 0) {
+				uint32_t pick = gpool_nfree;
+				for (uint32_t i = 0; i < gpool_nfree; i++) {
+					if (gpool_free[i].size >= rem && (pick == gpool_nfree || gpool_free[i].size < gpool_free[pick].size)) {
+						pick = i;
+						if (gpool_free[i].size == rem) {
+							break;
+						}
+					}
+				}
+				if (pick == gpool_nfree) {
+					for (uint32_t i = 0; i < gpool_nfree; i++) {
+						if (pick == gpool_nfree || gpool_free[i].size > gpool_free[pick].size) {
+							pick = i;
+						}
+					}
+				}
+				if (pick == gpool_nfree) {
+					break;
+				}
+				uint64_t take = gpool_free[pick].size < rem ? gpool_free[pick].size : rem;
+				pas[nseg] = gpool_free[pick].pa;
+				lens[nseg] = take;
+				gpool_free[pick].pa += take;
+				gpool_free[pick].size -= take;
+				if (gpool_free[pick].size == 0) {
+					memmove(&gpool_free[pick], &gpool_free[pick + 1], (gpool_nfree - pick - 1) * sizeof(gpool_free[0]));
+					gpool_nfree--;
+				}
+				nseg++;
+				rem -= take;
+			}
+			if (rem == 0) {
+				rc = 0;
+			} else {
+				for (uint32_t k = 0; k < nseg; k++) {
+					gpool_list_free_locked(pas[k], lens[k]);
+				}
+				nseg = 0;
+			}
+		}
+	}
+	if (rc == 0) {
+		gpool_used += size;
+		gpool_allocs++;
+		gpool_sg_allocs++;
+		if (gpool_used > gpool_peak) {
+			gpool_peak = gpool_used;
+		}
+		if ((gpool_used >> 25) != ((gpool_used - size) >> 25)) {
+			a6_log("pool: %llu MB in use (peak %llu)\n", gpool_used >> 20, gpool_peak >> 20);
+		}
+		if (nseg_out) {
+			*nseg_out = nseg;
+		}
 	} else {
 		gpool_fails++;
 		gpool_stats_locked(&free_total, &largest, &nb);
@@ -2903,14 +3150,39 @@ sweet_gpu_pool_alloc_owned(uint64_t bytes, uint64_t *pa, int owner, int *zeroed)
 	}
 	lck_mtx_unlock(&sweet_gpool_lock);
 	if (rc) {
-		/* 1097: free total and largest block tell a full pool from a fragmented one */
-		a6_log("pool: no %llu bytes free (%llu MB in use, %llu MB free, largest free block %llu KB in %u blocks)\n", size,
+		a6_log("pool: no %llu bytes free (SG failed; %llu MB in use, %llu MB free, largest free block %llu KB in %u blocks)\n", size,
 		    gpool_used >> 20, free_total >> 20, largest >> 10, nb);
 		if (dump) {
 			sweet_gpu_pool_dump("refused");
 		}
 	}
 	return rc;
+}
+
+void
+sweet_gpu_pool_free_sg(const uint64_t *pas, const uint64_t *lens, uint32_t nseg)
+{
+	uint64_t total = 0;
+	for (uint32_t k = 0; k < nseg; k++) {
+		total += (lens[k] + GPOOL_UNIT - 1) & ~(GPOOL_UNIT - 1);
+	}
+	if (total == 0) {
+		return;
+	}
+	lck_mtx_lock(&sweet_gpool_lock);
+	gpool_used -= total;
+	if ((gpool_used >> 25) != ((gpool_used + total) >> 25)) {
+		a6_log("pool: %llu MB in use (peak %llu)\n", gpool_used >> 20, gpool_peak >> 20);
+	}
+	for (uint32_t k = 0; k < nseg; k++) {
+		uint64_t sz = (lens[k] + GPOOL_UNIT - 1) & ~(GPOOL_UNIT - 1);
+		if (gpool_v2()) {
+			sweet_gbud_free(pas[k], sz);
+		} else {
+			gpool_list_free_locked(pas[k], sz);
+		}
+	}
+	lck_mtx_unlock(&sweet_gpool_lock);
 }
 
 /* 1097: the largest block the pool could give now (for the v2 refusal lines) */
@@ -2938,9 +3210,9 @@ void
 sweet_gpu_pool_limits(uint32_t *cap_mb, uint32_t *reserve_mb)
 {
 	if (sweet_gpu_cap_mb == 0xffffffffu) {
-		uint32_t v = 256;
+		uint32_t v = 320;       /* GPU-16: mediaserverd Camera/ISP init peaks ~256-265 MB */
 		PE_parse_boot_argn("sweetgpucap", &v, sizeof(v));
-		uint32_t r = 160;
+		uint32_t r = 128;       /* GPU-16: SG alloc + bounded XR/YCbCr caches reduce compositor cushion */
 		PE_parse_boot_argn("sweetgpureserve", &r, sizeof(r));
 		sweet_gpu_reserve_mb = r;
 		sweet_gpu_cap_mb = v;
@@ -3028,14 +3300,25 @@ sysctl_sweet_gpu_pool_info SYSCTL_HANDLER_ARGS
 	lck_mtx_lock(&sweet_gpool_lock);
 	gpool_init_locked();
 	gpool_stats_locked(&free_total, &largest, &nb);
-	uint64_t used = gpool_used, peak = gpool_peak, allocs = gpool_allocs, fails = gpool_fails;
+	uint64_t used = gpool_used, peak = gpool_peak, allocs = gpool_allocs, fails = gpool_fails, sg = gpool_sg_allocs;
 	lck_mtx_unlock(&sweet_gpool_lock);
-	snprintf(buf, sizeof(buf), "used %llu free %llu largest %llu blocks %u peak %llu allocs %llu refused %llu fit %s (KB)",
-	    used >> 10, free_total >> 10, largest >> 10, nb, peak >> 10, allocs, fails, gpool_fit_mode() ? "best" : "first");
+	snprintf(buf, sizeof(buf), "used %llu free %llu largest %llu blocks %u peak %llu allocs %llu sg %llu refused %llu fit %s (KB)",
+	    used >> 10, free_total >> 10, largest >> 10, nb, peak >> 10, allocs, sg, fails, gpool_fit_mode() ? "best" : "first");
 	return SYSCTL_OUT(req, buf, strlen(buf) + 1);
 }
 SYSCTL_PROC(_kern, OID_AUTO, sweet_gpu_pool_info, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED,
     0, 0, sysctl_sweet_gpu_pool_info, "A", "SWEET GPU: pool state (1097)");
+
+/* GPU-16: fast integer readout of free GPU pool MB for HakiosMetal idle/background volatile purge */
+static int
+sysctl_sweet_gpu_pool_avail_mb SYSCTL_HANDLER_ARGS
+{
+#pragma unused(oidp, arg1, arg2)
+	int mb = (int)(sweet_gpu_pool_avail() >> 20);
+	return SYSCTL_OUT(req, &mb, sizeof(mb));
+}
+SYSCTL_PROC(_kern, OID_AUTO, sweet_gpu_pool_avail_mb, CTLTYPE_INT | CTLFLAG_RD | CTLFLAG_LOCKED,
+    0, 0, sysctl_sweet_gpu_pool_avail_mb, "I", "SWEET GPU: free GPU pool in MB (GPU-16)");
 
 /* 1315: kern.sweet_gpu_pool_v2 0|1 (see gpool_v2) and kern.sweet_gpu_pool_zero (v2's state and counters, string) */
 static int

@@ -162,9 +162,13 @@ bool encodeAny(pm4::Stream& stream, const Kernel& k, const uint32_t groups[3], u
             ubos.push_back(d[1]);
             continue;
         }
+        auto zeroUnboundOn = []() -> bool {
+            const char* e = getenv("HM_ZERO_UNBOUND");
+            return e != nullptr && e[0] != 0 && atoi(e) != 0;
+        };
         if (u >= buffers.size() || buffers[u].buffer == nullptr) {
             // the highest is what an ldc reads; one below it may be read by none (render.cpp: uboDescriptors)
-            if (u + 1 == k.numUbos) {
+            if (u + 1 == k.numUbos && !zeroUnboundOn()) {
                 return refuse(why, std::string(k.name) + ": no buffer bound at index " + n(u) + " (a constant buffer it indexes)");
             }
             ubos.push_back(0);
@@ -232,11 +236,8 @@ bool encodeAny(pm4::Stream& stream, const Kernel& k, const uint32_t groups[3], u
             if (t.write && (tex->usage() & kTextureUsageWrite) == 0) {
                 return refuse(why, "texture " + n(i) + " was made without shader-write usage; " + k.name + " writes it");
             }
-            if (t.read && (tex->usage() & kTextureUsageRead) == 0) {
-                return refuse(why, "texture " + n(i) + " was made without shader-read usage; " + k.name + " loads from it");
-            }
-        } else if ((tex->usage() & kTextureUsageRead) == 0) {
-            return refuse(why, "texture " + n(i) + " was made without shader-read usage; " + k.name + " reads it");
+            // (upstream 22e6af71) a read through a texture made without shader-read usage is served, as by Apple's
+            // driver: render.cpp, where a draw samples one
         }
         *out = tex;
         return true;
@@ -245,21 +246,29 @@ bool encodeAny(pm4::Stream& stream, const Kernel& k, const uint32_t groups[3], u
         TexConst d{};
         if (k.numBufs != 0 || slot < k.numSsbos) {
             // a text kernel's @buf, or a device buffer (an SSBO) of an AIR kernel: Metal's [[buffer(slot)]]
-            uint64_t address = 0, bytes = 0;
-            if (!bound(slot, &address, &bytes)) {
-                return false;
-            }
-            if (slot < k.numBufs) {
-                if (bytes < k.bufs[slot].sizeBytes) {
-                    return refuse(why, std::string(k.name) + " declares buffer " + n(slot) + " as " + n(k.bufs[slot].sizeBytes) + " bytes; " +
-                                           n(bytes) + " are bound");
+            const char* zuEnv = getenv("HM_ZERO_UNBOUND");
+            const bool zeroUnbound = zuEnv != nullptr && zuEnv[0] != 0 && atoi(zuEnv) != 0;
+            if (k.numBufs == 0 && zeroUnbound && (slot >= buffers.size() || buffers[slot].buffer == nullptr)) {
+                // (redfin GPU-14) optional unbound AIR compute buffer (e.g. CoreML bias/aux buffer): bind the
+                // table's zeroed scratch hole (real mapped memory, never faulting on speculative/guarded reads)
+                d = bufferIbo(table + kTableHoleAt, 1);
+            } else {
+                uint64_t address = 0, bytes = 0;
+                if (!bound(slot, &address, &bytes)) {
+                    return false;
                 }
-                bytes = k.bufs[slot].sizeBytes;   // the descriptor covers what the kernel declared, not what lies beyond
+                if (slot < k.numBufs) {
+                    if (bytes < k.bufs[slot].sizeBytes) {
+                        return refuse(why, std::string(k.name) + " declares buffer " + n(slot) + " as " + n(k.bufs[slot].sizeBytes) + " bytes; " +
+                                               n(bytes) + " are bound");
+                    }
+                    bytes = k.bufs[slot].sizeBytes;   // the descriptor covers what the kernel declared, not what lies beyond
+                }
+                if (bytes / 4 >= (1ull << 30)) {
+                    return refuse(why, "buffer " + n(slot) + " is longer than a descriptor counts");
+                }
+                d = bufferIbo(address, uint32_t(bytes / 4));
             }
-            if (bytes / 4 >= (1ull << 30)) {
-                return refuse(why, "buffer " + n(slot) + " is longer than a descriptor counts");
-            }
-            d = bufferIbo(address, uint32_t(bytes / 4));
         } else {
             // an image slot: Metal's [[texture(i)]] declared write or read_write lands at IBO numSsbos + i (ir3_image.c:50-52).
             // An index in that range the kernel does not store through (tex_copy: in at texture 1 is sampled, out at 0 is
@@ -349,7 +358,7 @@ bool encodeAny(pm4::Stream& stream, const Kernel& k, const uint32_t groups[3], u
     }
     // struct ir3_driver_params_cs (Mesa ir3_shader.h), as Gallium's ir3_build_driver_params_cs fills it: a kernel whose
     // threadgroup size is a dispatch argument reads it from here, and reads garbage if this is left out
-    uint32_t params[16] = {groups[0], groups[1], groups[2], 3, 0, 0, 0, subgroup, local[0], local[1], local[2], log2u(subgroup), 0, 0, 0, 0};
+    uint32_t params[16] = {groups[0], groups[1], groups[2], 3, o.gridThreads[0], o.gridThreads[1], o.gridThreads[2], subgroup, local[0], local[1], local[2], log2u(subgroup), 0, 0, 0, 0};
     if (k.driverParamsOffsetVec4 >= 0 && uint32_t(k.driverParamsOffsetVec4) + 4 > k.constlen) {
         return refuse(why, std::string(k.name) + ": its driver params at vec4 " + n(uint32_t(k.driverParamsOffsetVec4)) + " run past its constlen of " + n(k.constlen));
     }
@@ -368,6 +377,13 @@ bool encodeAny(pm4::Stream& stream, const Kernel& k, const uint32_t groups[3], u
                 if (uint64_t(r.startDword + d) * 4 + 4 <= k.constantDataSize) g.words[d] = k.words[k.constantDataOffset / 4 + r.startDword + d];
             }
             ranges.push_back(std::move(g));
+            continue;
+        }
+        const char* zuEnv = getenv("HM_ZERO_UNBOUND");
+        const bool zeroUnbound = zuEnv != nullptr && zuEnv[0] != 0 && atoi(zuEnv) != 0;
+        if (zeroUnbound && (r.block >= buffers.size() || buffers[r.block].buffer == nullptr) &&
+            r.sizeDwords != 0 && r.sizeDwords % 4 == 0 && r.offsetVec4 + r.sizeDwords / 4 <= k.constlen) {
+            ranges.push_back(Range{r.offsetVec4, r.sizeDwords / 4, 0, std::vector<uint32_t>(r.sizeDwords, 0u)});
             continue;
         }
         uint64_t address = 0, bytes = 0, mapped = 0;

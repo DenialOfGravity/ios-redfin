@@ -69,19 +69,25 @@ def png(d, dst, step):
 
 
 def where(regs, monklog=None):
-    """the buffer the MDP scans out, from a 64-byte dump of VIG0's registers (/dev/pmem 0x0ae05000: +0x14 SRC0_ADDR,
-    +0x24 YSTRIDE0) -- exact and independent of the kernel log (see the docstring)"""
+    """the buffer the MDP scans out, from a 64-byte dump of the staged SSPP's registers (+0x00 SRC_SIZE, +0x04 SRC_IMG,
+    +0x14 SRC0_ADDR, +0x24 YSTRIDE0, +0x30 SRC_FORMAT) -- works for VIG0/1 and DMA0-2 across both 360 pt and 375 pt"""
     r = open(regs, 'rb').read()
     if len(r) < 0x28:
         return 'blit %s - (no regs)' % BLIT
+    ssz = struct.unpack_from('<I', r, 0x00)[0]
+    img = struct.unpack_from('<I', r, 0x04)[0]
+    sw, sh = ssz & 0xffff, ssz >> 16
+    iw, ih = img & 0xffff, img >> 16
     pa, stride = struct.unpack_from('<I', r, 0x14)[0], struct.unpack_from('<I', r, 0x24)[0] & 0xffff
     # xnu 1111: a UBWC-compressed surface (SRC_FORMAT +0x30 fetch mode bits 31:30 = 2): its bytes are not rows, no shot
     if len(r) >= 0x34 and (struct.unpack_from('<I', r, 0x30)[0] >> 30) == 2:
         return 'ubwc 0x%x 0 - (compressed scanout: no raw screenshot)' % pa
-    # xnu 1263: a composite in the third panel buffer (GPU-pool RAM, the panel buffers' 4352-byte rows)
-    if pa == 0xa0000000 or pa == 0xa0a00000 or not stride or stride == S:
+    # ABL panel buffers (0xa0000000 / 0xa0a00000) or xnu 1263 3rd panel buffer (4352-byte rows with no SRC_IMG)
+    if pa == 0xa0000000 or pa == 0xa0a00000 or not stride or (stride == S and (not iw or pa < 0xb0000000)):
         return 'blit 0x%x %d -' % (pa if pa else 0xa0000000, H * S)
-    w, h, slot = 1125, 2436, '?'
+    w = iw if (iw and ih) else (sw if (sw and sh) else 1125)
+    h = ih if (iw and ih) else (sh if (sw and sh) else 2436)
+    slot = '?'
     if monklog and os.path.exists(monklog):
         pat = re.compile(r'SWEET SURF: scanout slot (\d+) \([^)]*PA 0x%x\) for a (\d+)x(\d+) surface, (\d+)-byte rows' % pa)
         with open(monklog, 'rb') as f:

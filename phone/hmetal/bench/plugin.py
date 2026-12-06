@@ -3529,6 +3529,7 @@ EDITS += HM_BLIT_WB_EDITS   # (ws-hm-alib) HM_BLIT_WB
 #   - plane 1 of a 'b3a8' surface (its A8 plane) is a texture of its own of the asked format (drawn into, never read
 #     back into the surface), not a refusal that would fail the whole snapshot.
 HM_B3A8_HELPERS = r"""/* (ws-hm-alib) HM_CA_B3A8: see bench/plugin.py */
+static uint64_t hmGpu16LastCommitStep = 0;
 static int
 hm_ca_b3a8_on(void)
 {
@@ -3600,6 +3601,13 @@ HM_B3A8_EDITS = [
      '\treturn ((BOOL (*)(struct objc_super *, SEL, MTLGPUFamily))objc_msgSendSuper)(&sup, _cmd, family);\n}\n\n'
      '/* (redfin hmv4) HM_XR10 (see hm_xr10_on) */\n- (BOOL)supportsExtendedXR10Formats\n'),
     ('\tdescriptor = hm_xr10_descriptor(descriptor);   /* (redfin hmv4) HM_XR10=0: 550/551 (a b3a8 surface) as BGRA8 over its first plane */\n',
+     '\tif (surface != NULL && descriptor != nil && IOSurfaceGetPixelFormat(surface) == 0x42475241u) {   /* (GPU-16) sweetsurf10 BGRA remap guard */\n'
+     '\t\tconst MTLPixelFormat f = [descriptor pixelFormat];\n'
+     '\t\tif (f == (MTLPixelFormat)550 || f == (MTLPixelFormat)551 || f == (MTLPixelFormat)554 || f == (MTLPixelFormat)555) {\n'
+     '\t\t\tdescriptor = [[descriptor copy] autorelease];\n'
+     '\t\t\t[descriptor setPixelFormat:(f == (MTLPixelFormat)551 || f == (MTLPixelFormat)555) ? MTLPixelFormatBGRA8Unorm_sRGB : MTLPixelFormatBGRA8Unorm];\n'
+     '\t\t}\n'
+     '\t}\n'
      '\tBOOL hm_b3a8_keep = NO;\n'
      '\tif (hm_ca_b3a8_on() && hm_b3a8_surface(surface) && descriptor != nil) {   /* (ws-hm-alib) HM_CA_B3A8 */\n'
      '\t\tconst MTLPixelFormat f = [descriptor pixelFormat];\n'
@@ -5045,7 +5053,7 @@ HM_CAMFIX_EDITS = [
      '- (void)commit\n{\n'
      '\t/* (ws-hm-camfix) alive until -commit returns, whatever its completion and the handlers it runs release (Metal\'s\n'
      '\t * guarantee; mediaserverd\'s Espresso crashed in -hakiosDeliverScheduled on a buffer freed during the commit) */\n'
-     '\t[self retain];\n\t[self hmCommitBody];\n\t[self release];\n}\n\n'
+     '\t__atomic_add_fetch(&hmGpu16LastCommitStep, 1, __ATOMIC_RELAXED);\n\t[self retain];\n\t[self hmCommitBody];\n\t[self release];\n}\n\n'
      '- (void)hmCommitBody\n{\n\tBOOL met = YES;\n'),
     # --- F6: the texture's asked-for count ---
     ('\tMTLTextureUsage _usage;             /* what hakios-metal was given: ShaderRead, ShaderWrite, or both */\n',
@@ -5138,6 +5146,22 @@ HM_CAMFIX_EDITS = [
      '\t\t[nc setDepthPlane:[c resolveDepthPlane]];\n\t\t[nc setResolveTexture:nil];\n'
      '\t\t[nc setStoreAction:a == MTLStoreActionUnknown ? MTLStoreActionUnknown : MTLStoreActionStore];\n'
      '\t\t*subst |= 1u << i;\n\t}\n'
+     '\tif ([dt isKindOfClass:[HakiosMetalTexture class]] && [(HakiosMetalTexture *)dt hmMsWanted] > 1) {   /* (GPU-15/GPU-16) depth resolve on 1x stand-in */\n'
+     '\t\tMTLRenderPassDepthAttachmentDescriptor *da = [d depthAttachment];\n'
+     '\t\tconst MTLStoreAction daAct = [da storeAction];\n'
+     '\t\tif (daAct == MTLStoreActionMultisampleResolve || daAct == MTLStoreActionStoreAndMultisampleResolve) {\n'
+     '\t\t\tid dr = [da resolveTexture];\n'
+     '\t\t\tif (n == nil) n = [[d copy] autorelease];\n'
+     '\t\t\tMTLRenderPassDepthAttachmentDescriptor *nda = [n depthAttachment];\n'
+     '\t\t\tif ([dr isKindOfClass:[HakiosMetalTexture class]] && hakios_metal_texture_samples([(HakiosMetalTexture *)dr hakiosTexture]) == 1) {\n'
+     '\t\t\t\t[nda setTexture:dr];\n\t\t\t\t[nda setLevel:[da resolveLevel]];\n\t\t\t\t[nda setSlice:[da resolveSlice]];\n'
+     '\t\t\t\t[nda setResolveTexture:nil];\n\t\t\t\t[nda setStoreAction:MTLStoreActionStore];\n'
+     '\t\t\t} else {\n'
+     '\t\t\t\t[nda setResolveTexture:nil];\n'
+     '\t\t\t\t[nda setStoreAction:daAct == MTLStoreActionStoreAndMultisampleResolve ? MTLStoreActionStore : MTLStoreActionDontCare];\n'
+     '\t\t\t}\n'
+     '\t\t}\n'
+     '\t}\n'
      '\t{\n\t\tstatic int told;\n\n'
      '\t\tif (told++ < 4) {\n'
      '\t\t\thm_print("msaa fallback: a pass with a single-sample stand-in drawn with one sample; colour attachments drawn into "\n'
@@ -5812,6 +5836,350 @@ HM_VTMTS_EDITS = [
 ]
 
 
+# (GPU-10) upstream d7170b7f: bounds-check CPU buffer->texture copies against the buffer length before reading
+HM_GPU10_EDITS = [
+    ('\t\tif (texture != NULL && hakios_metal_texture_replace(texture, 0, 0, (unsigned)[descriptor width], (unsigned)[descriptor height], from,\n'
+     '\t\t\t\t\t\t\t\t    (uint64_t)bytesPerRow) != 0) {\n',
+     '\t\t/* (upstream d7170b7f) check the source rows against the buffer before reading */\n'
+     '\t\tif (texture != NULL && (hakios_metal_buffer_holds_region(_buffer, (uint64_t)offset, texture, (unsigned)[descriptor width],\n'
+     '\t\t\t\t\t\t\t\t\t (unsigned)[descriptor height], 0, (uint64_t)bytesPerRow, 0) != 0 ||\n'
+     '\t\t\t\t\thakios_metal_texture_replace(texture, 0, 0, (unsigned)[descriptor width], (unsigned)[descriptor height], from,\n'
+     '\t\t\t\t\t\t\t\t     (uint64_t)bytesPerRow) != 0)) {\n'),
+    ('\t\tif (base == NULL || (!planes && sourceSize.depth != 1) ||\n'
+     '\t\t    hakios_metal_texture_replace_3d(to, (unsigned)destinationLevel, (unsigned)destinationOrigin.x, (unsigned)destinationOrigin.y,\n',
+     '\t\t/* (upstream d7170b7f) check source bytes against the buffer before reading */\n'
+     '\t\tif (base == NULL || (!planes && sourceSize.depth != 1) ||\n'
+     '\t\t    hakios_metal_buffer_holds_region(from, sourceOffset, to, (unsigned)sourceSize.width, (unsigned)sourceSize.height,\n'
+     '\t\t\t\t\t\t     (unsigned)sourceSize.depth, sourceBytesPerRow, sourceBytesPerImage) != 0 ||\n'
+     '\t\t    hakios_metal_texture_replace_3d(to, (unsigned)destinationLevel, (unsigned)destinationOrigin.x, (unsigned)destinationOrigin.y,\n'),
+    ('\t\t\tif (base == NULL || hakios_metal_texture_replace_level(to, (unsigned)destinationLevel, (unsigned)destinationOrigin.x,\n',
+     '\t\t\tif (base == NULL || hakios_metal_buffer_holds_region(from, sourceOffset, to, (unsigned)sourceSize.width,\n'
+     '\t\t\t\t\t\t\t\t\t     (unsigned)sourceSize.height, 0, sourceBytesPerRow, 0) != 0 ||\n'
+     '\t\t\t    hakios_metal_texture_replace_level(to, (unsigned)destinationLevel, (unsigned)destinationOrigin.x,\n'),
+]
+
+
+# (GPU-11) upstream 9fb61a08 zero ATX watermark + real MTLPurgeableStateVolatile/Empty discard + immortal
+# DISPATCH_SOURCE_TYPE_MEMORYPRESSURE handler (ref Droid-VM/NativeMetal 86fd95c / 46fdc91).
+HM_GPU11_EDITS = [
+    # 9fb61a08: plain ATX watermark {0, 0} so ASTC snapshots staged through -newTextureLayoutWithDescriptor: read in every process
+    ('\tstruct hm_watermark w;\n\n\tmemcpy(&w, "hakios-tight-v1", 16);\n\treturn w;\n',
+     '\tstruct hm_watermark w = { 0, 0 };   /* (upstream 9fb61a08) plain ATX watermark so every process reads it */\n\treturn w;\n'),
+    # HakiosMetalBuffer -setPurgeableState: -> hakios_metal_buffer_set_purgeable
+    ('- (MTLPurgeableState)setPurgeableState:(MTLPurgeableState)state\n'
+     '{\n'
+     '\tif (state == MTLPurgeableStateVolatile || state == MTLPurgeableStateEmpty) {\n'
+     '\t\tHM_ONCE("a buffer was asked to become purgeable; the kernel does not purge GPU memory here, so it stays non-volatile\\n");\n'
+     '\t}\n'
+     '\treturn MTLPurgeableStateNonVolatile;\n'
+     '}\n',
+     '- (MTLPurgeableState)setPurgeableState:(MTLPurgeableState)state\n'
+     '{\n'
+     '\treturn (MTLPurgeableState)hakios_metal_buffer_set_purgeable(_buffer, (unsigned)state);   /* (GPU-11) HM_PURGE */\n'
+     '}\n'),
+    # HakiosMetalTexture -setPurgeableState: -> hakios_metal_texture_set_purgeable
+    ('- (MTLPurgeableState)setPurgeableState:(MTLPurgeableState)state\n'
+     '{\n'
+     '\tif (state == MTLPurgeableStateVolatile || state == MTLPurgeableStateEmpty) {\n'
+     '\t\tHM_ONCE("a texture was asked to become purgeable; the kernel does not purge GPU memory here, so it stays non-volatile\\n");\n'
+     '\t}\n'
+     '\treturn MTLPurgeableStateNonVolatile;\n'
+     '}\n',
+     '- (MTLPurgeableState)setPurgeableState:(MTLPurgeableState)state\n'
+     '{\n'
+     '\treturn (MTLPurgeableState)hakios_metal_texture_set_purgeable(_texture, (unsigned)state);   /* (GPU-11) HM_PURGE */\n'
+     '}\n'),
+    # Immortal DISPATCH_SOURCE_TYPE_MEMORYPRESSURE handler (46fdc91: static dispatch_source_t so it stays alive)
+    ('\t_name = [[NSString alloc] initWithFormat:@"Adreno (hakios-metal, chip %#llx)", (unsigned long long)hakios_metal_gpu_id(_gpu)];\n',
+     '\t_name = [[NSString alloc] initWithFormat:@"Adreno (hakios-metal, chip %#llx)", (unsigned long long)hakios_metal_gpu_id(_gpu)];\n'
+     '\t{   /* (GPU-11, ref 46fdc91) immortal memory-pressure source: purge idle Volatile resources + trim BO caches/slabs */\n'
+     '\t\tstatic dispatch_once_t hmPressureOnce;\n'
+     '\t\tstatic dispatch_source_t hmPressureSrc;\n'
+     '\t\thakios_metal_device *gpuForPressure = _gpu;\n'
+     '\t\tdispatch_once(&hmPressureOnce, ^{\n'
+     '\t\t\thmPressureSrc = dispatch_source_create(DISPATCH_SOURCE_TYPE_MEMORYPRESSURE, 0,\n'
+     '\t\t\t    DISPATCH_MEMORYPRESSURE_WARN | DISPATCH_MEMORYPRESSURE_CRITICAL,\n'
+     '\t\t\t    dispatch_get_global_queue(QOS_CLASS_UTILITY, 0));\n'
+     '\t\t\tif (hmPressureSrc != NULL) {\n'
+     '\t\t\t\tdispatch_source_set_event_handler(hmPressureSrc, ^{\n'
+     '\t\t\t\t\tunsigned purged = 0;\n'
+     '\t\t\t\t\tuint64_t trimmed = 0;\n'
+     '\t\t\t\t\tuint64_t freed = hakios_metal_device_purge(gpuForPressure, &purged, &trimmed);\n'
+     '\t\t\t\t\tif (freed != 0 || trimmed != 0) {\n'
+     '\t\t\t\t\t\thm_print("HM_PURGE: memory pressure: purged %u resources (%.2f MiB), trimmed %.2f MiB\\n",\n'
+     '\t\t\t\t\t\t    purged, (double)freed / (1024.0 * 1024.0), (double)trimmed / (1024.0 * 1024.0));\n'
+     '\t\t\t\t\t}\n'
+     '\t\t\t\t});\n'
+     '\t\t\t\tdispatch_resume(hmPressureSrc);\n'
+     '\t\t\t}\n'
+     '\t\t});\n'
+     '\t}\n'),
+]
+
+
+# (GPU-12) HM_MEMLESS_LAZY=1 (default): MTLStorageModeMemoryless 2D and 2DMultisample textures skip GPU BO
+# allocation until first bind (render pass / copy / view). Maps creates a 42.2 MB MSAA + 13.5 MB depth
+# memoryless pair every frame that is never bound in 2D panning; lazy creation costs 0 bytes and 0 us.
+HM_GPU12_EDITS = [
+    ('static int\nhm_memless_log_on(void)',
+     '/* (GPU-12) HM_MEMLESS_LAZY=1 (default): defer GPU BO allocation for MTLStorageModeMemoryless textures until first bind */\n'
+     'static int\nhm_memless_lazy_on(void)\n{\n\tstatic int on = -1;\n\n'
+     '\tif (on < 0) {\n\t\tconst char *e = getenv("HM_MEMLESS_LAZY");\n\n'
+     '\t\ton = e == NULL || e[0] == \'\\0\' || atoi(e) != 0;\n\t}\n\treturn on;\n}\n\n'
+     'static int\nhm_memless_log_on(void)'),
+    ('\tif ([descriptor textureType] == MTLTextureType2DMultisample) {\n',
+     '\tif ([descriptor storageMode] == MTLStorageModeMemoryless && hm_memless_lazy_on() &&\n'
+     '\t    ([descriptor textureType] == MTLTextureType2D ||\n'
+     '\t     ([descriptor textureType] == MTLTextureType2DMultisample && hm_msaa_fallback() < 2))) {\n'
+     '\t\tconst MTLTextureUsage mu = [descriptor textureType] == MTLTextureType2DMultisample\n'
+     '\t\t    ? (usage & ~(MTLTextureUsage)MTLTextureUsageShaderWrite) : usage;\n'
+     '\t\tconst int comp = [descriptor textureType] == MTLTextureType2D &&\n'
+     '\t\t    (hm_compress(descriptor, usage) || hm_ubwc_rt(descriptor, usage) || hm_ubwc_memless(descriptor, usage));\n'
+     '\t\ttexture = hakios_metal_texture_new_memoryless(_gpu, (unsigned)[descriptor textureType], (unsigned)[descriptor pixelFormat],\n'
+     '\t\t    (unsigned)[descriptor width], (unsigned)[descriptor height], (unsigned)[descriptor mipmapLevelCount],\n'
+     '\t\t    (unsigned)[descriptor sampleCount], (unsigned)mu, comp);\n'
+     '\t\tif (texture == NULL && [descriptor textureType] == MTLTextureType2DMultisample && hm_msaa_fallback() >= 1) {   /* (GPU-13) HM_MSAA_FALLBACK for memoryless MSAA (e.g. Maps Depth32Float_Stencil8) */\n'
+     '\t\t\tstatic int toldMl;\n'
+     '\t\t\tchar was[200];\n'
+     '\t\t\tsnprintf(was, sizeof(was), "%s", hakios_metal_error());\n'
+     '\t\t\ttexture = hakios_metal_texture_new_memoryless(_gpu, (unsigned)MTLTextureType2D, (unsigned)[descriptor pixelFormat],\n'
+     '\t\t\t    (unsigned)[descriptor width], (unsigned)[descriptor height], 1, 1, (unsigned)mu, 0);\n'
+     '\t\t\tif (texture == NULL && mu != MTLTextureUsageRenderTarget) {\n'
+     '\t\t\t\ttexture = hakios_metal_texture_new_memoryless(_gpu, (unsigned)MTLTextureType2D, (unsigned)[descriptor pixelFormat],\n'
+     '\t\t\t\t    (unsigned)[descriptor width], (unsigned)[descriptor height], 1, 1, (unsigned)MTLTextureUsageRenderTarget, 0);\n'
+     '\t\t\t}\n'
+     '\t\t\tif (texture != NULL) {\n'
+     '\t\t\t\thmMsDown = [descriptor sampleCount];\n'
+     '\t\t\t\tif (toldMl++ < 8) {\n'
+     '\t\t\t\t\thm_print("msaa fallback: a %lu-sample memoryless texture %lux%lu, pixel format %lu, usage %#lx made with one sample "\n'
+     '\t\t\t\t\t\t "(HM_MSAA_FALLBACK=%d; multisample: %s)\\n", (unsigned long)hmMsDown, (unsigned long)[descriptor width],\n'
+     '\t\t\t\t\t\t (unsigned long)[descriptor height], (unsigned long)[descriptor pixelFormat], (unsigned long)usage,\n'
+     '\t\t\t\t\t\t hm_msaa_fallback(), was);\n'
+     '\t\t\t\t}\n'
+     '\t\t\t}\n'
+     '\t\t}\n'
+     '\t} else if ([descriptor textureType] == MTLTextureType2DMultisample) {\n'),
+]
+
+
+# (GPU-08 Phase 2) HM_NONUNIFORM_TG (default 1), HM_APPLE3 (default 0 for A/B), HM_QUAD_OPS (default 0 for A/B).
+HM_GPU08_EDITS = [
+    ('static int\nhm_memless_lazy_on(void)',
+     '/* (GPU-08) HM_NONUNIFORM_TG=1 (default): support dispatchThreads:threadsPerThreadgroup: with arbitrary grid sizes */\n'
+     'static int\nhm_nonuniform_tg_on(void)\n{\n\tstatic int on = -1;\n\n'
+     '\tif (on < 0) {\n\t\tconst char *e = getenv("HM_NONUNIFORM_TG");\n\n'
+     '\t\ton = e == NULL || e[0] == \'\\0\' || atoi(e) != 0;\n\t}\n\treturn on;\n}\n\n'
+     '/* (GPU-08) HM_APPLE3=1 (default 0 for A/B): expose MTLGPUFamilyApple3/Common2 & FeatureSet3_v1..v4 (keeping HM_XR10=0, HM_VTMTS=0, Safari HM_CA_B3A8=0) */\n'
+     'static int\nhm_apple3_on(void)\n{\n\tstatic int on = -1;\n\n'
+     '\tif (on < 0) {\n\t\tconst char *e = getenv("HM_APPLE3");\n\n'
+     '\t\ton = e != NULL && atoi(e) != 0;\n\t}\n\treturn on;\n}\n\n'
+     '/* (GPU-08) HM_QUAD_OPS=1 (default 0 for A/B): expose exact 4-lane quad shuffle/broadcast queries */\n'
+     'static int\nhm_quad_ops_on(void)\n{\n\tstatic int on = -1;\n\n'
+     '\tif (on < 0) {\n\t\tconst char *e = getenv("HM_QUAD_OPS");\n\n'
+     '\t\ton = e != NULL && atoi(e) != 0;\n\t}\n\treturn on;\n}\n\n'
+     'static int\nhm_memless_lazy_on(void)'),
+    ('\tstruct objc_super sup = { self, class_getSuperclass([HakiosMetalDevice class]) };\n'
+     '\treturn ((BOOL (*)(struct objc_super *, SEL, MTLFeatureSet))objc_msgSendSuper)(&sup, _cmd, featureSet);\n'
+     '}\n',
+     '\tif (hm_apple3_on() && (featureSet == (MTLFeatureSet)4 || featureSet == (MTLFeatureSet)7 ||\n'
+     '\t    featureSet == (MTLFeatureSet)10 || featureSet == (MTLFeatureSet)14)) {\n'
+     '\t\tHM_ONCE("HM_APPLE3=1: answered YES to iOS_GPUFamily3 feature set\\n");\n'
+     '\t\treturn YES;\n'
+     '\t}\n'
+     '\tstruct objc_super sup = { self, class_getSuperclass([HakiosMetalDevice class]) };\n'
+     '\treturn ((BOOL (*)(struct objc_super *, SEL, MTLFeatureSet))objc_msgSendSuper)(&sup, _cmd, featureSet);\n'
+     '}\n'),
+    ('\tstruct objc_super sup = { self, class_getSuperclass([HakiosMetalDevice class]) };\n'
+     '\treturn ((BOOL (*)(struct objc_super *, SEL, MTLGPUFamily))objc_msgSendSuper)(&sup, _cmd, family);\n'
+     '}\n',
+     '\tif (hm_apple3_on() && (family == (MTLGPUFamily)1003 || family == (MTLGPUFamily)3002)) {\n'
+     '\t\tif (family == (MTLGPUFamily)1003 && !hm_ca_b3a8_on() && hm_caller_is_quartzcore(__builtin_return_address(0))) {\n'
+     '\t\t\treturn NO;   /* preserve Safari/WebKit HM_CA_B3A8=0 */\n'
+     '\t\t}\n'
+     '\t\tHM_ONCE("HM_APPLE3=1: answered YES to MTLGPUFamilyApple3/Common2\\n");\n'
+     '\t\treturn YES;\n'
+     '\t}\n'
+     '\tstruct objc_super sup = { self, class_getSuperclass([HakiosMetalDevice class]) };\n'
+     '\treturn ((BOOL (*)(struct objc_super *, SEL, MTLGPUFamily))objc_msgSendSuper)(&sup, _cmd, family);\n'
+     '}\n\n'
+     '/* (GPU-08) Non-uniform threadgroups & optional 4-lane quad ops */\n'
+     '- (BOOL)supportsNonUniformThreadgroupSize { return hm_nonuniform_tg_on() ? YES : NO; }\n'
+     '- (BOOL)supportsQuadGroup { return hm_quad_ops_on() ? YES : NO; }\n'
+     '- (BOOL)isQuadDataSharingSupported { return hm_quad_ops_on() ? YES : NO; }\n'
+     '- (BOOL)supportsQuadShufflesAndBroadcast { return hm_quad_ops_on() ? YES : NO; }\n'),
+    ('- (void)dispatchThreads:(MTLSize)threads threadsPerThreadgroup:(MTLSize)size\n'
+     '{\n'
+     '\tHMT(HMT_COMPUTE, _commandBuffer);   /* (redfin hm-trace) */\n'
+     '\tMTLSize groups;\n\n'
+     '\tif (size.width == 0 || size.height == 0 || size.depth == 0 || threads.width % size.width != 0 ||\n'
+     '\t    threads.height % size.height != 0 || threads.depth % size.depth != 0) {\n'
+     '\t\thm_print("refused: %lux%lux%lu threads do not divide into groups of %lux%lux%lu; the command buffer is failed\\n",\n'
+     '\t\t\t (unsigned long)threads.width, (unsigned long)threads.height, (unsigned long)threads.depth,\n'
+     '\t\t\t (unsigned long)size.width, (unsigned long)size.height, (unsigned long)size.depth);\n'
+     '\t\thakios_metal_cb_refuse([_commandBuffer hakiosCommandBuffer], "a thread grid that does not divide into its threadgroups");\n'
+     '\t\treturn;\n'
+     '\t}\n'
+     '\tgroups = MTLSizeMake(threads.width / size.width, threads.height / size.height, threads.depth / size.depth);\n'
+     '\t[self dispatchThreadgroups:groups threadsPerThreadgroup:size];\n'
+     '}\n',
+     '- (void)hakiosDispatchThreads:(MTLSize)grid threadsPerThreadgroup:(MTLSize)threads\n'
+     '{\n'
+     '\thakios_metal_cb *cb = [_commandBuffer hakiosCommandBuffer];\n'
+     '\thakios_metal_buffer *buffers[HM_MAX_BUFFERS];\n'
+     '\tuint64_t offsets[HM_MAX_BUFFERS];\n'
+     '\thakios_metal_texture *textures[HM_MAX_TEXTURES];\n'
+     '\thakios_metal_sampler *samplers[HM_MAX_SAMPLERS];\n'
+     '\tconst unsigned g[3] = { (unsigned)grid.width, (unsigned)grid.height, (unsigned)grid.depth };\n'
+     '\tconst unsigned t[3] = { (unsigned)threads.width, (unsigned)threads.height, (unsigned)threads.depth };\n\n'
+     '\tif (_pipeline == nil) {\n'
+     '\t\thm_print("refused: a dispatch with no pipeline state; the command buffer is failed\\n");\n'
+     '\t\thakios_metal_cb_refuse(cb, "a dispatch with no pipeline state");\n'
+     '\t\treturn;\n'
+     '\t}\n'
+     '\tif (_refused[0] != \'\\0\') {\n'
+     '\t\thm_print("refused: this dispatch, because %s; the command buffer is failed\\n", _refused);\n'
+     '\t\thakios_metal_cb_refuse(cb, _refused);\n'
+     '\t\treturn;\n'
+     '\t}\n'
+     '\tfor (unsigned i = 0; i < _highest; i++) {\n'
+     '\t\tbuffers[i] = _buffers[i] != nil ? [_buffers[i] hakiosBuffer] : NULL;\n'
+     '\t\toffsets[i] = _offsets[i];\n'
+     '\t}\n'
+     '\tfor (unsigned i = 0; i < _highestTexture; i++) {\n'
+     '\t\ttextures[i] = _textures[i] != nil ? [_textures[i] hakiosTexture] : NULL;\n'
+     '\t}\n'
+     '\tfor (unsigned i = 0; i < _highestSampler; i++) {\n'
+     '\t\tsamplers[i] = _samplers[i] != nil ? [_samplers[i] hakiosSampler] : NULL;\n'
+     '\t}\n'
+     '\thakios_metal_cb_set_threadgroup_length(cb, (unsigned)_threadgroupLength);\n'
+     '\tif (hakios_metal_cb_dispatch_threads(cb, [_pipeline hakiosKernel], g, t, buffers, offsets, _highest,\n'
+     '\t    textures, _highestTexture, samplers, _highestSampler) != 0) {\n'
+     '\t\thm_print("refused: a non-uniform dispatch of %s over %ux%ux%u threads (group %ux%ux%u): %s\\n",\n'
+     '\t\t\t hakios_metal_kernel_name([_pipeline hakiosKernel]), g[0], g[1], g[2], t[0], t[1], t[2], hakios_metal_error());\n'
+     '\t\thakios_metal_cb_refuse(cb, hakios_metal_error());\n'
+     '\t}\n'
+     '}\n\n'
+     '- (void)dispatchThreads:(MTLSize)threads threadsPerThreadgroup:(MTLSize)size\n'
+     '{\n'
+     '\tHMT(HMT_COMPUTE, _commandBuffer);   /* (redfin hm-trace) */\n'
+     '\tMTLSize groups;\n\n'
+     '\tif (size.width == 0 || size.height == 0 || size.depth == 0) {\n'
+     '\t\thm_print("refused: zero threadgroup size %lux%lux%lu in dispatchThreads\\n",\n'
+     '\t\t\t (unsigned long)size.width, (unsigned long)size.height, (unsigned long)size.depth);\n'
+     '\t\thakios_metal_cb_refuse([_commandBuffer hakiosCommandBuffer], "zero threadgroup size in dispatchThreads");\n'
+     '\t\treturn;\n'
+     '\t}\n'
+     '\tif (threads.width == 0 || threads.height == 0 || threads.depth == 0) return;\n'
+     '\tif (threads.width % size.width == 0 && threads.height % size.height == 0 && threads.depth % size.depth == 0) {\n'
+     '\t\tgroups = MTLSizeMake(threads.width / size.width, threads.height / size.height, threads.depth / size.depth);\n'
+     '\t\t[self dispatchThreadgroups:groups threadsPerThreadgroup:size];\n'
+     '\t\treturn;\n'
+     '\t}\n'
+     '\tif (!hm_nonuniform_tg_on()) {\n'
+     '\t\thm_print("refused: %lux%lux%lu threads do not divide into groups of %lux%lux%lu; the command buffer is failed\\n",\n'
+     '\t\t\t (unsigned long)threads.width, (unsigned long)threads.height, (unsigned long)threads.depth,\n'
+     '\t\t\t (unsigned long)size.width, (unsigned long)size.height, (unsigned long)size.depth);\n'
+     '\t\thakios_metal_cb_refuse([_commandBuffer hakiosCommandBuffer], "a thread grid that does not divide into its threadgroups");\n'
+     '\t\treturn;\n'
+     '\t}\n'
+     '\t[self hakiosDispatchThreads:threads threadsPerThreadgroup:size];\n'
+     '}\n'),
+]
+
+
+# (GPU-13) Device capability queries asked by PhotosUICore, SceneKit/Measure, and compute callers:
+#   - supportsSampleCount: -> YES for 1, 2, 4 (matches texture.cpp:1020)
+#   - maxThreadgroupMemoryLength -> 32 KiB (matches compute.hpp:72 kMaxSharedBytes)
+HM_GPU13_EDITS = [
+    ('- (uint64_t)maxBufferLength { return 256ULL << 20; }\n',
+     '- (uint64_t)maxBufferLength { return 256ULL << 20; }\n'
+     '- (NSUInteger)maxThreadgroupMemoryLength { return 32U * 1024U; }   /* (GPU-13) compute.hpp kMaxSharedBytes */\n'
+     '- (BOOL)supportsSampleCount:(NSUInteger)sampleCount { return sampleCount == 1 || sampleCount == 2 || sampleCount == 4; }   /* (GPU-13) texture.cpp */\n'),
+]
+
+
+
+
+# (GPU-16) 1) Rate-limit "refused: a buffer of N bytes" logs and add a 1 ms backoff after 64 consecutive
+# buffer-alloc failures (prevents mediaserverd Espresso/CoreML OOM retry storms from pegging CPU at 98% or
+# flooding klog at 908 KB/s). 2) Purge idle decoded XR/YCbCr copies + volatile resources on app background
+# when GPU pool free space is tight (< 384 MB) before iOS suspends the process.
+HM_GPU16_EDITS = [
+    ('\t_buffer = hakios_metal_buffer_new([device hakiosDevice], length);\n'
+     '\tif (_buffer == NULL) {\n'
+     '\t\thm_print("refused: a buffer of %lu bytes: %s\\n", (unsigned long)length, hakios_metal_error());\n'
+     '\t\t[self release];\n'
+     '\t\treturn nil;\n'
+     '\t}\n',
+     '\tstatic uint32_t hmBufFailTotal = 0, hmBufFailStreak = 0;\n'
+     '\t_buffer = hakios_metal_buffer_new([device hakiosDevice], length);\n'
+     '\tif (_buffer == NULL) {\n'
+     '\t\tuint32_t tot = __atomic_add_fetch(&hmBufFailTotal, 1, __ATOMIC_RELAXED);\n'
+     '\t\tuint32_t stk = __atomic_add_fetch(&hmBufFailStreak, 1, __ATOMIC_RELAXED);\n'
+     '\t\tif (tot <= 8 || (tot <= 4096 && (tot & (tot - 1)) == 0) || (tot % 65536) == 0) {\n'
+     '\t\t\thm_print("refused: a buffer of %lu bytes (#%u): %s\\n", (unsigned long)length, tot, hakios_metal_error());\n'
+     '\t\t}\n'
+     '\t\tif (stk >= 64) {\n'
+     '\t\t\tusleep(1000);\n'
+     '\t\t}\n'
+     '\t\t[self release];\n'
+     '\t\treturn nil;\n'
+     '\t}\n'
+     '\t__atomic_store_n(&hmBufFailStreak, 0, __ATOMIC_RELAXED);\n'),
+    ('\t\t\t\tdispatch_resume(hmPressureSrc);\n'
+     '\t\t\t}\n'
+     '\t\t});\n'
+     '\t}\n',
+     '\t\t\t\tdispatch_resume(hmPressureSrc);\n'
+     '\t\t\t}\n'
+     '\t\t\tconst char *hmProg = getprogname();\n'
+     '\t\t\tif (hmProg == NULL || strcmp(hmProg, "backboardd") != 0) {\n'
+     '\t\t\t\tstatic dispatch_source_t hmIdleTimer;\n'
+     '\t\t\t\tstatic uint64_t hmLastSeenStep = 0, hmPurgedAtStep = UINT64_MAX;\n'
+     '\t\t\t\thmIdleTimer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_global_queue(QOS_CLASS_UTILITY, 0));\n'
+     '\t\t\t\tif (hmIdleTimer != NULL) {\n'
+     '\t\t\t\t\tdispatch_source_set_timer(hmIdleTimer, dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC), 5 * NSEC_PER_SEC, 1 * NSEC_PER_SEC);\n'
+     '\t\t\t\t\tdispatch_source_set_event_handler(hmIdleTimer, ^{\n'
+     '\t\t\t\t\t\tuint64_t cur = __atomic_load_n(&hmGpu16LastCommitStep, __ATOMIC_RELAXED);\n'
+     '\t\t\t\t\t\tif (cur != hmLastSeenStep) { hmLastSeenStep = cur; return; }\n'
+     '\t\t\t\t\t\tif (hmPurgedAtStep == cur) return;\n'
+     '\t\t\t\t\t\tint availMb = 9999;\n'
+     '\t\t\t\t\t\tsize_t sz = sizeof(availMb);\n'
+     '\t\t\t\t\t\tif (sysctlbyname("kern.sweet_gpu_pool_avail_mb", &availMb, &sz, NULL, 0) == 0 && availMb < 384) {\n'
+     '\t\t\t\t\t\t\thmPurgedAtStep = cur;\n'
+     '\t\t\t\t\t\t\tunsigned purged = 0; uint64_t trimmed = 0;\n'
+     '\t\t\t\t\t\t\tuint64_t freed = hakios_metal_device_purge(gpuForPressure, &purged, &trimmed);\n'
+     '\t\t\t\t\t\t\tif (freed != 0 || trimmed != 0) {\n'
+     '\t\t\t\t\t\t\t\thm_print("HM_PURGE: idle 5s (pool %d MB free): purged %u resources (%.2f MiB), trimmed %.2f MiB\\n",\n'
+     '\t\t\t\t\t\t\t\t    availMb, purged, (double)freed / (1024.0 * 1024.0), (double)trimmed / (1024.0 * 1024.0));\n'
+     '\t\t\t\t\t\t\t}\n'
+     '\t\t\t\t\t\t}\n'
+     '\t\t\t\t\t});\n'
+     '\t\t\t\t\tdispatch_resume(hmIdleTimer);\n'
+     '\t\t\t\t}\n'
+     '\t\t\t}\n'
+     '\t\t\t[[NSNotificationCenter defaultCenter] addObserverForName:@"UIApplicationDidEnterBackgroundNotification"\n'
+     '\t\t\t    object:nil queue:nil usingBlock:^(NSNotification *note) {\n'
+     '\t\t\t\t(void)note;\n'
+     '\t\t\t\tint availMb = 9999;\n'
+     '\t\t\t\tsize_t sz = sizeof(availMb);\n'
+     '\t\t\t\tif (sysctlbyname("kern.sweet_gpu_pool_avail_mb", &availMb, &sz, NULL, 0) == 0 && availMb < 384) {\n'
+     '\t\t\t\t\tunsigned purged = 0;\n'
+     '\t\t\t\t\tuint64_t trimmed = 0;\n'
+     '\t\t\t\t\tuint64_t freed = hakios_metal_device_purge(gpuForPressure, &purged, &trimmed);\n'
+     '\t\t\t\t\tif (freed != 0 || trimmed != 0) {\n'
+     '\t\t\t\t\t\thm_print("HM_PURGE: background (pool %d MB free): purged %u resources (%.2f MiB), trimmed %.2f MiB\\n",\n'
+     '\t\t\t\t\t\t    availMb, purged, (double)freed / (1024.0 * 1024.0), (double)trimmed / (1024.0 * 1024.0));\n'
+     '\t\t\t\t\t}\n'
+     '\t\t\t\t} else {\n'
+     '\t\t\t\t\t(void)hakios_metal_device_trim(gpuForPressure);\n'
+     '\t\t\t\t}\n'
+     '\t\t\t}];\n'
+     '\t\t});\n'
+     '\t}\n'),
+]
+
+
 def main():
     src = apply(open(sys.argv[1]).read())
     src, scopes = hmt_scopes(src)   # (redfin hm-trace)
@@ -5827,6 +6195,12 @@ def main():
     src = apply(src, PHASE2_EDITS)   # (upstream 5c7defe71, 4e7237211, de30abf66, 4de967cd, 4d86b443c)
     src = apply(src, HM_MEMLESS_EDITS)   # (redfin memless) HM_MEMLESS, HM_MEMLESS_LOG
     src = apply(src, HM_VTMTS_EDITS)   # (GPU-06) HM_VTMTS
+    src = apply(src, HM_GPU10_EDITS)   # (GPU-10) upstream d7170b7f buffer_holds_region
+    src = apply(src, HM_GPU11_EDITS)   # (GPU-11) upstream 9fb61a08 ATX watermark + purgeable memory + memory-pressure source
+    src = apply(src, HM_GPU12_EDITS)   # (GPU-12) HM_MEMLESS_LAZY zero-allocation memoryless textures
+    src = apply(src, HM_GPU08_EDITS)   # (GPU-08) HM_NONUNIFORM_TG, HM_APPLE3, HM_QUAD_OPS
+    src = apply(src, HM_GPU13_EDITS)   # (GPU-13) supportsSampleCount: and maxThreadgroupMemoryLength
+    src = apply(src, HM_GPU16_EDITS)   # (GPU-16) buffer-refusal rate-limit/backoff + background GPU pool purge
     open(sys.argv[2], 'w').write(src)
     print('plugin.py: %d edits, %d hm-trace scopes, %d plug-fast edits, %d nouc edits, %d phase2 edits' % (
         len(EDITS), sum(scopes.values()), len(HM_PLUGCPU_EDITS), len(HM_NOUC_EDITS), len(PHASE2_EDITS)))

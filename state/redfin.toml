@@ -17,27 +17,33 @@ Handover doc: claude/redfin-handover-2026-11-14.md
 2026-11-14 hm-int2 504c000 install: backups /System/Library/Extensions/SweetMetal2.bundle -> /var/local/hmetal/SweetMetal2-shim.bundle.knowngood-6740748; /var/local/hmetal/lib/HakiosMetal.bundle -> /var/local/hmetal/lib/HakiosMetal.bundle.knowngood-var12; /var/local/hmetal/ca/env -> /var/local/hmetal/ca/env.knowngood-var12; /var/local/hmetal/m2-fallback -> /var/local/hmetal/m2-fallback.pre-int2"""
 updated = "2026-11-16 baseline (written 2026-11-17)"
 note_1116 = "Re-baselined from claude/redfin-handover-2026-11-16.md sections 1 and 1b: kernel ws-int-k20 e4856b8fe4 (image rk20a, cmdline bb19u15-ubwc2-xr13), not the live diagnostic k23. Updated entries taken from a phone adopt on 2026-11-17 06:30Z (state/snapshots/2026-11-17T0630Z-adopt.dump): venusctl/venusd, sweetlocd(.i), qseeprobe, oslogshow, gnss scripts, vtvenus.dylib, testclip, xtra3.bin, hmetal env/env.default/m2-procs, both Metal bundles (hm-int14), sweetctl boot.conf/knobs.json, sysctl_expect from the running kernel. Not managed here (outside roots): launchd disabled.plist (9 keys), data_ark.plist (ticket-free), modem RFC files (firmware)."
+note_dsp02 = "2026-12-05 (DSP-02): native 1080x2340 (sweetfbx=775, auto DMA0/DMA1 1:1 scanout, HM_GATE_FLAG_SURF=1080x2340). Outside roots: /var/mobile/Library/Preferences/com.apple.UIKit.plist sets UIStatusBarVisualProviderClassName=_UIStatusBarVisualProvider_Split1125 (orig backed up at .dsp02-orig; harmless no-op on 1125x2436)."
+note_dsp04 = "2026-12-05 (DSP-04): 375 pt iPhone X canvas again (sweetfbx=263, 1125x2436 presented) with the panel kept 1:1 on DMA0/DMA1 and the LM-output destination scalers DS0/DS1 doing 1125x2436 -> 1080x2340 (VIG0/VIG1 stay free). HM_GATE_FLAG_SURF follows the presented size: 1125x2436. sweetmdpds=0 falls back to the VIG scaler."
+note_dsp05 = "2026-12-05 (DSP-05): HakiosMetal reads canvas size from IOMobileFramebuffer (HM_GATE_FLAG_SURF dropped); DMA2 wired as 3rd 1:1 UI layer (kern.sweet_mdp_layers bit 4); IOMFBScalingLimits + VIG0 scaled RGB/NV12 CSC_10BIT path enabled by default (sweetscaling=1); p mdp wb proves VIG1->LM2->PP2->CTL1->WB2 (+CDM0) M2Scaler GO (split to DSP-06); p mdp dsphase 0|1 toggle; UIKit plist restored to .dsp02-orig; DSP-03 closed; TEL-13 split."
+note_dsp06 = "2026-12-06 (DSP-06): AppleM2ScalerCSCDriver (IOSurfaceAccelerator) live by default on SM7250 VIG1->LM2->PP2->[CDM0]->CTL1->WB2 with 16x64MB RW MDP SMMU slots, non-spinning WB2_DONE wait (300us spin + 1ms IOSleep), 4K horizontal striping, 16.16 phase init, async Mach completions, and fast CPU fallback; permanent VIG1 isolation on DMA0 (restore-dma0, DSP-07 A.1), Photos DMA0 multi-layer surface gate, and DSP-07 A.2/B.1(IGC)/B.3-B.6 folded in; STR-12 and GPU-16 spun off."
+
+note_gpu16 = "2026-12-06 (GPU-16): kernel scatter-gather GPU pool fallback (IOMultiMemoryDescriptor per-chunk VM_WIMG_WCOMB), FIFO fReuse[16], cap/reserve 320/128 MB, kern.sweet_gpu_pool_avail_mb sysctl, IOSurface seed bump on GPU writes (SweetSurfaceCoh) + skip redundant FB dcache clean when GPU-coherent, sweetsurf10=1 extended to Safari/WebKit.GPU ('w30r'/'b3a8' -> 1-plane 'BGRA'); HakiosMetal xrDecoded_.clear() + post-submit xrPublish + HM_YCBCR_SYNC=3 + 96MB decoded-copy LRU + un-gated low-pool cacheDrop/heapTrim + 5s XPC idle purge + dc cvac on IOSurface replace + Measure 1x MSAA depth storeAction downgrade; removed Safari HM_CA_B3A8=0 regression, set backboardd HM_RT_CACHE=32 + IDLE_S=10, allowed '*' in mtl2-clients."
 
 # What runs: image/kernel/cmdline. Never applied by state.py (no reboots): `cycle` / `boot` do that; diff checks kern.uuid and kern.bootargs.
 [boot]
-image = "rstr03j"
-base = "rint01"
-kernel_dir = "builds/xnu/task_STR-03-f2b3baec39"
-kernel_branch = "task/STR-03"
-kernel_sha = "f2b3baec39"
-kernel_uuid = "309DC146-35AA-3B09-963B-4F25969AC84E"
-cmdline_file = "rstr03j/rstr03j.cmdline"
+image = "rgpu16c"
+base = "rdsp06h"
+kernel_dir = "builds/xnu/task_GPU-16-ed09334298"
+kernel_branch = "task/GPU-16"
+kernel_sha = "ed09334298"
+kernel_uuid = "B5AF667C-F65E-3B31-8472-D4DDD14F0162"
+cmdline_file = "rgpu16c/rgpu16c.cmdline"
 bootargs = "debug=0xc serial=3 cpus=8 rd=ufsroot0 ufsrw=1 rootrw=1 unentitled_ios_sim_launch=1 ignition_level=1 launchd_unsecure_cache=1 wdt=-1 sweetfb_noconsole=1 sweetfb_hz=90 sweetusb=2 sweetgpufreq=4 sweetbattery=1 sweetgpu=1 sweetmtl=2 sectouch=1 sweethaptic=2 sweetbl=1 sweetnull=backboardd sweettorch=2 sweetcam=2 sweetcamdev=1 flamecpufreq=2 sweetbig=2 adsp=2 adsp_sleep=1 sndgpio=1 sound=4 mic=1 micgain=51 sweetbtnub=7 btbridge=1 sweetfbx=263 sectouchx=0xd sweetfbflip=1 sweetgov=4060 sweetrtcoff=1792779327 xram=15 sweetabp=15 sweetbb=31 sweetufs=15 sweetubwc=2 sweettouchid=1 sweetui90=29"
 
 # The boot slot: what a power press or a reset brings back. Changes only when the owner flashes (`pa flashed NAME --manifest FILE`); diff reports it apart from [boot], never as drift.
 [flashed]
-image = "rint01"
-kernel_dir = "builds/xnu/task_INT-01-e1ad86a2f2"
-kernel_branch = "main"
-kernel_sha = "429c422434"
-kernel_uuid = "11CF56F3-4EF2-332F-9B43-1FB118109FF2"
-cmdline_file = "rint01/rint01.cmdline"
-flashed = "2026-11-30"
+image = "rstr07c"
+kernel_dir = "builds/xnu/task_STR-07-b88a91ab1a"
+kernel_branch = "task/STR-07"
+kernel_sha = "b88a91ab1a"
+kernel_uuid = "1C3955FB-BA4D-38AC-A178-B5D69CA94706"
+cmdline_file = "rstr07c/rstr07c.cmdline"
+flashed = "2026-12-04"
 
 # Paths state.py may write (roots) and how the dump is read. Outside roots or under firmware: apply refuses.
 [managed]
@@ -134,7 +140,6 @@ scratch = "/var/local/scratch"
 
 # Applied at every boot: generated into /var/local/sweet-sysctl.conf (read by /var/local/bin/sweet-sysctl.sh, started from sensd-probe.sh = launchd job org.iosonpixel.sensdprobe). apply also sets the running value.
 [sysctl]
-"kern.sweet_cc_datacap" = 1
 "kern.sweet_data_fwd" = 1
 "kern.sweet_qmi_rules" = 1
 "kern.sweet_abp_readyms" = 2000
@@ -149,6 +154,9 @@ scratch = "/var/local/scratch"
 "kern.sweet_clpc" = 15
 "kern.sweet_cm" = 1
 "kern.sweet_surf_coh" = 2
+"kern.sweet_gpu_dcvs" = 1
+"kern.sweet_gpu_dcvs_floor" = 625
+"kern.sweet_gpu_slumber" = 1
 
 # Runtime values diff checks but that are NOT written to the conf (kernel defaults, boot-args); apply sets them with sctl.
 [sysctl_expect]
@@ -172,6 +180,12 @@ scratch = "/var/local/scratch"
 "kern.sweet_cam_vid_binned" = 1
 "kern.sweet_venus_hevc" = 1
 "kern.sweet_venus_hwrc" = 1
+"kern.sweet_venus_kernel" = 1
+"kern.sweet_venus_pc_ms" = 1500
+"kern.sweet_venus_idle_s" = 0
+"kern.sweet_venus_debug" = 24
+"kern.sweet_venus_verbose" = 0
+"kern.sweet_venus_bus" = 1
 "kern.sweet_venus_on" = 1
 "kern.sweet_venus_rpmh_soft" = 1
 "kern.sweet_wake_opt" = 123
@@ -200,7 +214,8 @@ scratch = "/var/local/scratch"
 "kern.sweet_abm_upwait_ms" = 60000
 "kern.sweet_abp" = 15
 "kern.sweet_abp_publish" = 1
-"kern.sweet_bb" = 31
+"kern.sweet_bb" = 95
+"kern.sweet_cc_datacap" = 0
 "kern.sweet_bbv_service" = 0
 "kern.sweet_bl_fix" = 59
 "kern.sweet_bl_trace" = 3
@@ -213,15 +228,14 @@ scratch = "/var/local/scratch"
 "kern.sweet_fb_early_retire" = 0
 "kern.sweet_fb_hz" = 90
 "kern.sweet_gov_framehold" = 65
-"kern.sweet_gpu_cap_mb" = 256
-"kern.sweet_gpu_dcvs" = 0
+"kern.sweet_gpu_cap_mb" = 320
+"kern.sweet_gpu_off_level" = 1
 "kern.sweet_gpu_dcvs_boost_ms" = 1000
-"kern.sweet_gpu_dcvs_floor" = 400
 "kern.sweet_gpu_ibmax" = 16
 "kern.sweet_gpu_pool_drainall" = 1
 "kern.sweet_gpu_pool_dump" = 0
 "kern.sweet_gpu_pool_fit" = 1
-"kern.sweet_gpu_reserve_mb" = 160
+"kern.sweet_gpu_reserve_mb" = 128
 "kern.sweet_gpu_tlb" = 0
 "kern.sweet_ipa_drv" = 1
 "kern.sweet_ipa_ee1" = 0
@@ -373,12 +387,12 @@ note = "vmd disabled 2026-10-29; job restored into /System/Library/xpc/launchd.p
 
 [[file]]
 path = "/System/Library/xpc/launchd.plist"
-source = "state/files/str04/launchd.plist.appleidd"
-sha256 = "b62d27bebe5fe5abba7ab33444348e939b433cb2ee31af8e4cfe1754971e9c48"
+source = "state/files/str11/launchd.plist.sweetipad"
+sha256 = "ff6b675891cc0c2ec5cf4c45bd434f42704030ddf13832a41f72485a36f80d0e"
 mode = "644"
 owner = "0:0"
 restart = "reboot"
-note = "Apple's launchd.plist (binary) + the org.iosonpixel jobs, com.apple.biometrickitd.mesa (Touch ID, 2026-11-18) and com.redfin.sweetfpcd (phone/fpc, ws-fpcd-d); made by tools/launchd-add-job.py from the phone copy (state/files/tid-i/launchd.plist-phone-1bca506365); 2026-11-19 + org.iosonpixel.sweetlocd; 2026-11-20 + org.iosonpixel.venusd; 2026-11-24 + com.apple.voicemail.vmd restored (9a22e4d834); 2026-11-24 + org.iosonpixel.sweetearly (phone/boot/org.iosonpixel.sweetearly.plist, root Nice -20); 2026-12-02 + com.apple.fairplayd.H2 restored (STR-03)"
+note = "Apple's launchd.plist (binary) + the org.iosonpixel jobs, com.apple.biometrickitd.mesa (Touch ID, 2026-11-18) and com.redfin.sweetfpcd (phone/fpc, ws-fpcd-d); made by tools/launchd-add-job.py from the phone copy (state/files/tid-i/launchd.plist-phone-1bca506365); 2026-11-19 + org.iosonpixel.sweetlocd; 2026-11-20 + org.iosonpixel.venusd; 2026-11-24 + com.apple.voicemail.vmd restored (9a22e4d834); 2026-11-24 + org.iosonpixel.sweetearly (phone/boot/org.iosonpixel.sweetearly.plist, root Nice -20); 2026-12-02 + com.apple.fairplayd.H2 restored (STR-03); 2026-12-04 + org.iosonpixel.sweetipad (STR-11)"
 
 [[file]]
 path = "/var/local/bin/a2s"
@@ -492,6 +506,47 @@ source = "agent/stage/imgdump4"
 sha256 = "33c21acaa35940652ff5fdbbbc72fad7516174397db2ab84343f744004eba540"
 mode = "755"
 owner = "0:0"
+
+[[file]]
+path = "/var/local/bin/ipatool"
+source = "builds/ipatool-2.8.1-ios-aarch64/ipatool"
+sha256 = "2b0e20f33b3df97683e59ff4e8d641fb573c1a0cf6ddfadeffc718aa63cef4d1"
+mode = "755"
+owner = "0:0"
+note = "STR-11: ipatool 2.8.1 rebuilt for iOS arm64 with -DUNICORN_ARCH=aarch64 (fixes upstream #680/#682 UC_ERR_ARCH); signed with resources/ios-entitlements.plist"
+
+[[file]]
+path = "/var/local/bin/sweetfpdecrypt"
+source = "builds/userland/str06-tools/sweetfpdecrypt"
+sha256 = "b258e3e29bcce28cdd27fad21457701fb4b6a11a277a891342b8191207c59b23"
+mode = "755"
+owner = "0:0"
+note = "STR-06: native on-device FairPlay Mach-O decryptor (SINF/SUPF v3/v5); source phone/tools/sweetfpdecrypt.c"
+
+[[file]]
+path = "/var/local/bin/sweetadhocsign"
+source = "builds/userland/str06-tools/sweetadhocsign"
+sha256 = "858aad2ee3bd03ea7f152ae58f13d4eaf3c672097f7157c77298fe1b1d93145d"
+mode = "755"
+owner = "0:0"
+note = "STR-06: native on-device ad-hoc Mach-O & bundle re-signer (CS_ADHOC=0x2 + CodeResources update); source phone/tools/sweetadhocsign.m"
+
+[[file]]
+path = "/var/local/bin/sweetipa"
+source = "builds/userland/str12-sweetipa/sweetipa"
+sha256 = "931a907eb08f5fad52b70a88735a529eb61e248f589eac03419b9375d11e8d59"
+mode = "755"
+owner = "0:0"
+restart = "sweetipa"
+note = "STR-06: end-to-end on-device IPA extractor -> sweetfpdecrypt -> sweetadhocsign -> ipainstall; source phone/tools/sweetipa.m. 2026-12-06 STR-12: no per-entry ObjC in the extractor (flat memory), crash-safe queue claim (.json.running), stale staging sweep at watch start, raises its own jetsam limit to 128 MB (launchd gives 6 MB). Previous f460b56afb (str06-tools)."
+
+[[file]]
+path = "/var/local/bin/ipainstall"
+source = "builds/userland/str07-ipainstall/ipainstall"
+sha256 = "0bf66c16a3995ad98a9999aaad653f7100d564d729958ebb861cef95b1636bcd"
+mode = "755"
+owner = "0:0"
+note = "STR-07: drive installd/LaunchServices (install/uninstall/path) with trimmed ipainstall-ents.plist; source phone/tools/ipainstall.m"
 
 [[file]]
 path = "/var/local/bin/lsreg"
@@ -685,13 +740,14 @@ owner = "0:0"
 
 [[file]]
 path = "/var/local/bin/venusc"
-source = "builds/userland/ws-n-wland-int5-f0602dcaad/venusc"
-sha256 = "041a45f93f6a4eb252ee22d755ba946a1796b116aba6acd6ed5bd3ad1fa126ca"
+source = "builds/userland/task_KMV-01-5d999d6192/venusc"
+sha256 = "4057bc60088eb43f31ca4558ba8ce905e3cf816e0dd972604b71ee1acc4ef1df"
 mode = "755"
 owner = "0:0"
 target = "userland"
-ref = "ws-n-wland-int5"
-sha = "f0602dcaad"
+ref = "task/KMV-01"
+sha = "5d999d6192"
+note = "2026-12-04 (KMV-01): talks to kernel SweetVenus IOUserClient when kern.sweet_venus_kernel=1, socket fallback when 0"
 
 [[file]]
 path = "/var/local/bin/venusctl"
@@ -706,15 +762,15 @@ note = "2026-11-24 (audit1): VMMU_UNMAP rollback on add() failure in venus_vmmu.
 
 [[file]]
 path = "/var/local/bin/venusd"
-source = "builds/userland/wq_KMV-05-u-7c2f8bb1f8/venusd"
-sha256 = "840942b509a3f77d1041a6da82fe0a7f96f816016f73392edf80a65e6f7eecf9"
+source = "builds/userland/task_KMV-01-5d999d6192/venusd"
+sha256 = "8a9bb975d3fd90c126fb0ca911bd5e6f77be56e4eed4f5f7b97b829396ff0022"
 mode = "755"
 owner = "0:0"
 target = "userland"
-ref = "wq/KMV-05-u"
-sha = "7c2f8bb1f8"
+ref = "task/KMV-01"
+sha = "5d999d6192"
 restart = "venusd"
-note = "2026-11-24 (audit1): call down() on stat(STATE) failure in bring_up(). Previous 4b2fcf4a."
+note = "2026-12-04 (KMV-01): early exit 0 when kern.sweet_venus_kernel=1 (Venus driver in XNU SweetVenus); fallback daemon when 0. Previous 840942b5."
 
 [[file]]
 path = "/var/local/bin/vtdecode"
@@ -871,25 +927,26 @@ owner = "0:0"
 
 [[file]]
 path = "/var/local/lib/vtvenus.dylib"
-source = "builds/userland/wq_MED-u-1296c39dd6/vtvenus.dylib"
-sha256 = "3bb995ee067a2602293f0c72f9b1573c18967239484fdfaa8ea45e24811ec05d"
+source = "builds/userland/task_KMV-01-5d999d6192/vtvenus.dylib"
+sha256 = "a44141ff2732eaf4991f0ce24fc753909c91bcfb15ff4f76af945cce574fcd6b"
 mode = "644"
 owner = "0:0"
 target = "userland"
-ref = "wq/MED-u"
-sha = "1296c39dd6"
+ref = "task/KMV-01"
+sha = "5d999d6192"
+note = "2026-12-04 (KMV-01): uses SweetVenus kernel IOUserClient (venus_xport.h) when kern.sweet_venus_kernel=1, socket fallback when 0"
 
 [[file]]
 path = "/var/local/lib/vtvenc.dylib"
-source = "builds/userland/wq_MED-u-1296c39dd6/vtvenc.dylib"
-sha256 = "4fe8b6a1a55737ac2d0e00cbe7da3708f6a2d4559bac2a8c9484ee479572b8a0"
+source = "builds/userland/task_KMV-01-5d999d6192/vtvenc.dylib"
+sha256 = "f69153e48d9e04644c391857638eb666fb932f0f05c84f91e0cf7a73a767ff2a"
 mode = "644"
 owner = "0:0"
 target = "userland"
-ref = "wq/MED-u"
-sha = "1296c39dd6"
+ref = "task/KMV-01"
+sha = "5d999d6192"
 restart = "mediaserverd"
-note = "2026-11-27 (KMV-05): settings from kern.sweet_venus_on / kern.sweet_venus_hevc / kern.sweet_venus_hwrc (kernel defaults 1); a /var/local/venus.on or vtvenc-env file still overrides (deprecated). Off: kern.sweet_venus_on=0 or /var/local/vtvenc-off. 2026-11-21: redfin-int bc3f7e0 (ws-vtvenc-rc): firmware rate control; CBR for ConstantBitRate / DataRateLimits == AverageBitRate, else VBR. 2026-11-20: Venus hardware VideoToolbox encoder, loaded into mediaserverd by RedwoodAudio (inject_media.c), registers avc1 + hvc1."
+note = "2026-12-04 (KMV-01): uses SweetVenus kernel IOUserClient (venus_xport.h) when kern.sweet_venus_kernel=1, socket fallback when 0. Previous 4fe8b6a1. 2026-11-27 (KMV-05): settings from kern.sweet_venus_on / kern.sweet_venus_hevc / kern.sweet_venus_hwrc (kernel defaults 1)."
 
 [[file]]
 path = "/var/local/bin/vtenc_test"
@@ -914,14 +971,14 @@ sha = ""
 
 [[file]]
 path = "/System/Library/VideoDecoders/ExampleIPB.videodecoder"
-source = "builds/userland/wq_MED-u-1296c39dd6/vtvenus.dylib"
-sha256 = "3bb995ee067a2602293f0c72f9b1573c18967239484fdfaa8ea45e24811ec05d"
+source = "builds/userland/task_KMV-01-5d999d6192/vtvenus.dylib"
+sha256 = "a44141ff2732eaf4991f0ce24fc753909c91bcfb15ff4f76af945cce574fcd6b"
 mode = "644"
 owner = "0:0"
 target = "userland"
-ref = "wq/MED-u"
-sha = "1296c39dd6"
-note = "2026-11-27 (MED-03): vtvenus in VideoToolbox's own decoder slot (1080p area limit, hvc1 Main profile)"
+ref = "task/KMV-01"
+sha = "5d999d6192"
+note = "2026-12-04 (KMV-01): vtvenus in VideoToolbox's decoder slot talking to kernel SweetVenus IOUserClient. Previous 3bb995ee (MED-03)."
 
 [[file]]
 path = "/var/local/bin/xtrafetch"
@@ -1004,7 +1061,7 @@ mode = "755"
 [[bundle]]
 path = "/var/local/fw"
 source = "firmware-copy"
-files = { "adsp.b00" = "0270ff3da6555a5996a443ec67dd97e1c562775bb84521f476a633a97c9051de", "adsp.b01" = "82edc02030143dcaa83a33cee2c6ca777535462673e8209dd99146c83b47996b", "adsp.b02" = "9327dbbb1872340e0bb18e6dae2eff724580c0fc641dad881b588cedf1c08993", "adsp.b03" = "f1a9364332526998092a745802b9ab559740f4094168b502b98778f0ec914ab3", "adsp.b04" = "14878798ebaa255bca1c7e8ea5b288f3675d9080d37c64c742a1f83174d96b24", "adsp.b05" = "b9a03c5d68a3d4e817a00541d0e894926db82c3a53839b474e45f3993dbe5a3f", "adsp.b06" = "c4f2d605ef477622df0d5e590711583498b721450801073fcdbddf84f6a05ebe", "adsp.b07" = "5fcb33a1734cc746fa78d4ee17adafbd53bba758f14e5eb77bd029080db431ab", "adsp.b08" = "4692c1787190548c08a540d514bd4919cd6942cf11821d3d883ac16eb50cbcdc", "adsp.b09" = "e5d45097d691a850d05612be09fa746ded5766323e84dc6126f0f2ddfb2f8a13", "adsp.b10" = "4d6aa155332f55b24d69b8665a6bef04e24a433dc8882e62f5f20cafdef363cf", "adsp.b11" = "506652ac2ee610928977485481f6165cd6acd3881c7e343375a0c4157e105dd7", "adsp.b12" = "f5b3939da63ee92a217f08a15b14fe5ccc2de0acefd1258ac5720cd63faa0f3e", "adsp.b13" = "de03ec80d5eb3afd91f0432c394a11901b63a895c819d6677a3593959f209462", "adsp.b14" = "eac44da5484627d9cf4ad894a0efe6f440b8018995e214a23402d9d7ac57a314", "adsp.b15" = "f221c0d944263267efc830fda91d6c15b9c8c548c3325457ab22fc280a9faece", "adsp.b16" = "3ec458fe0205c4ddfb791a61416fabcf45c2b9a20a361116e4ac82c5494d3772", "adsp.b17" = "b2ebedb83d8f042f00efc30c66c559370d299ca74cc93c909f409ce6327ab8ac", "adsp.b18" = "b24a56c75c036fc621a7e2d0572b03e756fed503ad91deb098e767e135c505d8", "adsp.b19" = "024858b42c5a0afc2f132c979bbc5d8f3f2037845f9d5199c8fce010d5a483f8", "adsp.b20" = "ba8a7caa18430e9fdd1c1844586dffbe3db282cfb96ca6b627ad7a337fe0650d", "adsp.b21" = "f033e50e82730912783a8b5669882ff497ce0c71796f7036a1d7380dc372cf27", "adsp.b22" = "793dd18194116ab34ab06e753faefa8d882fb962beba46dbf4256264c74c5006", "adsp.b23" = "e1cf030b175a82b5c937acca74e97fce7d34a6f513a00c37c9973538b547ad05", "adsp.b24" = "bfde3b970d02bb8b54b4a8ae3ec17d3c02daae69230f364b77f7c1c0bd77ba6d", "adsp.b25" = "b7fa363c0c14d5b8e713311a20b8032772aa80789dcf6fc8d5f58b4815255fcb", "adsp.b26" = "6c54eec69e8d5cbe2968e2674b47667374c6060f965e86cb78a1b2dda9cb24ff", "adsp.b27" = "61f399c044ddcc4403c39ee22323c5f5939589d85168430d7accf6f7ee6e96a6", "adsp.b28" = "c85e7234464b4e70d81451ce3f9295ff0c56432f00b3a029c0059f3b419c89b9", "adsp.b29" = "a55ac855af326ecea720d5e1ffc4d8d0c471ee1b3c38df35c79def0be5f40fd4", "adsp.b30" = "566f987c6eb49c9889c507582f9851819a7a599e6d9c7338c4654393a90f8705", "adsp.b31" = "cc3ef1e6ab3e90a06ebb151b52988c410d2f0af26a61faa411fe01186a84a1a3", "adsp.b32" = "f0c75a6a091f5d709eb3c4b1a70e74346ac05d2ac28a06bc3c60c1a274471a15", "adsp.b33" = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", "adsp.b34" = "6aec908b2283a23c644c54f16ee9ed2428deda70140f802f7ae41079c0b58f1f", "adsp.b35" = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", "adsp.mdt" = "57c7ebbf89872b58b2248fc1478ef3cad204bfb6984209ba548fb168c5f3005d", "adspr.jsn" = "4781dc9312fa017b0e611c752dae2183c0f205af8300b28417a496dae511b0a5", "adsps.jsn" = "9723d9873223f83464246a234bef61569c3d6a07112448e4e7da870d4ce5972a", "adspua.jsn" = "d6c6376f53e5449eb4f7b9e5a30679ebc2a9afaad28c13ff171f979e7b1af1f6", "camera-imx355.isp" = "c749935cbf018b525b95b26c93d8145fc848532bfa016c02c72270a0e146670a", "camera-imx355.isp.full" = "6a77efcc7980f2fd7b26957c87093cb1e9d547097f5632a973ea3f7653f04da1", "camera-imx355.tab" = "5509ebd2ff5718c49ee385069a47627d463ac9a34c980c536fae81b0dcb2864b", "camera-imx363.isp" = "6a4607c0b0e6197eaf5fa8eb9ede7f75f5d10b93d69f1cdf13f0e123cbe68cf7", "camera-imx363.isp.full" = "33a4d0094d910dc535752c1b78b4ad01e5f78568c26a4cff0547a45f765137cd", "camera-imx363.tab" = "9aa48aa8fb92c7b745b1863c883dd3e0891328a2297e005cff2aa2ec9bf5ca0d", "camera-imx481.isp" = "4ce0fc2835f0eaf95d3ba781bbadaf8da3517b4d622ad0a33ac91da0ffea0789", "camera-imx481.isp.full" = "f5291bf27669a8d9d918796bdf9e9e62e4f96b26d50a1d59fedfdbb9bfcb2249", "camera-imx481.tab" = "674a6e44a0a5b837589890353d19c0556c075673095418dba0122139c9084795", "crbtfw32.tlv" = "c12450f9ea633f0f13f66f631a16aff0337449dac7ce7fbb65e5c96a03c9c9b3", "crnv32.bin" = "2dce41f9a0239d30bc948950b437c7d1b1dcada22184ac101a9249e347ce3a22", "crnv32u.bin" = "dfbb20ac29dd8e1f6201d569c2748b04c211cd004c14d60e4463143b4bbb12d1", "fairplay.bin" = "fcf6689be32b06fe8ab9c82baa7f1727734b029964f55bc1b84ce5ca8b5d9dba", "ipa/ipa_fws.b00" = "377a47319b8cd417f607a8185f810953becc3b5b6fc73bc840389cade91a454c", "ipa/ipa_fws.b01" = "9af1c531819420492373ad301eb87c6e05a1505e1a9d096241913265fc50a6ed", "ipa/ipa_fws.b02" = "ba95fe2f41c8aaa8b3a46719e2ad3daf851fdab7fc1136bdab34defc33625bec", "ipa/ipa_fws.b03" = "14024088f436ebd24b097cb113b2177e12c939efdac0211d560c7cc498611507", "ipa/ipa_fws.b04" = "08a996d4efe3ac0d4e4d8948d2a6bcc24fda5138c2e196f9568245fbafee62a3", "ipa/ipa_fws.elf" = "60ac75e207d0c5f63c9b470541ebb02d9eca4b889987c6f64239f943469f0917", "ipa/ipa_fws.mdt" = "920ff3eda59beeec18df8ab895fee5ea1de6c58d46db3c692f441226d1ca0985", "modem/549_0_1.mbn" = "abd50e70c7b18f7504f362aa5c494f37bdc2528ede74378b1fde2277fc3b6356", "modem/549_0_2.mbn" = "b0267b03f5bc2655298aa7beba500e9877429d097003cb4a37bf78f14ac2ffc4", "modem/549_0_4.mbn" = "04e98e3569d91c768f04e753a19036cb652366ab16a4a61f1240b1fe1aaf2910", "modem/549_10_0.mbn" = "f4882ac730cab4dedf1a8ceeb6975bbb3650b7dc3b73b768f0e7721e903c3435", "modem/549_11_0.mbn" = "90e07ca877e1dad2c8397e5e7363eba46ea01fa91a2e2bb73a3f9030e83fb3ab", "modem/549_12_0.mbn" = "6fd9c3229a23b01954a8da4b582d62ee965fa9907781048b5d89d17fe6ef7bda", "modem/549_14_0.mbn" = "578b78a43b45d90b48748e33c01b826be6a6d4c066aff5336fb98e50db663a93", "modem/549_15_0.mbn" = "1b079e9fc3d854f290a01f9fe5390dd38a5ff307fe0eb9a88f7c0a5cb5775157", "modem/549_16_0.mbn" = "490c151ef566a5a0af202c99e7e91cb22438aafcc95670540e100ee48c051938", "modem/549_17_0.mbn" = "013cf14dc6c91a8010502048ac07f2b9d91e4cf7837b9f3a3605f7b1c7d962c7", "modem/549_18_0.mbn" = "6b3319f977616b7c3bcd2c1770c51f1471eb2a5559897211c97a3047923b7029", "modem/549_19_0.mbn" = "8188b89bdc554cf1bce211419f2dc67a95085f32da27684e3b4d8e26f03c0dbc", "modem/549_1_0.mbn" = "7bf837736daaafdc99726e59748c4d2024cdd850035a0cdd7f7f8d02332562ab", "modem/549_2_0.mbn" = "1b2e83a2234bfbbd0feb28a939babf4ba9a51f9fbb6f7a1eb9785f18bd5dde20", "modem/549_32_0.mbn" = "9cba358bcb3393c5400c541438dfdfff28120316f741aa1b50ef853e030c8b72", "modem/549_33_0.mbn" = "ea477be59a20698c88452aea18cd788de19a321d3ff99da4534dca78f2a1df9e", "modem/549_34_0.mbn" = "9597df689a7e3d7463440baea65f72b10a8d063b70eeccea7e4096ce38118659", "modem/549_35_0.mbn" = "27f3e992530c219227c87eae826f83da5784d3157265bd53bc713dc0e380dddc", "modem/549_36_0.mbn" = "33c72f585456a027d21c466f46b3f2add6da6a3085d74b9b955fc984f30ac72c", "modem/549_37_0.mbn" = "5142445445f72148a8578a3321e277d6d517962f027beb6039dd68f92e97048e", "modem/549_38_0.mbn" = "2936c689a517ee759a16f292cc66994895da5e6b098444da1c4f04cdf6029447", "modem/549_64_0.mbn" = "ba6bf775296b6bc06431559d49cf1e9156e3f01e9287f22cc6a9a39381bf2694", "modem/549_65_0.mbn" = "8d06fb694a208965c2d6e8a7dd74e743bf535e643c8810f0d89d1ffda6b817d0", "modem/549_66_0.mbn" = "d2436861613c3492b0c8d5c00d075f3291a699f7776cefe5e7e4bcb56c12a555", "modem/549_6a_0.mbn" = "8219f53822f018ada0edf1a802f63159ed8fb7841ad5247ae8d2930e482265bc", "modem/549_6b_0.mbn" = "15ea2279ddfaae579b930d3d52a4ea85a45b76318fc0615ea61aeedd65ca1375", "modem/549_6e_0.mbn" = "7edb2aa923360e3b5801f578a44a74fafcba22f7460db1a642ba57c75024e4fb", "modem/549_6f_0.mbn" = "20b275ad3ecd1bcfd28a22282690b76732a907f7cdfa08d8c5583b9f2f080daa", "modem/549_70_0.mbn" = "1bec3940bd14833db8f2a86375c326cfc693a8a04443c2a81f52fa5474304729", "modem/549_71_0.mbn" = "ed12ef36d0a8bea18cdad0864e6aff2310698667b4e67645922c519cf2261ad6", "modem/549_72_0.mbn" = "89fb75b7d36233dffaa7fb97505b32c4055ac25ae56bc77635b5d6d1da004f67", "modem/549_73_0.mbn" = "4a6f1fbcaf3aeaa211d35220158f7a8b7989e260d6823f2fd5c37b0954642f2a", "modem/549_74_0.mbn" = "a4cf2cff961344ba5d2946f8b506ee2cc9ee1ca78f8e0e2f75f925184f3cb845", "modem/549_75_0.mbn" = "b6d228cfb90c52b74b6859809b12a0c9156c538ced1981ddf06df3cab13acec6", "modem/549_76_0.mbn" = "a2400d251ec3c25f0edf7fbfb03b87b614b907e32d70fa1c984a863613272bdf", "modem/549_77_0.mbn" = "1842366221c631afd18c52c82efd6d2875807ce2098f00e5c2ebc7b256baae5e", "modem/549_78_0.mbn" = "8d04ded82cbe2bc5d7e5ea67472ec9374ebbeb3f87172258b4deea3dc2edc79c", "modem/549_79_0.mbn" = "5fe89e739d7be55c95acfa8db62a749dc52bb668a8cf3bd5b3a546d63cb45298", "modem/549_9_0.mbn" = "5a16cf4e6a2bab462f71e88f98c1524b64296de01b0258a36526c32e2284d475", "modem/549_a_0.mbn" = "4d7e024822578b4d339cf5ff1abd922df3d2fa7d28cd79ffc4cfe1d5dd2f2374", "modem/549_b_0.mbn" = "55423e4ab768e5a5f2f98a73bc890b95f722709e3202895bed35aeff18c9f8c4", "modem/549_c_0.mbn" = "65c08cc41bb7fe11f04a8b354238b4a1421748016552b87b3b1f570fc34d4723", "modem/549_d_0.mbn" = "e1aff8c5902c1ef13c58291631a5df43c0a2bb63de3849ff61416e829ddda432", "modem/549_e_0.mbn" = "3bb63893e6544b354b8f837d901be37daa7cbcaaca6b5929c425e17dc21ac439", "modem/549_f_0.mbn" = "31b7aa7f9942179ea5eb82473ed9a7d6e672807f1fef27ab8b91d0300fa468f7", "modem/576_0_0.mbn" = "dd76ffc88d5f9a22c7be7a526de8f4aaa7b70928dc5c4f9bb87508c8a3cf7d17", "modem/578_0.mbn" = "ac032ac7c2a8739bf1ae84586938fd2bb82eebf364c5fa1fa5240d169a14513b", "modem/578_1.mbn" = "4ea2d70aed4db492a513ca95b0140da7465b99e34f5f37ecdbde34e94a4fd48f", "modem/578_65.mbn" = "468c3656c4c88600e167c59e5d7fbea636c7d65bd0b50dae6c1df5d1f113310a", "modem/578_6e.mbn" = "4fb2a47985b1bb944f471b6a405214f11b6aaec04483e52f85979a057fa229d9", "modem/579_0.mbn" = "730288592592c1606bdf6fada356097006f2b8fdd37ca508067e7304cfa5270a", "modem/583_0_2.mbn" = "574bc6170e301b41fd1134519c39a2f798a05c3306ed3c2821abb08d5f514ef8", "modem/587_0_0.mbn" = "cbe11236c31b47928d91942dedb209ef6e2e3d16ed8c43c5e9f150af9abe3080", "modem/600_0.mbn" = "910ebb9f6bb00be25135a5bd6dc1513607f004637fcebdbe142579ab5a433b71", "modem/610_0_0.mbn" = "d04777097b1f3a0ae62c1bf7631d9e33244ffb27e6b438dea2e8e6270f1e738d", "modem/611_0.mbn" = "e39342a54b5fdf6cbb131ad32c248477564833b471f1fe5169f2686094dfeb77", "modem/614_0_0.mbn" = "fbc1f9209c9a125bf896ba1f1b9490e9ba688f1d36e0801905f4bd9a751e67a3", "modem/624_0_0.mbn" = "31a1290a76ac36d34b27acd5e202286785165936cb26ae1dba96fcca5e864216", "modem/833_0.mbn" = "e9ab528645de8821b1bdbfb28c87327e1ae7a1d7f521acd33502cc1a17c2e29b", "modem/bdwlan-redfin.bin" = "544a849da72e44dcfdf931b4f73c90af50fde4730bf1e969b07b79ac627fafef", "modem/bdwlan-u-redfin.bin" = "7b0add4f469df39c0b26167513da8931419e917a4d9058252c05e0f5cffe7b90", "modem/modem.b00" = "d4364e51b49d13cb3ae2fcff8fc4553b0b9e47145d8c5a3e57b1ad2ee1cdc2e1", "modem/modem.b01" = "a01a91d7dd0843be4d7eeb85fdb5abba7ea570490dbdb34261b4d9a50dbf26f8", "modem/modem.b02" = "a51716a05ede50aa409caa9c3c1091537fee9dee4522e6607c64f028e2484f51", "modem/modem.b03" = "5621e9c0c7adf7ee035acd82a2f459f176c56b6528b5a96559989df0d3ce49e9", "modem/modem.b04" = "224a2f87ba8861be3dbf83970aecaece0c5c2da8eb560485f2b223ae38c862df", "modem/modem.b05" = "545dab0f2010ac59dd518c8d17f95d1d3e02d5a224fe5c742786fc4a666ee858", "modem/modem.b06" = "82723fe603c7a64b4f83448e400f469324660b879fab79e03da0586d95250fee", "modem/modem.b07" = "a7246ed525701fd583b5cb4f3e94f3b81de2a68744871be9eb9ce491ec0e0494", "modem/modem.b08" = "0089f99791ae4994e611c40b75b514c0aeaadc3a9a28e7d926aa8167001f0c80", "modem/modem.b09" = "6d8dd8f8fe50ff2583b7cf16e52f7b9682308c68deb9441be767a256ea493750", "modem/modem.b10" = "316fcba33ee4f15ea2334dd4bbaddec3ce5c652e47d71b1c47003b92e5575e69", "modem/modem.b11" = "96887395fae9bf6d58cc5c9267950d61fb280122a346b1d8f8bfe31ea91bd3fe", "modem/modem.b12" = "0a73a3388cd35374f9388eb31d469e016793549ad0020c16961d3983b5a227ae", "modem/modem.b13" = "9113885370d7b052ca63a1ec4cf2ede424a39f0a10f8048b8c9b3e9194e6a278", "modem/modem.b14" = "b452c662d68db58d15384c2fed9cee04331ffa181e61dd493b7b54a81f8c9cd5", "modem/modem.b15" = "0941a91de080d0d2a8f4d9bcabac417e71766d3208ccbf4be3f9c6067fc2c65f", "modem/modem.b16" = "fe6c1c1afc919e7d27fc66d95f611c9824eb28c3d04a0ce0e075a5d6eaf1f09d", "modem/modem.b17" = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", "modem/modem.b18" = "04aa23688951190e8d7a96fda2184c30c2841b40cd5f7303a32badc9e98ea609", "modem/modem.b19" = "a26372e2c42ab4780f950ab215799b2f71f1f5c7e9e9daae4e5fa262de70cc84", "modem/modem.b20" = "151d7f202006876f15d78bff14fc994d128423d6e7748dcba169c3114599f90a", "modem/modem.b21" = "13ae2d35c1829dc6a476ec3b167e0fdad3a778f3b811471d1b70356570796d21", "modem/modem.b22" = "80b69e332268b3c5362d2d0dee050661706c980ec1336275aadf3124a4398328", "modem/modem.b23" = "a1283a5eb7a3817cc3382a3b4f8471a847c9708852c046d6f6463ded7f68dda5", "modem/modem.b24" = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", "modem/modem.b25" = "2eb188634a7fff2560a41ba042578cd8b6aa07025e3c222bdfcd475702911490", "modem/modem.b26" = "6d8dc2d168e81039d1e99f556724303f34cf682bb92a00898411c92a4fbd2f3b", "modem/modem.b27" = "fb55a6b0cad7ef1661bbf47ec4ec5d8faf30b1359e429d41875f9d0d6f764880", "modem/modem.b28" = "ed90970bbaef0565c1f0a604251395743e702a4876bddab1b97d0ee983d262dd", "modem/modem.b29" = "3595f1d19e2adb63428984890019de3bd9641c946ad5d45dd5ce1f6804830297", "modem/modem.b30" = "390fd09f5be6b787e0860808b233b077653c2981d39d2aada6d5a0bc6aefa224", "modem/modem.b31" = "acc818f9a4a789078f8494ec1c0af330f6b61f180271461f298d3569fa70056f", "modem/modem.b32" = "4d92adc2e978b89fc754c00aefc5429258a3437ebef36ea9f4156e6dc469a6a2", "modem/modem.b33" = "8c90e699e15d509229663dc48346e5e0df36e42963b4b0397a4dd4737591016b", "modem/modem.b34" = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", "modem/modem.mdt" = "0fa221cb65417992329a9bb6522f90bd5a51c9fef25a7ee93810347363f49f37", "modem/modemr.jsn" = "d9fb1cfc1804923699b971d0e04d858103ec71ff528d9fd151e4725e0f354eb7", "modem/modemuw.jsn" = "e75d94b61df3e86c5b3f7a976d93f726cb85f2b897a8ea80a0924b9bb9c1a3bf", "modem/wlanmdsp.mbn" = "ab763cae27ac4157d2794b47db19b62679679395ecd2dc4977c4c839a542c8aa", "rw/mcfg.tmp" = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", "rw/mcfg_swB68256FA610C6AD3C3CAF97FA0060FD7" = "e788f0f81fb3d27e7eab326dd6d24258a839d1c7bb312cd0dfcc84c0861e14e3", "rw/mcfg_swD7F052138AC26E3C113DC24B05A426C2" = "a7eaaa0d6c6524eec8c06066559400d228b428dcbb974844a0468357a29667d8", "rw/server_check.txt" = "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824", "venus/venus.b00" = "a8e1aa221630f44b18b78740109bb043841e2d6df471b3c410e7f4d3dec49ee2", "venus/venus.b01" = "35fbbbeff2e318482edf6ef0aa8ce0ff08f324de6c1fff959ad5ed61f0cfef2c", "venus/venus.b02" = "2fd363b0c2f05ac4c4d17e17f3951c793d9738b9d42e0d9f07d9edecc3086e76", "venus/venus.b03" = "c86bfe86b06df341fb2b6f44c2b86993e26a5006e92297920e567247f9398961", "venus/venus.b04" = "43b09596e1496809aaa964b34c146580f0566c86bc9d7218a1288fd15fb93424", "venus/venus.mdt" = "a3f0303fd3bfdd69012d14aa098faf5ec8940c1838a99912b699cdff92b2b9d6" }
+files = { "R-cs35l41-revB2-dsp1-spk-prot.bin" = "bc035e4a4ff7d6c42d87a03aec1547904cc596c8deea4e651fe12bf1ad403eee", "cs35l41-audio.cal" = "1bdd16f8d272ebfa60801a62d08e45e67583484721a1c80e43de09ae87d7079f", "cs35l41-revB2-dsp1-spk-prot.bin" = "536711d99cd11b3105d35deddc51bd92ae2e80566891f066d86738e09ea7e922", "cs35l41-revB2-dsp1-spk-prot.wmfw" = "fa01ce86a2626f9d9c610be4971817a9bc00e7b5a5340cb09e56bcb4bd9c868e", "adsp.b00" = "0270ff3da6555a5996a443ec67dd97e1c562775bb84521f476a633a97c9051de", "adsp.b01" = "82edc02030143dcaa83a33cee2c6ca777535462673e8209dd99146c83b47996b", "adsp.b02" = "9327dbbb1872340e0bb18e6dae2eff724580c0fc641dad881b588cedf1c08993", "adsp.b03" = "f1a9364332526998092a745802b9ab559740f4094168b502b98778f0ec914ab3", "adsp.b04" = "14878798ebaa255bca1c7e8ea5b288f3675d9080d37c64c742a1f83174d96b24", "adsp.b05" = "b9a03c5d68a3d4e817a00541d0e894926db82c3a53839b474e45f3993dbe5a3f", "adsp.b06" = "c4f2d605ef477622df0d5e590711583498b721450801073fcdbddf84f6a05ebe", "adsp.b07" = "5fcb33a1734cc746fa78d4ee17adafbd53bba758f14e5eb77bd029080db431ab", "adsp.b08" = "4692c1787190548c08a540d514bd4919cd6942cf11821d3d883ac16eb50cbcdc", "adsp.b09" = "e5d45097d691a850d05612be09fa746ded5766323e84dc6126f0f2ddfb2f8a13", "adsp.b10" = "4d6aa155332f55b24d69b8665a6bef04e24a433dc8882e62f5f20cafdef363cf", "adsp.b11" = "506652ac2ee610928977485481f6165cd6acd3881c7e343375a0c4157e105dd7", "adsp.b12" = "f5b3939da63ee92a217f08a15b14fe5ccc2de0acefd1258ac5720cd63faa0f3e", "adsp.b13" = "de03ec80d5eb3afd91f0432c394a11901b63a895c819d6677a3593959f209462", "adsp.b14" = "eac44da5484627d9cf4ad894a0efe6f440b8018995e214a23402d9d7ac57a314", "adsp.b15" = "f221c0d944263267efc830fda91d6c15b9c8c548c3325457ab22fc280a9faece", "adsp.b16" = "3ec458fe0205c4ddfb791a61416fabcf45c2b9a20a361116e4ac82c5494d3772", "adsp.b17" = "b2ebedb83d8f042f00efc30c66c559370d299ca74cc93c909f409ce6327ab8ac", "adsp.b18" = "b24a56c75c036fc621a7e2d0572b03e756fed503ad91deb098e767e135c505d8", "adsp.b19" = "024858b42c5a0afc2f132c979bbc5d8f3f2037845f9d5199c8fce010d5a483f8", "adsp.b20" = "ba8a7caa18430e9fdd1c1844586dffbe3db282cfb96ca6b627ad7a337fe0650d", "adsp.b21" = "f033e50e82730912783a8b5669882ff497ce0c71796f7036a1d7380dc372cf27", "adsp.b22" = "793dd18194116ab34ab06e753faefa8d882fb962beba46dbf4256264c74c5006", "adsp.b23" = "e1cf030b175a82b5c937acca74e97fce7d34a6f513a00c37c9973538b547ad05", "adsp.b24" = "bfde3b970d02bb8b54b4a8ae3ec17d3c02daae69230f364b77f7c1c0bd77ba6d", "adsp.b25" = "b7fa363c0c14d5b8e713311a20b8032772aa80789dcf6fc8d5f58b4815255fcb", "adsp.b26" = "6c54eec69e8d5cbe2968e2674b47667374c6060f965e86cb78a1b2dda9cb24ff", "adsp.b27" = "61f399c044ddcc4403c39ee22323c5f5939589d85168430d7accf6f7ee6e96a6", "adsp.b28" = "c85e7234464b4e70d81451ce3f9295ff0c56432f00b3a029c0059f3b419c89b9", "adsp.b29" = "a55ac855af326ecea720d5e1ffc4d8d0c471ee1b3c38df35c79def0be5f40fd4", "adsp.b30" = "566f987c6eb49c9889c507582f9851819a7a599e6d9c7338c4654393a90f8705", "adsp.b31" = "cc3ef1e6ab3e90a06ebb151b52988c410d2f0af26a61faa411fe01186a84a1a3", "adsp.b32" = "f0c75a6a091f5d709eb3c4b1a70e74346ac05d2ac28a06bc3c60c1a274471a15", "adsp.b33" = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", "adsp.b34" = "6aec908b2283a23c644c54f16ee9ed2428deda70140f802f7ae41079c0b58f1f", "adsp.b35" = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", "adsp.mdt" = "57c7ebbf89872b58b2248fc1478ef3cad204bfb6984209ba548fb168c5f3005d", "adspr.jsn" = "4781dc9312fa017b0e611c752dae2183c0f205af8300b28417a496dae511b0a5", "adsps.jsn" = "9723d9873223f83464246a234bef61569c3d6a07112448e4e7da870d4ce5972a", "adspua.jsn" = "d6c6376f53e5449eb4f7b9e5a30679ebc2a9afaad28c13ff171f979e7b1af1f6", "camera-imx355.isp" = "c749935cbf018b525b95b26c93d8145fc848532bfa016c02c72270a0e146670a", "camera-imx355.isp.full" = "6a77efcc7980f2fd7b26957c87093cb1e9d547097f5632a973ea3f7653f04da1", "camera-imx355.tab" = "5509ebd2ff5718c49ee385069a47627d463ac9a34c980c536fae81b0dcb2864b", "camera-imx363.isp" = "6a4607c0b0e6197eaf5fa8eb9ede7f75f5d10b93d69f1cdf13f0e123cbe68cf7", "camera-imx363.isp.full" = "33a4d0094d910dc535752c1b78b4ad01e5f78568c26a4cff0547a45f765137cd", "camera-imx363.tab" = "9aa48aa8fb92c7b745b1863c883dd3e0891328a2297e005cff2aa2ec9bf5ca0d", "camera-imx481.isp" = "4ce0fc2835f0eaf95d3ba781bbadaf8da3517b4d622ad0a33ac91da0ffea0789", "camera-imx481.isp.full" = "f5291bf27669a8d9d918796bdf9e9e62e4f96b26d50a1d59fedfdbb9bfcb2249", "camera-imx481.tab" = "674a6e44a0a5b837589890353d19c0556c075673095418dba0122139c9084795", "crbtfw32.tlv" = "c12450f9ea633f0f13f66f631a16aff0337449dac7ce7fbb65e5c96a03c9c9b3", "crnv32.bin" = "2dce41f9a0239d30bc948950b437c7d1b1dcada22184ac101a9249e347ce3a22", "crnv32u.bin" = "dfbb20ac29dd8e1f6201d569c2748b04c211cd004c14d60e4463143b4bbb12d1", "fairplay.bin" = "fcf6689be32b06fe8ab9c82baa7f1727734b029964f55bc1b84ce5ca8b5d9dba", "ipa/ipa_fws.b00" = "377a47319b8cd417f607a8185f810953becc3b5b6fc73bc840389cade91a454c", "ipa/ipa_fws.b01" = "9af1c531819420492373ad301eb87c6e05a1505e1a9d096241913265fc50a6ed", "ipa/ipa_fws.b02" = "ba95fe2f41c8aaa8b3a46719e2ad3daf851fdab7fc1136bdab34defc33625bec", "ipa/ipa_fws.b03" = "14024088f436ebd24b097cb113b2177e12c939efdac0211d560c7cc498611507", "ipa/ipa_fws.b04" = "08a996d4efe3ac0d4e4d8948d2a6bcc24fda5138c2e196f9568245fbafee62a3", "ipa/ipa_fws.elf" = "60ac75e207d0c5f63c9b470541ebb02d9eca4b889987c6f64239f943469f0917", "ipa/ipa_fws.mdt" = "920ff3eda59beeec18df8ab895fee5ea1de6c58d46db3c692f441226d1ca0985", "modem/549_0_1.mbn" = "abd50e70c7b18f7504f362aa5c494f37bdc2528ede74378b1fde2277fc3b6356", "modem/549_0_2.mbn" = "b0267b03f5bc2655298aa7beba500e9877429d097003cb4a37bf78f14ac2ffc4", "modem/549_0_4.mbn" = "04e98e3569d91c768f04e753a19036cb652366ab16a4a61f1240b1fe1aaf2910", "modem/549_10_0.mbn" = "f4882ac730cab4dedf1a8ceeb6975bbb3650b7dc3b73b768f0e7721e903c3435", "modem/549_11_0.mbn" = "90e07ca877e1dad2c8397e5e7363eba46ea01fa91a2e2bb73a3f9030e83fb3ab", "modem/549_12_0.mbn" = "6fd9c3229a23b01954a8da4b582d62ee965fa9907781048b5d89d17fe6ef7bda", "modem/549_14_0.mbn" = "578b78a43b45d90b48748e33c01b826be6a6d4c066aff5336fb98e50db663a93", "modem/549_15_0.mbn" = "1b079e9fc3d854f290a01f9fe5390dd38a5ff307fe0eb9a88f7c0a5cb5775157", "modem/549_16_0.mbn" = "490c151ef566a5a0af202c99e7e91cb22438aafcc95670540e100ee48c051938", "modem/549_17_0.mbn" = "013cf14dc6c91a8010502048ac07f2b9d91e4cf7837b9f3a3605f7b1c7d962c7", "modem/549_18_0.mbn" = "6b3319f977616b7c3bcd2c1770c51f1471eb2a5559897211c97a3047923b7029", "modem/549_19_0.mbn" = "8188b89bdc554cf1bce211419f2dc67a95085f32da27684e3b4d8e26f03c0dbc", "modem/549_1_0.mbn" = "7bf837736daaafdc99726e59748c4d2024cdd850035a0cdd7f7f8d02332562ab", "modem/549_2_0.mbn" = "1b2e83a2234bfbbd0feb28a939babf4ba9a51f9fbb6f7a1eb9785f18bd5dde20", "modem/549_32_0.mbn" = "9cba358bcb3393c5400c541438dfdfff28120316f741aa1b50ef853e030c8b72", "modem/549_33_0.mbn" = "ea477be59a20698c88452aea18cd788de19a321d3ff99da4534dca78f2a1df9e", "modem/549_34_0.mbn" = "9597df689a7e3d7463440baea65f72b10a8d063b70eeccea7e4096ce38118659", "modem/549_35_0.mbn" = "27f3e992530c219227c87eae826f83da5784d3157265bd53bc713dc0e380dddc", "modem/549_36_0.mbn" = "33c72f585456a027d21c466f46b3f2add6da6a3085d74b9b955fc984f30ac72c", "modem/549_37_0.mbn" = "5142445445f72148a8578a3321e277d6d517962f027beb6039dd68f92e97048e", "modem/549_38_0.mbn" = "2936c689a517ee759a16f292cc66994895da5e6b098444da1c4f04cdf6029447", "modem/549_64_0.mbn" = "ba6bf775296b6bc06431559d49cf1e9156e3f01e9287f22cc6a9a39381bf2694", "modem/549_65_0.mbn" = "8d06fb694a208965c2d6e8a7dd74e743bf535e643c8810f0d89d1ffda6b817d0", "modem/549_66_0.mbn" = "d2436861613c3492b0c8d5c00d075f3291a699f7776cefe5e7e4bcb56c12a555", "modem/549_6a_0.mbn" = "8219f53822f018ada0edf1a802f63159ed8fb7841ad5247ae8d2930e482265bc", "modem/549_6b_0.mbn" = "15ea2279ddfaae579b930d3d52a4ea85a45b76318fc0615ea61aeedd65ca1375", "modem/549_6e_0.mbn" = "7edb2aa923360e3b5801f578a44a74fafcba22f7460db1a642ba57c75024e4fb", "modem/549_6f_0.mbn" = "20b275ad3ecd1bcfd28a22282690b76732a907f7cdfa08d8c5583b9f2f080daa", "modem/549_70_0.mbn" = "1bec3940bd14833db8f2a86375c326cfc693a8a04443c2a81f52fa5474304729", "modem/549_71_0.mbn" = "ed12ef36d0a8bea18cdad0864e6aff2310698667b4e67645922c519cf2261ad6", "modem/549_72_0.mbn" = "89fb75b7d36233dffaa7fb97505b32c4055ac25ae56bc77635b5d6d1da004f67", "modem/549_73_0.mbn" = "4a6f1fbcaf3aeaa211d35220158f7a8b7989e260d6823f2fd5c37b0954642f2a", "modem/549_74_0.mbn" = "a4cf2cff961344ba5d2946f8b506ee2cc9ee1ca78f8e0e2f75f925184f3cb845", "modem/549_75_0.mbn" = "b6d228cfb90c52b74b6859809b12a0c9156c538ced1981ddf06df3cab13acec6", "modem/549_76_0.mbn" = "a2400d251ec3c25f0edf7fbfb03b87b614b907e32d70fa1c984a863613272bdf", "modem/549_77_0.mbn" = "1842366221c631afd18c52c82efd6d2875807ce2098f00e5c2ebc7b256baae5e", "modem/549_78_0.mbn" = "8d04ded82cbe2bc5d7e5ea67472ec9374ebbeb3f87172258b4deea3dc2edc79c", "modem/549_79_0.mbn" = "5fe89e739d7be55c95acfa8db62a749dc52bb668a8cf3bd5b3a546d63cb45298", "modem/549_9_0.mbn" = "5a16cf4e6a2bab462f71e88f98c1524b64296de01b0258a36526c32e2284d475", "modem/549_a_0.mbn" = "4d7e024822578b4d339cf5ff1abd922df3d2fa7d28cd79ffc4cfe1d5dd2f2374", "modem/549_b_0.mbn" = "55423e4ab768e5a5f2f98a73bc890b95f722709e3202895bed35aeff18c9f8c4", "modem/549_c_0.mbn" = "65c08cc41bb7fe11f04a8b354238b4a1421748016552b87b3b1f570fc34d4723", "modem/549_d_0.mbn" = "e1aff8c5902c1ef13c58291631a5df43c0a2bb63de3849ff61416e829ddda432", "modem/549_e_0.mbn" = "3bb63893e6544b354b8f837d901be37daa7cbcaaca6b5929c425e17dc21ac439", "modem/549_f_0.mbn" = "31b7aa7f9942179ea5eb82473ed9a7d6e672807f1fef27ab8b91d0300fa468f7", "modem/576_0_0.mbn" = "dd76ffc88d5f9a22c7be7a526de8f4aaa7b70928dc5c4f9bb87508c8a3cf7d17", "modem/578_0.mbn" = "ac032ac7c2a8739bf1ae84586938fd2bb82eebf364c5fa1fa5240d169a14513b", "modem/578_1.mbn" = "4ea2d70aed4db492a513ca95b0140da7465b99e34f5f37ecdbde34e94a4fd48f", "modem/578_65.mbn" = "468c3656c4c88600e167c59e5d7fbea636c7d65bd0b50dae6c1df5d1f113310a", "modem/578_6e.mbn" = "4fb2a47985b1bb944f471b6a405214f11b6aaec04483e52f85979a057fa229d9", "modem/579_0.mbn" = "730288592592c1606bdf6fada356097006f2b8fdd37ca508067e7304cfa5270a", "modem/583_0_2.mbn" = "574bc6170e301b41fd1134519c39a2f798a05c3306ed3c2821abb08d5f514ef8", "modem/587_0_0.mbn" = "cbe11236c31b47928d91942dedb209ef6e2e3d16ed8c43c5e9f150af9abe3080", "modem/600_0.mbn" = "910ebb9f6bb00be25135a5bd6dc1513607f004637fcebdbe142579ab5a433b71", "modem/610_0_0.mbn" = "d04777097b1f3a0ae62c1bf7631d9e33244ffb27e6b438dea2e8e6270f1e738d", "modem/611_0.mbn" = "e39342a54b5fdf6cbb131ad32c248477564833b471f1fe5169f2686094dfeb77", "modem/614_0_0.mbn" = "fbc1f9209c9a125bf896ba1f1b9490e9ba688f1d36e0801905f4bd9a751e67a3", "modem/624_0_0.mbn" = "31a1290a76ac36d34b27acd5e202286785165936cb26ae1dba96fcca5e864216", "modem/833_0.mbn" = "e9ab528645de8821b1bdbfb28c87327e1ae7a1d7f521acd33502cc1a17c2e29b", "modem/bdwlan-redfin.bin" = "544a849da72e44dcfdf931b4f73c90af50fde4730bf1e969b07b79ac627fafef", "modem/bdwlan-u-redfin.bin" = "7b0add4f469df39c0b26167513da8931419e917a4d9058252c05e0f5cffe7b90", "modem/modem.b00" = "d4364e51b49d13cb3ae2fcff8fc4553b0b9e47145d8c5a3e57b1ad2ee1cdc2e1", "modem/modem.b01" = "a01a91d7dd0843be4d7eeb85fdb5abba7ea570490dbdb34261b4d9a50dbf26f8", "modem/modem.b02" = "a51716a05ede50aa409caa9c3c1091537fee9dee4522e6607c64f028e2484f51", "modem/modem.b03" = "5621e9c0c7adf7ee035acd82a2f459f176c56b6528b5a96559989df0d3ce49e9", "modem/modem.b04" = "224a2f87ba8861be3dbf83970aecaece0c5c2da8eb560485f2b223ae38c862df", "modem/modem.b05" = "545dab0f2010ac59dd518c8d17f95d1d3e02d5a224fe5c742786fc4a666ee858", "modem/modem.b06" = "82723fe603c7a64b4f83448e400f469324660b879fab79e03da0586d95250fee", "modem/modem.b07" = "a7246ed525701fd583b5cb4f3e94f3b81de2a68744871be9eb9ce491ec0e0494", "modem/modem.b08" = "0089f99791ae4994e611c40b75b514c0aeaadc3a9a28e7d926aa8167001f0c80", "modem/modem.b09" = "6d8dd8f8fe50ff2583b7cf16e52f7b9682308c68deb9441be767a256ea493750", "modem/modem.b10" = "316fcba33ee4f15ea2334dd4bbaddec3ce5c652e47d71b1c47003b92e5575e69", "modem/modem.b11" = "96887395fae9bf6d58cc5c9267950d61fb280122a346b1d8f8bfe31ea91bd3fe", "modem/modem.b12" = "0a73a3388cd35374f9388eb31d469e016793549ad0020c16961d3983b5a227ae", "modem/modem.b13" = "9113885370d7b052ca63a1ec4cf2ede424a39f0a10f8048b8c9b3e9194e6a278", "modem/modem.b14" = "b452c662d68db58d15384c2fed9cee04331ffa181e61dd493b7b54a81f8c9cd5", "modem/modem.b15" = "0941a91de080d0d2a8f4d9bcabac417e71766d3208ccbf4be3f9c6067fc2c65f", "modem/modem.b16" = "fe6c1c1afc919e7d27fc66d95f611c9824eb28c3d04a0ce0e075a5d6eaf1f09d", "modem/modem.b17" = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", "modem/modem.b18" = "04aa23688951190e8d7a96fda2184c30c2841b40cd5f7303a32badc9e98ea609", "modem/modem.b19" = "a26372e2c42ab4780f950ab215799b2f71f1f5c7e9e9daae4e5fa262de70cc84", "modem/modem.b20" = "151d7f202006876f15d78bff14fc994d128423d6e7748dcba169c3114599f90a", "modem/modem.b21" = "13ae2d35c1829dc6a476ec3b167e0fdad3a778f3b811471d1b70356570796d21", "modem/modem.b22" = "80b69e332268b3c5362d2d0dee050661706c980ec1336275aadf3124a4398328", "modem/modem.b23" = "a1283a5eb7a3817cc3382a3b4f8471a847c9708852c046d6f6463ded7f68dda5", "modem/modem.b24" = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", "modem/modem.b25" = "2eb188634a7fff2560a41ba042578cd8b6aa07025e3c222bdfcd475702911490", "modem/modem.b26" = "6d8dc2d168e81039d1e99f556724303f34cf682bb92a00898411c92a4fbd2f3b", "modem/modem.b27" = "fb55a6b0cad7ef1661bbf47ec4ec5d8faf30b1359e429d41875f9d0d6f764880", "modem/modem.b28" = "ed90970bbaef0565c1f0a604251395743e702a4876bddab1b97d0ee983d262dd", "modem/modem.b29" = "3595f1d19e2adb63428984890019de3bd9641c946ad5d45dd5ce1f6804830297", "modem/modem.b30" = "390fd09f5be6b787e0860808b233b077653c2981d39d2aada6d5a0bc6aefa224", "modem/modem.b31" = "acc818f9a4a789078f8494ec1c0af330f6b61f180271461f298d3569fa70056f", "modem/modem.b32" = "4d92adc2e978b89fc754c00aefc5429258a3437ebef36ea9f4156e6dc469a6a2", "modem/modem.b33" = "8c90e699e15d509229663dc48346e5e0df36e42963b4b0397a4dd4737591016b", "modem/modem.b34" = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", "modem/modem.mdt" = "0fa221cb65417992329a9bb6522f90bd5a51c9fef25a7ee93810347363f49f37", "modem/modemr.jsn" = "d9fb1cfc1804923699b971d0e04d858103ec71ff528d9fd151e4725e0f354eb7", "modem/modemuw.jsn" = "e75d94b61df3e86c5b3f7a976d93f726cb85f2b897a8ea80a0924b9bb9c1a3bf", "modem/wlanmdsp.mbn" = "ab763cae27ac4157d2794b47db19b62679679395ecd2dc4977c4c839a542c8aa", "rw/mcfg.tmp" = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", "rw/mcfg_swB68256FA610C6AD3C3CAF97FA0060FD7" = "e788f0f81fb3d27e7eab326dd6d24258a839d1c7bb312cd0dfcc84c0861e14e3", "rw/mcfg_swD7F052138AC26E3C113DC24B05A426C2" = "a7eaaa0d6c6524eec8c06066559400d228b428dcbb974844a0468357a29667d8", "rw/server_check.txt" = "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824", "venus/venus.b00" = "a8e1aa221630f44b18b78740109bb043841e2d6df471b3c410e7f4d3dec49ee2", "venus/venus.b01" = "35fbbbeff2e318482edf6ef0aa8ce0ff08f324de6c1fff959ad5ed61f0cfef2c", "venus/venus.b02" = "2fd363b0c2f05ac4c4d17e17f3951c793d9738b9d42e0d9f07d9edecc3086e76", "venus/venus.b03" = "c86bfe86b06df341fb2b6f44c2b86993e26a5006e92297920e567247f9398961", "venus/venus.b04" = "43b09596e1496809aaa964b34c146580f0566c86bc9d7218a1288fd15fb93424", "venus/venus.mdt" = "a3f0303fd3bfdd69012d14aa098faf5ec8940c1838a99912b699cdff92b2b9d6" }
 firmware = true
 note = "copied from the phone's own vendor/firmware partitions: never in git, never written by state.py"
 
@@ -1029,24 +1086,21 @@ files = { "AppIcon60x60@2x.png" = "bafb34036ef3e903128e7e839af6f71074a1befc211a4
 
 [[bundle]]
 path = "/Applications/SweetStore.app"
-source = "builds/userland/str09-sweetstore-e729fcf0db/SweetStore.app"
-note = "2026-12-03 (STR-09): standalone attestation-free App Store & AltStore catalog browser (iTunes RSS charts, Search/Lookup, mzstatic artwork/screenshots, AltStore JSON sources)"
-CFBundleIdentifier = "org.iosonpixel.sweetstore"
-CFBundleShortVersionString = "1.0"
-CFBundleVersion = "1"
-files = { "AppIcon60x60@2x.png" = "521013620718dbd71f616c7cfc549c1d64e0301fe1e74a0e6870b622bb5e2f4e", "AppIcon60x60@3x.png" = "1e4a00dfe7e2ceb9cfab33b924a8fb4a573b9a3577f2d19b9512661f177c0002", "Info.plist" = "2dd77e62cd9430ae4ed2fa525d1adc13f929a0359a45a4db7f0f511aa795b03c", SweetStore = "d7ead92716b50cb10086924ffa0b8a5e5d909372b2702af1991b3fc56f3fdb43", "_CodeSignature/CodeResources" = "1c4d862dad3a219c936df1962b0de8862153f6ae62efe4a33451ee1581976c93" }
+source = "builds/userland/str11-sweetstore/SweetStore.app"
+note = "STR-09/STR-11: SweetStore.app (charts/search/sources + on-device ipatool sign-in/download/versions + sweetipa root queue install + OPEN)"
+files = { "AppIcon60x60@2x.png" = "521013620718dbd71f616c7cfc549c1d64e0301fe1e74a0e6870b622bb5e2f4e", "AppIcon60x60@3x.png" = "1e4a00dfe7e2ceb9cfab33b924a8fb4a573b9a3577f2d19b9512661f177c0002", "Info.plist" = "d4aecc2a43500c93c15eca11662310a5a1dccb78bd12d2931fabd3ab28b387c3", SweetStore = "423b94f0eb2cf8f2c6eac22f32c5997ff6fa75ae370264a72fee3a906695def5", "_CodeSignature/CodeResources" = "490d5d20161d798d4440f5343376fb375e2075cfec6271415d1cf38112d6b3fd" }
 
 [[bundle]]
 path = "/System/Library/Audio/Plug-Ins/HAL/RedwoodAudio.driver"
-source = "builds/userland/wq_MED-u-1296c39dd6/RedwoodAudio.driver"
+source = "builds/userland/task_MED-06-cf5d592197/RedwoodAudio.driver"
 target = "userland"
-ref = "wq/MED-u"
-sha = "1296c39dd6"
-note = "2026-11-27 (KMV-05): camera/inject_media settings from kern.sweet_cam_* sysctls (flag files only as deprecated overrides); built from wq/KMV-05-u 7c2f8bb1 (redfin-int-audit1 line + 5f8738eb video60 fix + KMV-05). 2026-11-24 (audit1): fix IMX363 video60 advertised dimensions 4224x2376 -> 4032x2268 in camera_device.c (plus 53ab91e1 spk[] ring barriers & all redfin-int vtvenc/cam/video paths). Previous 50891bcf (31f3372311)."
+ref = "task/MED-06"
+sha = "cf5d592197"
+note = "2026-12-04 (MED-06): rebase ws-speaker-tune (48b15b59: /private/var/local/speaker-tune switches + per-run speaker level/clip/DC telemetry) onto current audio_plugin.c. Previous 1296c39dd6 (f009c13e96)."
 restart = "mediaserverd"
 CFBundleIdentifier = "com.redwood.audio"
 CFBundleVersion = "1"
-files = { "Info.plist" = "8737f502b722742a6a37bce8c512220fabc18add88717f4eb8fae5524a08d6fd", RedwoodAudio = "f009c13e96e02e73a38cd6daa49daadec8f6ebd645586ed3fe480a42337c38ea", "_CodeSignature/CodeResources" = "d2e2111153b1577826830721700db06230437bdd60d4373f633f81f227ab3155" }
+files = { "Info.plist" = "8737f502b722742a6a37bce8c512220fabc18add88717f4eb8fae5524a08d6fd", RedwoodAudio = "05f0833a800a2afd865c9bb85c67404c0142fe921bbe6d473e3ca95047a2e023", "_CodeSignature/CodeResources" = "d2e2111153b1577826830721700db06230437bdd60d4373f633f81f227ab3155" }
 
 [[bundle]]
 path = "/System/Library/Extensions/SweetMetal2.bundle"
@@ -1069,15 +1123,15 @@ note = "AirFair moved aside (FairPlay off; KNOWN-GOOD rk3a notes)"
 
 [[bundle]]
 path = "/var/local/hmetal/lib/HakiosMetal.bundle"
-source = "builds/hmetal-mesa/task_GPU-06-fc166227a3/bench/HakiosMetal.bundle"
+source = "builds/hmetal-mesa/task_GPU-16-4640c610f8/bench/HakiosMetal.bundle"
 target = "hmetal-mesa"
-ref = "task/GPU-06"
-sha = "fc166227a3"
-note = "2026-12-02 (GPU-06): task/GPU-06 fc166227a3 = f7f37f0357 + HM_VTMTS=0 default (VideoToolbox supportsFeatureSet: NO, avoiding Apple VTMTS AllowLowQualityScaling left-edge black-line offset bug and routing VTPixelTransferSession to NEON CPU: 1125x2436->787x1705 HQ 58.7->31.9 ms, 1080p 420v->BGRA 44.5->2.41 ms) + accurate kern.sweet_surf_coh log; paired with kern.sweet_surf_coh=2 in [sysctl]. Previous: 2026-12-02 (GPU-05): task/GPU-05 f7f37f0357 = ffac7d0edc + GPU-04 (switches off) + HM_UBWC_MEMLESS (plug-in: memoryless colour attachments compressed; on in the env). Home pass 6.87 -> 5.49 ms; v4 bench 3x interleaved (gpu05-memless0/1): pages on-time 74.8 -> 78.0%, gpu p50 8.1 -> 6.7 ms; CC 75.4 -> 77.9%, gpu p50 8.2 -> 7.1 ms; other phases equal. Previous: 2026-12-01 (GPU-03 cull fix): task/GPU-03 ffac7d0edc = GPU-01 188fa00d18 + HM_CULL pixel-centre rounding (CA dirty-rect fills culled under the wallpaper cover) + HM_PREFIX_DUMP (off). v4 bench gpu03-base vs gpu03-cullfix (3 runs each): pages on-time 66.7 -> 75.3%, CC 54.7 -> 76.0%, open 73.5 -> 80.6%. Previous: GPU-01 188fa00d18. 2026-12-01 (GPU-01 result): task/GPU-01 188fa00d18 = fb4583c72a (the previous default, ui90-upstream-port) + deferred blits (a3532ff1: cb_copy/fill/blit/mipmaps no longer syncAll under HM_DEFER) + the UBWC full fetch barrier (b3863fcc) + HM_GMEM_UBWC / HM_GMEM_ATEND (off by default) + ui90-memless (memoryless attachments, HM_MEMLESS, on in the env) + a notice when a VSC overflow turns binning off. Judged by the v4 bench (gpu01-v4-A..E, gpu01-final-C): neutral to slightly better than fb4583c72a (pages on-time 67 -> ~70%, Settings 96.6 -> ~97.5%). Previous: ui90-upstream-port fb4583c72a."
+ref = "task/GPU-16"
+sha = "4640c610f8"
+note = "2026-12-06 (GPU-16): task/GPU-16 4640c610f8 = DSP-05 d285922f13 + xrDecoded_.clear() in CommandBuffer::finish() + post-submit xrPublish + HM_YCBCR_SYNC=3 default + 96MB decoded-copy LRU + un-gated low-pool cacheDrop/heapTrim in maybeTrim + 5s XPC/daemon idle purge timer + UIApplication background purge + dc cvac on IOSurface Texture::replace/replaceSlices + sweetsurf10 BGRA remap descriptor guard + Measure 1x MSAA depth storeAction downgrade + buffer-refusal rate-limit/backoff; host 412/412+17/17+216/216 A635/A620. Previous: 2026-12-05 (DSP-05): task/DSP-05 d285922f13 = GPU-14 e8ad0d55c3 + native_adreno_transport display surface size queried from IOMobileFramebuffer/disp0 canvas-width/height (HM_GATE_FLAG_SURF override-only, dropped from /var/local/hmetal/env); host 412/412+17/17+216/216 A635/A620. Previous: 2026-12-05 (GPU-14): task/GPU-14 e8ad0d55c3 = GPU-13 1b215b0681 + integer air.render_target framebuffer fetch (air_to_nir.c uint/int/ushort/short/uchar/char + compiler.cpp lowerFbRead dest_type preservation for Rive Metal PLS in Spotify) + HM_ZERO_UNBOUND (default 0 in core, enabled globally via *:HM_ZERO_UNBOUND=1 in /var/local/hmetal/env: zero-fills/null-describes unbound optional non-vertex constant/device buffer slots in render.cpp and compute.cpp for SceneKit Measure and CoreML mediaanalysisd-service). Host 412/412+16/16+216/216 A635/A620. Previous: 2026-12-05 (GPU-13): task/GPU-13 1b215b0681 = GPU-08 b34d1c736e + Texture::plan validation in hakios_metal_texture_new_memoryless + HM_MSAA_FALLBACK for memoryless MSAA (fixes GPU-12 regression that dropped 13,194+ Maps draws with stencil-without-attachment while keeping 44.3 MB MSAA colour at 0 bytes) + immortal RAM mask cache checked before CompileTurn/translate() in knownControlMask/knownReadMask (eliminates 20-45 ms NIR uber-shader clone on HM_SPEC hits) + -[HakiosMetalDevice supportsSampleCount:] (1/2/4) and maxThreadgroupMemoryLength (32 KiB). Host 410/410+16/16+216/216 A635/A620, mosaic 16/16; Maps stencil refusals 21,765->0 (15.8 MB pool), Photos supportsSampleCount refusals 1->0, Safari 95.8% on-time (49.0 ms/s lost); v4 bench gpu13 vs gpu12-slumber (3x): open 86.0->90.6%, open2 55.4->73.0% (lost/s 348->241), close 94.5->96.9%, settings 98.4->98.9% (stalls 3->0), pages p95 44.4->33.3 ms (hitches 308->270), cc 82.4->83.0%. Previous: 2026-12-05 (GPU-08 Phase 2): task/GPU-08 b34d1c736e = GPU-12 dc8ac9d594 + HM_NONUNIFORM_TG=1 (true non-uniform compute dispatchThreads:threadsPerThreadgroup: via lazy NIR variant using params[4..6] for exact threadsPerGrid + barrier-safe OOB guard + supportsNonUniformThreadgroupSize) + opt-in A/B switches HM_APPLE3=0, HM_QUAD_OPS=0, HM_GMEM_FBREAD=0 (all three A/B-tested on phone and kept opt-in OFF: HM_APPLE3+HM_QUAD_OPS regressed v4 open2 55.4->38.8% and pages stalls 11->21 with no CI/MPS gain; HM_GMEM_FBREAD slowed CI +15.8%). Host 408/408+216/216 A635/A620, mosaic 16/16, on-device NU 13x7 PASS (0/91 bad, 0/165 OOB). Previous: 2026-12-04 (GPU-12): task/GPU-12 dc8ac9d594 = GPU-11 9f46e6e16d + GPU pool OOM volatile purge hook (PoolPurgeHook in newBuffer retries after purging MTLPurgeableStateVolatile resources) + HM_MEMLESS_LAZY=1 (zero-BO lazy allocation for MTLStorageModeMemoryless 2D/MSAA textures until first bind, eliminating Maps unused 58.4 MB/frame MSAA+depth allocations). Previous: 2026-12-04 (GPU-11): task/GPU-11 9f46e6e16d = GPU-10 eb335bd51f + real purgeable Metal memory (HM_PURGE=1, MTLPurgeableStateVolatile/Empty backing discard + immortal DISPATCH_SOURCE_TYPE_MEMORYPRESSURE handler) + HM_WAITER_SCHED=follow (hakios.metal.waiter upgrades to match submitting thread policy/prio > 37, e.g. policy 2 prio 54 in backboardd) + upstream backports (09c12530 immortal gFeMemo*, 9fb61a08 zero ATX watermark {0,0}). Previous: 2026-12-04 (GPU-10): task/GPU-10 eb335bd51f = GPU-06 fc166227a3 + Part 1 completion waiter QoS (529d602e: hakios.metal.waiter at QOS_CLASS_USER_INTERACTIVE) + Part 3 upstream backports (80dfcc2e computed AIR resource indices, 22e6af71 shader-read usage relaxation, d7170b7f buffer_holds_region + deferred refusal ordering, 46dae65a test). Previous: 2026-12-02 (GPU-06): task/GPU-06 fc166227a3 = f7f37f0357 + HM_VTMTS=0 default (VideoToolbox supportsFeatureSet: NO, avoiding Apple VTMTS AllowLowQualityScaling left-edge black-line offset bug and routing VTPixelTransferSession to NEON CPU: 1125x2436->787x1705 HQ 58.7->31.9 ms, 1080p 420v->BGRA 44.5->2.41 ms) + accurate kern.sweet_surf_coh log; paired with kern.sweet_surf_coh=2 in [sysctl]. Previous: 2026-12-02 (GPU-05): task/GPU-05 f7f37f0357 = ffac7d0edc + GPU-04 (switches off) + HM_UBWC_MEMLESS (plug-in: memoryless colour attachments compressed; on in the env). Home pass 6.87 -> 5.49 ms; v4 bench 3x interleaved (gpu05-memless0/1): pages on-time 74.8 -> 78.0%, gpu p50 8.1 -> 6.7 ms; CC 75.4 -> 77.9%, gpu p50 8.2 -> 7.1 ms; other phases equal. Previous: 2026-12-01 (GPU-03 cull fix): task/GPU-03 ffac7d0edc = GPU-01 188fa00d18 + HM_CULL pixel-centre rounding (CA dirty-rect fills culled under the wallpaper cover) + HM_PREFIX_DUMP (off). v4 bench gpu03-base vs gpu03-cullfix (3 runs each): pages on-time 66.7 -> 75.3%, CC 54.7 -> 76.0%, open 73.5 -> 80.6%. Previous: GPU-01 188fa00d18. 2026-12-01 (GPU-01 result): task/GPU-01 188fa00d18 = fb4583c72a (the previous default, ui90-upstream-port) + deferred blits (a3532ff1: cb_copy/fill/blit/mipmaps no longer syncAll under HM_DEFER) + the UBWC full fetch barrier (b3863fcc) + HM_GMEM_UBWC / HM_GMEM_ATEND (off by default) + ui90-memless (memoryless attachments, HM_MEMLESS, on in the env) + a notice when a VSC overflow turns binning off. Judged by the v4 bench (gpu01-v4-A..E, gpu01-final-C): neutral to slightly better than fb4583c72a (pages on-time 67 -> ~70%, Settings 96.6 -> ~97.5%). Previous: ui90-upstream-port fb4583c72a."
 restart = "backboardd"
 CFBundleIdentifier = "org.redfin.hakios-metal-bench"
 CFBundleVersion = "1"
-files = { HakiosMetal = "77e84ec07b5b2ed426426903a26a0ce7278f69dcc7758e31ab5f475fc7676e33", "Info.plist" = "4e5e31dbeee1dddbe8cee3b74cbe495dd24ffeb0849aeca21fc9b0405417aebe", "_CodeSignature/CodeResources" = "abcae016cd78ecd02d8106c3a45dc0765a95265dbde1d8299bd5ada32c332b58" }
+files = { HakiosMetal = "c9700a945fcd3a0d522d06a454572088c99904c1f5cb2ed5cd826affffa4e31b", "Info.plist" = "4e5e31dbeee1dddbe8cee3b74cbe495dd24ffeb0849aeca21fc9b0405417aebe", "_CodeSignature/CodeResources" = "851657a4bceabc3dcc3fe69816c2cfb9930a6259b95e7f1e2f147e03f52c4a4f" }
 
 [[bundle]]
 path = "/var/local/hmetal/lib/SweetMetal2.bundle"
@@ -1320,6 +1374,14 @@ target = "/var/local/bin/toybox-full"
 
 # Small config/flag/env files with their content (content wins; sha256 only for secret or redacted files: never their content).
 [[flag]]
+path = "/var/local/fairplay.key"
+secret = true
+sha256 = "aa6a060bf646616c44cc6c47f30348582f56a0f5028f317bda3248d7b17aa778"
+mode = "600"
+owner = "0:0"
+source_note = "Owner's 16-byte FairPlay account credential (secrets/README.md): never in git or state dumps (*.key redacted by sweetstate.sh)"
+
+[[flag]]
 path = "/var/local/abp-policy.conf"
 secret = true
 sha256 = "80bcf593e307952e4285dd337da6e0935d111fc5ea60908a7ea049e2bb340354"
@@ -1408,6 +1470,9 @@ HM_PREWARM=1
 #HM_CACHE_KEY=build
 *:HM_POOL_LOG=30
 
+# (GPU-14) tolerate unbound optional non-vertex constant/device buffer slots (SceneKit Measure, CoreML mediaanalysisd)
+*:HM_ZERO_UNBOUND=1
+
 # j1115 (2026-11-15): ws-hm-ubwc2 compressed render targets, folder-backdrop clean, -0.3 ms/fr pages, -0.6 cc
 # 2026-11-26: OFF again. This later line overrode the HM_UBWC_RT=0 at the top, so UBWC render targets stayed on; Gemini
 # traced the Control Center slider striping / App Library search-bar artefacts / dock flicker to UBWC_RT=1 (+ CA compression).
@@ -1419,65 +1484,59 @@ HM_UBWC_RT=0
 
 # k10-1116 profiling
 
-# k10-1116 7a
-HM_CULL=2
-HM_DEADFILL=2
-# k10-1116 7c base (clean CPU switches)
-HM_PLUG_FAST=1
-HM_DRAW_SKIP=all
-# k10-1116 7c
-backboardd:HM_RT_CACHE=48
-backboardd:HM_POOL_KEEP_MB=16
-HM_NOUC=1
-HM_XR_REUSE=1
+# 2026-12-04 (GPU-11): proven safe backboardd switches promoted globally (*:) so Maps, Safari, and all native Metal apps benefit.
+*:HM_CULL=2
+*:HM_DEADFILL=2
+*:HM_PLUG_FAST=1
+*:HM_DRAW_SKIP=all
+*:HM_NOUC=1
+*:HM_XR_REUSE=1
 # 2026-11-26 (hm-perf switch stack, Gemini Phase 2 continued; each checked on the phone, see claude/redfin-status-2026-11-25-hm-switch-stack.md).
 # HM_FETCH_ORDER=2 caused the App Library / Control Center diagonal blur split (no barrier after a non-fetching draw): 1 only.
 *:HM_CACHE_VERIFY=0
 *:HM_BLEND_OPT=1
-backboardd:HM_RT_CACHE=96
+backboardd:HM_RT_CACHE=32
+backboardd:HM_RT_CACHE_IDLE_S=10
 backboardd:HM_RT_CACHE_SLACK=100
+backboardd:HM_POOL_KEEP_MB=16
+*:HM_XR_VERIFY=0
+*:HM_XR_GPU_VERIFY=0
+*:HM_YCBCR_VERIFY=0
 HM_DEFER=1
 *:HM_PASS_FLUSH=lazy
 *:HM_PASS_STATIC=1
 *:HM_PASS_MERGE=1
 *:HM_FETCH_ORDER=1
-HM_GMEM=auto
+*:HM_GMEM=auto
 HM_GATE_FLAG=1
-# 2026-12-01 (GPU-01): memoryless attachments (MTLStorageModeMemoryless) kept in the tiles, never stored or made anew; pixel-identical (CC, App Library), v4 bench neutral to slightly better
-HM_MEMLESS=1
+# 2026-12-01 (GPU-01) & 2026-12-04 (GPU-11): memoryless attachments kept in tiles and UBWC-compressed globally (*:).
+*:HM_MEMLESS=1
+*:HM_UBWC_MEMLESS=1
 *:HM_SCRATCH_FOLD=1
 
-# 2026-11-26: Safari / WebKit.GPU smoothness (safari-nob3a8: bbd GPU 13.99->12.65 ms, mean interval 19.7->16.1 ms, swipe 4+v 15->10, 56-67 fps).
-# Keep HM_CA_B3A8=1 in backboardd/SpringBoard for App Library; disable in WebKit.GPU and set UBWC_RT=0 globally.
+# 2026-12-06 (GPU-16): Safari / WebKit.GPU on native HakiosMetal.
+# NEVER set HM_CA_B3A8=0 in Safari/WebKit (breaks alpha 'b3a8' tiles: plane 1 A8 stays 0x00 -> invisible UI/controls);
+# kernel sweetsurf10=1 also remaps Safari/WebKit 10-bit XR tile surfaces ('w30r','b3a8') to 1-plane 'BGRA'.
 *:HM_UBWC_RT=0
-com.apple.WebKit.GPU:HM_PLUG_FAST=1
-com.apple.WebKit.GPU:HM_NOUC=1
-com.apple.WebKit.GPU:HM_DEFER=1
-com.apple.WebKit.GPU:HM_XR_REUSE=1
 com.apple.WebKit.GPU:HM_RT_CACHE=24
 com.apple.WebKit.GPU:HM_RT_CACHE_SLACK=100
+com.apple.WebKit.GPU:HM_RT_CACHE_IDLE_S=10
 com.apple.WebKit.GPU:HM_POOL_KEEP_MB=8
 
-# ui90-xrenc: Maps all-texture recycling + lean CPU opts
+# ui90-xrenc + 2026-12-04 (GPU-11): Maps on native HakiosMetal (GMEM auto,128 + depth; RT_CACHE=64 fits the 42.2 MB MSAA + 14.1 MB depth targets to stop 1.5 GB/s pool thrash/OOM, IDLE_S=10 drops when backgrounded).
+Maps:HM_GMEM=auto,128
+Maps:HM_GMEM_DEPTH=1
 Maps:HM_TEX_CACHE_ALL=1
-Maps:HM_RT_CACHE=24
+Maps:HM_RT_CACHE=64
 Maps:HM_RT_CACHE_SLACK=100
+Maps:HM_RT_CACHE_IDLE_S=10
 Maps:HM_POOL_KEEP_MB=8
-Maps:HM_PLUG_FAST=1
-Maps:HM_NOUC=1
-Maps:HM_DEFER=1
-
+Maps:HM_BUF_CACHE=1
 
 HM_UBWC_DISPLAY=1
-# 2026-12-02 (GPU-05): memoryless colour attachments compressed (UBWC): CA's home pass draws into and fetches a
-# full-size memoryless BGRA8 attachment that sysmem keeps in memory; compressed: pass 6.87 -> 5.49 ms, pages on-time +3 pts
-HM_UBWC_MEMLESS=1
 
 # Fix CC slider striping + missing bottom + dock flicker: 0fc5f591 HM_TEX_CACHE omits width/height/rowBytes on fbTarget
 *:HM_TEX_CACHE=0
-
-# Phase 2.3: recycle Maps MTLBuffers safely in HM_RT_CACHE (zeroed on reuse)
-Maps:HM_BUF_CACHE=1
 
 # 2026-11-27 (Photos, p5-photos-gmemd128): its own full-screen 1125x2436 pass (depth/stencil, ~33 draws, 8.4 ms in
 # sysmem) into GMEM: pass GPU time 900 -> ~400 ms per 2 s, on-time frames 56% -> 74%, 4+-vsync frames 16 -> 0.
@@ -1507,10 +1566,9 @@ restart = "backboardd"
 [[flag]]
 path = "/var/local/mtl2-clients"
 content = """
-SpringBoard
-com.apple.WebKit.GPU
-MobileSafari
-hmbench
+# GPU-16: m2shim defaults every process to HakiosMetal; allow all (*) if m2shim ever routes a process to SweetMetal2
+# (prevents SweetMetal2 returning nil and stripping Metal from Maps/Photos/mediaserverd on a trip or m2-procs entry).
+*
 """
 mode = "644"
 restart = "backboardd"

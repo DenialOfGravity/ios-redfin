@@ -253,6 +253,12 @@ int cbPad() {
     return mode;
 }
 bool cbPadOn() { return cbPad() != 0; }
+// (redfin GPU-14) HM_ZERO_UNBOUND (default 0 in core): tolerate unbound non-vertex constant/device buffer slots
+// (e.g. SceneKit commonprofile_vert optional lights/fog buffer 1) by pushing zeros or emitting a null descriptor.
+bool zeroUnboundOn() {
+    const char* e = getenv("HM_ZERO_UNBOUND");
+    return e != nullptr && e[0] != 0 && atoi(e) != 0;
+}
 
 // what a padding is told once per program, stage and buffer (render::setNotice; stderr without one)
 void (*gNotice)(const char*) = nullptr;
@@ -290,6 +296,12 @@ bool pushedRanges(const Stage& s, const Bindings& b, std::vector<PushedRange>* o
             continue;
         }
         if (r.block >= b.buffers.size() || b.buffers[r.block].buffer == nullptr) {
+            if (zeroUnboundOn() && r.sizeDwords != 0 && r.sizeDwords % 4 == 0 && r.offsetVec4 + r.sizeDwords / 4 <= k.constlen) {
+                noticeOnce(key, s.kind, r.block,
+                           std::string("zero-unbound: ") + name() + " pushes " + n(r.sizeDwords * 4) + " zero bytes for unbound constant buffer " + n(r.block));
+                out->push_back(PushedRange{r.offsetVec4, r.sizeDwords / 4, 0, std::vector<uint32_t>(r.sizeDwords, 0u)});
+                continue;
+            }
             return refuse(why, name() + ": no buffer bound at index " + n(r.block) + " (its constant buffer)");
         }
         const Binding& x = b.buffers[r.block];
@@ -781,9 +793,10 @@ bool stageTextures(const Stage& fs, const Bindings& b, const RenderPass& pass, S
             return refuse(why, "texture " + n(t) + " is " + tex->info().name + " (" + elementOf(tex->info().element) + "); " + name + " reads it as texture2d<" +
                                    elementOf(kt.element) + ">");
         }
-        if ((tex->usage() & kTextureUsageRead) == 0) {
-            return refuse(why, "texture " + n(t) + " was made without shader-read usage; " + name + " samples it");
-        }
+        // (upstream 22e6af71) a texture made without shader-read usage is sampled all the same, as Apple's driver
+        // samples it -- Metal's validation layer alone holds a draw to the usage: PosterBoard's downsample_4_frag_lph
+        // samples a target it made as a render target only, and the draw was refused; a colour texture's layout here
+        // is the same whatever its usage
         TexConst d = tex->sampledDescriptor();
         memcpy(out->texWords[t], d.dword, sizeof d.dword);
         out->used.push_back(tex);
@@ -841,7 +854,7 @@ bool uboDescriptors(const Stage& s, const Bindings& b, uint64_t program, std::ve
             continue;
         }
         if (u >= b.buffers.size() || b.buffers[u].buffer == nullptr) {
-            if (u + 1 == s.k.numUbos) {
+            if (u + 1 == s.k.numUbos && !zeroUnboundOn()) {
                 return refuse(why, name() + ": no buffer bound at index " + n(u) + " (a constant buffer it indexes)");
             }
             out->push_back(0);
@@ -891,7 +904,7 @@ bool gfxIbos(const Stage& vs, const Bindings& vsb, const Stage& fs, const Bindin
                 // 1 is. The one that cannot be told from a read is the highest, refused as before; one below it gets
                 // turnip's null descriptor (all zeros, tu_descriptor_set.cc's nullDescriptor), which a load reads as 0
                 // and a store leaves alone, never another binding's memory.
-                if (tableSlot + 1 == s->k.numSsbos) {
+                if (tableSlot + 1 == s->k.numSsbos && !zeroUnboundOn()) {
                     return refuse(why, std::string(stageName(*s)) + ": no buffer bound at index " + n(slot) + " (a device buffer it addresses)");
                 }
                 out->count = std::max(out->count, tableSlot + 1);
@@ -2844,6 +2857,11 @@ static bool gmemUbwcOn() {
 
 static bool gmemDepthOn() {
     static const bool on = [] { const char* e = getenv("HM_GMEM_DEPTH"); return e != nullptr && atoi(e) != 0; }();
+    return on;
+}
+// (GPU-08) HM_GMEM_FBREAD=1 (default 0 for A/B): allow <=5-draw fbRead passes on small linear targets (<=8 tiles) into GMEM auto-tuner
+bool gmemFbreadOn() {
+    static const bool on = [] { const char* e = getenv("HM_GMEM_FBREAD"); return e != nullptr && atoi(e) != 0; }();
     return on;
 }
 
@@ -5298,7 +5316,9 @@ bool CommandBuffer::draw(const Program& program, const RenderPass& passGiven, co
         } else if (gmem && tuning_) {
             const uint32_t last = queue_.lastDraws(kind, ordinal);
             const uint32_t cls = last <= 1 ? 0 : last < 16 ? 1 : last < 64 ? 2 : last < 128 ? 3 : 4;
-            if (gmemAuto_ && last <= 5) {
+            const bool fbReadSmall = render::gmemFbreadOn() && program.fs.fbRead != 0 &&
+                                     pass.color0 != nullptr && !pass.color0->compressed() && plan.tiles() <= 8;
+            if (gmemAuto_ && last <= 5 && !fbReadSmall) {
                 gmem = false;
                 gmemWhy_ = "auto: its like had " + std::to_string(last) + " draws last time (5 or fewer: sysmem)";
             } else {
@@ -6241,12 +6261,12 @@ std::shared_ptr<CommandBuffer> CommandBuffer::xrDecodeDeferred() {
             for (XrLate& l : xrLate_) l.gpu = false;
         } else {
             gXrGpu[1]++;
-            // (redfin xrreuse) HM_XR_REUSE: later buffers take these copies as they are (the ring runs this buffer first);
-            // forgotten again if it fails
+            // (GPU-16) HM_XR_REUSE: publish xrDone after submit puts this decode buffer on the ring (xrPublish),
+            // closing the cross-thread window where another thread could sample the copy undecoded
             std::vector<std::shared_ptr<const Texture>> kept;
             for (XrLate& l : xrLate_) {
                 if (!l.gpu || !l.key.keyed) continue;
-                l.source->xrDone(l.copy, l.key);
+                xrPublish_.push_back(l);
                 kept.push_back(l.source);
             }
             if (!kept.empty()) {
@@ -6353,6 +6373,12 @@ void CommandBuffer::ycbcrPublish(bool sent) {
         for (YcLate& l : ycPublish_) l.source->ycbcrDone(l.copy, l.gen);
     }
     ycPublish_.clear();
+}
+void CommandBuffer::xrPublish(bool sent) {
+    if (sent) {
+        for (XrLate& l : xrPublish_) l.source->xrDone(l.copy, l.key);
+    }
+    xrPublish_.clear();
 }
 void CommandBuffer::setYcbcrGpuForTesting(int on) { gYcGpuForce = on; }
 void CommandBuffer::ycbcrStats(uint64_t out[8]) {

@@ -20,6 +20,9 @@
 #include "native_adreno_transport.hpp"
 
 #include <IOKit/IOKitLib.h>
+#if defined(__APPLE__)
+#include <CoreFoundation/CoreFoundation.h>
+#endif
 #include <mach/mach.h>
 #include <mach/mach_time.h>
 #include <IOSurface/IOSurfaceRef.h>   // (on Linux: tests/shim's)
@@ -47,6 +50,7 @@ namespace hakios::metal {
 
 namespace nativeadreno {
 void (*gCacheHook)(const void*, size_t, bool) = nullptr;
+bool (*gDisplaySizeHook)(uint32_t*, uint32_t*) = nullptr;
 }  // namespace nativeadreno
 
 namespace {
@@ -93,17 +97,75 @@ bool flushAfterLazy() {   // (read at every fence that passes with work to flush
     const char* e = getenv("HM_FLUSH_AFTER");
     return e != nullptr && strcmp(e, "lazy") == 0;
 }
-// the display surfaces' size: HM_FLUSH_AFTER_SURF, else HM_GATE_FLAG_SURF, else 1125x2436 (WxH)
-void displaySurfaceSize(const char* first, uint32_t* w, uint32_t* h) {
-    *w = 1125, *h = 2436;
+#if defined(__APPLE__)
+bool readRegU32(io_registry_entry_t entry, CFStringRef key, uint32_t* out) {
+    CFTypeRef prop = IORegistryEntrySearchCFProperty(
+        entry, kIOServicePlane, key, kCFAllocatorDefault,
+        kIORegistryIterateRecursively | kIORegistryIterateParents);
+    if (prop == nullptr) return false;
+    bool ok = false;
+    if (CFGetTypeID(prop) == CFDataGetTypeID()) {
+        auto data = static_cast<CFDataRef>(prop);
+        if (CFDataGetLength(data) >= 4) {
+            uint32_t v = 0;
+            memcpy(&v, CFDataGetBytePtr(data), sizeof(v));
+            if (v > 0) {
+                *out = v;
+                ok = true;
+            }
+        }
+    } else if (CFGetTypeID(prop) == CFNumberGetTypeID()) {
+        int32_t v = 0;
+        if (CFNumberGetValue(static_cast<CFNumberRef>(prop), kCFNumberSInt32Type, &v) && v > 0) {
+            *out = static_cast<uint32_t>(v);
+            ok = true;
+        }
+    }
+    CFRelease(prop);
+    return ok;
+}
+#endif
+
+// (DSP-05) Query the system's presented display canvas size from IOMobileFramebuffer's provider (/arm-io/disp0
+// canvas-width/canvas-height, the same properties IOMobileFramebuffer.framework reads) without opening a user client
+// (closing an IOMobileFramebufferUserClient from backboardd would trip wakefix 1264).
+bool querySystemDisplaySize(uint32_t* w, uint32_t* h) {
+    if (nativeadreno::gDisplaySizeHook != nullptr) {
+        uint32_t sw = 0, sh = 0;
+        if (nativeadreno::gDisplaySizeHook(&sw, &sh) && sw > 0 && sh > 0) {
+            *w = sw, *h = sh;
+            return true;
+        }
+        return false;
+    }
+#if defined(__APPLE__)
+    io_service_t fb = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("IOMobileFramebuffer"));
+    if (fb == 0) return false;
+    uint32_t sw = 0, sh = 0;
+    const bool ok = readRegU32(fb, CFSTR("canvas-width"), &sw) && readRegU32(fb, CFSTR("canvas-height"), &sh);
+    IOObjectRelease(fb);
+    if (ok && sw > 0 && sh > 0) {
+        *w = sw, *h = sh;
+        return true;
+    }
+#else
+    (void)w;
+    (void)h;
+#endif
+    return false;
+}
+
+// Explicit env override: HM_FLUSH_AFTER_SURF (if named), else HM_GATE_FLAG_SURF (WxH).
+bool displaySurfaceSizeEnv(const char* first, uint32_t* w, uint32_t* h) {
     for (const char* name : {first, "HM_GATE_FLAG_SURF"}) {
         const char* sz = name != nullptr ? getenv(name) : nullptr;
         unsigned a = 0, b = 0;
-        if (sz != nullptr && sscanf(sz, "%ux%u", &a, &b) == 2) {
+        if (sz != nullptr && sscanf(sz, "%ux%u", &a, &b) == 2 && a > 0 && b > 0) {
             *w = a, *h = b;
-            return;
+            return true;
         }
     }
+    return false;
 }
 
 // (redfin xnu 1314) kernel-owned IOSurface cache coherency. kern.sweet_surf_coh = 1 (read once per process; absent on
@@ -622,13 +684,27 @@ private:
     // bits is left out (bit 0 alone, which gate 1|2 reads as before); bits 1-7 stay zero.
     static constexpr uint32_t kSubmitFlagWritesDisplay = 1u;
     static constexpr uint32_t kSubmitSurfaceShift = 8;
+    bool sysDisplayQueried_ = false;
+    uint32_t sysDisplayW_ = 1125, sysDisplayH_ = 2436;
+    void resolveDisplaySurfaceSize(const char* first, uint32_t* w, uint32_t* h) {
+        if (displaySurfaceSizeEnv(first, w, h)) return;
+        if (!sysDisplayQueried_) {
+            sysDisplayQueried_ = true;
+            uint32_t sw = 0, sh = 0;
+            if (querySystemDisplaySize(&sw, &sh)) {
+                sysDisplayW_ = sw, sysDisplayH_ = sh;
+            }
+        }
+        *w = sysDisplayW_, *h = sysDisplayH_;
+    }
+
     bool gateFlagRefused_ = false;
     uint32_t gateFlagged_ = 0, gateBare_ = 0;
     uint32_t gateFlag(const MsmSubmitBo* bos, const std::vector<Bo*>& named, uint32_t n) {
         const char* e = getenv("HM_GATE_FLAG");
         if (gateFlagRefused_ || e == nullptr || atoi(e) == 0) return 0;
         uint32_t w = 1125, h = 2436;
-        displaySurfaceSize(nullptr, &w, &h);
+        resolveDisplaySurfaceSize(nullptr, &w, &h);
         for (uint32_t i = 0; i < n; i++) {
             const Bo* b = named[i];
             if ((bos[i].flags & kSubmitBoWrite) == 0 || !b->imported || b->surface == nullptr) continue;
@@ -832,7 +908,7 @@ private:
         std::vector<std::pair<void*, uint64_t>> ranges;
         const bool lazy = flushAfterLazy();
         uint32_t dw = 0, dh = 0;
-        if (lazy) displaySurfaceSize("HM_FLUSH_AFTER_SURF", &dw, &dh);
+        if (lazy) resolveDisplaySurfaceSize("HM_FLUSH_AFTER_SURF", &dw, &dh);
         for (auto& [h, b] : bos_) {
             if (b.imported && fencePassed(b.writeFence, passedFence_)) {
                 if (lazy && b.surface != nullptr && IOSurfaceGetWidth(b.surface) == dw && IOSurfaceGetHeight(b.surface) == dh) {

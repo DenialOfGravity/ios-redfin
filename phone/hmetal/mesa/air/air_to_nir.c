@@ -1168,6 +1168,68 @@ md_key_int(const struct air_md *node, const char *key, uint64_t *out)
    return i >= 0 && md_int(node, i + 1, out);
 }
 
+/* (upstream 80dfcc2e) The global an `air.location_index` names instead of a number, as its index in
+ * the module's list, or -1: the shape of a resource whose index is a function of
+ * the pipeline's function constants (`!"air.location_index", ptr addrspace(2)
+ * @_ZL33__metal_implicit_attr_int_expr_86, i32 1`), which an air.static_init
+ * computes and stores. md_key_int reads no number there and the index stayed 0,
+ * so all ten textures of VideoToolbox's VTMTSComputeFunction1x1 were texture 0
+ * and the pipeline was refused as one that both samples and stores through it.
+ */
+static const struct air_md *md_key_node(const struct air_md *node, const char *key);
+
+static int
+md_op_global(const struct air_module *m, const struct air_md *node, unsigned i)
+{
+   if (!node || i >= node->num_ops || !node->ops[i] || node->ops[i]->kind != AIR_MD_VALUE ||
+       !node->ops[i]->value || node->ops[i]->value->kind != AIR_VALUE_GLOBAL)
+      return -1;
+   for (unsigned g = 0; g < m->num_globals; g++) {
+      if (&m->globals[g]->base == node->ops[i]->value)
+         return (int)g;
+   }
+   return -1;
+}
+
+static int
+md_key_global(const struct air_module *m, const struct air_md *node, const char *key)
+{
+   int i = md_key(node, key);
+   return i < 0 ? -1 : md_op_global(m, node, (unsigned)i + 1);
+}
+
+/* Remember that RESOURCE (bound as PARAM) takes its index from the global NODE's
+ * location names, or exists only when its air.function_constant predicate
+ * (`!{ptr @__metal_implicit_fc_pred_N, !"bool", !"name"}`) holds, when either
+ * is so; false only when there are more of them than are served. */
+static bool
+note_computed_location(struct air_ctx *c, const struct air_md *node, unsigned param,
+                       const struct air_resource *resource)
+{
+   int g = md_key_global(c->m, node, "air.location_index");
+   /* (the predicate matters only beside a computed index: an argument with a numbered index that a false predicate
+    * gates is kept -- QuartzCore's fixed_frag reads such buffers whatever its unsupplied constants say, and taking
+    * them out of the interface left its body with a UBO past num_ubos) */
+   int pred = g >= 0 ? md_op_global(c->m, md_key_node(node, "air.function_constant"), 0) : -1;
+   if (g < 0 || !resource)
+      return true;
+   if (resource->kind == AIR_RESOURCE_THREADGROUP_BUFFER) {
+      /* its index chose tg_param_plus1 already */
+      air_error(c, "interface: a threadgroup buffer whose air.location_index is computed");
+      return false;
+   }
+   if (c->num_computed_locations >= ARRAY_SIZE(c->computed_locations)) {
+      air_error(c, "interface: more than %u resources whose air.location_index is computed",
+                (unsigned)ARRAY_SIZE(c->computed_locations));
+      return false;
+   }
+   c->computed_locations[c->num_computed_locations++] = (struct air_computed_location) {
+      .param = param, .global = g, .predicate = pred,
+      .resource = (unsigned)(resource - c->info->resources),
+   };
+   return true;
+}
+
 /* the operand after the key, when it is a nested node: the shape Apple uses for
  * a key whose value is itself a list, as `air.function_constant` is
  * (`!{ptr @__metal_implicit_fc_pred_6, !"bool", !"vtx_attr_has_texcoords"}`)
@@ -2213,9 +2275,9 @@ translate_input(struct air_ctx *c, const struct air_md *node, unsigned *next_var
       default:
          return air_error(c, "interface: a buffer in address space %u", (unsigned)as);
       }
-      add_resource(c, rk, index, size, read, write, param, node);
+      struct air_resource *r = add_resource(c, rk, index, size, read, write, param, node);
       c->params[param] = air_val_ptr(c, p);
-      return true;
+      return note_computed_location(c, node, param, r);
    }
 
    if (md_key(node, "air.indirect_buffer") >= 0)
@@ -2235,19 +2297,19 @@ translate_input(struct air_ctx *c, const struct air_md *node, unsigned *next_var
          .binding = index,
          .is_image = write,
       };
-      add_resource(c, write ? AIR_RESOURCE_IMAGE : AIR_RESOURCE_TEXTURE, index, 0,
-                   sample || read, write, param, node);
+      struct air_resource *r = add_resource(c, write ? AIR_RESOURCE_IMAGE : AIR_RESOURCE_TEXTURE, index, 0,
+                                            sample || read, write, param, node);
       c->params[param] = air_val_ptr(c, p);
-      return true;
+      return note_computed_location(c, node, param, r);
    }
 
    if (md_key(node, "air.sampler") >= 0) {
       uint64_t index = 0;
       md_key_int(node, "air.location_index", &index);
       struct air_ptr p = { .class = AIR_PTR_SAMPLER, .binding = index };
-      add_resource(c, AIR_RESOURCE_SAMPLER, index, 0, true, false, param, node);
+      struct air_resource *r = add_resource(c, AIR_RESOURCE_SAMPLER, index, 0, true, false, param, node);
       c->params[param] = air_val_ptr(c, p);
-      return true;
+      return note_computed_location(c, node, param, r);
    }
 
    /* A TILE SHADER's imageblock. Named here rather than left to the catch-all
@@ -2437,18 +2499,24 @@ translate_input(struct air_ctx *c, const struct air_md *node, unsigned *next_var
          return air_error(c, "interface: an air.render_target input without a target");
       if (n >= MAX_DRAW_BUFFERS)
          return air_error(c, "interface: air.render_target input %u", (unsigned)n);
-      /* Only a float target. The lowering hands back floats converted from the
-       * attachment's format, so an int4 or uint4 `[[color(n)]]` would arrive as the
-       * wrong value rather than the wrong type -- and nothing would say so. The corpus
-       * declares float4, half4 and float and nothing else, so the refusal is a guard on
-       * a case not yet seen rather than a gap with modules behind it.
+      /* Float or integer render-target fetch (GPU-14: Rive Metal PLS reads uint
+       * [[color(1..3)]] alongside half4 [[color(0)]]). dest_type carries the signed/
+       * unsigned/float class so compiler.cpp's lowerFbRead emits isam with the
+       * matching type instead of float-converting integer attachment bits.
        */
+      const struct air_type *sc = air_type_scalar(t);
+      bool is_flt = air_type_is_float(sc);
+      bool is_int = sc->kind == AIR_TYPE_INT;
       unsigned bits = air_nir_bit_size(c, t);
-      if (!air_type_is_float(air_type_scalar(t)) || (bits != 16 && bits != 32)) {
-         const char *tn = md_key_str(node, "air.arg_type_name");
+      const char *tn = md_key_str(node, "air.arg_type_name");
+      if ((!is_flt && !is_int) ||
+          (is_flt && bits != 16 && bits != 32) ||
+          (is_int && bits != 8 && bits != 16 && bits != 32)) {
          return air_error(c, "interface: an air.render_target input of type %s",
                           tn ? tn : "?");
       }
+      nir_alu_type dtype = is_flt ? nir_type_float32
+                                  : (tn && tn[0] == 'u') ? nir_type_uint32 : nir_type_int32;
 
       nir_io_semantics sem = {
          .location = FRAG_RESULT_DATA0 + n,
@@ -2463,13 +2531,18 @@ translate_input(struct air_ctx *c, const struct air_md *node, unsigned *next_var
          .fb_fetch_output_coherent = true,
       };
       nir_def *fetched = nir_load_output(&c->b, 4, 32, nir_imm_int(&c->b, 0),
-                                         .dest_type = nir_type_float32,
+                                         .dest_type = dtype,
                                          .io_semantics = sem);
       unsigned want = air_nir_components(t);
       if (want < 4)
          fetched = nir_trim_vector(&c->b, fetched, want);
       if (bits == 16)
-         fetched = nir_f2f16(&c->b, fetched);
+         fetched = is_flt ? nir_f2f16(&c->b, fetched)
+                          : (dtype == nir_type_uint32 ? nir_u2u16(&c->b, fetched)
+                                                      : nir_i2i16(&c->b, fetched));
+      else if (bits == 8)
+         fetched = dtype == nir_type_uint32 ? nir_u2u8(&c->b, fetched)
+                                            : nir_i2i8(&c->b, fetched);
 
       /* nir_shader_gather_info does not run on this path -- ir3 calls it only for a
        * binning variant -- so what it would have set from the intrinsic
@@ -6331,6 +6404,59 @@ materialise_globals(struct air_ctx *c)
  * this is where a function constant turns into the program-scope variable the
  * body reads (AV1SW computes kPixelShift from kBitDepth that way).
  */
+/* (upstream 80dfcc2e) The resources note_computed_location bound at index 0, given their indices:
+ * the values the air.static_init stored into the globals their locations name,
+ * which plan_global_folding let fold and the store's translation found constant
+ * (they are arithmetic on function constants). And the resources whose
+ * air.function_constant predicate folded to false are dropped from the
+ * interface, because VideoToolbox gives ~0 to the textures a transfer does not
+ * use. Run once the static initialisers have run, before the body is translated.
+ */
+static const struct air_global_plan *
+folded_global(struct air_ctx *c, int global)
+{
+   const struct air_global_plan *gpl = c->global_plan && global >= 0 ? &c->global_plan[global] : NULL;
+   return gpl && gpl->fold && gpl->known ? gpl : NULL;
+}
+
+static bool
+resolve_computed_locations(struct air_ctx *c)
+{
+   unsigned removed = 0;
+
+   for (unsigned i = 0; i < c->num_computed_locations; i++) {
+      const struct air_computed_location *l = &c->computed_locations[i];
+      const unsigned ri = l->resource - removed;
+      struct air_resource *r = &c->info->resources[ri];
+      const struct air_global_plan *pred = folded_global(c, l->predicate);
+
+      if (pred && pred->bits == 0) {
+         memmove(r, r + 1, (c->info->num_resources - ri - 1) * sizeof(*r));
+         c->info->num_resources--;
+         removed++;
+         continue;
+      }
+      const struct air_global_plan *gpl = folded_global(c, l->global);
+      const char *gname = c->m->globals[l->global]->base.name;
+      if (!gpl) {
+         air_note(c, "%s's air.location_index is the value of %s, which %s: bound at 0",
+                  r->name ? r->name : "a resource", gname ? gname : "a global",
+                  c->global_plan && c->global_plan[l->global].fold
+                     ? "its air.static_init does not make a constant (a function constant it reads "
+                       "was not supplied?)"
+                     : "is not a variable only an air.static_init stores");
+         continue;
+      }
+      if (gpl->bits >= 128)
+         return air_error(c, "interface: %s's air.location_index comes to %llu, past the 128 "
+                             "resources of a kind Metal has",
+                          r->name ? r->name : "a resource", (unsigned long long)gpl->bits);
+      r->index = (unsigned)gpl->bits;
+      c->params[l->param]->ptr.binding = (unsigned)gpl->bits;
+   }
+   return true;
+}
+
 static void
 run_static_initializers(struct air_ctx *c)
 {
@@ -6688,6 +6814,8 @@ air_to_nir(void *mem_ctx, const void *bitcode, size_t size, const char *entry_po
       materialise_globals(&c);
    if (!c.error[0])
       run_static_initializers(&c);
+   if (!c.error[0])
+      resolve_computed_locations(&c);
 
    if (!c.error[0]) {
       if (stitch) {

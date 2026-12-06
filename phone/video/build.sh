@@ -24,11 +24,11 @@ $CC $W -o out/venusctl venusctl.c venus_core.c venus_rails.c venus_h264.c venus_
 sign out/venusctl
 $CC $W -o out/venusd venusd.c venus_core.c venus_rails.c venus_h264.c venus_hevc.c pmem.c smmu.c venus_vmmu.c -framework CoreFoundation -framework IOSurface
 sign out/venusd
-$CC $W -o out/venusc venusc.c venus_h264.c venus_hevc.c -framework CoreFoundation -framework CoreVideo -framework IOSurface
+$CC $W -o out/venusc venusc.c venus_h264.c venus_hevc.c -framework CoreFoundation -framework CoreVideo -framework IOSurface -framework IOKit
 sign out/venusc
 $CC -O2 -Wall -dynamiclib -install_name /System/Library/VideoDecoders/ExampleIPB.videodecoder -o out/vtstub.dylib vtstub.c
 $CC $W -dynamiclib -install_name /System/Library/VideoDecoders/ExampleIPB.videodecoder \
-	-framework CoreFoundation -framework CoreMedia -framework CoreVideo -framework IOSurface -framework VideoToolbox \
+	-framework CoreFoundation -framework CoreMedia -framework CoreVideo -framework IOSurface -framework VideoToolbox -framework IOKit \
 	-o out/vtvenus.dylib vtvenus.c venus_hevc.c
 for f in vtstub vtvenus; do
 	sign out/$f.dylib
@@ -36,7 +36,7 @@ for f in vtstub vtvenus; do
 done
 # ws-vt-venc: the VideoToolbox hardware encoder (venusd client; registered by VTVenusEncRegister) and its test tool
 $CC $W -dynamiclib -install_name /var/local/lib/vtvenc.dylib \
-	-framework CoreFoundation -framework CoreMedia -framework CoreVideo -framework IOSurface -framework VideoToolbox \
+	-framework CoreFoundation -framework CoreMedia -framework CoreVideo -framework IOSurface -framework VideoToolbox -framework IOKit \
 	-o out/vtvenc.dylib vtvenc.c
 sign out/vtvenc.dylib
 nm -gU out/vtvenc.dylib 2>/dev/null | grep -q '_VTVenusEncRegister' || { echo "vtvenc: no VTVenusEncRegister export"; exit 1; }

@@ -134,4 +134,125 @@ sweet_vmmu_unpin(void *pin)
 	}
 	IODelete(p, SweetVmmuPin, 1);
 }
+
+extern "C" void *
+sweet_vmmu_alloc_kbuf(uint64_t len, void **kva_out, int *err)
+{
+	if (!len || len > (256ULL << 20)) {
+		if (err) *err = 22;     /* EINVAL */
+		return NULL;
+	}
+	uint64_t alen = (len + 0x3fffULL) & ~0x3fffULL;
+	IOBufferMemoryDescriptor *md = IOBufferMemoryDescriptor::inTaskWithOptions(
+	    kernel_task, kIODirectionInOut, (mach_vm_size_t)alen, page_size);
+	if (md == NULL) {
+		if (err) *err = 12;     /* ENOMEM */
+		return NULL;
+	}
+	void *kva = md->getBytesNoCopy();
+	if (kva == NULL) {
+		md->release();
+		if (err) *err = 12;
+		return NULL;
+	}
+	bzero(kva, (size_t)alen);
+	if (md->prepare() != kIOReturnSuccess) {
+		md->release();
+		if (err) *err = 14;     /* EFAULT */
+		return NULL;
+	}
+	SweetVmmuPin *p = IONew(SweetVmmuPin, 1);
+	if (p == NULL) {
+		md->complete();
+		md->release();
+		if (err) *err = 12;
+		return NULL;
+	}
+	p->md = md;
+	p->surface = NULL;
+	p->offset = 0;
+	p->prepared = true;
+	if (kva_out) {
+		*kva_out = kva;
+	}
+	return p;
+}
+
+struct sweet_venus_surf_info {
+	void *handle;
+	uint8_t *kva;
+	uint32_t width, height, pixel_format, alloc_size, plane_count;
+	struct {
+		uint32_t width, height, bytes_per_row, offset, size;
+	} plane[2];
+};
+
+extern "C" int
+sweet_venus_surf_acquire(uint32_t id, struct sweet_venus_surf_info *out)
+{
+	if (out == NULL || id == 0) {
+		return 22;      /* EINVAL */
+	}
+	bzero(out, sizeof(*out));
+	SweetSurface *s = sweet_surface_copy(id);
+	if (s == NULL || s->memory == NULL) {
+		OSSafeReleaseNULL(s);
+		return 2;       /* ENOENT */
+	}
+	uintptr_t kva = s->kernelAddress();
+	if (kva == 0) {
+		s->release();
+		return 12;      /* ENOMEM */
+	}
+	out->handle = s;
+	out->kva = (uint8_t *)kva;
+	out->width = s->width;
+	out->height = s->height;
+	out->pixel_format = s->pixelFormat;
+	out->alloc_size = s->allocSize;
+	out->plane_count = s->planeCount;
+	for (uint32_t i = 0; i < 2 && i < s->planeCount; i++) {
+		out->plane[i].width = s->planes[i].width;
+		out->plane[i].height = s->planes[i].height;
+		out->plane[i].bytes_per_row = s->planes[i].bytesPerRow;
+		out->plane[i].offset = s->planes[i].offset;
+		out->plane[i].size = s->planes[i].size;
+	}
+	return 0;
+}
+
+extern "C" void
+sweet_venus_surf_lock(void *handle, bool read_only)
+{
+	SweetSurface *s = (SweetSurface *)handle;
+	if (s == NULL) {
+		return;
+	}
+	sweet_surface_coh_lock(s, read_only ? 1u : 0u);
+}
+
+extern "C" void
+sweet_venus_surf_unlock(void *handle, bool read_only)
+{
+	SweetSurface *s = (SweetSurface *)handle;
+	if (s == NULL) {
+		return;
+	}
+	sweet_surface_coh_unlock(s, read_only);
+	if (!read_only && s->state != NULL) {
+		uint8_t *st = (uint8_t *)s->state->getBytesNoCopy();
+		if (st != NULL) {
+			OSIncrementAtomic((volatile SInt32 *)(st + 0xc));
+		}
+	}
+}
+
+extern "C" void
+sweet_venus_surf_release(void *handle)
+{
+	SweetSurface *s = (SweetSurface *)handle;
+	if (s != NULL) {
+		s->release();
+	}
+}
 #endif /* ARM64_BOARD_CONFIG_SWEET */

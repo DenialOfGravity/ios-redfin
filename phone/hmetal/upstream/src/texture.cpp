@@ -2,7 +2,7 @@
 #include "hakios-metal/render.hpp"
 
 #ifndef HM_YCBCR_SYNC_DEFAULT
-#define HM_YCBCR_SYNC_DEFAULT 0   // (redfin hm-ycsync) HM_YCBCR_SYNC unset: as hmyc until the phone check
+#define HM_YCBCR_SYNC_DEFAULT 3   // (GPU-16) HM_YCBCR_SYNC default 3 (ring reuse + post-submit publish; 0 = legacy)
 #endif
 
 #include <algorithm>
@@ -36,6 +36,20 @@ void ubwcMadeCounts(uint64_t out[2]) {
 
 // (ws-hm-ubwc2) HM_UBWC_MIN / HM_UBWC_ALIGN / HM_UBWC_FETCH / HM_UBWC_ZERO / HM_UBWC_LOG (texture.hpp)
 namespace {
+std::atomic<uint64_t> gDecodeUseSeq{1};
+
+uint64_t decodedCopyCacheBudgetBytes() {
+    static const uint64_t b = [] {
+        const char* e = getenv("HM_DECODE_CACHE_MB");
+        if (e != nullptr && e[0] != 0) {
+            const long v = strtol(e, nullptr, 0);
+            return v <= 0 ? 0ull : uint64_t(v) << 20;
+        }
+        return 96ull << 20;   // (GPU-16) 96 MB soft cap across XR + YCbCr decoded copies (e.g. 2x 4K or ~5x Safari XR)
+    }();
+    return b;
+}
+
 UbwcRules rulesFromEnvironment() {
     UbwcRules r;
     if (const char* e = getenv("HM_UBWC_MIN"); e != nullptr && e[0] != 0) {
@@ -566,6 +580,7 @@ std::shared_ptr<Texture> Texture::xrDecode(Gpu& gpu, std::string* why, bool now)
 }
 
 std::shared_ptr<Texture> Texture::xrCopyFor(Gpu& gpu, std::string* why) const {
+    xrUseSeq_.store(gDecodeUseSeq.fetch_add(1, std::memory_order_relaxed), std::memory_order_relaxed);
     if (xrReuseMode() != 0) xrForget();   // (redfin xrreuse) a slot rewritten here is no longer the kept one
     const uint32_t slot = xrNext_.fetch_add(1) & 1;
     std::shared_ptr<Texture>& copy = xrCopy_[slot];
@@ -573,6 +588,10 @@ std::shared_ptr<Texture> Texture::xrCopyFor(Gpu& gpu, std::string* why) const {
     // rewritten under the GPU: two slots were not enough with three buffers in flight -- a new copy then
     if (copy != nullptr && copy.use_count() > 1) copy = nullptr;
     if (copy == nullptr) {
+        if (const uint64_t budget = decodedCopyCacheBudgetBytes(); budget != 0) {
+            const uint64_t want = uint64_t(desc_.width) * desc_.height * 8ull;
+            purgeDecodedCopies(budget > want ? budget - want : 1ull, this);
+        }
         TextureDesc d;
         d.format = PixelFormat::kRGBA16Float;
         d.width = desc_.width;
@@ -634,6 +653,7 @@ std::shared_ptr<Texture> Texture::xrDecodeReuse(Gpu& gpu, bool* decode, XrReuseK
             key->keyed = true;
         }
     }
+    xrUseSeq_.store(gDecodeUseSeq.fetch_add(1, std::memory_order_relaxed), std::memory_order_relaxed);
     std::lock_guard<std::mutex> g(xrReuseLock_);
     const bool same = key->keyed && xrDoneSlot_ >= 0 && xrDone_.keyed && xrDone_.seed == key->seed && xrDone_.epoch == key->epoch &&
                       xrCopy_[xrDoneSlot_] != nullptr;
@@ -650,6 +670,10 @@ std::shared_ptr<Texture> Texture::xrDecodeReuse(Gpu& gpu, bool* decode, XrReuseK
     std::shared_ptr<Texture>& copy = xrCopy_[slot];
     if (copy != nullptr && copy.use_count() > 1) copy = nullptr;
     if (copy == nullptr) {
+        if (const uint64_t budget = decodedCopyCacheBudgetBytes(); budget != 0) {
+            const uint64_t want = uint64_t(desc_.width) * desc_.height * 8ull;
+            purgeDecodedCopies(budget > want ? budget - want : 1ull, this);
+        }
         TextureDesc d;
         d.format = PixelFormat::kRGBA16Float;
         d.width = desc_.width;
@@ -1472,6 +1496,16 @@ bool Texture::replace(uint32_t level, uint32_t x, uint32_t y, uint32_t w, uint32
     for (uint32_t r = 0; r < blocksDown(*info_, h); r++) {
         memcpy(dst + uint64_t(r) * L.pitch, src + uint64_t(r) * bytesPerRow, row);
     }
+#if defined(__aarch64__)
+    if (surface_ != 0) {
+        for (uint32_t r = 0; r < blocksDown(*info_, h); r++) {
+            uintptr_t a = reinterpret_cast<uintptr_t>(dst + uint64_t(r) * L.pitch) & ~uintptr_t(63);
+            const uintptr_t end = reinterpret_cast<uintptr_t>(dst + uint64_t(r) * L.pitch) + row;
+            for (; a < end; a += 64) __asm__ volatile("dc cvac, %0" ::"r"(a) : "memory");
+        }
+    }
+    __asm__ volatile("dsb sy" ::: "memory");   // (GPU-16) drain CPU WC store buffer / dc cvac before cross-thread GPU submit
+#endif
     if (buffer_ != nullptr) buffer_->bumpWriteGen();
     return true;
 }
@@ -1544,9 +1578,43 @@ bool Texture::replaceSlices(uint32_t level, uint32_t x, uint32_t y, uint32_t z, 
     for (uint32_t s = 0; s < d; s++) {
         auto* dst = static_cast<uint8_t*>(contents()) + L.offset + (uint64_t(z) + s) * sliceBytes() + uint64_t(y) * L.pitch + uint64_t(x) * info_->bytesPerPixel;
         auto* src = static_cast<const uint8_t*>(bytes) + uint64_t(s) * bytesPerImage;
-        for (uint32_t r = 0; r < h; r++) memcpy(dst + uint64_t(r) * L.pitch, src + uint64_t(r) * bytesPerRow, row);
+        for (uint32_t r = 0; r < h; r++) {
+            memcpy(dst + uint64_t(r) * L.pitch, src + uint64_t(r) * bytesPerRow, row);
+#if defined(__aarch64__)
+            if (surface_ != 0) {
+                uintptr_t a = reinterpret_cast<uintptr_t>(dst + uint64_t(r) * L.pitch) & ~uintptr_t(63);
+                const uintptr_t end = reinterpret_cast<uintptr_t>(dst + uint64_t(r) * L.pitch) + row;
+                for (; a < end; a += 64) __asm__ volatile("dc cvac, %0" ::"r"(a) : "memory");
+            }
+#endif
+        }
     }
+#if defined(__aarch64__)
+    __asm__ volatile("dsb sy" ::: "memory");   // (GPU-16) drain CPU WC store buffer / dc cvac before cross-thread GPU submit
+#endif
+    if (buffer_ != nullptr) buffer_->bumpWriteGen();
     return true;
+}
+
+bool Texture::sourceBytes(uint32_t w, uint32_t h, uint32_t d, uint64_t bytesPerRow, uint64_t bytesPerImage, uint64_t* out) const {
+    *out = 0;
+    if (d == 0 && staging_ != nullptr) return staging_->sourceBytes(w, h, d, bytesPerRow, bytesPerImage, out);
+    if (w == 0 || h == 0) return true;
+    if (d == 0 && info_->pvrtcBpp != 0) {
+        const uint32_t bw = info_->pvrtcBpp == 2 ? 8 : 4, bh = 4;
+        const uint32_t wb = std::max<uint32_t>((w + bw - 1) / bw, 2), hb = std::max<uint32_t>((h + bh - 1) / bh, 2);
+        uint64_t last = 0;
+        for (uint32_t by = 0; by < hb; by++) {
+            for (uint32_t bx = 0; bx < wb; bx++) last = std::max<uint64_t>(last, pvrtcTwiddle(bx, by, wb, hb));
+        }
+        *out = 8 * (last + 1);
+        return true;
+    }
+    const uint64_t rows = d == 0 ? blocksDown(*info_, h) : h;
+    const uint64_t row = d == 0 ? uint64_t(blocksAcross(*info_, w)) * info_->bytesPerPixel : uint64_t(w) * info_->bytesPerPixel;
+    uint64_t images = 0, lines = 0;
+    return !__builtin_mul_overflow(uint64_t(d == 0 ? 0 : d - 1), bytesPerImage, &images) && !__builtin_mul_overflow(rows - 1, bytesPerRow, &lines) &&
+           !__builtin_add_overflow(images, lines, out) && !__builtin_add_overflow(*out, row, out);
 }
 
 bool Texture::readSlices(uint32_t level, uint32_t x, uint32_t y, uint32_t z, uint32_t w, uint32_t h, uint32_t d, void* bytes, uint64_t bytesPerRow,
@@ -2082,6 +2150,7 @@ void Texture::ycbcrCopyStats(uint64_t out[4]) {
 }
 
 std::shared_ptr<Texture> Texture::ycbcrCopyFor(Gpu& gpu, bool* decode, uint64_t* gen, std::string* why) const {
+    ycUseSeq_.store(gDecodeUseSeq.fetch_add(1, std::memory_order_relaxed), std::memory_order_relaxed);
     std::lock_guard<std::mutex> g(ycLock_);
     *gen = ycGen_;
     if (ycDoneSlot_ >= 0 && ycDoneGen_ == ycGen_ && ycCopy_[ycDoneSlot_] != nullptr) {
@@ -2112,6 +2181,10 @@ std::shared_ptr<Texture> Texture::ycbcrCopyFor(Gpu& gpu, bool* decode, uint64_t*
             return ycCopy_[pick];
         }
         const int i = empty >= 0 ? empty : (ycDoneSlot_ + 1 + kYcSlots) % kYcSlots;
+        if (const uint64_t budget = decodedCopyCacheBudgetBytes(); budget != 0) {
+            const uint64_t want = uint64_t(desc_.width) * desc_.height * 4ull;
+            purgeDecodedCopies(budget > want ? budget - want : 1ull, this);
+        }
         TextureDesc d;
         d.format = PixelFormat::kRGBA8Unorm;
         d.width = desc_.width;
@@ -2129,6 +2202,10 @@ std::shared_ptr<Texture> Texture::ycbcrCopyFor(Gpu& gpu, bool* decode, uint64_t*
     std::shared_ptr<Texture>& copy = ycCopy_[slot];
     if (copy != nullptr && copy.use_count() > 1) copy = nullptr;
     if (copy == nullptr) {
+        if (const uint64_t budget = decodedCopyCacheBudgetBytes(); budget != 0) {
+            const uint64_t want = uint64_t(desc_.width) * desc_.height * 4ull;
+            purgeDecodedCopies(budget > want ? budget - want : 1ull, this);
+        }
         TextureDesc d;
         d.format = PixelFormat::kRGBA8Unorm;
         d.width = desc_.width;
@@ -2151,6 +2228,101 @@ void Texture::ycbcrDone(const std::shared_ptr<Texture>& copy, uint64_t gen) cons
             return;
         }
     }
+}
+
+uint64_t Texture::dropIdleDecodedCopies(bool forceAll) const {
+    uint64_t freed = 0;
+    {
+        std::unique_lock<std::mutex> g(ycLock_, std::try_to_lock);
+        if (g.owns_lock()) {
+            for (int i = 0; i < kYcSlots; i++) {
+                if (ycCopy_[i] != nullptr && ycCopy_[i].use_count() == 1 && (forceAll || i != ycDoneSlot_)) {
+                    freed += ycCopy_[i]->buffer() != nullptr ? ycCopy_[i]->buffer()->length() : 0;
+                    ycCopy_[i].reset();
+                    if (i == ycDoneSlot_) {
+                        ycDoneSlot_ = -1;
+                        ycDoneGen_ = 0;
+                    }
+                }
+            }
+        }
+    }
+    {
+        std::unique_lock<std::mutex> g(xrReuseLock_, std::try_to_lock);
+        if (g.owns_lock()) {
+            for (int i = 0; i < 2; i++) {
+                if (xrCopy_[i] != nullptr && xrCopy_[i].use_count() == 1 && (forceAll || i != xrDoneSlot_)) {
+                    freed += xrCopy_[i]->buffer() != nullptr ? xrCopy_[i]->buffer()->length() : 0;
+                    xrCopy_[i].reset();
+                    if (i == xrDoneSlot_) {
+                        xrDoneSlot_ = -1;
+                        xrDone_ = XrReuseKey{};
+                    }
+                }
+            }
+        }
+    }
+    return freed;
+}
+
+uint64_t Texture::purgeDecodedCopies(uint64_t budgetBytes, const Texture* keep) {
+    std::vector<std::shared_ptr<Texture>> live;
+    {
+        std::lock_guard<std::mutex> g(gIdLock);
+        live.reserve(gTextures.size());
+        for (const auto& kv : gTextures) {
+            if (auto t = kv.second.lock()) {
+                if (t.get() != keep && (t->yc_.matrix != 0 || t->info_->xr != 0)) {
+                    live.push_back(std::move(t));
+                }
+            }
+        }
+    }
+    if (live.empty()) return 0;
+    if (budgetBytes == 0) {
+        uint64_t freed = 0;
+        for (const auto& t : live) freed += t->dropIdleDecodedCopies(true);
+        return freed;
+    }
+    struct Entry {
+        std::shared_ptr<Texture> tex;
+        uint64_t seq = 0;
+        uint64_t bytes = 0;
+    };
+    std::vector<Entry> entries;
+    uint64_t total = 0;
+    for (auto& t : live) {
+        uint64_t b = 0;
+        if (t->yc_.matrix != 0) {
+            std::unique_lock<std::mutex> g(t->ycLock_, std::try_to_lock);
+            if (g.owns_lock()) {
+                for (int i = 0; i < kYcSlots; i++) {
+                    if (t->ycCopy_[i] != nullptr && t->ycCopy_[i]->buffer() != nullptr) b += t->ycCopy_[i]->buffer()->length();
+                }
+            }
+        }
+        if (t->info_->xr != 0) {
+            std::unique_lock<std::mutex> g(t->xrReuseLock_, std::try_to_lock);
+            if (g.owns_lock()) {
+                for (int i = 0; i < 2; i++) {
+                    if (t->xrCopy_[i] != nullptr && t->xrCopy_[i]->buffer() != nullptr) b += t->xrCopy_[i]->buffer()->length();
+                }
+            }
+        }
+        if (b != 0) {
+            total += b;
+            const uint64_t seq = std::max(t->ycUseSeq_.load(std::memory_order_relaxed), t->xrUseSeq_.load(std::memory_order_relaxed));
+            entries.push_back(Entry{std::move(t), seq, b});
+        }
+    }
+    if (total <= budgetBytes) return 0;
+    std::sort(entries.begin(), entries.end(), [](const Entry& a, const Entry& b) { return a.seq < b.seq; });
+    uint64_t freed = 0;
+    for (const auto& e : entries) {
+        if (total - freed <= budgetBytes) break;
+        freed += e.tex->dropIdleDecodedCopies(true);
+    }
+    return freed;
 }
 
 void Texture::ycbcrCoefficients(int matrix, bool full, int32_t k[6]) {

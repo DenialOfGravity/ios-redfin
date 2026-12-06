@@ -1788,3 +1788,23 @@ TEST(a_cached_stage_that_does_not_hold_together_is_compiled_again) {
     }
     rmdir(base);
 }
+TEST(compiler_int_fbfetch) {
+    if (!hasCompiler()) return;
+    std::vector<uint8_t> bc = bitcodeOf("tri_fb_uint_fs");
+    std::string why;
+    auto s = compileStage(bc.data(), bc.size(), &why);
+    CHECK(s != nullptr);
+    if (s == nullptr) {
+        std::printf("       refused: %s\n", why.c_str());
+        return;
+    }
+    CHECK_EQ(uint32_t(s->stage.fbRead), 1u);
+    CHECK_EQ(uint32_t(s->stage.k.textures[0].fbTarget), 1u);
+    CHECK_EQ(uint32_t(s->stage.k.textures[0].element), uint32_t(kElemFloat));
+    CHECK_EQ(uint32_t(s->stage.k.textures[1].fbTarget), 2u);
+    CHECK_EQ(uint32_t(s->stage.k.textures[1].element), uint32_t(kElemUint));
+    CHECK(s->listing.find("(u32)") != std::string::npos);
+    if (s->listing.find("(u32)") == std::string::npos) {
+        std::printf("       listing missing (u32):\n%s\n", s->listing.c_str());
+    }
+}

@@ -3,6 +3,8 @@
 # there is one). Install one: python3 tools/flame-files.py put phone/tools/out/NAME /var/local/bin/NAME 755
 # (usage is at the top of each source):
 #   psx      processes without /proc; psx -k NAME kills     pstack   PID: thread backtraces (tools/legacy/flame-profile.py)
+#   tprobe   clocks, timed waits, and per-process thread scheduling/QoS (-t NAME|PID)
+#   tsample  PID|NAME [SAMPLES] [INTERVAL_US] [THREAD]: Mach stack-sampling profiler
 #   pvm      PID [TOP]: footprint, compressed, regions by VM tag (resident/dirty/compressed) and the largest regions
 #   openapp  BUNDLE_ID [URL]: launch an app                   lsreg    LaunchServices registration (no uicache)
 #   netsvc   SystemConfiguration network service for an IF    nettest  DNS, TCP, then HTTPS
@@ -33,12 +35,13 @@ build() {	# NAME SOURCE [FLAGS...]
 }
 # SweetControl.app + sweetctl (ws-n-ctl): first, so a failing tool below (set -e) cannot skip it
 sh ../sweetctl/build.sh || echo "WARN phone/sweetctl build failed"
-for c in membw pstack pvm psx sweettrace simpin sctl; do build $c $c.c; done
+for c in membw pstack pvm psx sweettrace simpin sctl tprobe tsample; do build $c $c.c; done
 # sweetstate: helper of the state dump (phone/tools/sweetstate.sh; tools/agent/state.py); optional, so it cannot fail the build
 build sweetstate sweetstate.c || echo "WARN sweetstate failed"
 for m in autolock expt exq nettest openapp oslog oslogshow prefs runmigrator xtrafetch; do build $m $m.m -fobjc-arc -framework Foundation; done
 build imgtest imgtest.m -fobjc-arc -framework Foundation -framework ImageIO -framework CoreGraphics
 build lsreg lsreg.m -fobjc-arc -framework Foundation -framework MobileCoreServices
+build ipainstall ipainstall.m -fobjc-arc -framework Foundation -framework MobileCoreServices
 build netsvc netsvc.m -fobjc-arc -framework Foundation -framework SystemConfiguration
 build memwarn memwarn.c
 build sctl sctl.c
@@ -56,3 +59,8 @@ sh ../video/build.sh || echo "WARN phone/video build failed"
 sh ../qsee/build.sh || echo "WARN phone/qsee build failed"
 # sweetfpcd (ws-fpcd-a): FPC fingerprint TA daemon for SweetMesa, on qsee_lib
 sh ../fpc/build.sh || echo "WARN phone/fpc build failed"
+
+# STR-06: on-device FairPlay decrypt -> ad-hoc bundle re-sign -> IPA install
+build sweetfpdecrypt sweetfpdecrypt.c
+build sweetadhocsign sweetadhocsign.m -fobjc-arc -framework Foundation
+build sweetipa sweetipa.m -fobjc-arc -framework Foundation -lz

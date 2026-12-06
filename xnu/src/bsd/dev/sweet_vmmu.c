@@ -60,6 +60,7 @@ extern void *sweet_vmmu_pin_phys(uint64_t pa, uint64_t len, int *err);
 extern void *sweet_vmmu_pin_surface(uint32_t id, uint64_t *len, uint32_t info[4], int *err);
 extern uint64_t sweet_vmmu_pa(void *pin, uint64_t off);
 extern void sweet_vmmu_unpin(void *pin);
+extern void *sweet_vmmu_alloc_kbuf(uint64_t len, void **kva_out, int *err);
 void sweet_vmmu_init(void);
 
 struct vmmu_attach {
@@ -744,6 +745,189 @@ sweet_vmmu_init(void)
 	printf("SWEET VMMU: /dev/vmmu ready (major %d), kern.sweet_vmmu %d\n", major, vmu_enabled);
 }
 
+
+/* ---- KMV-01: kernel-internal VMMU API for sweet_venus.c (client id -2, never collides with /dev/vmmu minors) ---- */
+#define VM_KERN_CLIENT  (-2)
+
+int sweet_vmmu_k_attach(uint32_t cb, uint64_t l1);
+uint32_t sweet_vmmu_k_alloc(uint32_t size, uint32_t fixed_iova, void **kva_out, uint32_t *plen_out);
+uint32_t sweet_vmmu_k_map_surface(uint32_t surf_id, uint32_t *plen_out, uint32_t info[4]);
+uint32_t sweet_vmmu_k_map_phys(uint64_t pa, uint32_t len, uint32_t fixed_iova);
+int sweet_vmmu_k_unmap(uint32_t iova);
+int sweet_vmmu_k_sync(uint64_t iova, uint64_t len, uint32_t op);
+void sweet_vmmu_k_reset(const char *why);
+void sweet_vmmu_k_detach(void);
+void sweet_vmmu_k_status(uint32_t *maps, uint64_t *bytes, uint32_t *fsr, uint64_t *far, uint32_t *sid);
+
+int
+sweet_vmmu_k_attach(uint32_t cb, uint64_t l1)
+{
+	struct vmmu_attach a = { .cb = cb, .flags = 0, .l1 = l1 };
+	lck_mtx_lock(&sweet_vmmu_lock);
+	int err = vmu_attach(&a);
+	lck_mtx_unlock(&sweet_vmmu_lock);
+	return err;
+}
+
+uint32_t
+sweet_vmmu_k_alloc(uint32_t size, uint32_t fixed_iova, void **kva_out, uint32_t *plen_out)
+{
+	if (!size) {
+		return 0;
+	}
+	uint64_t len = ((uint64_t)size + 0x3fffULL) & ~0x3fffULL;
+	void *kva = NULL;
+	int err = 0;
+	void *pin = sweet_vmmu_alloc_kbuf(len, &kva, &err);
+	if (pin == NULL) {
+		printf("SWEET VMMU: k_alloc %u B failed (%d)\n", size, err);
+		return 0;
+	}
+	lck_mtx_lock(&sweet_vmmu_lock);
+	if (vmu_cb < 0 || vmu_nents >= VM_MAPS) {
+		lck_mtx_unlock(&sweet_vmmu_lock);
+		sweet_vmmu_unpin(pin);
+		return 0;
+	}
+	uint64_t iova = fixed_iova;
+	if (iova) {
+		if ((iova & 0xfff) || iova < VM_IOVA_LO || iova >= VM_IOVA_HI || len > VM_IOVA_HI - iova ||
+		    vmu_overlaps(iova, len, 0)) {
+			lck_mtx_unlock(&sweet_vmmu_lock);
+			sweet_vmmu_unpin(pin);
+			return 0;
+		}
+	} else if (!(iova = vmu_alloc_iova(len))) {
+		lck_mtx_unlock(&sweet_vmmu_lock);
+		sweet_vmmu_unpin(pin);
+		return 0;
+	}
+	err = vmu_l1_fix();
+	if (!err) {
+		err = vmu_set_ptes(iova, len, pin, 0);
+	}
+	if (err) {
+		vmu_set_ptes(iova, len, NULL, 0);
+		vmu_tlb_flush();
+		lck_mtx_unlock(&sweet_vmmu_lock);
+		sweet_vmmu_unpin(pin);
+		printf("SWEET VMMU: k_alloc map %llu KB at 0x%llx failed (%d)\n", len >> 10, iova, err);
+		return 0;
+	}
+	vmu_tlb_flush();
+	vmu_ents[vmu_nents++] = (struct vmu_ent){ .iova = iova, .len = len, .pin = pin, .surface = 0, .client = VM_KERN_CLIENT };
+	struct vmmu_sync sy = { .iova = iova, .op = 2 };
+	(void)vmu_sync(&sy);
+	vmu_bytes += len;
+	vmu_fault_check(NULL);
+	lck_mtx_unlock(&sweet_vmmu_lock);
+	if (kva_out) {
+		*kva_out = kva;
+	}
+	if (plen_out) {
+		*plen_out = (uint32_t)len;
+	}
+	return (uint32_t)iova;
+}
+
+uint32_t
+sweet_vmmu_k_map_surface(uint32_t surf_id, uint32_t *plen_out, uint32_t info[4])
+{
+	struct vmmu_map m;
+	bzero(&m, sizeof(m));
+	m.surface = surf_id;
+	lck_mtx_lock(&sweet_vmmu_lock);
+	int err = vmu_map(VM_KERN_CLIENT, &m);
+	lck_mtx_unlock(&sweet_vmmu_lock);
+	if (err) {
+		return 0;
+	}
+	if (plen_out) {
+		*plen_out = (uint32_t)m.plen;
+	}
+	if (info) {
+		memcpy(info, m.info, sizeof(m.info));
+	}
+	return (uint32_t)m.iova;
+}
+
+uint32_t
+sweet_vmmu_k_map_phys(uint64_t pa, uint32_t len, uint32_t fixed_iova)
+{
+	struct vmmu_map m;
+	bzero(&m, sizeof(m));
+	m.addr = pa;
+	m.len = len;
+	m.flags = 4 | 2;
+	m.iova = fixed_iova;
+	lck_mtx_lock(&sweet_vmmu_lock);
+	int err = vmu_map(VM_KERN_CLIENT, &m);
+	lck_mtx_unlock(&sweet_vmmu_lock);
+	return err ? 0 : (uint32_t)m.iova;
+}
+
+int
+sweet_vmmu_k_unmap(uint32_t iova)
+{
+	lck_mtx_lock(&sweet_vmmu_lock);
+	int i = vmu_find((uint64_t)iova);
+	int err = 0;
+	if (i < 0 || vmu_ents[i].client != VM_KERN_CLIENT) {
+		err = ENOENT;
+	} else {
+		vmu_drop((unsigned)i, true);
+	}
+	lck_mtx_unlock(&sweet_vmmu_lock);
+	return err;
+}
+
+int
+sweet_vmmu_k_sync(uint64_t iova, uint64_t len, uint32_t op)
+{
+	struct vmmu_sync s = { .iova = iova, .off = 0, .len = len, .op = op };
+	lck_mtx_lock(&sweet_vmmu_lock);
+	int err = vmu_sync(&s);
+	lck_mtx_unlock(&sweet_vmmu_lock);
+	return err;
+}
+
+void
+sweet_vmmu_k_reset(const char *why)
+{
+	lck_mtx_lock(&sweet_vmmu_lock);
+	vmu_fault_check(NULL);
+	vmu_drop_client(VM_KERN_CLIENT, why ? why : "reset");
+	lck_mtx_unlock(&sweet_vmmu_lock);
+}
+
+void
+sweet_vmmu_k_detach(void)
+{
+	lck_mtx_lock(&sweet_vmmu_lock);
+	vmu_fault_check(NULL);
+	vmu_drop_client(VM_KERN_CLIENT, "detach");
+	if (vmu_nents == 0) {
+		vmu_cb = -1;
+		vmu_l1 = 0;
+	}
+	lck_mtx_unlock(&sweet_vmmu_lock);
+}
+
+void
+sweet_vmmu_k_status(uint32_t *maps, uint64_t *bytes, uint32_t *fsr, uint64_t *far, uint32_t *sid)
+{
+	struct vmmu_status st;
+	bzero(&st, sizeof(st));
+	lck_mtx_lock(&sweet_vmmu_lock);
+	vmu_fault_check(&st);
+	if (maps) *maps = vmu_nents;
+	if (bytes) *bytes = vmu_bytes;
+	lck_mtx_unlock(&sweet_vmmu_lock);
+	if (fsr) *fsr = st.fsr;
+	if (far) *far = st.far;
+	if (sid) *sid = st.sid;
+}
+
 /*
  * ---- DSP-01: MDP SMMU Bank-2 stage-1 page tables (0x15000000, SMR3 0xb40/0x402 -> CB2) ----
  *
@@ -758,13 +942,14 @@ sweet_vmmu_init(void)
  * CBAR/CBA2R/SMR/S2CR are left as ABL programmed them (CBAR 0x1f000, CBA2R 0x1 AArch64).
  */
 #define MDP_SMMU_CB         2u
-#define MDP_IOVA_BASE       0x10000000ULL
+#define MDP_IOVA_BASE       0x40000000ULL       /* DSP-06: L1[1] 1 GiB window (16 x 64 MB slots -> supports 4K/12MP) */
 #define MDP_SLOTS           16u
-#define MDP_SLOT_STRIDE     0x01000000ULL       /* 16 MB per slot -> 0x10000000..0x1fffffff */
-#define MDP_L3_BASE_IDX     (MDP_IOVA_BASE >> 21)       /* 128 */
-#define MDP_NL3             ((MDP_SLOTS * MDP_SLOT_STRIDE) >> 21)       /* 128 L3 tables */
+#define MDP_SLOT_STRIDE     0x04000000ULL       /* 64 MB per slot -> 0x40000000..0x7fffffff */
+#define MDP_L3_BASE_IDX     0u
+#define MDP_NL3             ((MDP_SLOTS * MDP_SLOT_STRIDE) >> 21)       /* 512 L3 tables (lazy alloc) */
 #define MDP_PTE_BLOCK       (VM_PTE_PAGE & ~2ULL)       /* 2 MB L2 block: attr 0 (NC), AP 01, SH 2, AF, nG, XN */
 #define MDP_PTE_PAGE        (VM_PTE_PAGE | VM_PTE_RO)   /* 4 KB L3 page: read-only for MDP */
+#define MDP_PTE_PAGE_RW     (VM_PTE_PAGE)               /* DSP-06: 4 KB L3 page: read-write for WB2 */
 #define MDP_R_SCTLR         0x00001127u         /* M | TRE | AFE | CFRE | HUPCF | ASIDPNE; CFCFG=0 terminate */
 #define MDP_R_TCR           (25u | 1u << 8 | 1u << 10 | 3u << 12 | 1u << 23)    /* 0x00803519 */
 #define MDP_R_TCR2          (1u | 1u << 4 | 7u << 15)   /* 0x00038011: 36-bit PA (64 GB), 16-bit ASID, SEP 7 */
@@ -777,6 +962,7 @@ struct mdp_slot_ent {
 	void    *pin;
 	uint32_t refs;
 	uint64_t last_use;
+	bool     writable;
 };
 
 static LCK_MTX_DECLARE(sweet_mdpmmu_lock, &sweet_vmmu_grp);
@@ -890,8 +1076,9 @@ mdp_pte_locked(uint64_t iova, bool alloc)
 }
 
 static int
-mdp_set_ptes_locked(uint64_t iova, uint64_t len, void *pin)
+mdp_set_ptes_locked(uint64_t iova, uint64_t len, void *pin, bool writable)
 {
+	uint64_t pte_flags = writable ? MDP_PTE_PAGE_RW : MDP_PTE_PAGE;
 	uint64_t o = 0;
 	while (o < len) {
 		uint64_t *p = mdp_pte_locked(iova + o, pin != NULL);
@@ -912,7 +1099,7 @@ mdp_set_ptes_locked(uint64_t iova, uint64_t len, void *pin)
 				if (!pa || (pa & 0xfff)) {
 					return EFAULT;
 				}
-				p[k >> 12] = pa | MDP_PTE_PAGE;
+				p[k >> 12] = pa | pte_flags;
 			} else {
 				p[k >> 12] = 0;
 			}
@@ -930,7 +1117,7 @@ mdp_slot_clear_locked(uint32_t s, bool flush)
 		return NULL;
 	}
 	uint64_t iova = MDP_IOVA_BASE + (uint64_t)s * MDP_SLOT_STRIDE;
-	mdp_set_ptes_locked(iova, mdp_slots[s].len, NULL);
+	mdp_set_ptes_locked(iova, mdp_slots[s].len, NULL, false);
 	if (flush && mdp_mmu_on) {
 		mdp_tlb_flush_locked();
 	}
@@ -941,6 +1128,7 @@ mdp_slot_clear_locked(uint32_t s, bool flush)
 	mdp_slots[s].len = 0;
 	mdp_slots[s].refs = 0;
 	mdp_slots[s].last_use = 0;
+	mdp_slots[s].writable = false;
 	return pin;
 }
 
@@ -991,7 +1179,7 @@ sweet_mdpmmu_enable(void)
 			id2[i] = (0x80000000ULL + (i << 21)) | MDP_PTE_BLOCK;
 			id3[i] = (0xc0000000ULL + (i << 21)) | MDP_PTE_BLOCK;
 		}
-		l1[0] = mdp_l2_dyn.pa | VM_PTE_TABLE;
+		l1[1] = mdp_l2_dyn.pa | VM_PTE_TABLE;
 		l1[2] = mdp_l2_id2.pa | VM_PTE_TABLE;
 		l1[3] = mdp_l2_id3.pa | VM_PTE_TABLE;
 		clean_dcache(mdp_l2_id2.va, 0x1000, FALSE);
@@ -1108,9 +1296,8 @@ sweet_mdpmmu_status(void)
 	lck_mtx_unlock(&sweet_mdpmmu_lock);
 }
 
-int sweet_mdpmmu_acquire(uint32_t surf_id, uint64_t mem_key, uint32_t *iova_out, int *slot_out);
-int
-sweet_mdpmmu_acquire(uint32_t surf_id, uint64_t mem_key, uint32_t *iova_out, int *slot_out)
+static int
+sweet_mdpmmu_acquire_opts(uint32_t surf_id, uint64_t mem_key, bool writable, uint32_t *iova_out, int *slot_out)
 {
 	if (!mdp_mmu_on) {
 		int e = sweet_mdpmmu_enable();
@@ -1121,10 +1308,20 @@ sweet_mdpmmu_acquire(uint32_t surf_id, uint64_t mem_key, uint32_t *iova_out, int
 	lck_mtx_lock(&sweet_mdpmmu_lock);
 	for (uint32_t i = 0; i < MDP_SLOTS; i++) {
 		if (mdp_slots[i].pin != NULL && mdp_slots[i].surf_id == surf_id && mdp_slots[i].mem_key == mem_key) {
+			uint64_t iova = MDP_IOVA_BASE + (uint64_t)i * MDP_SLOT_STRIDE;
+			if (writable && !mdp_slots[i].writable) {
+				int rc = mdp_set_ptes_locked(iova, mdp_slots[i].len, mdp_slots[i].pin, true);
+				if (rc != 0) {
+					lck_mtx_unlock(&sweet_mdpmmu_lock);
+					return rc;
+				}
+				mdp_tlb_flush_locked();
+				mdp_slots[i].writable = true;
+			}
 			mdp_slots[i].refs++;
 			mdp_slots[i].last_use = ++mdp_use_gen;
 			mdp_st_hits++;
-			*iova_out = (uint32_t)(MDP_IOVA_BASE + (uint64_t)i * MDP_SLOT_STRIDE);
+			*iova_out = (uint32_t)iova;
 			*slot_out = (int)i;
 			lck_mtx_unlock(&sweet_mdpmmu_lock);
 			return 0;
@@ -1148,10 +1345,21 @@ sweet_mdpmmu_acquire(uint32_t surf_id, uint64_t mem_key, uint32_t *iova_out, int
 	/* Re-check in case another thread mapped it while we pinned. */
 	for (uint32_t i = 0; i < MDP_SLOTS; i++) {
 		if (mdp_slots[i].pin != NULL && mdp_slots[i].surf_id == surf_id && mdp_slots[i].mem_key == mem_key) {
+			uint64_t iova = MDP_IOVA_BASE + (uint64_t)i * MDP_SLOT_STRIDE;
+			if (writable && !mdp_slots[i].writable) {
+				int rc = mdp_set_ptes_locked(iova, mdp_slots[i].len, mdp_slots[i].pin, true);
+				if (rc != 0) {
+					lck_mtx_unlock(&sweet_mdpmmu_lock);
+					sweet_vmmu_unpin(pin);
+					return rc;
+				}
+				mdp_tlb_flush_locked();
+				mdp_slots[i].writable = true;
+			}
 			mdp_slots[i].refs++;
 			mdp_slots[i].last_use = ++mdp_use_gen;
 			mdp_st_hits++;
-			*iova_out = (uint32_t)(MDP_IOVA_BASE + (uint64_t)i * MDP_SLOT_STRIDE);
+			*iova_out = (uint32_t)iova;
 			*slot_out = (int)i;
 			lck_mtx_unlock(&sweet_mdpmmu_lock);
 			sweet_vmmu_unpin(pin);
@@ -1179,14 +1387,15 @@ sweet_mdpmmu_acquire(uint32_t surf_id, uint64_t mem_key, uint32_t *iova_out, int
 	uint64_t iova = MDP_IOVA_BASE + (uint64_t)s * MDP_SLOT_STRIDE;
 	void *old_pin = NULL;
 	if (mdp_slots[s].pin != NULL) {
-		mdp_set_ptes_locked(iova, mdp_slots[s].len, NULL);
+		mdp_set_ptes_locked(iova, mdp_slots[s].len, NULL, false);
 		old_pin = mdp_slots[s].pin;
 		mdp_slots[s].pin = NULL;
+		mdp_slots[s].writable = false;
 		mdp_st_evicts++;
 	}
-	int rc = mdp_set_ptes_locked(iova, len, pin);
+	int rc = mdp_set_ptes_locked(iova, len, pin, writable);
 	if (rc != 0) {
-		mdp_set_ptes_locked(iova, len, NULL);
+		mdp_set_ptes_locked(iova, len, NULL, false);
 		mdp_tlb_flush_locked();
 		lck_mtx_unlock(&sweet_mdpmmu_lock);
 		if (old_pin != NULL) {
@@ -1202,6 +1411,7 @@ sweet_mdpmmu_acquire(uint32_t surf_id, uint64_t mem_key, uint32_t *iova_out, int
 	mdp_slots[s].pin = pin;
 	mdp_slots[s].refs = 1;
 	mdp_slots[s].last_use = ++mdp_use_gen;
+	mdp_slots[s].writable = writable;
 	mdp_st_misses++;
 	*iova_out = (uint32_t)iova;
 	*slot_out = (int)s;
@@ -1210,6 +1420,30 @@ sweet_mdpmmu_acquire(uint32_t surf_id, uint64_t mem_key, uint32_t *iova_out, int
 		sweet_vmmu_unpin(old_pin);
 	}
 	return 0;
+}
+
+int sweet_mdpmmu_acquire(uint32_t surf_id, uint64_t mem_key, uint32_t *iova_out, int *slot_out);
+int
+sweet_mdpmmu_acquire(uint32_t surf_id, uint64_t mem_key, uint32_t *iova_out, int *slot_out)
+{
+	return sweet_mdpmmu_acquire_opts(surf_id, mem_key, false, iova_out, slot_out);
+}
+
+int sweet_mdpmmu_acquire_rw(uint32_t surf_id, uint64_t mem_key, uint32_t *iova_out, int *slot_out);
+int
+sweet_mdpmmu_acquire_rw(uint32_t surf_id, uint64_t mem_key, uint32_t *iova_out, int *slot_out)
+{
+	return sweet_mdpmmu_acquire_opts(surf_id, mem_key, true, iova_out, slot_out);
+}
+
+uint32_t sweet_mdpmmu_faults(void);
+uint32_t
+sweet_mdpmmu_faults(void)
+{
+	lck_mtx_lock(&sweet_mdpmmu_lock);
+	uint32_t f = mdp_fault_check_locked();
+	lck_mtx_unlock(&sweet_mdpmmu_lock);
+	return f;
 }
 
 void sweet_mdpmmu_release(int slot);

@@ -8,6 +8,8 @@
 #include "hakios-metal/hakios_metal.h"
 #include "test.hpp"
 #include "hakios-metal/a6xx.hpp"
+#include <chrono>
+#include <thread>
 
 namespace {
 void counted(hakios_metal_cb* cb, void* context) {
@@ -942,5 +944,268 @@ TEST(c_api_trace_sink_hears_first_use_work) {
     hakios_metal_buffer_free(big2);
     hakios_metal_buffer_free(small);
     hakios_metal_texture_free(rt);
+    hakios_metal_close(d);
+}
+
+namespace {
+// (upstream 46dae65a) the last owner of the queue let go inside a command buffer's completion, as the plug-in does
+// when an application released its MTLCommandQueue with a buffer still in flight
+struct LastOwner {
+    hakios_metal_queue* q;
+    std::atomic<int> done{0};
+};
+void freeQueueToo(hakios_metal_cb* cb, void* context) {
+    auto* o = static_cast<LastOwner*>(context);
+    hakios_metal_cb_free(cb);
+    hakios_metal_queue_free(o->q);
+    o->done.fetch_add(1);
+}
+}  // namespace
+
+TEST(c_api_a_queue_freed_inside_its_last_buffers_callback) {
+    hakios_metal_device* d = hakios_metal_open_fake();
+    hakios_metal_buffer* b = hakios_metal_buffer_new(d, 4096);
+    for (int round = 0; round < 20; round++) {
+        LastOwner o;
+        o.q = hakios_metal_queue_new(d);
+        hakios_metal_cb* c = hakios_metal_cb_new(o.q);
+        hakios_metal_cb_fill(c, b, 0, 64, uint8_t(round));
+        hakios_metal_cb_commit(c, freeQueueToo, &o);
+        for (int spin = 0; spin < 2000 && o.done.load() == 0; spin++) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        CHECK_EQ(o.done.load(), 1);
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(200));
+    hakios_metal_buffer_free(b);
+    hakios_metal_close(d);
+}
+
+TEST(c_api_purgeable_buffer_and_texture_lifecycle) {
+    hakios_metal_device* d = hakios_metal_open_fake();
+    // 1. Buffer >= 16 KiB: Volatile -> device_purge -> Empty -> NonVolatile returns Empty and re-allocates
+    hakios_metal_buffer* b = hakios_metal_buffer_new(d, 64 * 1024);
+    CHECK(b != nullptr);
+    CHECK_EQ(hakios_metal_buffer_set_purgeable(b, 1), 2u);   // KeepCurrent -> NonVolatile (2)
+    CHECK_EQ(hakios_metal_buffer_set_purgeable(b, 3), 2u);   // -> Volatile (3)
+    CHECK_EQ(hakios_metal_buffer_set_purgeable(b, 1), 3u);   // KeepCurrent -> Volatile (3)
+    unsigned purged = 0;
+    uint64_t trimmed = 0;
+    const uint64_t freed = hakios_metal_device_purge(d, &purged, &trimmed);
+    CHECK_EQ(purged, 1u);
+    CHECK(freed >= 64 * 1024);
+    CHECK_EQ(hakios_metal_buffer_set_purgeable(b, 1), 4u);   // now Empty (4)
+    CHECK_EQ(hakios_metal_buffer_length(b), uint64_t(64 * 1024));   // metadata still works while Empty
+    CHECK_EQ(hakios_metal_buffer_set_purgeable(b, 2), 4u);   // NonVolatile returns previous Empty (4) and re-allocates
+    CHECK_EQ(hakios_metal_buffer_set_purgeable(b, 1), 2u);
+    CHECK(hakios_metal_buffer_contents(b) != nullptr);       // marks exposed
+    // Exposed buffer is NOT auto-purged on Volatile pressure
+    CHECK_EQ(hakios_metal_buffer_set_purgeable(b, 3), 2u);
+    hakios_metal_device_purge(d, &purged, &trimmed);
+    CHECK_EQ(purged, 0u);
+    CHECK_EQ(hakios_metal_buffer_set_purgeable(b, 1), 3u);
+    // Explicit Empty still discards even after exposed
+    CHECK_EQ(hakios_metal_buffer_set_purgeable(b, 4), 3u);
+    CHECK_EQ(hakios_metal_buffer_set_purgeable(b, 1), 4u);
+
+    // 2. Texture >= 16 KiB: Empty discards immediately; metadata works; NonVolatile re-allocates
+    hakios_metal_texture* t = hakios_metal_texture_new(d, 2, 80, 128, 128, 1 | 4);
+    CHECK(t != nullptr);
+    CHECK_EQ(hakios_metal_texture_set_purgeable(t, 3), 2u);
+    const uint64_t tfreed = hakios_metal_device_purge(d, &purged, &trimmed);
+    CHECK_EQ(purged, 1u);
+    CHECK(tfreed >= 128 * 128 * 4);
+    CHECK_EQ(hakios_metal_texture_set_purgeable(t, 1), 4u);
+    CHECK_EQ(hakios_metal_texture_width(t), 128u);
+    CHECK_EQ(hakios_metal_texture_height(t), 128u);
+    CHECK_EQ(hakios_metal_texture_format(t), 80u);
+    CHECK_EQ(hakios_metal_texture_set_purgeable(t, 2), 4u);
+    CHECK_EQ(hakios_metal_texture_set_purgeable(t, 1), 2u);
+
+    // 3. Texture held by a command buffer is NOT discarded until the CB finishes
+    hakios_metal_queue* q = hakios_metal_queue_new(d);
+    hakios_metal_cb* cb = hakios_metal_cb_new(q);
+    hakios_metal_buffer* b2 = hakios_metal_buffer_new(d, 64 * 1024);
+    CHECK_EQ(hakios_metal_cb_fill(cb, b2, 0, 64, 0x5a), 0);
+    CHECK_EQ(hakios_metal_buffer_set_purgeable(b2, 3), 2u);
+    hakios_metal_device_purge(d, &purged, &trimmed);
+    CHECK_EQ(purged, 0u);   // held by uncommitted CB
+    hakios_metal_cb_commit(cb, nullptr, nullptr);
+    hakios_metal_cb_wait(cb);
+    hakios_metal_cb_free(cb);
+    hakios_metal_device_purge(d, &purged, &trimmed);
+    CHECK_EQ(purged, 1u);   // now idle and discarded!
+
+    hakios_metal_buffer_free(b2);
+    hakios_metal_queue_free(q);
+    hakios_metal_texture_free(t);
+    hakios_metal_buffer_free(b);
+    hakios_metal_close(d);
+}
+
+// (GPU-12) Lazy MTLStorageModeMemoryless textures allocate 0 bytes when unused and materialize transparently on bind
+TEST(c_api_memoryless_lazy_texture_lifecycle) {
+    hakios_metal_device* d = hakios_metal_open_fake();
+    // 1. Unused 4x MSAA memoryless texture (like Maps' 1125x2436 MSAA/depth pair): 0 bytes allocated
+    hakios_metal_texture* ms = hakios_metal_texture_new_memoryless(
+        d, 4 /* 2DMultisample */, 81 /* BGRA8Unorm_sRGB */, 256, 256, 1, 4, HAKIOS_METAL_TEXTURE_USAGE_RENDER_TARGET, 0);
+    CHECK(ms != nullptr);
+    CHECK(hakios_metal_texture_memoryless(ms) == 1);
+    CHECK(hakios_metal_texture_allocated_bytes(ms) == 0);
+    CHECK(hakios_metal_texture_width(ms) == 256);
+    CHECK(hakios_metal_texture_height(ms) == 256);
+    CHECK(hakios_metal_texture_samples(ms) == 4);
+    CHECK(hakios_metal_texture_format(ms) == 81);
+    hakios_metal_texture_set_memoryless(ms, 1);
+    CHECK(hakios_metal_texture_allocated_bytes(ms) == 0);
+    hakios_metal_texture_free(ms);
+
+    // 2. Lazy 2D memoryless texture: 0 bytes until bound to a render pass, then materializes cleanly
+    hakios_metal_texture* rt = hakios_metal_texture_new_memoryless(
+        d, 2 /* 2D */, 80 /* BGRA8Unorm */, 64, 64, 1, 1, HAKIOS_METAL_TEXTURE_USAGE_RENDER_TARGET, 0);
+    CHECK(rt != nullptr);
+    CHECK(hakios_metal_texture_memoryless(rt) == 1);
+    CHECK(hakios_metal_texture_allocated_bytes(rt) == 0);
+    hakios_metal_queue* q = hakios_metal_queue_new(d);
+    hakios_metal_cb* cb = hakios_metal_cb_new(q);
+    struct hakios_metal_render_pass pass = {rt, 2 /* Clear */, 1 /* Store */, {0.25f, 0.5f, 0.75f, 1.0f}, {0, 0, 0, 0},
+        nullptr, 0, 0, 1.0, 0, 7, 0, {}, 0, nullptr, 0, 0, 0, 0, {}, {}, 0, 0, nullptr, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
+    CHECK(hakios_metal_cb_clear(cb, &pass) == 0);
+    CHECK(hakios_metal_texture_allocated_bytes(rt) > 0);
+    CHECK(hakios_metal_texture_memoryless(rt) == 1);
+    hakios_metal_cb_commit(cb, nullptr, nullptr);
+    hakios_metal_cb_wait(cb);
+    CHECK(hakios_metal_cb_status(cb) == HAKIOS_METAL_COMPLETED);
+    hakios_metal_cb_free(cb);
+    hakios_metal_queue_free(q);
+    hakios_metal_texture_free(rt);
+    hakios_metal_close(d);
+}
+
+// (GPU-08) HM_NONUNIFORM_TG: dispatchThreads with non-multiple grid compiles non-uniform variant and completes on fake GPU
+TEST(c_api_nonuniform_dispatch_threads) {
+    if (!hakios_metal_has_compiler()) {
+        std::printf("       (no compiler in this build: non-uniform dispatchThreads test skipped)\n");
+        return;
+    }
+    std::vector<uint8_t> bc = readFile("out/host/kernels/fill_id.bc");
+    hakios_metal_device* d = hakios_metal_open_fake();
+    hakios_metal_kernel* k = hakios_metal_kernel_compile_bitcode(bc.data(), bc.size());
+    CHECK(k != nullptr);
+    hakios_metal_buffer* buf = hakios_metal_buffer_new(d, 256 * sizeof(uint32_t));
+    hakios_metal_buffer* cbuf = hakios_metal_buffer_new(d, 64);
+    CHECK(buf != nullptr && cbuf != nullptr);
+    hakios_metal_queue* q = hakios_metal_queue_new(d);
+    hakios_metal_cb* cb = hakios_metal_cb_new(q);
+    const unsigned grid[3] = {13, 1, 1};
+    const unsigned local[3] = {8, 1, 1};
+    hakios_metal_buffer* bufs[2] = {buf, cbuf};
+    uint64_t offs[2] = {0, 0};
+    int rc = hakios_metal_cb_dispatch_threads(cb, k, grid, local, bufs, offs, 2, nullptr, 0, nullptr, 0);
+    if (rc != 0) std::fprintf(stderr, "  nonuniform err: %s\n", hakios_metal_error());
+    CHECK(rc == 0);
+    hakios_metal_cb_commit(cb, nullptr, nullptr);
+    hakios_metal_cb_wait(cb);
+    CHECK(hakios_metal_cb_status(cb) == HAKIOS_METAL_COMPLETED);
+    hakios_metal_cb_free(cb);
+    hakios_metal_queue_free(q);
+    hakios_metal_buffer_free(cbuf);
+    hakios_metal_buffer_free(buf);
+    hakios_metal_kernel_free(k);
+    hakios_metal_close(d);
+}
+
+TEST(c_api_memless_lazy_validates_msaa_stencil) {
+    hakios_metal_device* d = hakios_metal_open_fake();
+    // 4x MSAA Depth32Float_Stencil8 (260) must be refused at creation so HM_MSAA_FALLBACK can downgrade it
+    hakios_metal_texture* bad = hakios_metal_texture_new_memoryless(d, 4 /* 2DMultisample */, 260 /* Depth32Float_Stencil8 */, 128, 128, 1, 4, 4, 0);
+    CHECK(bad == nullptr);
+    // 4x MSAA BGRA8Unorm_sRGB (81) is valid and stays 0 bytes until bound
+    hakios_metal_texture* msCol = hakios_metal_texture_new_memoryless(d, 4 /* 2DMultisample */, 81 /* BGRA8Unorm_sRGB */, 128, 128, 1, 4, 4, 0);
+    CHECK(msCol != nullptr);
+    CHECK_EQ(hakios_metal_texture_allocated_bytes(msCol), 0ull);
+    // 1x Depth32Float_Stencil8 (260) is valid and stays 0 bytes until bound
+    hakios_metal_texture* ds1 = hakios_metal_texture_new_memoryless(d, 2 /* 2D */, 260 /* Depth32Float_Stencil8 */, 128, 128, 1, 1, 4, 0);
+    CHECK(ds1 != nullptr);
+    CHECK_EQ(hakios_metal_texture_allocated_bytes(ds1), 0ull);
+    hakios_metal_texture_free(ds1);
+    hakios_metal_texture_free(msCol);
+    hakios_metal_close(d);
+}
+
+TEST(c_api_known_mask_fast_path) {
+    if (!hakios_metal_has_compiler()) {
+        std::printf("       (no compiler in this build: known mask fast-path test skipped)\n");
+        return;
+    }
+    std::vector<uint8_t> bc = readFile("out/host/kernels/tri_cflat_fs.bc");
+    unsigned char m1[16] = {}, m2[16] = {}, r1[16] = {}, r2[16] = {};
+    int c1 = hakios_metal_known_control_mask(bc.data(), bc.size(), nullptr, 0, 0, m1, sizeof(m1));
+    CHECK(c1 >= 0);
+    double before[5] = {}, after[5] = {};
+    hakios_metal_compile_stats_more(before, 5);
+    int c2 = hakios_metal_known_control_mask(bc.data(), bc.size(), nullptr, 0, 0, m2, sizeof(m2));
+    hakios_metal_compile_stats_more(after, 5);
+    CHECK_EQ(c1, c2);
+    CHECK(std::memcmp(m1, m2, sizeof(m1)) == 0);
+    CHECK_EQ(after[1] - before[1], 0.0);  // zero front-end translate time on repeat call
+    int rc1 = hakios_metal_known_read_mask(bc.data(), bc.size(), nullptr, 0, 0, r1, sizeof(r1));
+    CHECK(rc1 == 16);
+    hakios_metal_compile_stats_more(before, 5);
+    int rc2 = hakios_metal_known_read_mask(bc.data(), bc.size(), nullptr, 0, 0, r2, sizeof(r2));
+    hakios_metal_compile_stats_more(after, 5);
+    CHECK_EQ(rc1, rc2);
+    CHECK(std::memcmp(r1, r2, sizeof(r1)) == 0);
+    CHECK_EQ(after[1] - before[1], 0.0);
+}
+TEST(c_api_zero_unbound) {
+    if (!hakios_metal_has_compiler()) return;
+    hakios_metal_device* d = hakios_metal_open_fake();
+    hakios_metal_queue* q = hakios_metal_queue_new(d);
+    std::vector<uint8_t> vsBc = readFile("out/host/kernels/tri_flat_vs.bc");
+    std::vector<uint8_t> fsBc = readFile("out/host/kernels/tri_cflat_fs.bc");
+    hakios_metal_program* p = hakios_metal_program_new_bitcode(vsBc.data(), vsBc.size(), fsBc.data(), fsBc.size(), 70);
+    CHECK(p != nullptr);
+    hakios_metal_texture* rt = hakios_metal_texture_new(d, 2, 70, 64, 64, HAKIOS_METAL_TEXTURE_USAGE_RENDER_TARGET);
+    CHECK(rt != nullptr);
+    struct hakios_metal_render_pass pass = {rt, 2, 1, {0, 0, 0, 0}, {0, 0, 0, 0}, nullptr, 0, 0, 1.0, 0, 7, 0, {}, 0, nullptr, 0, 0, 0, 0, {}, {}, 0, 0, nullptr, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
+    // Strict default (HM_ZERO_UNBOUND unset): unbound fragment constant buffer 0 is refused
+    unsetenv("HM_ZERO_UNBOUND");
+    {
+        hakios_metal_cb* cb = hakios_metal_cb_new(q);
+        CHECK_EQ(hakios_metal_cb_draw(cb, p, &pass, nullptr, nullptr, 3, 0, 3, 1, nullptr, nullptr, 0, nullptr, nullptr, 0), -1);
+        hakios_metal_cb_free(cb);
+    }
+    // With HM_ZERO_UNBOUND=1: unbound constant buffer 0 pushes zeros and completes cleanly
+    setenv("HM_ZERO_UNBOUND", "1", 1);
+    {
+        hakios_metal_cb* cb = hakios_metal_cb_new(q);
+        CHECK_EQ(hakios_metal_cb_draw(cb, p, &pass, nullptr, nullptr, 3, 0, 3, 1, nullptr, nullptr, 0, nullptr, nullptr, 0), 0);
+        hakios_metal_cb_commit(cb, nullptr, nullptr);
+        hakios_metal_cb_wait(cb);
+        CHECK(hakios_metal_cb_status(cb) == HAKIOS_METAL_COMPLETED);
+        hakios_metal_cb_free(cb);
+    }
+    // Compute: fill_id with unbound buffer 1 (constant) completes under HM_ZERO_UNBOUND=1
+    std::vector<uint8_t> csBc = readFile("out/host/kernels/fill_id.bc");
+    hakios_metal_kernel* k = hakios_metal_kernel_compile_bitcode(csBc.data(), csBc.size());
+    CHECK(k != nullptr);
+    hakios_metal_buffer* outBuf = hakios_metal_buffer_new(d, 256 * sizeof(uint32_t));
+    {
+        hakios_metal_cb* cb = hakios_metal_cb_new(q);
+        const unsigned grid[3] = {16, 1, 1}, local[3] = {8, 1, 1};
+        hakios_metal_buffer* bufs[1] = {outBuf};
+        uint64_t offs[1] = {0};
+        int rc = hakios_metal_cb_dispatch_threads(cb, k, grid, local, bufs, offs, 1, nullptr, 0, nullptr, 0);
+        CHECK_EQ(rc, 0);
+        hakios_metal_cb_commit(cb, nullptr, nullptr);
+        hakios_metal_cb_wait(cb);
+        CHECK(hakios_metal_cb_status(cb) == HAKIOS_METAL_COMPLETED);
+        hakios_metal_cb_free(cb);
+    }
+    unsetenv("HM_ZERO_UNBOUND");
+    hakios_metal_buffer_free(outBuf);
+    hakios_metal_kernel_free(k);
+    hakios_metal_texture_free(rt);
+    hakios_metal_program_free(p);
+    hakios_metal_queue_free(q);
     hakios_metal_close(d);
 }

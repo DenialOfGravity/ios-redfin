@@ -1157,6 +1157,14 @@ int main(int argc, char **argv)
 		fprintf(stderr, "usage: venusd [--log FILE]\n");
 		return 2;
 	}
+	{
+		int kv = 0;
+		size_t ksz = sizeof(kv);
+		if (sysctlbyname("kern.sweet_venus_kernel", &kv, &ksz, NULL, 0) == 0 && kv != 0) {
+			fprintf(stderr, "venusd: kernel Venus active (kern.sweet_venus_kernel=%d), exit 0\n", kv);
+			return 0;
+		}
+	}
 	if (!venus_on_enabled()) {
 		fprintf(stderr, "venusd: kern.sweet_venus_on=0 and %s missing: Venus stays off\n", ON_FILE);
 		return 0;

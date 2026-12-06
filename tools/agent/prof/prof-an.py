@@ -56,11 +56,19 @@ def scene(path, top):
     # draws: sysmem only (stamped)
     dk = collections.defaultdict(lambda: [0, 0.0, set()])
     stamped = 0.0
+    disp_w, disp_h = 1125, 2436
+    best_area = 0
+    for i in fr:
+        for _, wh, _, _ in P.get(i, []):
+            if 'x' in wh:
+                pw, ph = (int(v) for v in wh.split('x', 1))
+                if pw * ph > best_area:
+                    best_area, disp_w, disp_h = pw * ph, pw, ph
     for i in fr:
         for pi, a, gm, g, fsw, name in D.get(i, []):
             if g < 0:
                 continue
-            k = (name, area_class(a), fsw)
+            k = (name, area_class(a, disp_w, disp_h), fsw)
             dk[k][0] += 1; dk[k][1] += g / 1000; dk[k][2].add(a)
             stamped += g / 1000
     print(f"  draws (sysmem, stamped {stamped:.0f} ms = {100 * stamped / tot if tot else 0:.0f}% of frame GPU): top by total")

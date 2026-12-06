@@ -1,7 +1,7 @@
 # Working on ios-redfin (Pixel 5; forked from ios-flame, the Pixel 4 port)
 
 - Read in this order: `README.md` (where everything is), `docs/devices/redfin.md` (what works), `docs/boot.md` and
-  `docs/build-and-test.md` (how to boot, build, install and check), `docs/tools.md` (every tool, generated). Old logs
+  `docs/build-and-test.md` (how to boot, build, install and check), `docs/phone-env.md` (phone shell binaries, missing tools, `pa` & UBWC caveats), `docs/tools.md` (every tool, generated). Old logs
   and plans are in `docs/history/`: background only, never current truth.
 - Work is tracked in `tasks/` only (`tasks/README.md`): one file per task, `pa tasks`, `pa newtask`, `pa checkpoint` for
   milestones (exact results and what is still open; observations apart from guesses).
@@ -29,7 +29,7 @@
 - Keep out of git: partition dumps, device trees and logs from a phone (serials, IMEI, network names),
   Apple's files (IPSW parts, the root image, shared cache, kernelcache, anything translated from Apple's
   shaders), Google and Qualcomm images and firmware, and Wi-Fi credentials (`/var/local/wlan.conf` lives on
-  the phone only).
+  the phone only), and personal Apple ID info (emails, `altDSID`, numeric `DSID`). Run `python3 tools/agent/secret-scan.py --staged` before committing docs/tools (`pa checkpoint` and `pa learn` enforce it automatically).
 
 ## Every phone session (since 2026-11-30)
 
@@ -39,8 +39,12 @@
   a boot that is not `verified`; files such as `agent/last-boot.txt` and `KNOWN-GOOD.txt` are retired history.
 - Set `PA_ACTOR=<TASK>/<you>` so the journal (`logs/journal.jsonl` in the workspace) names you. pa journals every action
   that changes the phone by itself; write down what it cannot see with `pa note TEXT`.
-- Before working on an area: `pa learnings` / `pa learnings TOPIC`: hints from earlier sessions (not facts: check the
-  evidence). Write what you had to find out with `pa learn TOPIC "..." --evidence "..."`.
+- Learnings (targeted lookup, do not read all files): before digging into an area, check `pa learnings` (or
+  `docs/learnings/INDEX.md`) and query only the relevant topic (`pa learnings TOPIC` or `pa learnings --grep RE`).
+  Hints are not facts — verify the evidence. Whenever you uncover a non-obvious port quirk, dead end, or root cause,
+  record it with `pa learn TOPIC "..." --evidence "..."` (or `--confirm N` / `--contradict N "why"`).
+- Context hygiene: prefer `pa oslog PROC SECS` over raw `oslog`, filter verbose greps/logs in WSL (excluding
+  `xnu/patches/`), and delegate broad read-only sweeps to a subagent so raw dumps stay out of the main thread.
 - Checkpoint as you go: commit work in progress on `task/<ID>` and run `pa checkpoint <ID> "what is done, what is next"`
   at every milestone. A session can stop at any moment (tokens); the next one must be able to continue from that.
 - `pa tasks` shows every task; `STALE` means doing but quiet for 2 h (its session probably died). Leave a stale task

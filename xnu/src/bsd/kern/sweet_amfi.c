@@ -32,6 +32,7 @@
 #include <sys/priv.h>
 #include <sys/proc.h>
 #include <sys/systm.h>
+#include <sys/sysctl.h>
 #include <sys/ubc_internal.h>
 #include <sys/vnode.h>
 #include <security/mac_policy.h>
@@ -433,6 +434,31 @@ sweet_sandbox_syscall(struct proc *p, int call, user_addr_t arg)
 #define SWEET_AMFI_DYLD_AT_PATH         (1ULL << 0)
 #define SWEET_AMFI_DYLD_DEVELOPMENT     0xfaULL         /* path vars, fallback, print, insert failures, interpose, embedded vars */
 
+/*
+ * Policy "AMFI" call 0x60 (96) = amfi_interface_query_bootarg_state(&out_u64)
+ * in libmis: __mac_syscall("AMFI", 0x60, &out). installd/lsd ask this to decide
+ * -[MIDaemonConfiguration codeSigningEnforcementIsDisabled]; before the policy
+ * answered it they got ENOPOLICY ("Policy not found") -> enforcement treated as
+ * ON -> installd's MICodeSigningVerifier rejects ad-hoc-signed apps as unsigned
+ * (0xe800801c). This kernel does not enforce code signing (every cdhash is
+ * trusted, CS_SIGNED is set unconditionally), so report enforcement disabled.
+ * Bit 0 of the returned state is "cs_enforcement_disable". The exact mask is
+ * tunable live via kern.sweet_amfi_bootarg_state so it can be adjusted without a
+ * reboot if a consumer checks a different bit (installd caches the answer with
+ * dispatch_once, so restart it after changing this).
+ */
+#define SWEET_AMFI_QUERY_BOOTARG_STATE  0x60
+/*
+ * Bit 0 (0x1): cs_enforcement_disable (installd MIDaemonConfiguration).
+ * Bit 1 (0x2): amfi_get_out_of_my_way / allow ad-hoc signing (FrontBoardServices
+ * FBSSignatureValidationService checks state & 0x82 to set __AdHocSupported,
+ * allowing SpringBoard to launch ad-hoc-signed User apps from /var/containers).
+ */
+int sweet_amfi_bootarg_state = 0x3;
+SYSCTL_INT(_kern, OID_AUTO, sweet_amfi_bootarg_state,
+    CTLFLAG_RW | CTLFLAG_LOCKED, &sweet_amfi_bootarg_state, 0,
+    "AMFI bootarg-state bitmask returned to amfi_interface_query_bootarg_state");
+
 static uint64_t sweet_amfi_seen[2];
 
 static int
@@ -443,6 +469,10 @@ sweet_amfi_syscall(struct proc *p, int call, user_addr_t arg)
 		char name[32];
 		proc_name(proc_pid(p), name, sizeof(name));
 		printf("SWEET AMFI: %s syscall %d\n", name, call);
+	}
+	if (call == SWEET_AMFI_QUERY_BOOTARG_STATE) {
+		uint64_t state = (uint64_t)(uint32_t)sweet_amfi_bootarg_state;
+		return copyout(&state, arg, sizeof(state));
 	}
 	if (call != SWEET_AMFI_DYLD_POLICY_SELF) {
 		return ENOPOLICY;
