@@ -3,7 +3,7 @@
 Generated from the task files by `pa tasks` tooling (track.py index) on every state change: do not edit it.
 The task file is the truth. Live view with activity and STALE flags: `pa tasks` (`--all` for done ones).
 
-## doing (5)
+## doing (4)
 
 | Task | Title | Owner | Priority | Value / complexity | Phone | Owner needed | Depends on |
 |---|---|---|---|---|---|---|---|
@@ -11,7 +11,6 @@ The task file is the truth. Live view with activity and STALE flags: `pa tasks` 
 | [SYS-02](SYS-02.md) | Root-cause the spontaneous resets | mcp | tier 2 of 4 | 5/5 / 4/5 | light | no | SYS-01 (helps, not required) |
 | [STR-05](STR-05.md) | App Store Stage C — on-device encrypted IPA + SINF download | STR-05/claude | tier 4 of 4 | 3/5 / 3/5 | heavy | no (uses an owner-owned app under the already signed-in research Apple ID) | STR-04 |
 | [HK-03](HK-03.md) | Agent tooling: cut shell bypass and context use (redfin-mcp fixes, Claude ctx nudges) | HK-03/claude | - | 3/5 / 2/5 | none | restart of the running MCP server after merge | nothing |
-| [TEL-13](TEL-13.md) | Status bar missing cellular item (cellularRadioCapabilityEnabled = NO) | TEL-13/antigravity | - | 3/5 / 3/5 | light (oslog CommCenter + SpringBoard, possible kernel/DT/baseband check) | no | nothing |
 
 ## blocked (2)
 
@@ -63,7 +62,7 @@ The task file is the truth. Live view with activity and STALE flags: `pa tasks` 
 | [TEL-10](TEL-10.md) | VoLTE / Wi-Fi calling research | unassigned | tier 4 of 4 | 2/5 / 5/5 | none | no | nothing |
 | [TEL-11](TEL-11.md) | Mobile data activation retry storm (CommCenter ~290 % CPU, phone at 75-78 °C) | unassigned | - | 5 / 3 | light (read-only diagnosis first; one owner action) | yes: toggle Cellular Data off/on once (step 1); confirm the SIM's data plan still has allowance | nothing |
 
-## done (59)
+## done (60)
 
 | Task | Title | Owner | Priority | Value / complexity | Phone | Owner needed | Depends on |
 |---|---|---|---|---|---|---|---|
@@ -126,3 +125,4 @@ The task file is the truth. Live view with activity and STALE flags: `pa tasks` 
 | [GPU-13](GPU-13.md) | Fix Maps lazy memoryless MSAA stencil regression, eliminate HM_SPEC mask NIR-clone stalls, and add missing device capability queries | antigravity | P1 | 5/5 / 2/5 | heavy | no | GPU-08, GPU-12 |
 | [INT-01](INT-01.md) | One integration pass onto the rtel06b baseline, kernel as a git tree, camera 1257 as private overlay | HK-tools/claude | - | 5 / 5 | heavy at the end (boot + smoke test), owner call test | yes: the call test before main moves | nothing |
 | [TEL-12](TEL-12.md) | Eliminate in-kernel CommCenter binary patches (real ABM boot + native data-capable) | TEL-12/antigravity | P1 | 4/5 / 3/5 | heavy (CommCenter restarts + RAM-boots) | yes (SIM PIN unlock after RAM-boots; final call/SMS/data smoke confirmation if needed) | nothing |
+| [TEL-13](TEL-13.md) | Status bar missing cellular item (cellularRadioCapabilityEnabled = NO) | TEL-13/antigravity | - | 3/5 / 3/5 | light (oslog CommCenter + SpringBoard, possible kernel/DT/baseband check) | no | nothing |
