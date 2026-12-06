@@ -67,3 +67,7 @@ Evidence: GPU-17 Step 4 on-device gpu17_fbb A/B on rtr-0004 (tri_fb_fs + tri_fb_
 ### L16 · 2026-12-06 13:49 · GPU-17/antigravity · rtr-0005 (C1A0BF6E) · observed
 GPU-17: Across 16,719 iOS 16.7 metallib modules, 0 call air.simd_ballot/simd_all/simd_any and all 388 translate=ok non-helper SIMD callers are compute kernels (0 VS/FS, so A620 lacking a6xx_gen4 has_getfiberid in ir3_nir.c:844 affects 0 translated Apple graphics shaders). A small set of non-UI compute kernels hardcode Apple's 32-lane SIMD width (5-step simd_shuffle_xor 1..16 + simd_is_first, lane==31, or [32 x float] shared arrays indexed by thread_index_in_simdgroup), which drops/overreads lanes 32-63 on A620's 64-lane minimum wave size.
 Evidence: GPU-17 Step 5 air2nir --report + --ll audit across 132 iOS 16.7 metallibs (16,719 modules)
+
+### L17 · 2026-12-06 14:08 · GPU-18/antigravity · rtr-0007 (3B9F4BAA) · observed
+Adreno A620 bindful ST6_UBO hardware descriptor table holds exactly 20 slots (0..19); ldc with UBO index >= 20 silently clamps to slot 19 on A620 (so sparse Metal [[buffer(25..30)]] or flattened argument-buffer UBO indices >= 20 read slot 19 unless compacted into 0..19 in NIR before ir3).
+Evidence: GPU-18 live A620 ubo_probe compute test: slots 15..19 PASS exact canary, slots 20..34/47/63 all returned slot 19's buffer (0x20130000); Google Maps Filament shaders use argbuf members at UBO 26..34
