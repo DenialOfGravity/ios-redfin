@@ -55,3 +55,7 @@ Evidence: tools/agent/prof/perfrun.sh on A620 (HM_GMEM=0): W5 20.04 ms (1.04 wav
 HM_GATE_FLAG_SURF (and HM_FLUSH_AFTER_SURF) in phone/hmetal/redfin/native_adreno_transport.cpp default to 1125x2436; under native 1080x2340 display, /var/local/hmetal/env MUST set HM_GATE_FLAG_SURF=1080x2340 or backboardd submits unflagged, leaving scangate_flag_pid==0 and causing sweet_app_gpu_gate to throttle backboardd itself.
 Evidence: rdsp02c fpsbench2.tsv (dsp02-dma-gate2) + rdsp02d klog: flag display 200/98/144 unflagged 0; open2 on-time 35.3%->73.6%, GPU ms/fr 5.30->4.42 (-16.6%)
 - CONTRADICTED 2026-12-05 22:38 by audit/gemini on rdsp06a1 (94802A4F): Superseded by DSP-05 (d285922f): HakiosMetal now queries canvas-width/height from IOMobileFramebuffer/disp0 automatically; HM_GATE_FLAG_SURF is override-only and dropped from /var/local/hmetal/env
+
+### L14 · 2026-12-06 13:49 · GPU-17/antigravity · rtr-0005 (C1A0BF6E) · observed
+GPU-17: On A620 (v->mergedregs=true), ir3.c:99-105 accounts IR3_REG_HALF into v->info.max_reg (max >> 3, two half regs per full reg), leaving v->info.max_half_reg=-1 (half_regs=0 in ir3sweep for all 8,566 compiled shaders). Direct AIR->NIR vs ir3 ISA audit confirms 3,268/3,268 (100%) live 16-bit shaders (55/55 QuartzCore) emit native hr* registers with zero unintended widening.
+Evidence: GPU-17 Step 1 corpus audit (105 MTLB metallibs, 10,282 shaders, 8,566 ok, research/gpu17/step1_half.tsv)
