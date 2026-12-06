@@ -21,6 +21,10 @@ struct hevc_sps {
 int hevc_sps_parse(const uint8_t *nal, size_t len, struct hevc_sps *sps);
 /* 1: what Venus decodes here: Main (1) or Main Still Picture (3) or Main-compatible, 4:2:0, 8-bit luma and chroma */
 int hevc_main8(const struct hevc_sps *sps);
+/* 1: Main 10 (2) or Main10-compatible, 4:2:0, 10-bit luma and chroma (DSP-10) */
+int hevc_main10(const struct hevc_sps *sps);
+/* 1: supported by Venus (8-bit Main/Main10, or 10-bit Main10 when allow10 != 0); sets *bit10_out if non-NULL */
+int hevc_supported(const struct hevc_sps *sps, int allow10, int *bit10_out);
 static inline int hevc_irap(unsigned type)	/* BLA 16-18, IDR 19-20, CRA 21, reserved IRAP 22-23 */
 {
 	return type >= 16 && type <= 23;

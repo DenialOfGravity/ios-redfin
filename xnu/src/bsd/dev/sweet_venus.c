@@ -95,6 +95,7 @@ static uint32_t sv_idle_s      = 0;     /* full PAS shutdown idle delay s (0 = c
 static uint32_t sv_debug_mask  = 0x18;  /* HFI firmware debug mask (error | fatal) */
 static int      sv_verbose     = 0;     /* verbose per-buffer/register logging */
 static int      sv_bus_on      = 1;     /* RPMh BCM client-4 voting */
+static int      sv_hevc10_on   = 1;     /* DSP-10: HEVC Main10 10-bit P010 decode (0/1, default 1) */
 static uint32_t sv_in_kb       = 1024;  /* decoder input buffer floor in KB */
 static uint32_t sv_tick_ms     = 4;     /* HFI poll tick while session active */
 static uint32_t sv_pc_skip_max = 10;    /* max consecutive PC_PREP skips before full down */
@@ -109,6 +110,8 @@ SYSCTL_INT(_kern, OID_AUTO, sweet_venus_verbose, CTLFLAG_RW | CTLFLAG_LOCKED, &s
     "KMV-01: Venus verbose kernel logging (0/1)");
 SYSCTL_INT(_kern, OID_AUTO, sweet_venus_bus, CTLFLAG_RW | CTLFLAG_LOCKED, &sv_bus_on, 0,
     "KMV-01: Venus RPMh BCM client-4 bus voting (0/1, default 1)");
+SYSCTL_INT(_kern, OID_AUTO, sweet_venus_hevc10, CTLFLAG_RW | CTLFLAG_LOCKED, &sv_hevc10_on, 0,
+    "DSP-10: Venus 10-bit HEVC Main10 P010 decode (0/1, default 1)");
 
 /* ---- Hardware addresses & constants (SM7250 lito / IRIS1) ---- */
 #define SV_GCC_PA         0x00100000ULL
@@ -348,7 +351,10 @@ SYSCTL_INT(_kern, OID_AUTO, sweet_venus_bus, CTLFLAG_RW | CTLFLAG_LOCKED, &sv_bu
 #define SV_FLUSH_OUT      0x1000002u
 #define SV_FLUSH_ALL      0x1000004u
 #define SV_CF_NV12        2u
+#define SV_CF_P010        0x4003u       /* DSP-10: HFI_COLOR_FORMAT_P010 (10-bit linear OPB) */
 #define SV_CF_NV12_UBWC   0x8002u
+#define SV_CF_TP10_UBWC   0xc002u       /* DSP-10: HFI_COLOR_FORMAT_YUV420_TP10_UBWC (10-bit UBWC DPB) */
+#define SV_BITDEPTH_10    0x20002u      /* DSP-10: VIDC_BITDEPTH_10 in SV_P_BITDEPTH */
 #define SV_ERR_SCALE      0x1012u
 #define SV_ERR_UPSCALE    0x1013u
 
@@ -508,6 +514,7 @@ static struct {
 	int                  nin, ndpb, nopb, nintl;
 	int                  w, h, cx, cy, cw, ch;
 	uint32_t             ystride, yscan, isz, osz;
+	bool                 bit10, rbit10;  /* DSP-10: 10-bit HEVC Main10 (TP10_UBWC DPB + P010 OPB) */
 	int                  frames, eos, err, hold, stopping, reconfig, rw, rh, rcount;
 	int                  started;
 	uint32_t             acts, ebds;
@@ -2624,6 +2631,33 @@ sv_hevc_main8(const struct sv_hevc_sps *sp)
 }
 
 static bool
+sv_hevc_main10(const struct sv_hevc_sps *sp)
+{
+	bool is_main10 = (sp->profile == 2 || (sp->compat & (1 << 29)) != 0);
+	return is_main10 && sp->chroma == 1 && sp->depth_y == 10 && sp->depth_c == 10;
+}
+
+static bool
+sv_hevc_supported(const struct sv_hevc_sps *sp, bool *bit10_out)
+{
+	if (sv_hevc_main8(sp)) {
+		*bit10_out = false;
+		return true;
+	}
+	/* Some encoders tag 8-bit 4:2:0 streams with profile_idc=2 (Main 10) */
+	if ((sp->profile == 2 || (sp->compat & (1 << 29)) != 0) &&
+	    sp->chroma == 1 && sp->depth_y == 8 && sp->depth_c == 8) {
+		*bit10_out = false;
+		return true;
+	}
+	if (sv_hevc10_on && sv_hevc_main10(sp)) {
+		*bit10_out = true;
+		return true;
+	}
+	return false;
+}
+
+static bool
 sv_find_sps(const uint8_t *s, size_t len, bool hevc, struct sv_sps *sp, struct sv_hevc_sps *hs)
 {
 	for (size_t i = 0; i + 4 <= len; i++) {
@@ -2865,9 +2899,10 @@ sv_hfi_session_close(void)
 
 /* ---- Decoder session ---- */
 static void
-sv_dec_nv12_layout(void)
+sv_dec_layout(void)
 {
-	sv.ystride = sv_align_up((uint32_t)sv.w, 128u);
+	uint32_t bpx = sv.bit10 ? 2u : 1u;
+	sv.ystride = sv_align_up((uint32_t)sv.w * bpx, 128u);
 	sv.yscan = sv_align_up((uint32_t)sv.h, 32u);
 }
 
@@ -2900,7 +2935,7 @@ sv_dec_alloc_outputs(int count)
 		sv.dpb[i].size = ro[1];
 		sv.ndpb++;
 	}
-	uint32_t need = sv.ystride * sv.yscan * 3u / 2u;
+	uint32_t need = sv_align_up(sv.ystride * sv.yscan * 3u / 2u, 4096u);
 	uint32_t sz = (r2[1] > need) ? r2[1] : need;
 	if (sv_set_prop(SV_P_BUF_SIZE_MIN, SV_B_OUTPUT2, sz, 0, 2) != 0 ||
 	    sv_set_prop(SV_P_BUF_COUNT, SV_B_OUTPUT2, (uint32_t)n, (uint32_t)n, 3) != 0) {
@@ -2919,9 +2954,12 @@ static bool
 sv_dec_place_surface(struct sv_vbuf *b, uint32_t *surf_id_out)
 {
 	size_t st = sv.ystride, ylen = st * sv.yscan;
-	size_t w4 = ((size_t)sv.cw + 3u) & ~(size_t)3u;
+	size_t bpx = sv.bit10 ? 2u : 1u;
+	size_t w_pix = sv.bit10 ? (((size_t)sv.cw + 1u) & ~(size_t)1u) : (((size_t)sv.cw + 3u) & ~(size_t)3u);
+	size_t w_bytes = w_pix * bpx;
 	size_t crows = ((size_t)sv.ch + 1u) / 2u;
-	if ((sv.cx & 3) != 0 || (size_t)sv.cx + w4 > st) {
+	if ((!sv.bit10 && (sv.cx & 3) != 0) || (sv.bit10 && (sv.cx & 1) != 0) ||
+	    (size_t)sv.cx * bpx + w_bytes > st) {
 		return false;
 	}
 	while (sv.cred_n > 0) {
@@ -2934,11 +2972,13 @@ sv_dec_place_surface(struct sv_vbuf *b, uint32_t *surf_id_out)
 			sv_cred_return(id, -EINVAL, (uint32_t)sv.cw, (uint32_t)sv.ch);
 			continue;
 		}
-		bool ok = (si.plane_count == 2 &&
-		    (si.pixel_format == SV_FCC('4', '2', '0', 'v') || si.pixel_format == SV_FCC('4', '2', '0', 'f')) &&
+		bool fmt_ok = sv.bit10
+		    ? (si.pixel_format == SV_FCC('x', '4', '2', '0') || si.pixel_format == SV_FCC('x', 'f', '2', '0'))
+		    : (si.pixel_format == SV_FCC('4', '2', '0', 'v') || si.pixel_format == SV_FCC('4', '2', '0', 'f'));
+		bool ok = (si.plane_count == 2 && fmt_ok &&
 		    si.plane[0].width == (uint32_t)sv.cw && si.plane[0].height == (uint32_t)sv.ch &&
 		    si.plane[1].height >= crows &&
-		    si.plane[0].bytes_per_row >= w4 && si.plane[1].bytes_per_row >= w4 &&
+		    si.plane[0].bytes_per_row >= w_bytes && si.plane[1].bytes_per_row >= w_bytes &&
 		    (uint64_t)si.plane[0].offset + (uint64_t)si.plane[0].bytes_per_row * sv.ch <= si.alloc_size &&
 		    (uint64_t)si.plane[1].offset + (uint64_t)si.plane[1].bytes_per_row * crows <= si.alloc_size);
 		if (!ok) {
@@ -2946,8 +2986,8 @@ sv_dec_place_surface(struct sv_vbuf *b, uint32_t *surf_id_out)
 			sv_cred_return(id, -EINVAL, (uint32_t)sv.cw, (uint32_t)sv.ch);
 			continue;
 		}
-		size_t y_off = (size_t)sv.cy * st + (size_t)sv.cx;
-		size_t c_off = ylen + (size_t)(sv.cy / 2) * st + (size_t)(sv.cx & ~1);
+		size_t y_off = (size_t)sv.cy * st + (size_t)sv.cx * bpx;
+		size_t c_off = ylen + (size_t)(sv.cy / 2) * st + (size_t)(sv.cx & ~1) * bpx;
 		size_t span = c_off + crows * st;
 		if (span > b->size || sweet_vmmu_k_sync(b->iova, span, 2) != 0) {
 			sweet_venus_surf_release(si.handle);
@@ -2964,10 +3004,10 @@ sv_dec_place_surface(struct sv_vbuf *b, uint32_t *surf_id_out)
 			memcpy(dc, b->kva + c_off, crows * st);
 		} else {
 			for (size_t r = 0; r < (size_t)sv.ch; r++) {
-				memcpy(dy + r * ybpr, b->kva + y_off + r * st, w4);
+				memcpy(dy + r * ybpr, b->kva + y_off + r * st, w_bytes);
 			}
 			for (size_t r = 0; r < crows; r++) {
-				memcpy(dc + r * cbpr, b->kva + c_off + r * st, w4);
+				memcpy(dc + r * cbpr, b->kva + c_off + r * st, w_bytes);
 			}
 		}
 		sweet_venus_surf_unlock(si.handle, false);
@@ -3034,6 +3074,7 @@ sv_dec_seq_changed(const uint32_t *p, int n)
 	int k = 6;
 	sv.rw = sv.w;
 	sv.rh = sv.h;
+	sv.rbit10 = sv.bit10;
 	sv.rcount = 0;
 	while (nprop-- && k < n) {
 		uint32_t id = p[k++];
@@ -3050,6 +3091,8 @@ sv_dec_seq_changed(const uint32_t *p, int n)
 		if (id == SV_P_FRAME_SIZE) {
 			sv.rw = (int)p[k + 1];
 			sv.rh = (int)p[k + 2];
+		} else if (id == SV_P_BITDEPTH) {
+			sv.rbit10 = (p[k + 1] == SV_BITDEPTH_10);
 		} else if (id == SV_P_BUF_REQ) {
 			sv.rcount = (int)p[k + 3];
 		} else if (id == SV_P_CROP && p[k + 5] && p[k + 6]) {
@@ -3128,17 +3171,22 @@ sv_dec_reconfig(void)
 	}
 	sv.ndpb = sv.nopb = 0;
 
-	if (sv.rw != sv.w || sv.rh != sv.h) {
+	bool bit10_chg = (sv.rbit10 != sv.bit10);
+	if (sv.rw != sv.w || sv.rh != sv.h || bit10_chg) {
 		sv.w = sv.rw;
 		sv.h = sv.rh;
+		sv.bit10 = sv.rbit10;
 		if (sv.cw > sv.w || sv.ch > sv.h) {
 			sv.cx = sv.cy = 0;
 			sv.cw = sv.w;
 			sv.ch = sv.h;
 		}
-		sv_dec_nv12_layout();
+		sv_dec_layout();
 	}
-	if (sv_set_prop(SV_P_FRAME_SIZE, SV_B_OUTPUT2, (uint32_t)sv.w, (uint32_t)sv.h, 3) != 0 ||
+	if ((bit10_chg &&
+	     (sv_set_prop(SV_P_FMT_SEL, SV_B_OUTPUT, sv.bit10 ? SV_CF_TP10_UBWC : SV_CF_NV12_UBWC, 0, 2) != 0 ||
+	      sv_set_prop(SV_P_FMT_SEL, SV_B_OUTPUT2, sv.bit10 ? SV_CF_P010 : SV_CF_NV12, 0, 2) != 0)) ||
+	    sv_set_prop(SV_P_FRAME_SIZE, SV_B_OUTPUT2, (uint32_t)sv.w, (uint32_t)sv.h, 3) != 0 ||
 	    sv_get_bufreq() != 0 || sv_dec_alloc_outputs(sv.rcount > 8 ? sv.rcount : 8) != 0) {
 		return -EIO;
 	}
@@ -3155,7 +3203,8 @@ sv_dec_start_hfi(const uint8_t *au, uint32_t len)
 	bzero(&sps, sizeof(sps));
 	bzero(&hs, sizeof(hs));
 	bool got_sps = sv_find_sps(au, len, sv.sess_hevc, &sps, &hs);
-	if (sv.sess_hevc && got_sps && !sv_hevc_main8(&hs)) {
+	bool is_bit10 = false;
+	if (sv.sess_hevc && got_sps && !sv_hevc_supported(&hs, &is_bit10)) {
 		SV_SAY("HEVC profile=%d chroma=%d %d/%d-bit refused\n", hs.profile, hs.chroma, hs.depth_y, hs.depth_c);
 		return -ENOTSUP;
 	}
@@ -3171,10 +3220,15 @@ sv_dec_start_hfi(const uint8_t *au, uint32_t len)
 	sv.w = sps.w; sv.h = sps.h;
 	sv.cx = sps.cx; sv.cy = sps.cy;
 	sv.cw = sps.cw; sv.ch = sps.ch;
+	sv.bit10 = sv.rbit10 = is_bit10;
 	sv.nin = sv.ndpb = sv.nopb = sv.nintl = sv.nreq = 0;
 	sv.frames = sv.eos = sv.err = sv.hold = sv.stopping = sv.reconfig = sv.started = 0;
 	sv.acts = sv.ebds = 0;
-	sv_dec_nv12_layout();
+	sv_dec_layout();
+	if (sv.bit10) {
+		SV_SAY("HEVC Main10 10-bit decode %dx%d (vis %dx%d, DPB TP10_UBWC, OPB P010 stride %u scan %u)\n",
+		    sv.w, sv.h, sv.cw, sv.ch, sv.ystride, sv.yscan);
+	}
 
 	uint32_t si[5] = { 20, SV_HFI_SESS_INIT, SV_SESSION_ID, SV_VD_DOMAIN_DEC,
 	    sv.sess_hevc ? SV_HFI_CODEC_HEVC : SV_HFI_CODEC_H264 };
@@ -3186,12 +3240,14 @@ sv_dec_start_hfi(const uint8_t *au, uint32_t len)
 	uint32_t W = (uint32_t)sv.w, H = (uint32_t)sv.h;
 	(void)sv_bus_vote_kbps(sv_bus_kbps_for(W, H, 30));
 
+	uint32_t dpb_fmt = sv.bit10 ? SV_CF_TP10_UBWC : SV_CF_NV12_UBWC;
+	uint32_t opb_fmt = sv.bit10 ? SV_CF_P010 : SV_CF_NV12;
 	if (sv_set_prop(SV_P_FRAME_SIZE, SV_B_INPUT, W, H, 3) != 0 ||
-	    sv_set_prop(SV_P_FMT_SEL, SV_B_OUTPUT, SV_CF_NV12_UBWC, 0, 2) != 0 ||
+	    sv_set_prop(SV_P_FMT_SEL, SV_B_OUTPUT, dpb_fmt, 0, 2) != 0 ||
 	    sv_set_prop(SV_P_MULTI_STREAM, SV_B_OUTPUT2, 1, 0, 2) != 0 ||
 	    sv_set_prop(SV_P_MULTI_STREAM, SV_B_OUTPUT, 0, 0, 2) != 0 ||
 	    sv_set_prop(SV_P_FRAME_SIZE, SV_B_OUTPUT2, W, H, 3) != 0 ||
-	    sv_set_prop(SV_P_FMT_SEL, SV_B_OUTPUT2, SV_CF_NV12, 0, 2) != 0 ||
+	    sv_set_prop(SV_P_FMT_SEL, SV_B_OUTPUT2, opb_fmt, 0, 2) != 0 ||
 	    sv_get_bufreq() != 0) {
 		return sv.err ? sv.err : -EIO;
 	}
@@ -3402,7 +3458,8 @@ sv_enc_open_hfi(const struct sweet_venus_msg *m, const struct sweet_venus_enc_op
 	sv.nin = sv.ndpb = sv.nopb = sv.nintl = sv.nreq = 0;
 	sv.frames = sv.eos = sv.err = sv.hold = sv.stopping = sv.reconfig = sv.started = 0;
 	sv.acts = sv.ebds = 0;
-	sv_dec_nv12_layout();
+	sv.bit10 = sv.rbit10 = false;
+	sv_dec_layout();
 
 	uint32_t fps_q16 = eo->fps_q16 ? eo->fps_q16 : (30u << 16);
 	uint32_t fps = (fps_q16 + 32768u) >> 16;

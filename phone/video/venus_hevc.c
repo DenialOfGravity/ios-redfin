@@ -90,6 +90,29 @@ int hevc_main8(const struct hevc_sps *sp)
 	return main && sp->chroma == 1 && sp->depth_y == 8 && sp->depth_c == 8;
 }
 
+int hevc_main10(const struct hevc_sps *sp)
+{
+	/* compatibility flag 2 (Main 10) is bit 31 - 2 = 29 */
+	int m10 = sp->profile == 2 || (sp->compat & (1 << 29));
+	return m10 && sp->chroma == 1 && sp->depth_y == 10 && sp->depth_c == 10;
+}
+
+int hevc_supported(const struct hevc_sps *sp, int allow10, int *bit10_out)
+{
+	if (hevc_main8(sp) || ((sp->profile == 2 || (sp->compat & (1 << 29))) &&
+	    sp->chroma == 1 && sp->depth_y == 8 && sp->depth_c == 8)) {
+		if (bit10_out)
+			*bit10_out = 0;
+		return 1;
+	}
+	if (allow10 && hevc_main10(sp)) {
+		if (bit10_out)
+			*bit10_out = 1;
+		return 1;
+	}
+	return 0;
+}
+
 /* H.264's NAL header byte has its low bit set for every slice/SPS/PPS/AUD/IDR type; HEVC's first byte is
  * forbidden_zero | type << 1 | layer bit 5 (0), the second's low 3 bits are nuh_temporal_id_plus1 (never 0) */
 int hevc_detect(const uint8_t *s, size_t len)

@@ -158,6 +158,12 @@ extern const CFStringRef kVTDecompressionPropertyKey_UsingHardwareAcceleratedVid
 /* vtqos: kVTDecompressionPropertyKey_EnableVideoToolboxQoS, not in the SDK headers (exported, VideoToolbox.tbd); its
  * value (research/re/photos/VideoToolbox.strings 0x1d69edda8, the symbol at 0x1d69aa870, research/re/vt-syms.txt) */
 #define KEY_QOS		CFSTR("EnableVideoToolboxQoS")
+#ifndef kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange
+#define kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange 0x78343230u /* 'x420' */
+#endif
+#ifndef kCVPixelFormatType_420YpCbCr10BiPlanarFullRange
+#define kCVPixelFormatType_420YpCbCr10BiPlanarFullRange  0x78663230u /* 'xf20' */
+#endif
 
 enum {	/* VTErrors.h */
 	ERR_PROPERTY = -12900, ERR_PARAM = -12902, ERR_INVALID = -12903, ERR_NO_DECODER = -12906, ERR_BAD_DATA = -12909,
@@ -168,8 +174,8 @@ struct slot { int used; uint64_t tag; VTVideoDecoderFrame frame; int no_out; };
 
 /* vdcold switches (header) */
 static struct {
-	int cold_ms, wait_ms, lazy, reconnect, resync, recon_wait, err_gap_ms, hevc, revive_ms, surf, credits, stall_ms, qos;
-} cfg = { 20000, 10000, 1, 1, 1, 1, 5000, 1, 10000, 1, 6, 500, 1 };	/* surf, credits: vdcredit; vtstall, vtqos */
+	int cold_ms, wait_ms, lazy, reconnect, resync, recon_wait, err_gap_ms, hevc, hevc10, revive_ms, surf, credits, stall_ms, qos;
+} cfg = { 20000, 10000, 1, 1, 1, 1, 5000, 1, 1, 10000, 1, 6, 500, 1 };	/* surf, credits: vdcredit; vtstall, vtqos; hevc10: DSP-10 */
 static pthread_once_t cfg_once = PTHREAD_ONCE_INIT;
 
 static void cfg_set(const char *k, const char *val)
@@ -191,6 +197,8 @@ static void cfg_set(const char *k, const char *val)
 		cfg.err_gap_ms = n;
 	else if (!strcmp(k, "VTVENUS_HEVC"))
 		cfg.hevc = n;
+	else if (!strcmp(k, "VTVENUS_HEVC10"))
+		cfg.hevc10 = n;
 	else if (!strcmp(k, "VTVENUS_REVIVE_MS") && n >= 0)
 		cfg.revive_ms = n;
 	else if (!strcmp(k, "VTVENUS_SURF"))	/* vdcredit */
@@ -207,8 +215,8 @@ static void cfg_load(void)
 {
 	static const char *const keys[] = { "VTVENUS_COLD_MS", "VTVENUS_WAIT_MS", "VTVENUS_LAZY_OPEN", "VTVENUS_RECONNECT",
 					    "VTVENUS_RESYNC", "VTVENUS_RECON_WAIT", "VTVENUS_ERR_GAP_MS", "VTVENUS_HEVC",
-					    "VTVENUS_REVIVE_MS", "VTVENUS_SURF", "VTVENUS_CREDITS", "VTVENUS_STALL_MS",
-					    "VTVENUS_QOS" };
+					    "VTVENUS_HEVC10", "VTVENUS_REVIVE_MS", "VTVENUS_SURF", "VTVENUS_CREDITS",
+					    "VTVENUS_STALL_MS", "VTVENUS_QOS" };
 	for (size_t i = 0; i < sizeof keys / sizeof *keys; i++)
 		if (getenv(keys[i]))
 			cfg_set(keys[i], getenv(keys[i]));
@@ -233,6 +241,7 @@ struct vd {
 	struct venus_xport xp;
 	int stop, dead, invalid, emitting, reader_on, opened, sent_cfg, drained, reopen, fails, nerr;
 	int hevc;		/* 4e: an hvc1 instance */
+	int bit10, full_range;	/* DSP-10: 10-bit HEVC Main10 ('x420'/'xf20' P010) */
 	int lost, parked, recon_used, just_recon;	/* vdcold: connection lost (reader parked), reconnect done */
 	int got_pic, need_sync, sync_wait;		/* a picture in this venusd session; resync before the next frame */
 	unsigned err_sess;				/* vdstop: the venusd session of the last error counted */
@@ -566,9 +575,12 @@ static void cr_returned(struct vd *v, const struct venusd_msg *m)
 
 /* ---- the pool and the copy ---- */
 
-static CFDictionaryRef pb_attrs(int w, int h)
+static CFDictionaryRef pb_attrs(int w, int h, int bit10, int full_range)
 {
-	int fmt = kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange, align = 64;
+	int fmt = bit10 ? (int)(full_range ? kCVPixelFormatType_420YpCbCr10BiPlanarFullRange :
+					     kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange)
+			: (int)kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange;
+	int align = 64;
 	CFNumberRef nf = CFNumberCreate(NULL, kCFNumberIntType, &fmt), nw = CFNumberCreate(NULL, kCFNumberIntType, &w),
 		    nh = CFNumberCreate(NULL, kCFNumberIntType, &h), na = CFNumberCreate(NULL, kCFNumberIntType, &align);
 	CFDictionaryRef ios = CFDictionaryCreate(NULL, NULL, NULL, 0, &kCFTypeDictionaryKeyCallBacks,
@@ -587,7 +599,7 @@ static CFDictionaryRef pb_attrs(int w, int h)
 
 static int set_pool(struct vd *v, int w, int h)
 {
-	CFDictionaryRef a = pb_attrs(w, h);
+	CFDictionaryRef a = pb_attrs(w, h, v->bit10, v->full_range);
 	OSStatus st = a ? VTDecoderSessionSetPixelBufferAttributes(v->session, a) : ERR_MALFUNCTION;
 	if (a)
 		CFRelease(a);
@@ -623,10 +635,12 @@ static CVPixelBufferRef picture(struct vd *v, const struct venusd_msg *m, CVPixe
 		v->nopay_sess = v->n_sess;
 		say("venusd session %u: nopayload test: frames emitted unfilled", v->n_sess);
 	}
-	if (!m->width || !m->height || (!nopay && m->len < ylen + ylen / 2) || m->crop_x + m->width > m->stride ||
+	size_t bpx = v->bit10 ? 2 : 1;
+	if (!m->width || !m->height || (!nopay && m->len < ylen + ylen / 2) ||
+	    (size_t)(m->crop_x + m->width) * bpx > m->stride ||
 	    m->crop_y + m->height > m->scanlines) {
-		ERRLOG(v, "frame %u: bad layout (len %u, stride %u, scanlines %u, %ux%u at %u,%u)", m->seq, m->len, m->stride,
-		       m->scanlines, m->width, m->height, m->crop_x, m->crop_y);
+		ERRLOG(v, "frame %u: bad layout (len %u, stride %u, scanlines %u, %ux%u at %u,%u, bpx %zu)", m->seq, m->len, m->stride,
+		       m->scanlines, m->width, m->height, m->crop_x, m->crop_y, bpx);
 		return NULL;
 	}
 	if (((int)m->width != v->pool_w || (int)m->height != v->pool_h)) {
@@ -652,21 +666,22 @@ static CVPixelBufferRef picture(struct vd *v, const struct venusd_msg *m, CVPixe
 	size_t ch = CVPixelBufferGetHeightOfPlane(pb, 1);
 	if (w > pw)
 		w = pw;
-	if (w > ybpr)
-		w = ybpr;
+	size_t wb = w * bpx;
+	if (wb > ybpr)
+		wb = ybpr;
 	if (h > ph)
 		h = ph;
-	size_t cw = (w + 1) & ~(size_t)1, crows = (h + 1) / 2;
-	if (cw > cbpr)
-		cw = cbpr;
+	size_t cw = (w + 1) & ~(size_t)1, cwb = cw * bpx, crows = (h + 1) / 2;
+	if (cwb > cbpr)
+		cwb = cbpr;
 	if (crows > ch)
 		crows = ch;
 	const uint8_t *src = v->rx;
 	if (y && c && !nopay) {
 		for (size_t r0 = 0; r0 < h; r0++)
-			memcpy(y + r0 * ybpr, src + (size_t)(r0 + m->crop_y) * m->stride + m->crop_x, w);
+			memcpy(y + r0 * ybpr, src + (size_t)(r0 + m->crop_y) * m->stride + (size_t)m->crop_x * bpx, wb);
 		for (size_t r0 = 0; r0 < crows; r0++)
-			memcpy(c + r0 * cbpr, src + ylen + (size_t)(r0 + m->crop_y / 2) * m->stride + (m->crop_x & ~1u), cw);
+			memcpy(c + r0 * cbpr, src + ylen + (size_t)(r0 + m->crop_y / 2) * m->stride + (size_t)(m->crop_x & ~1u) * bpx, cwb);
 	}
 	CVPixelBufferUnlockBaseAddress(pb, 0);
 	if (!y || !c) {
@@ -1175,7 +1190,7 @@ static OSStatus dec_supported(CMBaseObjectRef o, CFDictionaryRef *out)
 /* the format's SPS/PPS (4e hvc1: VPS/SPS/PPS from hvcC) as Annex B, its NAL length size and size; 0 = usable */
 typedef OSStatus (*getps_fn)(CMFormatDescriptionRef, size_t, const uint8_t **, size_t *, size_t *, int *);
 static OSStatus parse_format(struct vd *v, CMFormatDescriptionRef fmt, uint8_t **ps, size_t *ps_len, int *nal_len,
-			     int *w, int *h)
+			     int *w, int *h, int *bit10_out, int *full_out)
 {
 	size_t count = 0;
 	int nl = 0;
@@ -1199,7 +1214,7 @@ static OSStatus parse_format(struct vd *v, CMFormatDescriptionRef fmt, uint8_t *
 	uint8_t *b = malloc(total), *q = b;
 	if (!b)
 		return ERR_MALFUNCTION;
-	int profile = -1, main8 = !v->hevc;
+	int profile = -1, hevc_ok = !v->hevc, bit10 = 0;
 	struct hevc_sps hs = { 0 };
 	for (size_t i = 0; i < count; i++) {
 		const uint8_t *p = NULL;
@@ -1207,19 +1222,27 @@ static OSStatus parse_format(struct vd *v, CMFormatDescriptionRef fmt, uint8_t *
 		getps(fmt, i, &p, &n, NULL, NULL);
 		if (!v->hevc && (p[0] & 0x1f) == 7 && n > 1 && profile < 0)
 			profile = p[1];
-		if (v->hevc && ((p[0] >> 1) & 0x3f) == 33 && profile < 0 && !hevc_sps_parse(p, n, &hs))	/* 4e */
-			profile = hs.profile, main8 = hevc_main8(&hs);
+		if (v->hevc && ((p[0] >> 1) & 0x3f) == 33 && profile < 0 && !hevc_sps_parse(p, n, &hs))	/* 4e + DSP-10 */
+			profile = hs.profile, hevc_ok = hevc_supported(&hs, cfg.hevc10, &bit10);
 		memcpy(q, "\0\0\0\1", 4);
 		memcpy(q + 4, p, n);
 		q += 4 + n;
 	}
+	if (bit10) {
+		int k10 = 1;
+		size_t sz = sizeof(k10);
+		if (sysctlbyname("kern.sweet_venus_hevc10", &k10, &sz, NULL, 0) == 0 && !k10)
+			hevc_ok = 0;
+	}
+	int full_range = 0;
+	CFTypeRef fr = CMFormatDescriptionGetExtension(fmt, kCMFormatDescriptionExtension_FullRangeVideo);
+	if (fr && CFGetTypeID(fr) == CFBooleanGetTypeID() && CFBooleanGetValue((CFBooleanRef)fr))
+		full_range = 1;
 	CMVideoDimensions d = CMVideoFormatDescriptionGetDimensions(fmt);
 	int big = d.width > d.height ? d.width : d.height, small = d.width > d.height ? d.height : d.width;
-	/* 8-bit 4:2:0 only (High 10 110, High 4:2:2 122, High 4:4:4 244; HEVC: Main / Main Still Picture, an SPS that
-	 * says 4:2:0 8-bit, none parsed = refused), up to 1920x1088's area with the long side <= 2048 (MED-03: was
-	 * <= 1920 x <= 1088, which refused Camera's own 4:3 1504x1128 movies) */
+	/* 8-bit 4:2:0 or 10-bit HEVC Main10 4:2:0 (DSP-10), up to 1920x1088's area with long side <= 2048 */
 	(void)small;
-	if (profile == 110 || profile == 122 || profile == 244 || !main8 || d.width <= 0 || d.height <= 0 || big > 2048 ||
+	if (profile == 110 || profile == 122 || profile == 244 || !hevc_ok || d.width <= 0 || d.height <= 0 || big > 2048 ||
 	    (long)d.width * d.height > 1920L * 1088) {
 		if (v->hevc)
 			ERRLOG(v, "format: hvc1 profile %d (chroma format %d, %d/%d bit), %dx%d: not for Venus here", profile,
@@ -1232,6 +1255,10 @@ static OSStatus parse_format(struct vd *v, CMFormatDescriptionRef fmt, uint8_t *
 		return ERR_NO_DECODER;
 	}
 	*ps = b, *ps_len = total, *nal_len = nl, *w = d.width, *h = d.height;
+	if (bit10_out)
+		*bit10_out = bit10;
+	if (full_out)
+		*full_out = full_range;
 	return 0;
 }
 
@@ -1242,7 +1269,7 @@ static OSStatus dec_start_session(CMBaseObjectRef o, VTVideoDecoderSession sessi
 		return ERR_PARAM;
 	if (v->session || v->invalid || v->dead)
 		return ERR_INVALID;
-	OSStatus st = parse_format(v, fmt, &v->ps, &v->ps_len, &v->nal_len, &v->w, &v->h);
+	OSStatus st = parse_format(v, fmt, &v->ps, &v->ps_len, &v->nal_len, &v->w, &v->h, &v->bit10, &v->full_range);
 	if (st)
 		return st;
 	v->fmt = CFRetain(fmt);
@@ -1259,7 +1286,8 @@ static OSStatus dec_start_session(CMBaseObjectRef o, VTVideoDecoderSession sessi
 	}
 	st = cfg.lazy ? 0 : venus_open(v);	/* vdcold: lazy, the first DecodeFrame OPENs */
 	if (!st)
-		say("session started: %s %dx%d, NAL length %d, parameter sets %zu B%s", v->hevc ? "hvc1" : "avc1", v->w, v->h,
+		say("session started: %s%s %dx%d, NAL length %d, parameter sets %zu B%s", v->hevc ? "hvc1" : "avc1",
+		    v->bit10 ? (v->full_range ? " 10-bit(xf20)" : " 10-bit(x420)") : "", v->w, v->h,
 		    v->nal_len, v->ps_len, cfg.lazy ? ", venusd OPEN at the first frame" : "");
 	return st;
 }
@@ -1269,10 +1297,10 @@ static Boolean dec_can_accept(CMBaseObjectRef o, CMFormatDescriptionRef fmt)
 	struct vd *v = vd_of(o);
 	uint8_t *ps = NULL;
 	size_t ps_len = 0;
-	int nl = 0, w = 0, h = 0;
-	if (!v || v->invalid || parse_format(v, fmt, &ps, &ps_len, &nl, &w, &h))
+	int nl = 0, w = 0, h = 0, bit10 = 0, full_range = 0;
+	if (!v || v->invalid || parse_format(v, fmt, &ps, &ps_len, &nl, &w, &h, &bit10, &full_range))
 		return false;
-	if (w != v->w || h != v->h) {	/* a new size: VT makes a new instance */
+	if (w != v->w || h != v->h || bit10 != v->bit10 || full_range != v->full_range) {	/* a new size or bit-depth: VT makes a new instance */
 		free(ps);
 		return false;
 	}
@@ -1760,12 +1788,14 @@ __attribute__((visibility("default"))) void ExampleIPBDecoderRegister(void)
 		say("VTRegisterVideoDecoderWithInfo avc1: OSStatus %d", (int)st);
 	pthread_once(&cfg_once, cfg_load);
 	if (cfg.hevc) {
-		/* MED-03: VT only offers an HEVC stream to decoders whose VTSupportedProfileArray lists its
-		 * general_profile_idc (without it create_instance was never called for hvc1: -12906 with
-		 * hardware required). Venus here: 8-bit 4:2:0 Main (1) only; Main10 etc. stay with the software decoder */
-		int main_profile = 1;
-		CFNumberRef pn = CFNumberCreate(NULL, kCFNumberIntType, &main_profile);
-		CFArrayRef profiles = pn ? CFArrayCreate(NULL, (const void **)&pn, 1, &kCFTypeArrayCallBacks) : NULL;
+		/* MED-03 + DSP-10: VT only offers an HEVC stream to decoders whose VTSupportedProfileArray lists its
+		 * general_profile_idc. Venus supports 8-bit 4:2:0 Main (1) and 10-bit 4:2:0 Main 10 (2). */
+		int main_profile = 1, main10_profile = 2;
+		CFNumberRef pn1 = CFNumberCreate(NULL, kCFNumberIntType, &main_profile);
+		CFNumberRef pn2 = cfg.hevc10 ? CFNumberCreate(NULL, kCFNumberIntType, &main10_profile) : NULL;
+		const void *pvals[2] = { pn1, pn2 };
+		CFIndex pcnt = (pn1 && pn2) ? 2 : (pn1 ? 1 : 0);
+		CFArrayRef profiles = pcnt ? CFArrayCreate(NULL, pvals, pcnt, &kCFTypeArrayCallBacks) : NULL;
 		CFMutableDictionaryRef hinfo = info ? CFDictionaryCreateMutableCopy(NULL, 0, info) : NULL;
 
 		if (hinfo && profiles)
@@ -1776,8 +1806,10 @@ __attribute__((visibility("default"))) void ExampleIPBDecoderRegister(void)
 			CFRelease(hinfo);
 		if (profiles)
 			CFRelease(profiles);
-		if (pn)
-			CFRelease(pn);
+		if (pn1)
+			CFRelease(pn1);
+		if (pn2)
+			CFRelease(pn2);
 	}
 	if (info)
 		CFRelease(info);
