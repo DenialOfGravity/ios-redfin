@@ -789,15 +789,15 @@ note = "2026-11-25 (1308): auto_up() returns 0 early when kern.sweet_wlan_kernel
 
 [[file]]
 path = "/var/local/lib/SweetFPS.dylib"
-source = "builds/userland/ws-u-tidui-4f9fe4b631/SweetFPS.dylib"
-sha256 = "44dea91e9b3f61298fe649667393c3834e79f4618bb7717894fc6f65d1e0cc9e"
+source = "builds/userland/task_KMV-10-66176f6231/SweetFPS.dylib"
+sha256 = "8fc3f97bd11c6f9693053ca96cb872ec186dc8e8af3503b60599775efcc09552"
 mode = "644"
 owner = "0:0"
 restart = "SpringBoard"
 target = "userland"
-ref = "ws-u-tidui"
-sha = "4f9fe4b"
-note = "2026-11-18 Touch ID baseline: ws-u-tidui 4f9fe4b (padlock)"
+ref = "task/KMV-10"
+sha = "66176f6231"
+note = "2026-12-06 KMV-10: removed dead SweetCell/SweetCT/SweetPIN hooks and SweetHUD boot-apply spawn (kept SweetFPS/SweetSB/SweetHUD/SweetTIDUI)"
 
 [[file]]
 path = "/var/local/bin/toybox-full"
@@ -1629,14 +1629,6 @@ content = """
 """
 mode = "644"
 restart = "mediaserverd"
-
-[[flag]]
-path = "/var/local/sweetcell.conf"
-content = """
-hooks=0
-"""
-mode = "644"
-restart = "SpringBoard"
 
 [[flag]]
 path = "/var/local/sweetfps"
@@ -4625,3 +4617,6 @@ reason = "2026-11-27 HK-01 (owner OK): nothing reads it: the installed SweetFPS 
 path = "/var/local/loc.on"
 reason = "2026-11-29 SYS-03/LOC-02: kernel GNSS bridge 1307 supersedes legacy userland sweetlocd; xtrafetch runs unconditionally"
 
+[[retired]]
+path = "/var/local/sweetcell.conf"
+reason = "2026-12-06 KMV-10: SweetCell.m removed from SweetFPS.dylib; nothing reads /var/local/sweetcell.conf"
