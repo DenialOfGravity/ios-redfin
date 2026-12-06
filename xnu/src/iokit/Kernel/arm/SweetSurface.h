@@ -66,6 +66,8 @@ public:
 	/* 1314 (kern.sweet_surf_coh, SweetSurfaceCoh.cpp): kernel-owned CPU cache coherency */
 	volatile uint32_t         cohWriteFence; /* a flagged GPU job writes it: the next IOSurfaceLock waits + invalidates */
 	volatile uint8_t          cohClean;     /* 1: no CPU write since the last clean (0 at creation: clean first) */
+	/* DSP-07 B.1: CICP YCbCr matrix from create props / sel 0x1b SetBulkAttachments (0=unset, 1=709, 5/6=601, 7=240M, 9=2020) */
+	volatile uint8_t          ycbcrMatrix;
 
 	bool init() APPLE_KEXT_OVERRIDE { return OSObject::init(); }
 	void free() APPLE_KEXT_OVERRIDE;

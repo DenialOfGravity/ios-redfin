@@ -232,13 +232,23 @@ echo "================================================================"
 
 # ---- screenshots (background loop) + live pulls (foreground loop)
 shot_loop() {
-	local i=0 next step t0 t1 regs raw w kind pa_ len geo
+	local i=0 next step t0 t1 regs ctl raw w kind pa_ len geo sspp ctl0 ext2
 	next=$(date +%s%3N); step=$(python3 -c "print(int($shots * 1000))")
 	while [ ! -f "$dir/.recording-done" ]; do
 		i=$((i + 1))
-		regs=$dir/shots/.regs-$i.bin raw=$dir/shots/.raw-$i.bin
+		regs=$dir/shots/.regs-$i.bin ctl=$dir/shots/.ctl0-$i.bin raw=$dir/shots/.raw-$i.bin
 		t0=$(now)
-		if run "files read /dev/pmem 0x0ae05000 64 $regs" >/dev/null 2>&1; then
+		sspp=0x0ae05000
+		if run "files read /dev/pmem 0x0ae02000 120 $ctl" >/dev/null 2>&1; then
+			ctl0=$(od -An -tu4 -N4 "$ctl" 2>/dev/null | tr -d ' ')
+			ext2=$(od -An -tu4 -j112 -N4 "$ctl" 2>/dev/null | tr -d ' ')
+			rm -f "$ctl"
+			if [ -n "$ctl0" ] && (( (ctl0 >> 18) & 7 )); then sspp=0x0ae25000
+			elif [ -n "$ctl0" ] && (( (ctl0 >> 21) & 7 )); then sspp=0x0ae27000
+			elif [ -n "$ext2" ] && (( ext2 & 15 )); then sspp=0x0ae29000
+			fi
+		fi
+		if run "files read /dev/pmem $sspp 64 $regs" >/dev/null 2>&1; then
 			w=$(python3 "$T/fb-shot.py" --where "$regs" $monklog 2>&1)
 			read -r kind pa_ len geo _ <<<"$w"
 			case $kind in
