@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| State | doing |
+| State | paused |
 | Owner | MED-04b/gemini |
 | Branch | `task/MED-04b` (worktree `~/wt/MED-04b`) |
 | Priority | tier 3 of 4 (2026-11-26 ranking) |
@@ -69,3 +69,4 @@ Audited the proven M1 userland prototype (`~/wt/cam-icp/phone/icp/{icp.h,icp_hw.
    - All of `MED-04b` (A5 boot, clocks/GDSCs, SMMU, HFI `SYS_INIT`, `PING`, `SET_PROPERTY(UBWC_CFG=0x1073/0x101cf, DEBUG_CFG)`, `IPEBPS_CREATE_HANDLE(IPE_NON_RT)`, `DESTROY`, `PC_PREP`) uses public GPL `cam_icp`/`camcc-lito` facts only — `xnu/src/bsd/dev/sweet_icp.c` can live cleanly in `xnu/src` on `task/MED-04b` (`bsd/conf/files`, initialized in `sweet_ufs.c` beside `sweet_venus_init`/`sweet_cam_init`).
    - `CAMERA_ICP.elf` stays out of git on the phone at `/private/var/local/fw/CAMERA_ICP.elf` (loaded in XNU via `vnode_lookup`/`vn_rdwr`, as in `sweet_venus.c:1695`). Vendor-derived M2/M3 IPE/BPS structs & our `MED-04a` striping generator stay in `private/camera/`.
    - **Bring-up controls:** Gate behind `kern.sweet_icp` (RW int, default `0` until verified on phone, `1` = run M1 probe & keep alive or clean teardown; `kern.sweet_icp_state` RO string for diagnostics). Once verified + 10-min smoke test with Camera IFE active, flip default and merge.
+- 2026-12-06 01:49 MED-04b/gemini [rdsp06h (C2481E92)]: research complete (desk-only, no phone lease): audited M1 icpctl vs live XNU (xram=15 carve-out conflict -> use XNU page-backed SMMU allocs unblocking SYS-06; sweet_cam.c PLL0/TITAN_GDSCR refcount prerequisite; apps-SMMU AP=00 fw PTEs + 8 SMRs; GIC SPI 463 INTID 495 via sweet_spi_attach; M1 100% public-safe in xnu/src/bsd/dev/sweet_icp.c). Full report in tasks/MED-04b.md. Next: implement sweet_cam_common refcount + sweet_icp.c on task/MED-04b and compile-verify offline.
