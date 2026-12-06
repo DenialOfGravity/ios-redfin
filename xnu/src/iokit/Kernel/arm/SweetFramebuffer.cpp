@@ -2760,7 +2760,8 @@ AppleCLCD::cpuWrote(SweetSurface *s)
 	static uint32_t logs;
 	for (uint32_t i = 0; i < sizeof(fSeen) / sizeof(fSeen[0]); i++) {
 		if (fSeen[i].s == s && fSeen[i].id == s->id) {
-			bool wrote = fSeen[i].seed != seed;
+			bool wrote = fSeen[i].seed != seed &&
+			    (sweet_surf_coh_get() == 0 || !__atomic_load_n(&s->cohClean, __ATOMIC_ACQUIRE));
 			fSeen[i].seed = seed;
 			if (logs < 6) {
 				logs++;
@@ -8147,7 +8148,8 @@ sweet_scan_step_locked(AppleCLCD *fb, uint64_t now)
 		uint32_t seed = s->state != NULL ? *(volatile uint32_t *)((uint8_t *)s->state->getBytesNoCopy() + 0xc) : 0;
 		if (n < SWEET_SCAN_SLOTS && sweet_scan.seed[n] != seed) {
 			sweet_scan.seed[n] = seed;
-			if (!s->ubwcLive && OSDynamicCast(IOBufferMemoryDescriptor, s->memory) != NULL) {
+			if (!s->ubwcLive && OSDynamicCast(IOBufferMemoryDescriptor, s->memory) != NULL &&
+			    (sweet_surf_coh_get() == 0 || !__atomic_load_n(&s->cohClean, __ATOMIC_ACQUIRE))) {
 				uintptr_t va = s->kernelAddress();
 				if (va != 0) {
 					flush_dcache64((addr64_t)va, (unsigned)((uint64_t)s->bytesPerRow * s->height), FALSE);
@@ -8174,7 +8176,8 @@ sweet_scan_step_locked(AppleCLCD *fb, uint64_t now)
 			uint32_t seed0 = s0->state != NULL ? *(volatile uint32_t *)((uint8_t *)s0->state->getBytesNoCopy() + 0xc) : 0;
 			if (n0 < SWEET_SCAN_SLOTS && sweet_scan.seed[n0] != seed0) {
 				sweet_scan.seed[n0] = seed0;
-				if (!s0->ubwcLive && OSDynamicCast(IOBufferMemoryDescriptor, s0->memory) != NULL) {
+				if (!s0->ubwcLive && OSDynamicCast(IOBufferMemoryDescriptor, s0->memory) != NULL &&
+				    (sweet_surf_coh_get() == 0 || !__atomic_load_n(&s0->cohClean, __ATOMIC_ACQUIRE))) {
 					uintptr_t va = s0->kernelAddress();
 					if (va != 0) {
 						flush_dcache64((addr64_t)va, (unsigned)((uint64_t)s0->bytesPerRow * s0->height), FALSE);
