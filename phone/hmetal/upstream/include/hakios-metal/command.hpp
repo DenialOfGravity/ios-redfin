@@ -753,6 +753,9 @@ public:
     // (tools/kernels/ycbcr_decode.ll) in a buffer of their own that submit sends just before this one; what the GPU could
     // not take (HM_YCBCR_GPU=0, no compiler, a dispatch refused) converted on the processor now. nullptr: nothing on the GPU
     std::shared_ptr<CommandBuffer> ycbcrDecodeDeferred();
+    // (GPU-18) CPU-replaced compressed textures (Texture::staging) sampled mid-pass are blitted into their UBWC
+    // layout in a pre-submit buffer so freshen() does not split an open GMEM pass mid-encoder (Photos pop-in).
+    std::shared_ptr<CommandBuffer> freshenDeferred();
     // [0] GPU decodes, [1] decode buffers, [2] processor conversions, [3] GPU decodes verified (HM_YCBCR_VERIFY), [4] of
     // them that differed, [5] microseconds encoding, [6] draws that took a copy decoded before, [7] copies left undecoded
     static void ycbcrStats(uint64_t out[8]);
@@ -832,6 +835,11 @@ private:
         bool gpu = false;
     };
     std::vector<YcLate> ycLate_;
+    struct FreshenLate {
+        std::shared_ptr<const Texture> tex;
+        render::Options options;
+    };
+    std::vector<FreshenLate> freshenLate_;
     // (redfin hm-ycsync) HM_YCBCR_SYNC bit 2: the decodes sent, published (ycbcrDone) by submit once their buffer is on the ring
     std::vector<YcLate> ycPublish_;
     std::vector<XrLate> xrPublish_;   // (GPU-16) XR GPU decodes published after submit puts decode buffer on ring
