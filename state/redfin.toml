@@ -390,12 +390,12 @@ note = "vmd disabled 2026-10-29; job restored into /System/Library/xpc/launchd.p
 
 [[file]]
 path = "/System/Library/xpc/launchd.plist"
-source = "state/files/kmv08/launchd.plist"
-sha256 = "e5eef7c2de750f401a29b4796f196760cedbab180c236634e0ef5aa0f078c7d1"
+source = "state/files/dsp08/launchd.plist"
+sha256 = "2cfddf85c153c866c0db2d2f73aff191d7f95b7ca6b01796ee4adf3023b8ef94"
 mode = "644"
 owner = "0:0"
 restart = "reboot"
-note = "Apple's launchd.plist (binary) + the org.iosonpixel jobs, com.apple.biometrickitd.mesa (Touch ID, 2026-11-18) and com.redfin.sweetfpcd (phone/fpc, ws-fpcd-d); made by tools/launchd-add-job.py from the phone copy (state/files/tid-i/launchd.plist-phone-1bca506365); 2026-11-19 + org.iosonpixel.sweetlocd; 2026-11-20 + org.iosonpixel.venusd; 2026-11-24 + com.apple.voicemail.vmd restored (9a22e4d834); 2026-11-24 + org.iosonpixel.sweetearly (phone/boot/org.iosonpixel.sweetearly.plist, root Nice -20); 2026-12-02 + com.apple.fairplayd.H2 restored (STR-03); 2026-12-04 + org.iosonpixel.sweetipad (STR-11); 2026-12-06 - org.iosonpixel.fstypeovr (KMV-07: the kernel reports the root as apfs from mountroot); 2026-12-06 - org.iosonpixel.{wland,btd,sweetlocd,sensdprobe,venusd} (KMV-08: each exited at boot since its work moved into the kernel; binaries kept as fallbacks)"
+note = "Apple's launchd.plist (binary) + the org.iosonpixel jobs, com.apple.biometrickitd.mesa (Touch ID, 2026-11-18) and com.redfin.sweetfpcd (phone/fpc, ws-fpcd-d); made by tools/launchd-add-job.py from the phone copy (state/files/tid-i/launchd.plist-phone-1bca506365); 2026-11-19 + org.iosonpixel.sweetlocd; 2026-11-20 + org.iosonpixel.venusd; 2026-11-24 + com.apple.voicemail.vmd restored (9a22e4d834); 2026-11-24 + org.iosonpixel.sweetearly (phone/boot/org.iosonpixel.sweetearly.plist, root Nice -20); 2026-12-02 + com.apple.fairplayd.H2 restored (STR-03); 2026-12-04 + org.iosonpixel.sweetipad (STR-11); 2026-12-06 - org.iosonpixel.fstypeovr (KMV-07: the kernel reports the root as apfs from mountroot); 2026-12-06 - org.iosonpixel.{wland,btd,sweetlocd,sensdprobe,venusd} (KMV-08: each exited at boot since its work moved into the kernel; binaries kept as fallbacks); 2026-12-06 - CA_HEARTBEAT_RATE=90 from com.apple.backboardd.plist (DSP-08: QuartzCore reads AppleCLCD IOMFBDisplayRefresh.displayMinRefreshInterval natively; CA_FORCE_TIMER=1 kept for A11 ChipID VBL gate)"
 
 [[file]]
 path = "/var/local/bin/a2s"
