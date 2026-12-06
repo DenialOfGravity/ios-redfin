@@ -66,8 +66,10 @@ public:
 	/* 1314 (kern.sweet_surf_coh, SweetSurfaceCoh.cpp): kernel-owned CPU cache coherency */
 	volatile uint32_t         cohWriteFence; /* a flagged GPU job writes it: the next IOSurfaceLock waits + invalidates */
 	volatile uint8_t          cohClean;     /* 1: no CPU write since the last clean (0 at creation: clean first) */
-	/* DSP-07 B.1: CICP YCbCr matrix from create props / sel 0x1b SetBulkAttachments (0=unset, 1=709, 5/6=601, 7=240M, 9=2020) */
-	volatile uint8_t          ycbcrMatrix;
+	/* DSP-07 B.1 / DSP-09 B: CICP color metadata from create props / sel 0x1b SetBulkAttachments */
+	volatile uint8_t          ycbcrMatrix;      /* 0=unset, 1=709, 5/6=601, 7=240M, 9=2020 */
+	volatile uint8_t          colorPrimaries;   /* 0=unset, 1=709, 9=2020, 12=P3_D65 */
+	volatile uint8_t          transferFunction; /* 0=unset, 1=709, 13=sRGB, 16=PQ, 18=HLG */
 
 	bool init() APPLE_KEXT_OVERRIDE { return OSObject::init(); }
 	void free() APPLE_KEXT_OVERRIDE;
