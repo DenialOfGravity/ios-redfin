@@ -2,7 +2,7 @@
 """state.py: the redfin phone's desired state (state/redfin.toml, in git) against what is on the phone.
 
   state.py dump [OUT]                one phone dump (phone/tools/sweetstate.sh over ssh) -> OUT (default stdout summary)
-  state.py diff [--dump F] [--json]  drift report: missing / different / unexpected files, flags, sysctls, processes,
+  state.py diff [--dump F] [--json] [--verbose]  drift report (groups >12 temp/unexpected items by dir unless --verbose)
                                      boot (kernel UUID, boot-args), retired paths still present, temp overrides
   state.py apply [--dry-run] [--retire] [--yes-restart]
                                      install exactly the drifted files and flags, set drifted sysctls, restart only the
@@ -31,16 +31,22 @@ PHONE_AGENT_INSIDE=1; agent from anywhere else: requests through PF/agent/inbox 
 Environment: PF (project folder, default /mnt/d/ClaudeProjects/iOS_Pixel5), REPO (default ~/ios-redfin).
 Nothing personal is stored: the dump never carries secret files' contents nor PIN/ICCID/IMSI-like lines.
 """
-import argparse, base64, datetime, fnmatch, gzip, hashlib, json, os, plistlib, re, shlex, struct, subprocess, sys, time
+import argparse, base64, copy, datetime, fnmatch, gzip, hashlib, json, os, plistlib, re, shlex, shutil, struct, subprocess, sys, time
 
 try:
     import tomllib
 except ImportError:  # python < 3.11
     tomllib = None
 
-PF = os.environ.get('PF', '/mnt/d/ClaudeProjects/iOS_Pixel5')
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+import palock
+
+PF = os.environ.get('PF') or os.environ.get('P') or '/mnt/d/ClaudeProjects/iOS_Pixel5'
 REPO = os.path.expanduser(os.environ.get('REPO', '~/ios-redfin'))
 STATE = os.path.join(PF, 'state')
+OVERLAYS_DIR = os.path.join(STATE, 'overlays')
+OVERLAY_BASE = os.path.join(OVERLAYS_DIR, '_base.json')
+OVERLAY_EVENTS = os.path.join(OVERLAYS_DIR, '_events.jsonl')
 TEMP = os.path.join(STATE, 'temp-overrides.json')
 INDEX = os.path.join(STATE, 'build-index.json')
 PHONE = os.environ.get('PHONE_HOST', '192.168.7.2')
@@ -333,7 +339,86 @@ class Agent:
         return rc
 
 
+class MockTransport:
+    """Host-sandboxed filesystem transport (STATE_MOCK_ROOT) for deterministic Phase 2/3 unit testing without SSH."""
+    name = 'mock'
+
+    def __init__(self, root):
+        self.root = os.path.abspath(root)
+        os.makedirs(self.root, exist_ok=True)
+        self.sctl_file = os.path.join(self.root, '.mock-sysctls.json')
+        self.restart_log = os.path.join(self.root, '.mock-restarts.log')
+
+    def _p(self, remote):
+        return os.path.join(self.root, remote.lstrip('/'))
+
+    def _sysctls(self):
+        return palock.atomic_load_json(self.sctl_file, dict)
+
+    def sh(self, cmd, stdin=None, timeout=60):
+        # Intercept `/var/local/bin/sctl` calls in mock mode
+        m_set = re.fullmatch(r'/var/local/bin/sctl\s+(kern\.[a-z0-9_.]+)\s+(-?(?:0x)?[0-9a-fA-F]+)', cmd.strip())
+        if m_set:
+            sc = self._sysctls()
+            sc[m_set.group(1)] = int(m_set.group(2), 0)
+            palock.atomic_save_json(self.sctl_file, sc)
+            return 0, f"{m_set.group(1)}: -> {sc[m_set.group(1)]}\n"
+        m_get = re.fullmatch(r'/var/local/bin/sctl\s+(kern\.[a-z0-9_.]+)', cmd.strip())
+        if m_get:
+            sc = self._sysctls()
+            k = m_get.group(1)
+            return (0, f'{k}: {sc[k]}\n') if k in sc else (1, '')
+        if 'psx -k' in cmd or 'sweetctl' in cmd:
+            with open(self.restart_log, 'a') as f:
+                f.write(cmd.strip() + '\n')
+            return 0, 'restarted\n'
+        rewritten = cmd.replace(T, 'env')
+        # Rewrite absolute target paths rooted under /var/local, /System, /Applications, /usr, /private into self.root
+        def _repl(match):
+            return self._p(match.group(0))
+        rewritten = re.sub(r'(?<![A-Za-z0-9_.-])/(?:var/local|System|Applications|usr|private/var)/[A-Za-z0-9._/+@-]*', _repl, rewritten)
+        rewritten = rewritten.replace('env cp ', 'cp ').replace('env mv ', 'mv ').replace('env rm ', 'rm ')
+        rewritten = rewritten.replace('env mkdir ', 'mkdir ').replace('env chmod ', 'chmod ').replace('env chown ', 'true ')
+        rewritten = rewritten.replace('env ln ', 'ln ').replace('env sha256sum ', 'sha256sum ').replace('env stat ', 'stat ')
+        r = subprocess.run(['bash', '-c', rewritten], input=stdin, capture_output=True, timeout=timeout)
+        out = r.stdout.decode(errors='replace') + r.stderr.decode(errors='replace')
+        out = out.replace(self.root, '')
+        return r.returncode, out
+
+    def put(self, local, remote, mode, owner):
+        dst = self._p(remote)
+        tmp = dst + '.st-new'
+        os.makedirs(os.path.dirname(dst), exist_ok=True)
+        shutil.copyfile(local, tmp)
+        os.chmod(tmp, int(str(mode), 8))
+        os.replace(tmp, dst)
+        return 0, f'{sha256_file(dst)}  {remote}\n'
+
+    def write(self, data, remote, mode='644', owner='0:0'):
+        dst = self._p(remote)
+        tmp = dst + '.st-new'
+        os.makedirs(os.path.dirname(dst), exist_ok=True)
+        with open(tmp, 'wb') as f:
+            f.write(data)
+        os.chmod(tmp, int(str(mode), 8))
+        os.replace(tmp, dst)
+        return 0, ''
+
+    def pull(self, remote, local):
+        src = self._p(remote)
+        if not os.path.exists(src):
+            return 1
+        os.makedirs(os.path.dirname(local), exist_ok=True)
+        shutil.copyfile(src, local)
+        return 0
+
+    def script(self, text, timeout=60):
+        return self.sh(text, timeout=timeout)
+
+
 def transport(via):
+    if os.environ.get('STATE_MOCK_ROOT'):
+        return MockTransport(os.environ['STATE_MOCK_ROOT'])
     via = via or ('direct' if os.environ.get('PHONE_AGENT_INSIDE') else 'agent')
     return Direct() if via == 'direct' else Agent()
 
@@ -818,8 +903,10 @@ def compute_diff(m, d):
 
 
 def temp_file_path(p, temp):
-    """a path installed by `put --temp`, or the .st-prev copy it kept"""
-    return 'file:' + p in temp or (p.endswith('.st-prev') and 'file:' + p[:-8] in temp)
+    """a path installed by `put --temp`, or the .st-prev / .st-base backup copy kept on phone"""
+    return ('file:' + p in temp or
+            (p.endswith('.st-prev') and 'file:' + p[:-8] in temp) or
+            p.endswith('.st-base'))
 
 
 def short_delta(want, have):
@@ -842,7 +929,7 @@ def save_last_diff(dr, d, m):
         pass
 
 
-def report(dr, d, m, as_json=False, out=sys.stdout):
+def report(dr, d, m, as_json=False, out=sys.stdout, verbose=False):
     if as_json:
         json.dump(dr.items, out, indent=1)
         out.write('\n')
@@ -856,6 +943,16 @@ def report(dr, d, m, as_json=False, out=sys.stdout):
         if not its:
             continue
         print(f'{k} ({len(its)}):', file=out)
+        if not verbose and k in ('temp', 'unexpected') and len(its) > 12:
+            by_dir = {}
+            for i in its:
+                p = i['path'][5:] if i['path'].startswith('file:') else i['path']
+                parent = (os.path.dirname(p) + '/') if '/' in p else '(non-file)'
+                by_dir[parent] = by_dir.get(parent, 0) + 1
+            for parent, cnt in sorted(by_dir.items(), key=lambda kv: (-kv[1], kv[0])):
+                print(f"  {parent}  ({cnt} item{'s' if cnt != 1 else ''})", file=out)
+            print('  (--verbose or --json for every item)', file=out)
+            continue
         lim = 25 if k in ('retired', 'unexpected') else 200
         for i in its[:lim]:
             print(f"  {i['path']}  {i['detail']}".rstrip(), file=out)
@@ -1714,16 +1811,773 @@ def cmd_snapshot(m, tp, label):
     return 0
 
 
+# ---------------------------------------------------------------- Phase 2: Composable Task Overlays (HK-05)
+
+def base_manifest_spec():
+    return os.environ.get('STATE_BASE_MANIFEST') or DEFAULT_SPEC
+
+
+def is_kv_flag(f):
+    """True when a flag entry is plain KEY=VALUE lines or k=v tokens (safe to compose across tasks by key)."""
+    if f.get('secret') or f.get('redacted') or 'content' not in f:
+        return False
+    lines = [l.strip() for l in f['content'].splitlines() if l.strip() and not l.lstrip().startswith('#')]
+    if not lines:
+        return True
+    for l in lines:
+        for tok in l.split():
+            if not re.match(r'^[A-Za-z_][A-Za-z0-9_.-]*=', tok):
+                return False
+    return True
+
+
+def parse_kv_flag(content):
+    out = {}
+    for l in content.splitlines():
+        ls = l.strip()
+        if not ls or ls.startswith('#'):
+            continue
+        for tok in ls.split():
+            if '=' in tok:
+                k, v = tok.split('=', 1)
+                out[k] = v
+    return out
+
+
+def load_all_overlays(include_suspended=False):
+    out = []
+    if not os.path.isdir(OVERLAYS_DIR):
+        return out
+    for fn in sorted(os.listdir(OVERLAYS_DIR)):
+        if not fn.endswith('.json') or fn.startswith('_'):
+            continue
+        d = palock.atomic_load_json(os.path.join(OVERLAYS_DIR, fn), dict)
+        if d.get('task') and (include_suspended or not d.get('suspended')):
+            out.append(d)
+    return out
+
+
+def load_overlay(task):
+    p = os.path.join(OVERLAYS_DIR, f'{task}.json')
+    return palock.atomic_load_json(p, dict) if os.path.isfile(p) else None
+
+
+def save_overlay(task, data):
+    os.makedirs(OVERLAYS_DIR, exist_ok=True)
+    palock.atomic_save_json(os.path.join(OVERLAYS_DIR, f'{task}.json'), data)
+
+
+def load_overlay_base():
+    return palock.atomic_load_json(OVERLAY_BASE, lambda: {'files': {}, 'bundles': {}, 'links': {}})
+
+
+def save_overlay_base(b):
+    os.makedirs(OVERLAYS_DIR, exist_ok=True)
+    palock.atomic_save_json(OVERLAY_BASE, b)
+
+
+def log_overlay_event(kind, task, detail):
+    os.makedirs(OVERLAYS_DIR, exist_ok=True)
+    ev = {'ts': now_utc().strftime('%Y-%m-%dT%H:%M:%SZ'), 'kind': kind, 'task': task, 'detail': detail}
+    with open(OVERLAY_EVENTS, 'a') as f:
+        f.write(json.dumps(ev) + '\n')
+
+
+def compose_manifest(base_m, overlays):
+    """Return a deep-copied virtual manifest representing base_m (+) non-suspended overlays."""
+    m = copy.deepcopy(base_m)
+    active = [ov for ov in overlays if not ov.get('suspended')]
+    if not active:
+        return m
+    files = {e['path']: i for i, e in enumerate(m.setdefault('file', []))}
+    bundles = {e['path']: i for i, e in enumerate(m.setdefault('bundle', []))}
+    links = {e['path']: i for i, e in enumerate(m.setdefault('link', []))}
+    flags = {e['path']: i for i, e in enumerate(m.setdefault('flag', []))}
+    m.setdefault('sysctl', {})
+    m.setdefault('sysctl_expect', {})
+
+    kv_accum = {}
+    for ov in active:
+        for p, e in (ov.get('files') or {}).items():
+            ce = copy.deepcopy(e)
+            if 'local' in ce and 'source' not in ce:
+                ce['source'] = ce['local']
+            ce['path'] = p
+            if p in files:
+                m['file'][files[p]] = ce
+            else:
+                files[p] = len(m['file'])
+                m['file'].append(ce)
+        for p, e in (ov.get('bundles') or {}).items():
+            ce = copy.deepcopy(e)
+            ce['path'] = p
+            if p in bundles:
+                m['bundle'][bundles[p]] = ce
+            else:
+                bundles[p] = len(m['bundle'])
+                m['bundle'].append(ce)
+        for p, e in (ov.get('links') or {}).items():
+            ce = copy.deepcopy(e)
+            ce['path'] = p
+            if p in links:
+                m['link'][links[p]] = ce
+            else:
+                links[p] = len(m['link'])
+                m['link'].append(ce)
+        for p, e in (ov.get('flags_raw') or {}).items():
+            ce = copy.deepcopy(e)
+            ce['path'] = p
+            if p in flags:
+                m['flag'][flags[p]] = ce
+            else:
+                flags[p] = len(m['flag'])
+                m['flag'].append(ce)
+        for pk, v in (ov.get('flags_kv') or {}).items():
+            kv_accum[pk] = {'value': v['value'] if isinstance(v, dict) else str(v)}
+        for k, v in (ov.get('sysctls') or {}).items():
+            m['sysctl'][k] = int(str(v), 0) if isinstance(v, str) else v
+        for k, v in (ov.get('sysctl_expects') or {}).items():
+            m['sysctl_expect'][k] = int(str(v), 0) if isinstance(v, str) else v
+
+    if kv_accum:
+        touched_flag_paths = sorted({pk.split(':', 1)[0] for pk in kv_accum})
+        for fp in touched_flag_paths:
+            if fp not in flags:
+                flags[fp] = len(m['flag'])
+                m['flag'].append({'path': fp, 'content': '', 'mode': '644'})
+            fe = m['flag'][flags[fp]]
+            fe['content'] = load_flag_with_temps(fe, kv_accum)
+
+    names = [ov['task'] for ov in active]
+    m['_overlays'] = names
+    m['_spec'] = f"{base_m.get('_spec', 'main')} + overlays({','.join(names)})"
+    return m
+
+
+def compute_delta(base_m, task_m):
+    """Extract only entries added or changed in task_m relative to base_m (ignoring [boot] and [flashed])."""
+    delta = {
+        'files': {}, 'bundles': {}, 'links': {},
+        'flags_kv': {}, 'flags_raw': {},
+        'sysctls': {}, 'sysctl_expects': {},
+    }
+    bf = {e['path']: e for e in base_m.get('file', [])}
+    for e in task_m.get('file', []):
+        p = e['path']
+        if bf.get(p) != e:
+            check_writable(base_m, p)
+            ce = copy.deepcopy(e)
+            if ce.get('source', '').startswith('repo:'):
+                # Materialize repo: path from task_m's spec so it stays valid independent of main
+                sp = source_path(ce, task_m)
+                rel = os.path.relpath(sp, PF) if sp.startswith(PF + '/') else sp
+                ce['source'] = rel
+            delta['files'][p] = ce
+
+    bb = {e['path']: e for e in base_m.get('bundle', [])}
+    for e in task_m.get('bundle', []):
+        p = e['path']
+        if bb.get(p) != e:
+            check_writable(base_m, p)
+            delta['bundles'][p] = copy.deepcopy(e)
+
+    bl = {e['path']: e for e in base_m.get('link', [])}
+    for e in task_m.get('link', []):
+        p = e['path']
+        if bl.get(p) != e:
+            check_writable(base_m, p)
+            delta['links'][p] = copy.deepcopy(e)
+
+    bfl = {e['path']: e for e in base_m.get('flag', [])}
+    for e in task_m.get('flag', []):
+        p = e['path']
+        be = bfl.get(p)
+        if be == e:
+            continue
+        check_writable(base_m, p)
+        if is_kv_flag(e) and (be is None or is_kv_flag(be)):
+            bkv = parse_kv_flag(be['content']) if be else {}
+            tkv = parse_kv_flag(e['content'])
+            # If a key was deleted vs base, fall back to raw flag ownership so deletion is exact
+            if any(k not in tkv for k in bkv):
+                delta['flags_raw'][p] = copy.deepcopy(e)
+            else:
+                for k, v in tkv.items():
+                    if bkv.get(k) != v:
+                        delta['flags_kv'][f'{p}:{k}'] = {'value': v, 'restart': as_list(e.get('restart'))}
+        else:
+            delta['flags_raw'][p] = copy.deepcopy(e)
+
+    for k, v in task_m.get('sysctl', {}).items():
+        if base_m.get('sysctl', {}).get(k) != v:
+            delta['sysctls'][k] = v
+    for k, v in task_m.get('sysctl_expect', {}).items():
+        if base_m.get('sysctl_expect', {}).get(k) != v:
+            delta['sysctl_expects'][k] = v
+    return delta
+
+
+def _overlay_owned_paths(ov):
+    paths = {}
+    for p in (ov.get('files') or {}):
+        paths[p] = 'file'
+    for p in (ov.get('bundles') or {}):
+        paths[p] = 'bundle'
+    for p in (ov.get('links') or {}):
+        paths[p] = 'link'
+    for p in (ov.get('flags_raw') or {}):
+        paths[p] = 'flag'
+    return paths
+
+
+def check_overlay_conflicts(task, delta, overlays):
+    """Return list of human-readable conflict strings against other active overlays."""
+    conflicts = []
+    my_paths = _overlay_owned_paths(delta)
+    my_kv = set((delta.get('flags_kv') or {}).keys())
+    my_kv_files = {pk.split(':', 1)[0] for pk in my_kv}
+    my_sc = set((delta.get('sysctls') or {}).keys()) | set((delta.get('sysctl_expects') or {}).keys())
+
+    for ov in overlays:
+        ot = ov.get('task')
+        if not ot or ot == task or ov.get('suspended'):
+            continue
+        op = _overlay_owned_paths(ov)
+        okv = set((ov.get('flags_kv') or {}).keys())
+        okv_files = {pk.split(':', 1)[0] for pk in okv}
+        osc = set((ov.get('sysctls') or {}).keys()) | set((ov.get('sysctl_expects') or {}).keys())
+
+        for mp in my_paths:
+            if mp in op:
+                conflicts.append(f'path {mp} already owned by overlay {ot}')
+            for bp, bk in op.items():
+                if bk == 'bundle' and mp.startswith(bp + '/'):
+                    conflicts.append(f'path {mp} is inside bundle {bp} owned by overlay {ot}')
+            if my_paths[mp] == 'bundle':
+                for o_path in op:
+                    if o_path.startswith(mp + '/'):
+                        conflicts.append(f'bundle {mp} overlaps {o_path} owned by overlay {ot}')
+            if mp in okv_files:
+                conflicts.append(f'whole-file flag {mp} conflicts with KV flag keys owned by {ot}')
+
+        for fp in my_kv_files:
+            if fp in op:
+                conflicts.append(f'KV flag {fp} conflicts with whole-file flag owned by {ot}')
+        for pk in sorted(my_kv & okv):
+            conflicts.append(f'flag key {pk} already owned by overlay {ot}')
+        for sk in sorted(my_sc & osc):
+            conflicts.append(f'sysctl {sk} already owned by overlay {ot}')
+    return conflicts
+
+
+def _delta_restarts(base_m, delta):
+    rst = set()
+    bf = {e['path']: e for e in base_m.get('file', [])}
+    bfl = {e['path']: e for e in base_m.get('flag', [])}
+    for p, e in (delta.get('files') or {}).items():
+        rst.update(as_list(e.get('restart')) or as_list(bf.get(p, {}).get('restart')))
+    for p, e in (delta.get('bundles') or {}).items():
+        rst.update(as_list(e.get('restart')))
+    for p, e in (delta.get('flags_raw') or {}).items():
+        rst.update(as_list(e.get('restart')) or as_list(bfl.get(p, {}).get('restart')))
+    for pk, v in (delta.get('flags_kv') or {}).items():
+        fp = pk.split(':', 1)[0]
+        r = v.get('restart') if isinstance(v, dict) else None
+        rst.update(as_list(r) or as_list(bfl.get(fp, {}).get('restart')))
+    return {x for x in rst if x and x != 'reboot'}
+
+
+def _backup_if_needed(tp, path, obase, base_m):
+    if path in obase['files']:
+        return 0
+    q = shlex.quote(path)
+    r, o = tp.sh(f"if [ -e {q} ]; then {T} cp -p {q} {q}.st-base && echo saved; else echo absent; fi")
+    if r or ('saved' not in o and 'absent' not in o):
+        print(f'  backup {path}.st-base FAILED: {o[-200:]}', file=sys.stderr)
+        return 1
+    me = next((x for x in base_m.get('file', []) if x['path'] == path), None)
+    obase['files'][path] = {'existed': 'saved' in o, 'backup': f'{path}.st-base' if 'saved' in o else None, 'main_entry': me}
+    save_overlay_base(obase)
+    return 0
+
+
+def _restore_vacated_path(tp, path, obase, base_m):
+    info = obase['files'].pop(path, None)
+    q = shlex.quote(path)
+    me = next((x for x in base_m.get('file', []) if x['path'] == path), None)
+    mb = next((x for x in base_m.get('bundle', []) if x['path'] == path), None)
+    if mb:
+        rc = install_bundle(tp, mb)
+        save_overlay_base(obase)
+        return rc
+    if info and info.get('backup'):
+        r, o = tp.sh(f"{T} cp -p {q}.st-base {q}.st-new && {T} mv -f {q}.st-new {q} && {T} rm -f {q}.st-base && echo restored")
+        save_overlay_base(obase)
+        if r or 'restored' not in o:
+            print(f'  restore {path} from .st-base FAILED: {o[-200:]}', file=sys.stderr)
+            return 1
+        print(f'  restored {path} (from .st-base)')
+        return 0
+    if me and me.get('source') not in (None, '', 'unknown', 'stock', 'moved-aside', 'firmware-copy'):
+        rc = install_file(tp, me, base_m)
+        save_overlay_base(obase)
+        return rc
+    if info and not info.get('existed'):
+        r, _ = tp.sh(f'{T} rm -f {q} {q}.st-base')
+        save_overlay_base(obase)
+        print(f'  removed {path} (was added by overlay)')
+        return 0 if r == 0 else 1
+    save_overlay_base(obase)
+    return 0
+
+
+def targeted_verify(tp, expected_hashes, expected_sysctls, mark):
+    """~2s targeted verification of touched paths + sysctls + live cs_invalid_page check."""
+    failed = 0
+    if expected_hashes:
+        qpaths = ' '.join(shlex.quote(p) for p in sorted(expected_hashes))
+        r, o = tp.sh(f'{T} sha256sum {qpaths}')
+        got = {}
+        for line in o.splitlines():
+            parts = line.strip().split()
+            if len(parts) >= 2 and re.fullmatch(r'[0-9a-f]{64}', parts[0]):
+                got[parts[1].lstrip('*')] = parts[0]
+        for p, want in sorted(expected_hashes.items()):
+            if want and got.get(p) != want:
+                print(f"  verify FAILED {p}: expected {want[:12]}, got {(got.get(p) or 'missing')[:12]}", file=sys.stderr)
+                failed += 1
+    for k, want in sorted(expected_sysctls.items()):
+        r, o = tp.sh(f'/var/local/bin/sctl {k}')
+        m = re.search(r':\s*(-?(?:0x)?[0-9a-fA-F]+)', o)
+        if r != 0 or not m or int(m.group(1), 0) != int(str(want), 0):
+            print(f'  verify FAILED sysctl {k}: expected {want}, got {o.strip()}', file=sys.stderr)
+            failed += 1
+    cs = cs_invalid_since(mark)
+    if cs:
+        print(f'  verify FAILED: {len(cs)} new cs_invalid_page line(s) in kernel log!', file=sys.stderr)
+        for l in cs[:5]:
+            print('    ' + l, file=sys.stderr)
+        failed += 1
+    return failed
+
+
+def _apply_effective_delta(tp, base_m, old_ov, new_ov, active_after, *, no_restart=False):
+    """Apply differences between old_ov (or None) and new_ov (or None), keeping other active_after overlays intact."""
+    mark = live_log()
+    obase = load_overlay_base()
+    composed = compose_manifest(base_m, active_after)
+    failed = 0
+    expected_hashes = {}
+    expected_sysctls = {}
+    restarts = set()
+
+    still_owned_files = {p for ov in active_after for p in (ov.get('files') or {})}
+    still_owned_bundles = {p for ov in active_after for p in (ov.get('bundles') or {})}
+    still_owned_links = {p for ov in active_after for p in (ov.get('links') or {})}
+    still_owned_raw_flags = {p for ov in active_after for p in (ov.get('flags_raw') or {})}
+    still_owned_kv_files = {pk.split(':', 1)[0] for ov in active_after for pk in (ov.get('flags_kv') or {})}
+    still_owned_sc = {k for ov in active_after for k in (ov.get('sysctls') or {})}
+    still_owned_sce = {k for ov in active_after for k in (ov.get('sysctl_expects') or {})}
+
+    # 1) Vacated items from old_ov
+    if old_ov:
+        restarts.update(_delta_restarts(base_m, old_ov))
+        for p in (old_ov.get('files') or {}):
+            if p not in (new_ov or {}).get('files', {}) and p not in still_owned_files:
+                failed += _restore_vacated_path(tp, p, obase, base_m)
+        for p in (old_ov.get('bundles') or {}):
+            if p not in (new_ov or {}).get('bundles', {}) and p not in still_owned_bundles:
+                failed += _restore_vacated_path(tp, p, obase, base_m)
+        for p in (old_ov.get('links') or {}):
+            if p not in (new_ov or {}).get('links', {}) and p not in still_owned_links:
+                bl = next((x for x in base_m.get('link', []) if x['path'] == p), None)
+                if bl:
+                    r, _ = tp.sh(f"{T} ln -sfn {shlex.quote(bl['target'])} {shlex.quote(p)}")
+                else:
+                    r, _ = tp.sh(f"{T} rm -f {shlex.quote(p)}")
+                failed += r != 0
+        old_flag_files = set((old_ov.get('flags_raw') or {}).keys()) | {pk.split(':', 1)[0] for pk in (old_ov.get('flags_kv') or {})}
+        for fp in sorted(old_flag_files):
+            cf = next((x for x in composed.get('flag', []) if x['path'] == fp), None)
+            if cf:
+                want, data = flag_desired(cf)
+                if data is not None:
+                    r, _ = write_flag(tp, fp, data.decode(errors='replace'), cf.get('mode', '644'), cf.get('owner', '0:0'))
+                    failed += r != 0
+                    if want:
+                        expected_hashes[fp] = want
+            elif fp not in still_owned_raw_flags and fp not in still_owned_kv_files:
+                failed += _restore_vacated_path(tp, fp, obase, base_m)
+        for k in set((old_ov.get('sysctls') or {})) | set((old_ov.get('sysctl_expects') or {})):
+            if k not in still_owned_sc and k not in still_owned_sce:
+                bv = base_m.get('sysctl', {}).get(k, base_m.get('sysctl_expect', {}).get(k))
+                if bv is not None:
+                    r, _ = tp.sh(f'/var/local/bin/sctl {k} {bv}')
+                    failed += r != 0
+                    expected_sysctls[k] = bv
+
+    # 2) Install / update items from new_ov
+    if new_ov:
+        restarts.update(_delta_restarts(base_m, new_ov))
+        for p, e in sorted((new_ov.get('files') or {}).items()):
+            failed += _backup_if_needed(tp, p, obase, base_m)
+            ce = copy.deepcopy(e)
+            if 'local' in ce and 'source' not in ce:
+                ce['source'] = ce['local']
+            ce['path'] = p
+            rc = install_file(tp, ce, base_m)
+            failed += rc
+            if not rc and ce.get('sha256'):
+                expected_hashes[p] = ce['sha256']
+        for p, e in sorted((new_ov.get('bundles') or {}).items()):
+            ce = copy.deepcopy(e)
+            ce['path'] = p
+            rc = install_bundle(tp, ce)
+            failed += rc
+            if not rc:
+                for rel, h in ce.get('files', {}).items():
+                    expected_hashes[f'{p}/{rel}'] = h
+        for p, e in sorted((new_ov.get('links') or {}).items()):
+            r, _ = tp.sh(f"{T} ln -sfn {shlex.quote(e['target'])} {shlex.quote(p)}")
+            failed += r != 0
+        new_flag_files = set((new_ov.get('flags_raw') or {}).keys()) | {pk.split(':', 1)[0] for pk in (new_ov.get('flags_kv') or {})}
+        for fp in sorted(new_flag_files):
+            failed += _backup_if_needed(tp, fp, obase, base_m)
+            cf = next((x for x in composed.get('flag', []) if x['path'] == fp), None)
+            if cf:
+                want, data = flag_desired(cf)
+                if data is None and cf.get('source'):
+                    data = open(os.path.join(PF, cf['source']), 'rb').read()
+                if data is not None:
+                    r, _ = write_flag(tp, fp, data.decode(errors='replace'), cf.get('mode', '644'), cf.get('owner', '0:0'))
+                    failed += r != 0
+                    if want:
+                        expected_hashes[fp] = want
+        for k, v in sorted({**(new_ov.get('sysctls') or {}), **(new_ov.get('sysctl_expects') or {})}.items()):
+            r, o = tp.sh(f'/var/local/bin/sctl {k} {v}')
+            print(f'  sctl {k} = {v}: {"ok" if r == 0 else "FAILED " + o.strip()}')
+            failed += r != 0
+            expected_sysctls[k] = v
+
+    # 3) Always keep /var/local/sweet-sysctl.conf synced to composed [sysctl] when boot sysctls were touched
+    touched_boot_sc = bool((old_ov or {}).get('sysctls') or (new_ov or {}).get('sysctls'))
+    if touched_boot_sc and composed.get('sysctl'):
+        sc_bytes = sysctl_conf_text(composed).encode()
+        r, _ = tp.write(sc_bytes, '/var/local/sweet-sysctl.conf', '644', '0:0')
+        failed += r != 0
+        expected_hashes['/var/local/sweet-sysctl.conf'] = hashlib.sha256(sc_bytes).hexdigest()
+
+    # 4) Intent-safe restarts (resolved through [[process]] in redfin.toml)
+    if restarts and not no_restart:
+        rc_list = restart_cmds(base_m, restarts)
+        owner_task = (new_ov or old_ov or {}).get('task', '?')
+        for n, c in rc_list:
+            r, o = tp.sh(c)
+            print(f'  restart {n}: {o.strip()[-160:] or "ok"}')
+            if n in ('backboardd', 'SpringBoard'):
+                log_overlay_event('ui-restart', owner_task, f'restarted {n}')
+
+    # 5) Fast targeted verification (~2s)
+    failed += targeted_verify(tp, expected_hashes, expected_sysctls, mark)
+    return 1 if failed else 0
+
+
+def cmd_overlay(argv):
+    ap = argparse.ArgumentParser(prog='state.py overlay')
+    sub = ap.add_subparsers(dest='sub', required=True)
+
+    p_add = sub.add_parser('add')
+    p_add.add_argument('task')
+    p_add.add_argument('--manifest', default='')
+    p_add.add_argument('--dry-run', action='store_true')
+    p_add.add_argument('--no-restart', action='store_true')
+    p_add.add_argument('--full-verify', action='store_true')
+    p_add.add_argument('--via', choices=['agent', 'direct'])
+
+    p_put = sub.add_parser('put')
+    p_put.add_argument('task')
+    p_put.add_argument('local')
+    p_put.add_argument('remote')
+    p_put.add_argument('mode', nargs='?', default='')
+    p_put.add_argument('--restart', default='')
+    p_put.add_argument('--no-restart', action='store_true')
+    p_put.add_argument('--via', choices=['agent', 'direct'])
+
+    p_set = sub.add_parser('set')
+    p_set.add_argument('task')
+    p_set.add_argument('key')
+    p_set.add_argument('value')
+    p_set.add_argument('--restart', default='')
+    p_set.add_argument('--no-restart', action='store_true')
+    p_set.add_argument('--via', choices=['agent', 'direct'])
+
+    p_drop = sub.add_parser('drop')
+    p_drop.add_argument('task', nargs='?', default='')
+    p_drop.add_argument('--all', action='store_true')
+    p_drop.add_argument('--no-restart', action='store_true')
+    p_drop.add_argument('--via', choices=['agent', 'direct'])
+
+    p_sus = sub.add_parser('suspend')
+    p_sus.add_argument('--except', dest='except_task', default='')
+    p_sus.add_argument('--no-restart', action='store_true')
+    p_sus.add_argument('--via', choices=['agent', 'direct'])
+
+    p_res = sub.add_parser('resume')
+    p_res.add_argument('--task', default='')
+    p_res.add_argument('--no-restart', action='store_true')
+    p_res.add_argument('--via', choices=['agent', 'direct'])
+
+    p_st = sub.add_parser('status')
+    p_st.add_argument('--json', action='store_true')
+
+    p_pr = sub.add_parser('promote')
+    p_pr.add_argument('task')
+    p_pr.add_argument('--manifest', required=True)
+
+    p_sync = sub.add_parser('sync-post-boot')
+    p_sync.add_argument('--via', choices=['agent', 'direct'])
+
+    a = ap.parse_args(argv)
+    base_m = load_manifest(base_manifest_spec())
+
+    if a.sub == 'status':
+        ovls = load_all_overlays(include_suspended=True)
+        if a.json:
+            print(json.dumps(ovls, indent=2))
+            return 0
+        if not ovls:
+            print('overlays: none mounted (phone matches main)')
+            return 0
+        for ov in ovls:
+            st = 'SUSPENDED' if ov.get('suspended') else 'active'
+            counts = []
+            for k, lbl in (('files', 'file'), ('bundles', 'bundle'), ('flags_kv', 'kv-flag'),
+                           ('flags_raw', 'flag'), ('sysctls', 'sysctl'), ('sysctl_expects', 'sctl-exp'), ('links', 'link')):
+                n = len(ov.get(k) or {})
+                if n:
+                    counts.append(f'{n} {lbl}{"s" if n != 1 else ""}')
+            print(f"  {ov['task']:<12} [{st}] {', '.join(counts) or 'empty'}  (by {ov.get('actor', '?')} at {ov.get('mounted_at', '?')})")
+        return 0
+
+    if a.sub == 'promote':
+        ov = load_overlay(a.task)
+        if not ov:
+            die(f'no mounted overlay for {a.task}')
+        if a.manifest.startswith('git:'):
+            die('promote requires a writable manifest file path')
+        tm = load_manifest(a.manifest)
+        promoted = compose_manifest(tm, [{**ov, 'suspended': False}])
+        for k in ('_spec', '_overlays'):
+            promoted.pop(k, None)
+        open(a.manifest, 'w').write(dump_toml(promoted))
+        print(f'promoted overlay {a.task} -> {a.manifest}')
+        return 0
+
+    tp = transport(getattr(a, 'via', None))
+
+    if a.sub == 'sync-post-boot':
+        active = load_all_overlays(include_suspended=False)
+        if not active:
+            return 0
+        with palock.acquire('state', need_state=True, label='overlay sync-post-boot'):
+            exp_h, exp_sc = {}, {}
+            for ov in active:
+                for p, e in (ov.get('files') or {}).items():
+                    if e.get('sha256'):
+                        exp_h[p] = e['sha256']
+                for k, v in {**(ov.get('sysctls') or {}), **(ov.get('sysctl_expects') or {})}.items():
+                    tp.sh(f'/var/local/bin/sctl {k} {v}')
+                    exp_sc[k] = v
+            bad = targeted_verify(tp, exp_h, exp_sc, (None, 0))
+            print(f"overlay sync-post-boot: {len(active)} overlay(s) {'ok' if not bad else 'DRIFTED'}")
+            return 1 if bad else 0
+
+    if a.sub in ('add', 'put', 'set'):
+        task = a.task.strip()
+        old_ov = load_overlay(task)
+        if a.sub == 'add':
+            mspec = a.manifest or os.path.expanduser(f'~/wt/{task}/state/redfin.toml')
+            task_m = load_manifest(mspec)
+            delta = compute_delta(base_m, task_m)
+            src_manifest = mspec
+        else:
+            delta = copy.deepcopy(old_ov) if old_ov else {
+                'files': {}, 'bundles': {}, 'links': {}, 'flags_kv': {}, 'flags_raw': {}, 'sysctls': {}, 'sysctl_expects': {}
+            }
+            src_manifest = delta.get('source_manifest', 'cli')
+            if a.sub == 'put':
+                lp = a.local if os.path.isabs(a.local) else os.path.join(PF, a.local)
+                if not os.path.isfile(lp):
+                    die(f'no local file {a.local}')
+                check_writable(base_m, a.remote)
+                mode = a.mode or oct(os.stat(lp).st_mode & 0o7777)[2:]
+                rel = os.path.relpath(lp, PF) if lp.startswith(PF + '/') else lp
+                rst = [x.strip() for x in a.restart.split(',') if x.strip()] if a.restart else []
+                delta.setdefault('files', {})[a.remote] = {
+                    'path': a.remote, 'local': rel, 'source': rel, 'sha256': sha256_file(lp), 'mode': mode,
+                    **({'restart': rst} if rst else {}),
+                }
+            elif a.sub == 'set':
+                rst = [x.strip() for x in a.restart.split(',') if x.strip()] if a.restart else []
+                if a.key.startswith('kern.'):
+                    if a.key in base_m.get('sysctl_expect', {}):
+                        delta.setdefault('sysctl_expects', {})[a.key] = int(a.value, 0)
+                    else:
+                        delta.setdefault('sysctls', {})[a.key] = int(a.value, 0)
+                elif ':' in a.key:
+                    fp, var = a.key.split(':', 1)
+                    check_writable(base_m, fp)
+                    if re.search(r'(?i)(^|[^a-z])(sim_?)?(pin|puk)|iccid|imsi|imei|msisdn', var):
+                        die(f'{var}: secret-class key refused')
+                    delta.setdefault('flags_kv', {})[a.key] = {'value': a.value, 'restart': rst}
+                else:
+                    die('KEY must be kern.NAME or /var/local/FLAG:VAR')
+
+        with palock.broker_lock():
+            others = load_all_overlays(include_suspended=False)
+            conflicts = check_overlay_conflicts(task, delta, others)
+        if conflicts:
+            print(f'overlay {task} CONFLICT:', file=sys.stderr)
+            for c in conflicts:
+                print('  - ' + c, file=sys.stderr)
+            return 75
+
+        new_ov = {
+            'task': task,
+            'actor': os.environ.get('PA_ACTOR') or f'{task}/local',
+            'source_manifest': src_manifest,
+            'mounted_at': now_utc().strftime('%Y-%m-%dT%H:%M:%SZ'),
+            'suspended': False,
+            **{k: delta.get(k, {}) for k in ('files', 'bundles', 'links', 'flags_kv', 'flags_raw', 'sysctls', 'sysctl_expects')},
+        }
+        restarts = _delta_restarts(base_m, new_ov) | (_delta_restarts(base_m, old_ov) if old_ov else set())
+        if getattr(a, 'dry_run', False):
+            print(f"overlay {task} (dry-run): files={list(new_ov['files'])}, bundles={list(new_ov['bundles'])}, "
+                  f"flags_kv={list(new_ov['flags_kv'])}, sysctls={list(new_ov['sysctls'])}, restarts={sorted(restarts)}")
+            return 0
+
+        lock_cls = 'screen' if (restarts & {'backboardd', 'SpringBoard'}) and not a.no_restart else 'state'
+        with palock.acquire(lock_cls, task=task, need_state=True, label=f'overlay {a.sub} {task}'):
+            with palock.broker_lock():
+                others = [o for o in load_all_overlays(include_suspended=False) if o['task'] != task]
+                conflicts = check_overlay_conflicts(task, new_ov, others)
+                if conflicts:
+                    for c in conflicts:
+                        print('  - ' + c, file=sys.stderr)
+                    return 75
+                active_after = others + [new_ov]
+            rc = _apply_effective_delta(tp, base_m, old_ov, new_ov, active_after, no_restart=a.no_restart)
+            if rc == 0:
+                with palock.broker_lock():
+                    save_overlay(task, new_ov)
+                log_overlay_event(a.sub, task, f"files={len(new_ov['files'])} kv={len(new_ov['flags_kv'])} sc={len(new_ov['sysctls'])}")
+                if getattr(a, 'full_verify', False):
+                    d = Dump(take_dump(compose_manifest(base_m, active_after), tp))
+                    dr = compute_diff(compose_manifest(base_m, active_after), d)
+                    if [i for i in dr.items if i['kind'] not in INFO_KINDS]:
+                        return 1
+                print(f'overlay {task}: mounted ok')
+            return rc
+
+    if a.sub == 'drop':
+        targets = [o['task'] for o in load_all_overlays(include_suspended=True)] if a.all else ([a.task] if a.task else [])
+        if not targets:
+            if a.all:
+                print('overlays: nothing to drop')
+                return 0
+            die('usage: overlay drop <TASK> | --all')
+        rc_all = 0
+        for t in targets:
+            old_ov = load_overlay(t)
+            if not old_ov:
+                print(f'overlay {t}: not mounted')
+                continue
+            restarts = _delta_restarts(base_m, old_ov)
+            lock_cls = 'screen' if (restarts & {'backboardd', 'SpringBoard'}) and not a.no_restart else 'state'
+            with palock.acquire(lock_cls, task=t, need_state=True, label=f'overlay drop {t}'):
+                others = [o for o in load_all_overlays(include_suspended=False) if o['task'] != t]
+                if not old_ov.get('suspended'):
+                    rc = _apply_effective_delta(tp, base_m, old_ov, None, others, no_restart=a.no_restart)
+                    rc_all |= rc
+                else:
+                    rc = 0
+                if rc == 0:
+                    with palock.broker_lock():
+                        try:
+                            os.unlink(os.path.join(OVERLAYS_DIR, f'{t}.json'))
+                        except OSError:
+                            pass
+                    log_overlay_event('drop', t, 'dropped')
+                    print(f'overlay {t}: dropped cleanly')
+        return rc_all
+
+    if a.sub == 'suspend':
+        active = [o for o in load_all_overlays(include_suspended=False) if o['task'] != a.except_task]
+        if not active:
+            print('overlay suspend: no other active overlays')
+            return 0
+        rc_all = 0
+        for ov in active:
+            t = ov['task']
+            restarts = _delta_restarts(base_m, ov)
+            lock_cls = 'screen' if (restarts & {'backboardd', 'SpringBoard'}) and not a.no_restart else 'state'
+            with palock.acquire(lock_cls, task=a.except_task or t, need_state=True, label=f'overlay suspend {t}'):
+                rem = [o for o in load_all_overlays(include_suspended=False) if o['task'] != t]
+                rc = _apply_effective_delta(tp, base_m, ov, None, rem, no_restart=a.no_restart)
+                rc_all |= rc
+                if rc == 0:
+                    ov['suspended'] = True
+                    with palock.broker_lock():
+                        save_overlay(t, ov)
+                    log_overlay_event('suspend', t, f'suspended (except={a.except_task})')
+                    print(f'overlay {t}: suspended')
+        return rc_all
+
+    if a.sub == 'resume':
+        suspended = [o for o in load_all_overlays(include_suspended=True)
+                     if o.get('suspended') and (not a.task or o['task'] == a.task)]
+        if not suspended:
+            print('overlay resume: no suspended overlays')
+            return 0
+        rc_all = 0
+        for ov in suspended:
+            t = ov['task']
+            restarts = _delta_restarts(base_m, ov)
+            lock_cls = 'screen' if (restarts & {'backboardd', 'SpringBoard'}) and not a.no_restart else 'state'
+            with palock.acquire(lock_cls, task=t, need_state=True, label=f'overlay resume {t}'):
+                others = load_all_overlays(include_suspended=False)
+                conflicts = check_overlay_conflicts(t, ov, others)
+                if conflicts:
+                    print(f'overlay resume {t} CONFLICT: {conflicts}', file=sys.stderr)
+                    rc_all |= 75
+                    continue
+                un_ov = {**ov, 'suspended': False}
+                rc = _apply_effective_delta(tp, base_m, None, un_ov, others + [un_ov], no_restart=a.no_restart)
+                rc_all |= rc
+                if rc == 0:
+                    with palock.broker_lock():
+                        save_overlay(t, un_ov)
+                    log_overlay_event('resume', t, 'resumed')
+                    print(f'overlay {t}: resumed')
+        return rc_all
+
+    return 2
+
+
 # ---------------------------------------------------------------- main
 
 def main(argv):
+    if argv and argv[0] == 'overlay':
+        return cmd_overlay(argv[1:])
     ap = argparse.ArgumentParser(prog='state.py', description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('cmd')
     ap.add_argument('args', nargs='*')
     ap.add_argument('--manifest')
+    ap.add_argument('--against-main', action='store_true', help='diff: ignore mounted HK-05 overlays and compare strictly to main')
     ap.add_argument('--via', choices=['agent', 'direct'])
     ap.add_argument('--dump', help='use this dump file instead of asking the phone')
     ap.add_argument('--json', action='store_true')
+    ap.add_argument('-v', '--verbose', action='store_true', help='diff: list every temp/unexpected item instead of grouping by dir')
     ap.add_argument('--dry-run', action='store_true')
     ap.add_argument('--retire', action='store_true')
     ap.add_argument('--only-new', action='store_true', help='apply: only paths that do not exist yet; no restarts')
@@ -1779,10 +2633,11 @@ def main(argv):
             sys.stdout.write(text)
         return 0
     if c == 'diff':
-        d = read_dump(a.dump) or Dump(take_dump(m, tp))
-        dr = compute_diff(m, d)
-        report(dr, d, m, as_json=a.json)
-        save_last_diff(dr, d, m)
+        eff_m = m if (a.manifest or a.against_main) else compose_manifest(m, load_all_overlays(include_suspended=False))
+        d = read_dump(a.dump) or Dump(take_dump(eff_m, tp))
+        dr = compute_diff(eff_m, d)
+        report(dr, d, eff_m, as_json=a.json, verbose=a.verbose)
+        save_last_diff(dr, d, eff_m)
         return 1 if [i for i in dr.items if i['kind'] not in INFO_KINDS] else 0
     if c == 'apply':
         return cmd_apply(m, tp, a)

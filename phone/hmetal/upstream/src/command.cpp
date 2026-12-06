@@ -15,7 +15,12 @@
 #include <mutex>
 #include <cstdlib>
 #include <cstring>
-#include <cstdlib>
+#if defined(__APPLE__)
+#include <pthread.h>
+#if defined(__APPLE__)
+#include <sys/sysctl.h>
+#endif
+#endif
 
 namespace hakios::metal {
 
@@ -138,6 +143,16 @@ void poolStats(uint64_t out[kPoolKinds + 2]) {
     out[kPoolKinds + 1] = gpu != nullptr ? gpu->allocatedBytes() : 0;
 }
 
+namespace {
+std::atomic<PoolPurgeHook> gPoolPurgeHook{nullptr};
+}  // namespace
+
+void setPoolPurgeHook(PoolPurgeHook hook) { gPoolPurgeHook.store(hook, std::memory_order_release); }
+uint64_t runPoolPurgeHook(Gpu& gpu) {
+    const PoolPurgeHook fn = gPoolPurgeHook.load(std::memory_order_acquire);
+    return fn != nullptr ? fn(gpu) : 0;
+}
+
 uint64_t trimAllQueues(bool force) {
     uint64_t freed = 0;
     std::vector<Gpu*> gpus;
@@ -227,6 +242,16 @@ std::shared_ptr<Buffer> newBuffer(Gpu& gpu, uint64_t length, std::string* why, P
             bo = gpu.newBo(length, kBoWriteCombined, &error);
             render::notify("pool: the driver gave no buffer of " + std::to_string(length) + " bytes; " + std::to_string(freed >> 20) +
                            " MB of idle memory let go; " + (bo != nullptr ? "given then" : "refused again"));
+        }
+    }
+    if (bo == nullptr) {
+        // (GPU-12) still out of GPU pool: purge MTLPurgeableStateVolatile resources on this device and retry
+        const uint64_t purged = runPoolPurgeHook(gpu);
+        if (purged != 0) {
+            (void)trimAllQueues(true);
+            bo = gpu.newBo(length, kBoWriteCombined, &error);
+            render::notify("pool: the driver gave no buffer of " + std::to_string(length) + " bytes; " + std::to_string(purged >> 20) +
+                           " MB of volatile memory purged; " + (bo != nullptr ? "given then" : "refused again"));
         }
     }
     if (bo == nullptr) {
@@ -330,7 +355,27 @@ void CommandQueue::maybeTrim() {
     lastTrimNs_.store(now);
     trim(false);
     if (const int64_t age = rtCacheIdleNs(); age != 0) gpu_.cacheDrop(age);   // (ws-hm-pool) HM_RT_CACHE_IDLE_S
-    if (poolTrimOn() && now - lastPoolUseNs_.load() > poolIdleNs()) gpu_.heapTrim(false);   // (redfin ui90) HM_HEAP: idle, its empty slabs but HM_HEAP_KEEP
+    const int64_t idle = poolIdleNs();
+    if (poolTrimOn() && idle != 0 && now - lastPoolUseNs_.load() > idle) {
+        gpu_.heapTrim(false);   // (redfin ui90) HM_HEAP: idle, its empty slabs but HM_HEAP_KEEP
+        if (now - lastPoolUseNs_.load() > 2 * idle) {
+            (void)Texture::purgeDecodedCopies(0);
+            gpu_.cacheDrop(0);   // (GPU-16) drop stale XR/YCbCr copies + RT cache after 2x idle
+        }
+    }
+#if defined(__APPLE__)
+    static std::atomic<int64_t> lastAvailCheckNs{0};
+    if (now - lastAvailCheckNs.load(std::memory_order_relaxed) >= 2000000000ll) {
+        lastAvailCheckNs.store(now, std::memory_order_relaxed);
+        int availMb = 9999;
+        size_t sz = sizeof(availMb);
+        if (sysctlbyname("kern.sweet_gpu_pool_avail_mb", &availMb, &sz, nullptr, 0) == 0 && availMb < 320) {
+            (void)runPoolPurgeHook(gpu_);
+            gpu_.cacheDrop(availMb < 192 ? 0 : 2000000000ll);
+            gpu_.heapTrim(availMb < 192);
+        }
+    }
+#endif
 }
 
 uint64_t CommandQueue::trim(bool force) {
@@ -901,6 +946,7 @@ void CommandBuffer::finish(Status s, bool recycle) {
         slab_.reset();
         queue_.giveSlabs(&slabs_);   // (done with: the GPU has finished with this buffer, or never had it)
         keptAny_.clear();
+        xrDecoded_.clear();   // (GPU-16) release XR copy refs so xrDecodeReuse reuses slots in place
         if ((Texture::ycbcrSync() & 1) != 0) ycDecoded_.clear();
     }
     for (auto& h : handlers_) {
@@ -1208,6 +1254,20 @@ bool CommandBuffer::gpuTimes(int64_t* startNs, int64_t* endNs) const {
 
 void CommandQueue::submit(std::shared_ptr<CommandBuffer> cb) {
     prof::Scope whole(prof::kSubmit);
+#if defined(__APPLE__)
+    static const bool waiterFollow = [] {
+        const char* e = getenv("HM_WAITER_SCHED");
+        return e == nullptr || e[0] == '\0' || (e[0] != '0' && strcmp(e, "qos") != 0);
+    }();
+    if (waiterFollow && waiterWantPrio_.load(std::memory_order_relaxed) == 0) {
+        int pol = 0;
+        sched_param sp{};
+        if (pthread_getschedparam(pthread_self(), &pol, &sp) == 0 && sp.sched_priority > 37) {
+            waiterWantPolicy_.store(pol, std::memory_order_relaxed);
+            waiterWantPrio_.store(sp.sched_priority, std::memory_order_release);
+        }
+    }
+#endif
     if (poolTrimOn()) maybeTrim();   // (redfin hm-int4) HM_POOL_TRIM
     cb->committedAt_ = gpu_.transport().nowNs();
     if (!cb->error_.empty()) {
@@ -1238,7 +1298,12 @@ void CommandQueue::submit(std::shared_ptr<CommandBuffer> cb) {
     // or a buffer of GPU decodes, sent first so the ring runs it between WebKit's writes and this buffer's draws
     if (std::shared_ptr<CommandBuffer> pre = cb->xrDecodeDeferred()) {
         pre->preFor_ = cb;   // (redfin hm-int3) its running time is this buffer's (queuedNanoseconds)
+        CommandBuffer* sent = pre.get();
+        std::shared_ptr<CommandBuffer> hold = pre;
         submit(std::move(pre));
+        cb->xrPublish(sent->status() != CommandBuffer::kError);
+    } else {
+        cb->xrPublish(false);
     }
     // (redfin hmyc) HM_YCBCR=native: the two-plane YCbCr copies, decoded on the GPU in a buffer sent just before
     if (std::shared_ptr<CommandBuffer> pre = cb->ycbcrDecodeDeferred()) {
@@ -1548,6 +1613,14 @@ std::string CommandBuffer::hangReport() const {
 }
 
 void CommandQueue::waiter(const std::shared_ptr<bool>& orphaned) {
+#if defined(__APPLE__)
+    // (upstream 529d602e) At the class Metal's own completion thread has. Made by std::thread it had the default
+    // one, and under animation load (e.g. Control Center closing) it went without a core for up to 350 ms, holding
+    // back buffer completions.
+    pthread_setname_np("hakios.metal.waiter");
+    pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
+    bool waiterSchedApplied = false;
+#endif
     std::unique_lock<std::mutex> g(lock_);
     for (;;) {
         changed_.wait(g, [this] { return quit_ || !inFlight_.empty(); });
@@ -1556,6 +1629,17 @@ void CommandQueue::waiter(const std::shared_ptr<bool>& orphaned) {
         }
         std::shared_ptr<CommandBuffer> cb = inFlight_.front();
         g.unlock();
+#if defined(__APPLE__)
+        if (!waiterSchedApplied) {
+            const int wantPrio = waiterWantPrio_.load(std::memory_order_acquire);
+            if (wantPrio > 37) {
+                sched_param sp{};
+                sp.sched_priority = wantPrio;
+                pthread_setschedparam(pthread_self(), waiterWantPolicy_.load(std::memory_order_relaxed), &sp);
+                waiterSchedApplied = true;
+            }
+        }
+#endif
         if (cb->unsubmitted_) {
             // (the buffers before it have completed: it has nothing of its own to wait for)
             cb->completedAt_ = gpu_.transport().nowNs();

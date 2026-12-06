@@ -5070,6 +5070,16 @@ handle(unsigned pipe, uint32_t sess, unsigned type, const uint8_t *d, uint32_t n
 	if (svc == 0x06 && pdsr_relay(pipe, sess, cid, msg, d, n, s, sn)) {
 		return;                                         /* 1122: kern.sweet_qmux_pds 1: wland answers (or the timeout) */
 	}
+	if (svc == 0x06) {                                      /* TEL-12: stateful PDS answers when loc.on & pds_relay are both off */
+		int kfail = 0, kcode = 0;
+		uint8_t ktl[64];
+		uint16_t ktn = 0;
+		if (sweet_loc_pds_request(pipe, sess, cid, s, sn, &kfail, &kcode, ktl, &ktn)) {
+			svc_local_tlv(pipe, 0x06, cid, s, kfail, kcode, ktn ? ktl : NULL, ktn);
+			kpds_flush();
+			return;
+		}
+	}
 	int a = decide(svc, msg, s + 7, rl, &code, wb, sizeof(wb));
 	if (a == ACT_FWD && svc == 0x0b && msg == 0x0026 && sweet_uim_pin_hold_ms > 0 && ready == 1 && ready_at_ms &&
 	    sbb_ms() - ready_at_ms < (uint64_t)sweet_uim_pin_hold_ms) {        /* 1265 */

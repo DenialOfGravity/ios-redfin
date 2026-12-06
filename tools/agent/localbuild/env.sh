@@ -17,7 +17,12 @@ IOS_SDK=${IOS_SDK:-$(ls -d "$_PLAT"/iPhoneOS.platform/Developer/SDKs/iPhoneOS[0-
 MAC_SDK=${MAC_SDK:-$(ls -d "$_PLAT"/MacOSX.platform/Developer/SDKs/MacOSX[0-9]*.sdk 2>/dev/null | sort -V | tail -1)}
 # The clang that has __builtin_xnu_type_* (xnu-8796's kalloc_type needs them): ours, built by `setup llvm`
 XNU_CLANG=${XNU_CLANG:-$TC/llvm/bin/clang}
+# HK-05: ccache across build slots & branch switches (PA_CCACHE=0 disables)
+export PA_CCACHE=${PA_CCACHE:-1}
+export CCACHE_DIR=${CCACHE_DIR:-$BR/ccache}
+export CCACHE_MAXSIZE=${CCACHE_MAXSIZE:-16G}
+export CCACHE_SLOPPINESS=${CCACHE_SLOPPINESS:-time_macros,include_file_mtime,file_macro}
 export PATH="$TC/bin:$HOME/.cargo/bin:$PATH" LB_TC=$TC
-mkdir -p "$BR" "$SRC" "$WORK"
+mkdir -p "$BR" "$SRC" "$WORK" "$CCACHE_DIR"
 say() { echo "[$(date +%T)] $*"; }
 die() { echo "[$(date +%T)] ERROR: $*" >&2; exit 1; }

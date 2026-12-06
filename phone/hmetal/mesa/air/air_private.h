@@ -269,6 +269,22 @@ struct air_ctx {
    unsigned shared_size;
    unsigned tg_param_plus1;   /* the [[threadgroup(0)]] argument's parameter + 1; 0 none */
 
+   /* (upstream 80dfcc2e) A resource whose air.location_index is not a number but a program-scope
+    * variable its air.static_init computes from function constants
+    * (VideoToolbox's VTMTSComputeFunction1x1 names every texture so:
+    * `ptr addrspace(2) @__metal_implicit_attr_int_expr_86`). Bound at index 0
+    * while the parameters are read, which come before the initialisers run,
+    * and given the variable's folded value once they have
+    * (resolve_computed_locations); absent when the argument's
+    * air.function_constant predicate folds to false. */
+   struct air_computed_location {
+      unsigned param;        /* c->params[param] */
+      int global;            /* the index: c->m->globals[global] */
+      int predicate;         /* the argument's air.function_constant global, or -1 */
+      unsigned resource;     /* c->info->resources[resource] */
+   } computed_locations[192];  /* (VideoToolbox's VTMTSComputeFunction has more than 32) */
+   unsigned num_computed_locations;
+
    /* module-scope variables, by their air_global */
    struct hash_table *globals;
 

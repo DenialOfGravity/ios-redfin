@@ -1,0 +1,57 @@
+# Learnings: gpu
+
+Hints from working sessions, not verified documentation: each entry says what was seen, on which image, how (evidence) and how sure. Check before relying on one; add `confirmed` or `CONTRADICTED` under it (`pa learn gpu --confirm N` / `--contradict N WHY`) instead of editing it.
+
+### L1 · 2026-12-04 22:15 · GPU-11/antigravity · rgpu10a (E2610C69) · observed
+Maps allocates a 42.2 MB MSAA render target every frame; Maps:HM_RT_CACHE=24 cannot fit it and thrashes the kernel GPU pool (~1.5 GB/s) until ENOMEM (141 refused textures/copies). Maps:HM_RT_CACHE=64 + HM_RT_CACHE_IDLE_S=10 + HM_GMEM=auto,128 + HM_GMEM_DEPTH=1 eliminates all OOM refusals and cuts hitches 112->77 and p95 44.4->33.3 ms.
+Evidence: GPU-11 klog pool trace + warm/cold Maps kernel pacing dumps on rgpu10a
+
+### L2 · 2026-12-04 22:15 · GPU-11/antigravity · rgpu10a (E2610C69) · observed
+Promoting proven safe HakiosMetal switches globally (*:HM_CULL=2, HM_DEADFILL=2, HM_PLUG_FAST=1, HM_DRAW_SKIP=all, HM_NOUC=1, HM_XR_REUSE=1, HM_GMEM=auto, HM_MEMLESS=1, HM_UBWC_MEMLESS=1) and disabling HM_CA_B3A8=0 in WebKit.GPU/WebContent/MobileSafari raised native HakiosMetal Safari pacing from 82.7% to 90.9% on-time (lost/s 179.3->111.7, gpu>vs 25.0%->13.9%).
+Evidence: GPU-11 Safari kernel pacing dumps on rgpu10a
+
+### L3 · 2026-12-04 22:15 · GPU-11/antigravity · rgpu10a (E2610C69) · observed
+kern.sweet_gpu_dcvs=1 (floor 400 MHz, boost 1000 ms) regresses CC on-time by 4.2-4.6 pts (84.0%->79.8% cold boot; 83.3%->78.7% post-respring, v2 272->351) and open by 3.2 pts (86.6%->83.4%) because gestures >1s apart start at 400 MHz during the ramp to 625 MHz. Keep dcvs=0; kern.sweet_gpu_off_level=1 already power-gates idle GX (275 MHz on sleep) with zero ramp penalty.
+Evidence: GPU-11 3x A/B fpsbench gpu11-dcvs1 + gpu11-dcvs1-pr vs gpu11-p54 + SWEET GPU DCVS 5s klog
+
+### L4 · 2026-12-04 23:57 · GPU-12/antigravity · rtel12d (8B44402C) · observed
+GPU-07 Phase 1 NO-GO: registering AppleM2ScalerCSCDriver globally is unsafe for partial offload because VideoToolbox unconditionally registers 19+ baseline format pairs on Create and neither VT nor AppleJPEG falls back to NEON on TransformSurface error; A620 has only single FIFO RB0 (no preemption) and SM7250 VIG0/VIG1 are occupied by DSP-01.
+Evidence: iOS 16.7.16 DSC disassembly + kernelcache + sweet_a6xx.c + SweetFramebuffer.cpp (tasks/GPU-07.md)
+
+### L5 · 2026-12-04 23:57 · GPU-12/antigravity · rtel12d (8B44402C) · observed
+GPU-08 Phase 1 audit: global Apple4+ breaks QuartzCore and CoreImage (_CIMetalDeviceGetFeatures reads supportsFamily:1004 directly and emits unimplemented tile shaders/imageblocks + Tier2 RW textures); HM_XR10=1 blows the 11.1 ms 90 Hz budget (uncompressed 8 Bpp RGBA16Float + 3.84 ms xr_encode). Safe positive-ROI paths are HM_NONUNIFORM_TG (compute) and selective HM_APPLE3 + quad_* (keeping HM_XR10=0, HM_VTMTS=0, Safari HM_CA_B3A8=0).
+Evidence: iOS 16.7 DSC Metal/QuartzCore/CoreImage/MPSCore/Espresso audit + phone/hmetal (tasks/GPU-08.md)
+
+### L6 · 2026-12-05 00:18 · GPU-12/antigravity · rtel12d (8B44402C) · observed
+Maps allocates a 44.3 MB 4x MSAA colour + 14.1 MB depth MTLStorageModeMemoryless pair every frame that is never bound in 2D panning. HM_MEMLESS_LAZY=1 (default) defers GPU BO creation until first bind (liveTex), cutting Maps kernel BO allocs 6.8x (1858->274), halving median GPU time (11.7->6.4 ms), and lifting Maps cold pacing to 68.0% on-time (gpu>vs 51.9%->31.1%).
+Evidence: GPU-12 HM_MEMLESS_LOG + Maps pacing dumps + mosaic 16/16 on rtel12d
+
+### L7 · 2026-12-05 00:18 · GPU-12/antigravity · rtel12d (8B44402C) · observed
+kern.sweet_gpu_slumber=1 (full GX+CX rail collapse on screen-off) only executes inside the DCVS thread (dcvs_on & 1). Pairing kern.sweet_gpu_dcvs=1 with kern.sweet_gpu_dcvs_floor=625 and kern.sweet_gpu_slumber=1 keeps GPU locked at 625 MHz with 0 switches while awake (eliminating GPU-11's -4.6 pt CC ramp regression) while collapsing GX+CX (cx=0 gx=0) 1 s after sleep (14/14 cycles 0 errs, 295-298 ms wake). v4 bench pages hit 83.9% (stalls 134->11, lost/s 348->247), open2 55.4% (+8.3 pts).
+Evidence: GPU-12 14-cycle slumber stress + 3x fpsbench gpu12-slumber vs gpu11-p54/gpu11-dcvs1-pr on rtel12d
+
+### L8 · 2026-12-05 01:39 · GPU-08/antigravity · rtel12d (8B44402C) · observed
+GPU-08 Phase 2: HM_NONUNIFORM_TG=1 (true non-uniform compute dispatchThreads:threadsPerThreadgroup: via lazy NIR variant using params[4..6] for exact threadsPerGrid + barrier-safe OOB guard + supportsNonUniformThreadgroupSize) works cleanly on Adreno 620. Opt-in HM_APPLE3=0, HM_QUAD_OPS=0, HM_GMEM_FBREAD=0 all A/B-rejected for default: HM_APPLE3+HM_QUAD_OPS regressed v4 open2 55.4->38.8% and pages stalls 11->21 with zero CoreImage/MPS speedup; HM_GMEM_FBREAD slowed CoreImage +15.8% (9.88->11.44 ms).
+Evidence: tasks/GPU-08.md (host 408/408+216/216 A635/A620, mosaic 16/16, on-device gpu08bench NU 13x7 PASS 0/91 bad 0/165 OOB, 3x interleaved gpu08bench, pa benchsum gpu12-slumber gpu08-apple3-quad)
+
+### L9 · 2026-12-05 01:39 · GPU-08/antigravity · rtel12d (8B44402C) · observed
+Maps (VectorKit) binds a stencil-enabled MTLDepthStencilState even on passes with no stencil attachment, hitting HakiosMetal 'refused: ... a stencil test with no stencil attachment' (~7,145 refusals in 11s on both HM_APPLE3=0 and HM_APPLE3=1). Metal treats stencil test without a stencil attachment as a no-op; future GPU work can relax this refusal to a no-op instead of dropping Maps Glow/PolygonFill/DaVinci draws.
+Evidence: klog.txt on rtel12d (8B44402C): Maps 4915 (HM_APPLE3=1) and Maps 5480 (HM_APPLE3=0, 7145 refusals in 11s)
+- CONTRADICTED 2026-12-05 05:18 by GPU-13/owner on rtel12d (8B44402C): GPU-13 proved Maps stencil refusals (21,765/run) were caused by GPU-12 HM_MEMLESS_LAZY=1 bypassing Texture::plan (multisample && info->stencil) and HM_MSAA_FALLBACK on 4x MSAA Depth32Float_Stencil8; validating via Texture::plan + memoryless MSAA fallback reduced Maps stencil refusals to 0 while keeping the 44.3 MB MSAA colour target at 0 B.
+
+### L10 · 2026-12-05 05:18 · GPU-13/owner · rtel12d (8B44402C) · observed
+GPU-13: (1) hakios_metal_texture_new_memoryless must validate via Texture::plan + UBWC check and plugin.py must fall back to 1-sample memoryless under HM_MSAA_FALLBACK when 2DMultisample fails (e.g. Maps 4x Depth32Float_Stencil8), restoring 100% of Maps draws (21,765->0 stencil refusals) while keeping 44.3 MB MSAA colour at 0 B (15.8 MB pool). (2) Checking an immortal RAM mask cache + disk cache before CompileTurn/translate() in knownControlMask/knownReadMask eliminates 20-45 ms NIR uber-shader clones on HM_SPEC hits. (3) Implementing supportsSampleCount: (1/2/4) and maxThreadgroupMemoryLength (32 KiB) clears PhotosUICore/SceneKit refusals.
+Evidence: tasks/GPU-13.md (host 410/410+16/16+216/216 A635/A620, mosaic 16/16, Maps 0 stencil refusals, Safari 95.8% on-time, pa benchsum gpu12-slumber gpu13: open 90.6%, open2 73.0%, close 96.9%, settings 98.9%, pages p95 33.3 ms)
+
+### L11 · 2026-12-05 11:35 · GPU-14/owner · rtel12d (8B44402C) · observed
+GPU-14: Integer air.render_target fb-fetch (Rive Metal PLS): Mesa nir_lower_fb_read hardcodes dest_type=nir_type_float32. Save per-target dest_type from nir_intrinsic_load_output before calling nir_lower_fb_read, restore it onto the lowered 2D txf, and store elementOf(dtype) into KernelTexture::element (zero cache-format or fixture churn).
+Evidence: task/GPU-14 e8ad0d55c3 (merge 790d79af): 59/59 fixtures bit-identical, 412/412 A635/A620 tests pass, Spotify.log air.render_target uint refusals 128+ -> 0 (112 Rive PLS EC+HB pipelines ok)
+
+### L12 · 2026-12-05 11:35 · GPU-14/owner · rtel12d (8B44402C) · observed
+GPU-14: A620 W5/W8 colour-only slowdown root cause: hardware counters prove W5/W8/W9/W10/W12 all run THREAD128 and match Mesa 25.0.7 A620 regs bit-exact. W5 (2 instr) and W8 (5 instr) serialize to 1.04-1.57 concurrent waves (HLSQ_STALL_CYCLES_SP_FS_STAGE 75-82%, SP_STARVE_CYCLES_HLSQ 100%, SP_FS_STAGE_WAVE_CYCLES=0). Enabling blending on identical W8->W9 raises concurrency to 8.77 waves and speeds up 1.65x (15.10->9.13 ms); texturing (W10/W12) reaches 13.6 waves / 8 px/cycle peak (6.39 ms). Also wait for backboardd prewarm (~10 min) after an hmesa Mesa ID change before running fpsbench, and clear kern.sweet_gpuperf_sel after perfrun.sh.
+Evidence: tools/agent/prof/perfrun.sh on A620 (HM_GMEM=0): W5 20.04 ms (1.04 waves), W8 15.10 ms (1.57 waves), W9 9.13 ms (8.77 waves), W10/W12 6.39-6.40 ms (13.2-13.6 waves); tasks/GPU-14.md
+
+### L13 · 2026-12-05 16:17 · DSP-02/gemini · rdsp02d (218D689C) · observed
+HM_GATE_FLAG_SURF (and HM_FLUSH_AFTER_SURF) in phone/hmetal/redfin/native_adreno_transport.cpp default to 1125x2436; under native 1080x2340 display, /var/local/hmetal/env MUST set HM_GATE_FLAG_SURF=1080x2340 or backboardd submits unflagged, leaving scangate_flag_pid==0 and causing sweet_app_gpu_gate to throttle backboardd itself.
+Evidence: rdsp02c fpsbench2.tsv (dsp02-dma-gate2) + rdsp02d klog: flag display 200/98/144 unflagged 0; open2 on-time 35.3%->73.6%, GPU ms/fr 5.30->4.42 (-16.6%)
+- CONTRADICTED 2026-12-05 22:38 by audit/gemini on rdsp06a1 (94802A4F): Superseded by DSP-05 (d285922f): HakiosMetal now queries canvas-width/height from IOMobileFramebuffer/disp0 automatically; HM_GATE_FLAG_SURF is override-only and dropped from /var/local/hmetal/env

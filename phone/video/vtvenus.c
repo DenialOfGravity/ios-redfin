@@ -91,6 +91,7 @@
 #include <time.h>
 #include <unistd.h>
 #include "venus_proto.h"
+#include "venus_xport.h"
 #include "venus_hevc.h"
 
 #define LOG_PATH	"/var/local/vtvenus.log"
@@ -229,7 +230,8 @@ struct vd {
 	int refs;
 	pthread_mutex_t mu, txmu;
 	pthread_cond_t cv;
-	int fd, stop, dead, invalid, emitting, reader_on, opened, sent_cfg, drained, reopen, fails, nerr;
+	struct venus_xport xp;
+	int stop, dead, invalid, emitting, reader_on, opened, sent_cfg, drained, reopen, fails, nerr;
 	int hevc;		/* 4e: an hvc1 instance */
 	int lost, parked, recon_used, just_recon;	/* vdcold: connection lost (reader parked), reconnect done */
 	int got_pic, need_sync, sync_wait;		/* a picture in this venusd session; resync before the next frame */
@@ -319,45 +321,7 @@ static void wait_ms(struct vd *v, int ms)	/* v->mu held */
 }
 
 /* vdcold: partial transfers and EAGAIN (the 2 s SO_SNDTIMEO/SO_RCVTIMEO) retried until ms have passed */
-static int wr_full(int fd, const void *b, size_t n, int ms)
-{
-	const uint8_t *p = b;
-	double t0 = mono();
-	while (n) {
-		ssize_t k = write(fd, p, n);
-		if (k < 0 && errno == EINTR)
-			continue;
-		if (k < 0 && (errno == EAGAIN || errno == EWOULDBLOCK) && (mono() - t0) * 1e3 < ms) {
-			struct pollfd q = { .fd = fd, .events = POLLOUT };
-			poll(&q, 1, 100);
-			continue;
-		}
-		if (k <= 0)
-			return -1;
-		p += k, n -= (size_t)k;
-	}
-	return 0;
-}
 
-static int rd_full(int fd, void *b, size_t n, int ms)
-{
-	uint8_t *p = b;
-	double t0 = mono();
-	while (n) {
-		ssize_t k = read(fd, p, n);
-		if (k < 0 && errno == EINTR)
-			continue;
-		if (k < 0 && (errno == EAGAIN || errno == EWOULDBLOCK) && (mono() - t0) * 1e3 < ms) {
-			struct pollfd q = { .fd = fd, .events = POLLIN };
-			poll(&q, 1, 100);
-			continue;
-		}
-		if (k <= 0)
-			return -1;
-		p += k, n -= (size_t)k;
-	}
-	return 0;
-}
 
 /* vdcold: how long a send or an answer may take: the cold-start allowance until the venusd session's first picture */
 static int io_ms(struct vd *v)
@@ -383,7 +347,7 @@ static int send_msg(struct vd *v, int type, uint64_t pts, uint32_t seq, const vo
 		.width = type == VD_OPEN ? (uint32_t)v->w : 0, .height = type == VD_OPEN ? (uint32_t)v->h : 0 };
 	int ms = io_ms(v);
 	pthread_mutex_lock(&v->txmu);
-	int r = v->fd < 0 || wr_full(v->fd, &m, sizeof m, ms) || (len && wr_full(v->fd, payload, len, ms)) ? -1 : 0;
+	int r = vx_send(&v->xp, &m, payload, ms);
 	pthread_mutex_unlock(&v->txmu);
 	return r;
 }
@@ -392,8 +356,7 @@ static void vd_unref(struct vd *v)
 {
 	if (__atomic_sub_fetch(&v->refs, 1, __ATOMIC_ACQ_REL))
 		return;
-	if (v->fd >= 0)
-		close(v->fd);
+	vx_close(&v->xp);
 	if (v->fmt)
 		CFRelease(v->fmt);
 	for (int i = 0; i < v->cr_n; i++)	/* vdcredit: the reader is gone, so is the connection */
@@ -506,7 +469,7 @@ static int send_credit(struct vd *v, int type, uint32_t id, uint32_t w, uint32_t
 		.width = w, .height = h, .stride = bpr };
 	int ms = io_ms(v);
 	pthread_mutex_lock(&v->txmu);
-	int r = v->fd < 0 || wr_full(v->fd, &m, sizeof m, ms) ? -1 : 0;
+	int r = vx_send(&v->xp, &m, NULL, ms);
 	pthread_mutex_unlock(&v->txmu);
 	return r;
 }
@@ -805,20 +768,19 @@ static void *reader(void *arg)
 	for (;;) {
 		char sl[160];
 		pthread_mutex_lock(&v->mu);
-		int stop = v->stop, fd = v->fd, ms = io_ms(v);
+		int stop = v->stop, ms = io_ms(v);
+		struct venus_xport xp = v->xp;
 		stall_check(v, sl, sizeof sl);	/* vtstall */
 		pthread_mutex_unlock(&v->mu);
 		if (sl[0])
 			say("%s", sl);
 		if (stop)
 			break;
-		struct pollfd p = { .fd = fd, .events = POLLIN };
-		int r = poll(&p, 1, 250);
-		if (r == 0 || (r < 0 && errno == EINTR))
-			continue;
 		struct venusd_msg m = { 0 };
-		if (r < 0 || rd_full(fd, &m, sizeof m, ms) || m.magic != VENUSD_MAGIC || m.len > RX_MAX ||
-		    grow(&v->rx, &v->rx_cap, m.len) || (m.len && rd_full(fd, v->rx, m.len, ms))) {
+		int r = vx_recv(&xp, &m, &v->rx, &v->rx_cap, RX_MAX, 250, ms);
+		if (r == 0)
+			continue;
+		if (r < 0) {
 			pthread_mutex_lock(&v->mu);
 			stop = v->stop;
 			pthread_mutex_unlock(&v->mu);
@@ -988,8 +950,7 @@ static void hang_up(struct vd *v)
 	if (!now)
 		return;
 	pthread_mutex_lock(&v->txmu);
-	if (v->fd >= 0)
-		shutdown(v->fd, SHUT_RDWR);
+	vx_shutdown(&v->xp);
 	pthread_mutex_unlock(&v->txmu);
 	say("given up: venusd connection closed (%u frames in, %u out, %u dropped, %u venusd session(s))%s", v->n_in,
 	    v->n_out, v->n_drop, v->n_sess, cfg.reconnect && cfg.revive_ms ? ", a fresh try after VTVENUS_REVIVE_MS" : "");
@@ -1053,8 +1014,6 @@ static void venus_close(struct vd *v)
 	cr_release(v);	/* vdcredit: the reader did at the answer; after a timeout too (worst case one garbled frame) */
 }
 
-static int venusd_connect(void);
-
 /* vdcold: a new connection after a loss, once until a picture comes back; the reader parks meanwhile. 0 = ok */
 static int reconnect(struct vd *v)
 {
@@ -1070,10 +1029,9 @@ static int reconnect(struct vd *v)
 		return -1;
 	}
 	pthread_mutex_lock(&v->txmu);
-	int old = v->fd;
+	struct venus_xport old = v->xp;
 	pthread_mutex_unlock(&v->txmu);
-	if (old >= 0)
-		shutdown(old, SHUT_RDWR);	/* the reader sees the end and parks */
+	vx_shutdown(&old);	/* the reader sees the end and parks */
 	pthread_mutex_lock(&v->mu);
 	for (double t0 = mono(); v->reader_on && !v->parked && mono() - t0 < cfg.wait_ms / 1e3;)
 		wait_ms(v, 50);
@@ -1085,9 +1043,10 @@ static int reconnect(struct vd *v)
 		ERRLOG(v, "reconnect: the reader thread did not stop: giving up");
 		return -1;
 	}
-	int fd = venusd_connect(), e = errno, tries = 1;
+	struct venus_xport nxp = VENUS_XPORT_INIT;
+	int cr = vx_connect(&nxp, VENUSD_SOCK), e = errno, tries = 1;
 	/* vdstop: venusd restarting (no socket, nobody listening): every 250 ms up to VTVENUS_COLD_MS */
-	for (double t0 = mono(); fd < 0 && cfg.recon_wait && (e == ECONNREFUSED || e == ENOENT) &&
+	for (double t0 = mono(); cr < 0 && cfg.recon_wait && (e == ECONNREFUSED || e == ENOENT) &&
 	     mono() - t0 < cfg.cold_ms / 1e3;) {
 		pthread_mutex_lock(&v->mu);
 		int stop = v->stop || v->invalid;
@@ -1095,23 +1054,22 @@ static int reconnect(struct vd *v)
 		if (stop)
 			break;
 		usleep(250000);
-		fd = venusd_connect(), e = errno, tries++;
+		cr = vx_connect(&nxp, VENUSD_SOCK), e = errno, tries++;
 	}
-	if (fd >= 0 && tries > 1)
-		say("reconnect: venusd answered after %d tries (250 ms apart)", tries);
+	if (cr == 0 && tries > 1)
+		say("reconnect: %s answered after %d tries (250 ms apart)", nxp.is_kern ? "SweetVenus" : "venusd", tries);
 	pthread_mutex_lock(&v->txmu);
-	if (old >= 0)
-		close(old);
-	v->fd = fd;
+	vx_close(&old);
+	v->xp = nxp;
 	pthread_mutex_unlock(&v->txmu);
 	pthread_mutex_lock(&v->mu);
-	if (fd < 0)
+	if (cr < 0)
 		v->dead = 1;
 	else
 		v->lost = 0, v->opened = 0, v->drained = 0, v->reopen = 0, v->just_recon = 1;
 	pthread_cond_broadcast(&v->cv);
 	pthread_mutex_unlock(&v->mu);
-	if (fd < 0) {
+	if (cr < 0) {
 		ERRLOG(v, "reconnect to venusd failed (%s): giving up (errors from now on)", strerror(e));
 		return -1;
 	}
@@ -1146,17 +1104,14 @@ static OSStatus dec_invalidate(CMBaseObjectRef o)
 	for (double t0 = mono(); v->emitting > (self ? 1 : 0) && mono() - t0 < 2;)
 		wait_ms(v, 50);
 	pthread_mutex_unlock(&v->mu);
-	if (v->fd >= 0)
-		shutdown(v->fd, SHUT_RDWR);
+	vx_shutdown(&v->xp);
 	if (join)
 		pthread_join(v->reader, NULL);
 	else if (self)
 		pthread_detach(v->reader);
 	if (!self) {	/* vdleak: the connection goes now, not at the last release (no reader left to use it) */
 		pthread_mutex_lock(&v->txmu);
-		if (v->fd >= 0)
-			close(v->fd);
-		v->fd = -1;
+		vx_close(&v->xp);
 		pthread_mutex_unlock(&v->txmu);
 	}
 	cr_release(v);	/* vdcredit */
@@ -1733,34 +1688,12 @@ static const struct decoder_class dec_class = {
 };
 static const struct vtable dec_vtable = { NULL, &dec_base, &dec_class };
 
-static int venusd_connect(void)
-{
-	struct sockaddr_un a = { .sun_family = AF_UNIX };
-	snprintf(a.sun_path, sizeof a.sun_path, "%s", VENUSD_SOCK);
-	int fd = socket(AF_UNIX, SOCK_STREAM, 0);
-	if (fd < 0)
-		return -1;
-	struct timeval tv = { IO_MS / 1000, 0 };
-	int sz = 4 << 20, one = 1;
-	setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof tv);
-	setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
-	setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof one);	/* a dead venusd must not SIGPIPE the host */
-	if (connect(fd, (struct sockaddr *)&a, sizeof a)) {
-		int e = errno;
-		close(fd);
-		errno = e;
-		return -1;
-	}
-	setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &sz, sizeof sz);
-	fcntl(fd, F_SETFD, FD_CLOEXEC);
-	return fd;
-}
 
 static OSStatus create_instance(FourCharCode codec, CFAllocatorRef alloc, CMBaseObjectRef *out)
 {
 	struct stat sb;
 	char why[96] = "";
-	int fd = -1;
+	struct venus_xport xp = VENUS_XPORT_INIT;
 	if (!out)
 		return ERR_PARAM;
 	*out = NULL;
@@ -1780,12 +1713,13 @@ static OSStatus create_instance(FourCharCode codec, CFAllocatorRef alloc, CMBase
 		on;
 	}))
 		snprintf(why, sizeof why, "kern.sweet_venus_on=0 and no %s", ON_FILE);
-	else if ((fd = venusd_connect()) < 0)
-		snprintf(why, sizeof why, "no venusd at %s (%s)", VENUSD_SOCK, strerror(errno));
+	else if (vx_connect(&xp, VENUSD_SOCK) < 0)
+		snprintf(why, sizeof why, "no SweetVenus or venusd at %s (%s)", VENUSD_SOCK, strerror(errno));
 	if (!__atomic_exchange_n(&process_logged, 1, __ATOMIC_ACQ_REL))
 		say("first CreateInstance in this process: %s%s (cold %d ms, wait %d ms, lazy open %d, reconnect %d, resync %d,"
 		    " reconnect wait %d, error gap %d ms, revive %d ms, surf %d, credits %d, stall %d ms, qos %d)",
-		    why[0] ? "refused, software decoder: " : "venusd connected", why, cfg.cold_ms, cfg.wait_ms, cfg.lazy,
+		    why[0] ? "refused, software decoder: " : (xp.is_kern ? "SweetVenus kernel connected" : "venusd connected"),
+		    why, cfg.cold_ms, cfg.wait_ms, cfg.lazy,
 		    cfg.reconnect, cfg.resync, cfg.recon_wait, cfg.err_gap_ms, cfg.revive_ms, cfg.surf, cfg.credits,
 		    cfg.stall_ms, cfg.qos);
 	if (why[0])
@@ -1795,10 +1729,10 @@ static OSStatus create_instance(FourCharCode codec, CFAllocatorRef alloc, CMBase
 	if (!v || CMDerivedObjectCreate(alloc, &dec_vtable, VTVideoDecoderGetClassID(), &o) || !o) {
 		say("CreateInstance: no memory or no decoder object");
 		free(v);
-		close(fd);
+		vx_close(&xp);
 		return ERR_MALFUNCTION;
 	}
-	v->refs = 1, v->fd = fd, v->hevc = codec == kCMVideoCodecType_HEVC;
+	v->refs = 1, v->xp = xp, v->hevc = codec == kCMVideoCodecType_HEVC;
 	pthread_mutex_init(&v->mu, NULL);
 	pthread_mutex_init(&v->txmu, NULL);
 	pthread_cond_init(&v->cv, NULL);

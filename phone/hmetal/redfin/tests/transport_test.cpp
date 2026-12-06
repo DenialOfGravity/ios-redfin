@@ -431,6 +431,105 @@ TEST(transport_runs_the_cores_blits) {
 // (a CPU write's dc civac before the next submission also clears it; the fake models a clean as a copy, so that is
 // not asked here); any other surface is invalidated at the fence as before. Unset
 // (always, the default): every one at the fence.
+// (DSP-05) Without HM_GATE_FLAG_SURF, the gate matches the system display canvas size (both 360 pt 1080x2340 and
+// 375 pt 1125x2436), falls back to 1125x2436 when the query fails, and honours HM_GATE_FLAG_SURF as an override.
+TEST(transport_gate_flag_follows_system_display_size_without_env) {
+    static uint32_t fakeW = 0, fakeH = 0;
+    static bool fakeOk = true;
+    auto hook = [](uint32_t* w, uint32_t* h) -> bool {
+        if (!fakeOk) return false;
+        *w = fakeW;
+        *h = fakeH;
+        return true;
+    };
+    setenv("HM_GATE_FLAG", "1", 1);
+    unsetenv("HM_GATE_FLAG_SURF");
+    nativeadreno::gDisplaySizeHook = hook;
+    struct Back {
+        ~Back() {
+            nativeadreno::gDisplaySizeHook = nullptr;
+            unsetenv("HM_GATE_FLAG");
+            unsetenv("HM_GATE_FLAG_SURF");
+            fakena::setSubmitFlagsAccepted(false);
+        }
+    } back;
+    fakena::setSubmitFlagsAccepted(true);
+
+    // 1) 360 pt native (1080x2340) without env
+    fakeOk = true;
+    fakeW = 1080;
+    fakeH = 2340;
+    {
+        Rig r;
+        fakena::addSurface(181, 1080, 2340, 4352, 0x42475241);
+        fakena::addSurface(182, 1125, 2436, 4608, 0x42475241);
+        SurfaceInfo info;
+        int e = 0;
+        auto s360 = r.gpu->surfaceBo(181, &info, &e);
+        auto s375 = r.gpu->surfaceBo(182, &info, &e);
+        auto ib = r.gpu->newBo(4096, 0, &e);
+        CHECK(s360 != nullptr && s375 != nullptr && ib != nullptr);
+        if (s360 && s375 && ib) {
+            uint32_t fence = 0;
+            CHECK_EQ(run(r, *ib, memWrite(s360->gpuAddress() + 64, {1}), {{s360.get(), true}}, &fence), 0);
+            CHECK_EQ(r.gpu->wait(0, fence, 1000000000), 0);
+            CHECK_EQ(fakena::counts().lastSubmitFlags, 1u | (181u << 8));
+            CHECK_EQ(run(r, *ib, memWrite(s375->gpuAddress() + 64, {2}), {{s375.get(), true}}, &fence), 0);
+            CHECK_EQ(r.gpu->wait(0, fence, 1000000000), 0);
+            CHECK_EQ(fakena::counts().lastSubmitFlags, 0u);
+            // env overrides system display size
+            setenv("HM_GATE_FLAG_SURF", "1125x2436", 1);
+            CHECK_EQ(run(r, *ib, memWrite(s375->gpuAddress() + 64, {3}), {{s375.get(), true}}, &fence), 0);
+            CHECK_EQ(r.gpu->wait(0, fence, 1000000000), 0);
+            CHECK_EQ(fakena::counts().lastSubmitFlags, 1u | (182u << 8));
+            unsetenv("HM_GATE_FLAG_SURF");
+        }
+    }
+
+    // 2) 375 pt DS (1125x2436) without env
+    fakeOk = true;
+    fakeW = 1125;
+    fakeH = 2436;
+    {
+        Rig r;
+        fakena::addSurface(181, 1080, 2340, 4352, 0x42475241);
+        fakena::addSurface(182, 1125, 2436, 4608, 0x42475241);
+        SurfaceInfo info;
+        int e = 0;
+        auto s360 = r.gpu->surfaceBo(181, &info, &e);
+        auto s375 = r.gpu->surfaceBo(182, &info, &e);
+        auto ib = r.gpu->newBo(4096, 0, &e);
+        CHECK(s360 != nullptr && s375 != nullptr && ib != nullptr);
+        if (s360 && s375 && ib) {
+            uint32_t fence = 0;
+            CHECK_EQ(run(r, *ib, memWrite(s375->gpuAddress() + 64, {4}), {{s375.get(), true}}, &fence), 0);
+            CHECK_EQ(r.gpu->wait(0, fence, 1000000000), 0);
+            CHECK_EQ(fakena::counts().lastSubmitFlags, 1u | (182u << 8));
+            CHECK_EQ(run(r, *ib, memWrite(s360->gpuAddress() + 64, {5}), {{s360.get(), true}}, &fence), 0);
+            CHECK_EQ(r.gpu->wait(0, fence, 1000000000), 0);
+            CHECK_EQ(fakena::counts().lastSubmitFlags, 0u);
+        }
+    }
+
+    // 3) query failure falls back to 1125x2436
+    fakeOk = false;
+    {
+        Rig r;
+        fakena::addSurface(182, 1125, 2436, 4608, 0x42475241);
+        SurfaceInfo info;
+        int e = 0;
+        auto s375 = r.gpu->surfaceBo(182, &info, &e);
+        auto ib = r.gpu->newBo(4096, 0, &e);
+        CHECK(s375 != nullptr && ib != nullptr);
+        if (s375 && ib) {
+            uint32_t fence = 0;
+            CHECK_EQ(run(r, *ib, memWrite(s375->gpuAddress() + 64, {6}), {{s375.get(), true}}, &fence), 0);
+            CHECK_EQ(r.gpu->wait(0, fence, 1000000000), 0);
+            CHECK_EQ(fakena::counts().lastSubmitFlags, 1u | (182u << 8));
+        }
+    }
+}
+
 TEST(transport_flush_after_lazy_leaves_the_display_surfaces_invalidate_for_the_cpu) {
     setenv("HM_FLUSH_AFTER_SURF", "64x16", 1);
     struct Back { ~Back() { unsetenv("HM_FLUSH_AFTER"); unsetenv("HM_FLUSH_AFTER_SURF"); } } back;

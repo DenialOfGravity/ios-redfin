@@ -7,7 +7,7 @@ import collections, re, statistics as st, sys
 
 KV = re.compile(r'(\w+)=([^\s]+)')
 args = sys.argv[1:]
-mind, size, top = 40, '1125x2436', 30
+mind, size, top = 40, 'auto', 30
 files = []
 i = 0
 while i < len(args):
@@ -22,7 +22,7 @@ for f in files:
     for l in open(f, errors='replace'):
         if l.startswith('P '):
             p = l.split(); kv = dict(KV.findall(l))
-            if p[4] == size and int(kv['draws']) >= mind:
+            if (p[4] == size if size != 'auto' else p[4] in ('1125x2436', '1080x2340')) and int(kv['draws']) >= mind:
                 passes[(int(p[1]), int(p[2]))] = (int(kv['draws']), float(kv['gpu']))
         elif l.startswith('D '):
             p = l.split(); kv = dict(KV.findall(l))

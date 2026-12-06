@@ -207,6 +207,13 @@ int hakios_metal_argument_buffer_layout(const void *bitcode, size_t size, unsign
 /* the bytes of GPU memory DEVICE has allocated and not given back: buffers, textures and the driver's own (command
  * streams, tables); not an IOSurface's, which is its owner's. MTLDevice's currentAllocatedSize. */
 uint64_t hakios_metal_device_allocated_bytes(hakios_metal_device *device);
+/* (GPU-11) MTLPurgeableState (1 KeepCurrent, 2 NonVolatile, 3 Volatile, 4 Empty) for buffers and textures, plus
+ * memory-pressure purge (discards idle sole-owner Volatile resources and trims cached BOs / empty heap slabs).
+ * Returns the previous MTLPurgeableState (2/3/4). HM_PURGE=0 keeps the legacy no-op NonVolatile behaviour. */
+unsigned hakios_metal_buffer_set_purgeable(hakios_metal_buffer *buffer, unsigned state);
+unsigned hakios_metal_texture_set_purgeable(hakios_metal_texture *texture, unsigned state);
+uint64_t hakios_metal_device_purge(hakios_metal_device *device, unsigned *purged_count, uint64_t *trimmed_bytes);
+uint64_t hakios_metal_device_trim(hakios_metal_device *device);
 unsigned hakios_metal_kernel_resource_count(hakios_metal_kernel *kernel);
 /* resource I: its kind, Metal index and declared size in bytes (0 when the metadata gives none); -1 past the count */
 int hakios_metal_kernel_resource(hakios_metal_kernel *kernel, unsigned i, unsigned *kind, unsigned *index, unsigned *size_bytes);
@@ -281,6 +288,11 @@ unsigned hakios_metal_texture_iosurface(hakios_metal_texture *texture);   /* its
 /* (redfin memless) TEXTURE was asked for with MTLStorageModeMemoryless (ON 1): its contents live only while a pass draws
  * into it (HM_MEMLESS, HM_MEMLESS_LOG) */
 void hakios_metal_texture_set_memoryless(hakios_metal_texture *texture, int on);
+/* (GPU-12) HM_MEMLESS_LAZY: create a MTLStorageModeMemoryless 2D or 2DMultisample texture without
+ * allocating a GPU BO until first bind (render pass / copy / view). Returns NULL on invalid shape/format. */
+hakios_metal_texture *hakios_metal_texture_new_memoryless(hakios_metal_device *d, unsigned type, unsigned pixelFormat,
+                                                          unsigned width, unsigned height, unsigned mipLevels,
+                                                          unsigned samples, unsigned usage, int compressed);
 int hakios_metal_texture_memoryless(hakios_metal_texture *texture);
 /* what an argument buffer holds for TEXTURE or SAMPLER (MTLTexture/MTLSamplerState.gpuResourceID): never 0, and found
  * again by a draw or dispatch reading the argument buffer while the object lives. A buffer's is its GPU address. */
@@ -338,6 +350,10 @@ int hakios_metal_texture_read(hakios_metal_texture *texture, unsigned x, unsigne
 /* the two of mip level LEVEL (the region inside that level's size) */
 int hakios_metal_texture_replace_level(hakios_metal_texture *texture, unsigned level, unsigned x, unsigned y, unsigned w,
     unsigned h, const void *bytes, uint64_t bytes_per_row);
+/* (upstream d7170b7f) 0 when BUFFER holds the bytes a CPU replace (D 0) or replace_3d (D slices) would read from
+ * OFFSET at these strides; -1 with hakios_metal_error() when it would read past the buffer or overflow 64 bits. */
+int hakios_metal_buffer_holds_region(hakios_metal_buffer *buffer, uint64_t offset, hakios_metal_texture *texture,
+    unsigned w, unsigned h, unsigned d, uint64_t bytes_per_row, uint64_t bytes_per_image);
 int hakios_metal_texture_read_level(hakios_metal_texture *texture, unsigned level, unsigned x, unsigned y, unsigned w,
     unsigned h, void *bytes, uint64_t bytes_per_row);
 
@@ -719,6 +735,11 @@ int hakios_metal_cb_dispatch(hakios_metal_cb *cb, hakios_metal_kernel *kernel, c
  * a declared texture or sampler missing, a texture whose dimension or element class is not the kernel's, one made without
  * write usage where the kernel writes. hakios_metal_cb_dispatch is this with no textures and no samplers. */
 int hakios_metal_cb_dispatch2(hakios_metal_cb *cb, hakios_metal_kernel *kernel, const unsigned groups[3], const unsigned threads[3],
+    hakios_metal_buffer *const *buffers, const uint64_t *offsets, unsigned count,
+    hakios_metal_texture *const *textures, unsigned texture_count,
+    hakios_metal_sampler *const *samplers, unsigned sampler_count);
+/* (GPU-08) HM_NONUNIFORM_TG: dispatchThreads:threadsPerThreadgroup: supporting arbitrary non-multiple grid sizes. */
+int hakios_metal_cb_dispatch_threads(hakios_metal_cb *cb, hakios_metal_kernel *kernel, const unsigned grid_threads[3], const unsigned threads[3],
     hakios_metal_buffer *const *buffers, const uint64_t *offsets, unsigned count,
     hakios_metal_texture *const *textures, unsigned texture_count,
     hakios_metal_sampler *const *samplers, unsigned sampler_count);

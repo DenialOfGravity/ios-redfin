@@ -22,6 +22,8 @@
 ## Where it stands (2026-11-26; verify on the phone before relying on it)
 Touch ID works (enrol, unlock, screen-off unlock, lockout, persistence). sweetfpcd (userland) drives the FPC sensor + the TrustZone fingerprint TA through qsee_lib (QSEECOM-like), including RPMB/SFS listener services; still ~88-90 wakeups/s idle after the 6fe11097 fix; launchd KeepAlive quirk (SIGTERM exit 0 = no respawn). Apple's design: the sensor/SEP path is kernel (AppleMesa + SEP) with biometrickitd above it.
 
+Audit update (2026-12-06, `main` `82ba1b25`): after `KMV-01` retired `venusd`, `sweetfpcd` is now **one of the last 2 active userland hardware daemons** (with `fastrpcd`) and **one of the last 2 runtime `/dev/pmem` users** (`phone/qsee/qsee_lib.c` `PMEM_SMC` + `PMEM_ALLOC`). `MobileGestalt` manual `CacheExtra` overrides for `touch-id`/`HasMesa` are already gone (`TEL-13`). Moving QSEECOM + RPMB/SFS listeners + kernel-derived Gatekeeper password (retiring `/var/local/fpc/gk-test.pw`) into XNU behind `SweetMesa.cpp` removes the entire userland fingerprint daemon & `/dev/pmem` dependency (only the iPhone X rootfs UI pieces `libBKDM1.dylib`, `biometrickitd.mesa.plist`, and `SweetTIDUI.m` remain).
+
 ## Goal
 A kernel driver owns the sensor IRQ/SPI, the QSEECOM channel and the listener services; biometrickitd's path (our SweetMesaBridge) talks to it directly; sweetfpcd retired; idle wakeups from this path ~0.
 

@@ -115,6 +115,7 @@ ROOTS="/private/var/local=/var/local
 /System/Library/VideoDecoders/ExampleIPB.videodecoder=/System/Library/VideoDecoders/ExampleIPB.videodecoder
 /System/Library/xpc=/System/Library/xpc
 /Applications/SweetControl.app=/Applications/SweetControl.app
+/Applications/SweetStore.app=/Applications/SweetStore.app
 $MG=$MG
 /usr/lib/libBKDM1.dylib=/usr/lib/libBKDM1.dylib
 /System/Library/LaunchDaemons/com.apple.biometrickitd.mesa.plist=/System/Library/LaunchDaemons/com.apple.biometrickitd.mesa.plist"
@@ -195,7 +196,7 @@ done
 # Info.plist of the bundles (versions; the PC parses XML or binary plists)
 cd /
 for b in /System/Library/Extensions/SweetMetal2.bundle /System/Library/Audio/Plug-Ins/HAL/RedwoodAudio.driver \
-	/Applications/SweetControl.app /private/var/local/hmetal/lib/HakiosMetal.bundle /private/var/local/hmetal/lib/SweetMetal2.bundle \
+	/Applications/SweetControl.app /Applications/SweetStore.app /private/var/local/hmetal/lib/HakiosMetal.bundle /private/var/local/hmetal/lib/SweetMetal2.bundle \
 	/private/var/local/hmetal/ca/HakiosMetal.bundle; do
 	f=$b/Info.plist; [ -f "$f" ] || continue
 	echo "C${TAB}$f${TAB}0${TAB}$($T base64 -w0 < "$f")"

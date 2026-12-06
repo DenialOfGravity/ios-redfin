@@ -410,12 +410,24 @@ def _resolve_safe_path(root: str, rel_path: str) -> Path:
     return target
 
 
+def _is_long_pa(args: list[str]) -> bool:
+    if not args:
+        return False
+    if args[0] in LONG_PA_ACTIONS:
+        return True
+    if args[0] == "train" and len(args) > 1 and args[1] == "boot":
+        return True
+    if args[0] == "test" and ("--wait" in args or (len(args) > 1 and args[1] == "wait")):
+        return True
+    return False
+
+
 def _check_safe_pa_args(args: list[str], *, allow_long: bool) -> None:
     if not args:
         raise ValueError("args must not be empty")
-    if not allow_long and args[0] in LONG_PA_ACTIONS:
+    if not allow_long and _is_long_pa(args):
         raise ValueError(
-            f"'pa {args[0]}' is long-running; use pa_start_job(args={args!r}) instead of pa_run."
+            f"'pa {' '.join(args[:2])}' is long-running; use pa_start_job(args={args!r}) instead of pa_run."
         )
     joined = " ".join(args)
     if _FORBIDDEN_FLASH_RE.search(joined):
@@ -749,7 +761,7 @@ def ctx_run(args: list[str], full: bool = False) -> str:
 def pa_run(args: list[str], timeout_s: int = 60, full: bool = False) -> str:
     """Run ~/bin/pa and return its output. Long actions (build, cycle, session, trace, fpsbench) wait up to 90 s and, if still
     running, return a job id to poll with job('status', job_id, wait_s=90)."""
-    if args and args[0] in LONG_PA_ACTIONS:
+    if args and _is_long_pa(args):
         _check_safe_pa_args(args, allow_long=True)
         info = job_manager.start([config.PA_BIN, *args], cwd=str(config.PF_ROOT), shell=False, label=f"pa {' '.join(args)}")
         return _job_report(info["job_id"], LONG_PA_WAIT_S, 80)

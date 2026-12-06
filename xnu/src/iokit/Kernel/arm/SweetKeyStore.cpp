@@ -103,6 +103,8 @@ public:
 OSDefineMetaClassAndStructors(AppleKeyStore, IOService);
 
 extern "C" void sweet_fp_publish(void);
+extern "C" void sweet_venus_publish(void);
+extern "C" void sweet_m2scaler_publish(void);
 
 bool
 AppleKeyStore::start(IOService *provider)
@@ -118,6 +120,8 @@ AppleKeyStore::start(IOService *provider)
 		sweet_acm_publish();    /* 1195: boot-arg sweetpasscode=1..3 */
 	}
 	sweet_fp_publish();
+	sweet_venus_publish();
+	sweet_m2scaler_publish();
 	return true;
 }
 

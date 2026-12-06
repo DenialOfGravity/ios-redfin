@@ -165,6 +165,44 @@ sysctl_sweet_rpmh_votes SYSCTL_HANDLER_ARGS
 }
 SYSCTL_PROC(_kern, OID_AUTO, sweet_rpmh_votes, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, NULL, 0,
     sysctl_sweet_rpmh_votes, "A", "1131: last ACTIVE value per RPMh address sent by XNU (hex ADDR=VAL)");
+
+int sweet_rpmh_last_vote(uint32_t addr, uint32_t *val_out);
+int
+sweet_rpmh_last_vote(uint32_t addr, uint32_t *val_out)
+{
+	if (!val_out) {
+		return EINVAL;
+	}
+	for (unsigned tries = 0; tries < 64; tries++) {
+		unsigned s = __atomic_load_n(&rh_votes_seq, __ATOMIC_ACQUIRE);
+		if (s & 1u) {
+			delay(1);
+			continue;
+		}
+		unsigned n = rh_last_n;
+		if (n > RH_LAST_N) {
+			n = RH_LAST_N;
+		}
+		bool found = false;
+		uint32_t val = 0;
+		for (unsigned i = 0; i < n; i++) {
+			if (rh_last[i].addr == addr) {
+				val = rh_last[i].val;
+				found = true;
+				break;
+			}
+		}
+		__atomic_thread_fence(__ATOMIC_ACQUIRE);
+		if (__atomic_load_n(&rh_votes_seq, __ATOMIC_RELAXED) == s) {
+			if (!found) {
+				return ENOENT;
+			}
+			*val_out = val;
+			return 0;
+		}
+	}
+	return EBUSY;
+}
 static uint32_t rh_db_size;
 static unsigned rh_ncpt;
 static unsigned rh_lock;
@@ -722,6 +760,12 @@ rh_blocked(void)
 #define RH_AGG_KEEP     1u
 #define RH_AGG_MASK     2u
 static unsigned rh_agg = 3;
+uint32_t sweet_rpmh_agg_get(void);
+uint32_t
+sweet_rpmh_agg_get(void)
+{
+	return rh_agg;
+}
 SYSCTL_UINT(_kern, OID_AUTO, sweet_rpmh_agg, CTLFLAG_RW | CTLFLAG_LOCKED, &rh_agg, 0,
     "1269: BCM votes: 0 last write wins | 1 per-client aggregate (sum x, max y) | 3 also skip unchanged sends");
 static struct {

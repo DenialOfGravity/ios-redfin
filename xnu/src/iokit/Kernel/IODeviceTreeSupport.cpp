@@ -269,7 +269,7 @@ IODeviceTreeAlloc( void * dtTop )
 					bb->setProperty("config", d);
 					d->release();
 				}
-				bb->setName("baseband", gIODTPlane);
+				bb->setName("baseband");
 				bb->attachToParent(parent, gIODTPlane);
 				IOLog("SWEET DT: added IODeviceTree:/baseband (baseband,n41, sweetdtbb=%d)\n", sweet_dt_baseband);
 			}

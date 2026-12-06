@@ -11,8 +11,11 @@ every command is in docs/tools.md; this file has the details that don't fit ther
 - cycle, exp, mon-start/stop, reload, attach, net, net-use, build-apt go through the running agent's queue.
 - `pa put` = `state put --temp`: recorded test install (.st-new, sha check, old -> .st-prev once, mv), managed roots
   only. `pa revert file:PATH` undoes it, `pa keep KEY --manifest FILE` makes it permanent. `pa state ...` = state.py.
-- Locks (internal, never held by hand): /tmp/pa-phone.lock (screen/boot actions), /tmp/pa-state.lock (state
-  apply/set/revert/put). Who uses the phone: `pa start TASK` / `pa end` / `pa holder` (`pa lock` is retired).
+- Locks (`HK-05`, `tools/agent/palock.py`, `/tmp/pa-locks/`): ordered resource-scoped `flock`s (`train`, `perf`,
+  `screen`, `state`, `daemon-<name>`, `pmem-klog`, plus crash-safe `want-train`/`want-perf` barriers). `pa start TASK`
+  registers a concurrent session (`pa start TASK --exclusive` or `pa lease acquire` for temporary exclusive control);
+  `pa run --class ... -- CMD` holds a resource lock across multi-step sequences; `pa overlay`, `pa train`, and `pa test`
+  let multiple agents deploy overlays/trains and capture partitioned test outputs simultaneously.
 - Journal and checked boots (phonelog.py): `pa log`, `pa note`, `pa flashed`; `pa boot`/`cycle` verify the kernel by
   kern.uuid, the agent re-checks whenever iOS reappears, `pa snap` prints the result first. See `pa help start`.
 - The desktop relay drops a wsl__run reply after ~80 s: keep calls short or use start_job.

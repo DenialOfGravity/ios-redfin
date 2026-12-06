@@ -1,0 +1,31 @@
+# Learnings: display
+
+Hints from working sessions, not verified documentation: each entry says what was seen, on which image, how (evidence) and how sure. Check before relying on one; add `confirmed` or `CONTRADICTED` under it (`pa learn display --confirm N` / `--contradict N WHY`) instead of editing it.
+
+### L1 · 2026-12-05 16:17 · DSP-02/gemini · rdsp02d (218D689C) · observed
+SM7250 DMA0/DMA1 Source Split 1:1 scanout (DSP-02): TOP dynamic clocks (0x12ac/0x12b4/0x12bc bits 11:8=0xc) and SMMU SMR3 are already enabled by ABL; copy 5 QoS LUT regs (+0x60/+0x64/+0x74/+0x78/+0xf4) from VIG0 before first use, stage via CTL_LAYER bits 20:18 (DMA0) / 23:21 (DMA1), flush via BIT(11)/BIT(12), skip QSEED regs for p>=2. Auto-enabled (kern.sweet_mdp_layers |= 8) when sweetfb_native=1 (sweetfbx |= 0x200), freeing both VIG0 and VIG1 scalers.
+Evidence: rdsp02c/rdsp02d klog: dma1 204/99/144 + dma2 110/110 (Camera/Photos), CTL0 0x01080000, 0 UBWC err, VIG0+VIG1 free (merge 90e2022b)
+
+### L2 · 2026-12-05 16:51 · DSP-04/claude · rdsp02d (218D689C) · observed
+SM7250 MDP destination scalers DS0/DS1 (dtsi qcom,sde-has-dest-scaler; top 0x0ae61000, blocks +0x800/+0x1000) are clocked and readable under ABL but off (DS_TOP OP_MODE 0); each is a QSEED3LITE v0x3000 block with the same register layout as VIG+0xa00. Reading them via /dev/pmem is safe with the display on.
+Evidence: rdsp02d 218D689C 2026-12-05: DS_TOP+0x10=0x10000000, DS0/DS1+0x0=0x3000, phone healthy after (logs/ds-probe-1205)
+
+### L3 · 2026-12-05 17:00 · DSP-04/claude · rdsp02d (218D689C) · observed
+SM7250 dest scalers DS0/DS1 downscale the LM output: DS_TOP(0x0ae61000) op=3, per-DS QSEED3LITE at 0x0ae61800/0x0ae62000 (same regs as VIG+0xa00; QS_OP_MODE bit 31 read-only, write 0xe1030001 -> 0x61030001), LM OUT_SIZE = canvas half, CTL0 flush LM0|LM1|CTL (0x200c0) latches DS changes; a source-split DMA pipe staged on both LMs follows the LM width as the right-mixer offset. 562x2436 -> 540x2340 per LM worked live.
+Evidence: rdsp02d 218D689C 2026-12-05 poke test, owner saw shrink+border, no seam; klog dropped 0 ubwc err 0
+
+### L4 · 2026-12-05 21:23 · DSP-05/gemini · rdsp05d (60B407F9) · observed
+IOMFBDisplay on iOS 16.7.16 only has a single detached-layer slot (+0x4a8), capping normal UI at 2 SwapSetLayer layers even though _kern_SwapSetLayer accepts 3; DMA2 is still wired on CTL_LAYER_EXT2 bits 3:0 (flush BIT(24)) for any 3-layer case.
+Evidence: QuartzCore IOMFBDisplay::detach_layer @0x18830efd0 + rdsp05b 458 DMA2 UBWC frames
+
+### L5 · 2026-12-05 21:23 · DSP-05/gemini · rdsp05d (60B407F9) · observed
+SM7250 M2Scaler writeback path VIG1->LM2->PP2->CTL1->WB2 (+CDM0 at 0x0ae7a200 for RGB->NV12) works independently of panel CTL0 (~0.27ms HW for 64->32 BGRA, NV12->BGRA CSC_10BIT, and BGRA->NV12 CDM0). Note: CDM0 ends at 0x0ae7a428 (len 0x228); reading past it triggers an AXI reset. For a future IOKit driver, sweet_vmmu dynamic slots need RW PTEs (currently VM_PTE_RO) and WB_DST_FORMAT needs BIT(14) for opaque XRGB alpha.
+Evidence: rdsp05d p mdp wb T1/T2/T3 pixel-exact
+
+### L6 · 2026-12-05 23:31 · DSP-06/gemini · rdsp06g (E155B2F2) · observed
+SM7250 DPU 6.2 CDM0 ON->OFF on CTL1 requires flushing CTL_CDM_FLUSH=1 + CTL_FLUSH BIT(26) when clearing CTL_CDM_ACTIVE=0; otherwise CDM0 stays shadow-active while CDM_MUX=0xf deadlocks WB2_DONE on subsequent non-YUV frames
+Evidence: rdsp06d/rdsp06f klog + rdsp06g 159/159 HW frames to=0 across p mdp wb <-> m2test transitions
+
+### L7 · 2026-12-05 23:31 · DSP-06/gemini · rdsp06g (E155B2F2) · observed
+IOSurfaceAccelerator TransformSurfaceData (sel 1, 0x170B): +0x08..0x1f is {callback, refCon1, refCon2} delivered via sendAsyncResult64(arg0=refCon2); +0x28..0x47 are 4x uint64 16.16 srcRect; +0x20 options has bit0=FlipV, bit1=FlipH, bit2=RotCW90, bit30=ZeroFill (border zero-fill outside dstRect, NOT skip-copy); IOSurfaceAcceleratorCapabilitiesDict entries must all be OSNumber (64-bit)
+Evidence: iOS 16.7.16 IOSurfaceAccelerator/VideoToolbox/AppleJPEG/QuartzCore disasm + verified live on rdsp06g

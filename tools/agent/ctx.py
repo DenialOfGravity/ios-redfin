@@ -28,7 +28,7 @@ Output over CTX_MAX (60) lines is cut; the full text goes to logs/ctx-out/ (path
 import os, re, subprocess, sys, hashlib, json, fnmatch, time
 
 REPO = os.path.expanduser(os.environ.get('CTX_REPO', '~/ios-redfin'))
-PF = '/mnt/d/ClaudeProjects/iOS_Pixel5'
+PF = os.environ.get('PF') or os.environ.get('P') or '/mnt/d/ClaudeProjects/iOS_Pixel5'
 CACHE = os.path.expanduser('~/.cache/ctx')
 MAXL = int(os.environ.get('CTX_MAX', '60'))
 ALIASES = {'int': 'origin/redfin-int', 'xnu': 'origin/xnu-main'}
@@ -79,6 +79,10 @@ def git(*a, check=False):
 def run_ref():
     try:
         img = booted_image()
+        if img:
+            tr = git('rev-parse', '--verify', '-q', f'refs/trains/{img}^{{commit}}').strip()
+            if tr:
+                return tr[:10]
         m = re.search(r'builds/xnu(?:-tree)?/[^\s/]*-([0-9a-f]{10})/', open(f'{PF}/{img}/README.txt').read())
         if m and git('rev-parse', '--verify', '-q', m.group(1) + '^{commit}').strip():
             return m.group(1)
@@ -87,8 +91,22 @@ def run_ref():
     return None
 
 
+def _active_overlays():
+    odir = os.path.join(PF, 'state', 'overlays')
+    out = []
+    try:
+        for fn in sorted(os.listdir(odir)):
+            if fn.endswith('.json') and not fn.startswith('_'):
+                d = json.load(open(os.path.join(odir, fn)))
+                if d.get('task') and not d.get('suspended'):
+                    out.append(d)
+    except Exception:
+        pass
+    return out
+
+
 def manifest_files():
-    """-> [(dest path, source)] from the phone-state manifest on main (STATE_MANIFEST overrides, as in state.py)"""
+    """-> [(dest path, source)] from the phone-state manifest on main (+ active HK-05 overlays unless STATE_MANIFEST set)"""
     spec = os.environ.get('STATE_MANIFEST') or 'git:main:state/redfin.toml'
     if spec.startswith('git:'):
         _, ref, path = spec.split(':', 2); text = git('show', f'{ref}:{path}')
@@ -97,9 +115,19 @@ def manifest_files():
     try:
         import tomllib
         d = tomllib.loads(text)
-        return [(f.get('path', ''), f.get('source', '')) for k in ('file', 'bundle') for f in d.get(k, [])], spec
+        base_map = {f.get('path', ''): f.get('source', '') for k in ('file', 'bundle') for f in d.get(k, [])}
     except Exception:
-        return re.findall(r'path\s*=\s*"([^"]+)"[^\[]*?source\s*=\s*"([^"]+)"', text, re.S), spec
+        base_map = dict(re.findall(r'path\s*=\s*"([^"]+)"[^\[]*?source\s*=\s*"([^"]+)"', text, re.S))
+    if not os.environ.get('STATE_MANIFEST'):
+        ovls = _active_overlays()
+        for ov in ovls:
+            for p, e in (ov.get('files') or {}).items():
+                base_map[p] = e.get('source') or e.get('local', '')
+            for p, e in (ov.get('bundles') or {}).items():
+                base_map[p] = e.get('source', '')
+        if ovls:
+            spec = f"{spec} + overlays({','.join(o['task'] for o in ovls)})"
+    return list(base_map.items()), spec
 
 
 def hm_ref():
@@ -563,6 +591,13 @@ def cmd_running(pos, opts, o):
         by.setdefault(key, []).append(dst.split('/')[-1] or dst)
     k = run_ref()
     o.p(f'kernel: {k} (image {booted_image()}, the one running: pa snap)   manifest: {spec}')
+    try:
+        bd = json.load(open(os.path.join(PF, 'state', 'booted.json')))
+        if bd.get('constituents'):
+            cs = ', '.join(f"{c['task']}:{c.get('ref', '')}@{c.get('sha', '')[:10]}" for c in bd['constituents'])
+            o.p(f'  train constituents: {cs}')
+    except Exception:
+        pass
     rx = re.compile(pos[0], re.I) if pos else None
     for (tgt, name, sha), dsts in sorted(by.items(), key=lambda x: (x[0][0], -len(x[1]))):
         if tgt == 'other': continue

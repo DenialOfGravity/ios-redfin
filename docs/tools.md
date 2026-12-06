@@ -11,8 +11,14 @@ Every phone action goes through `pa` (tools/agent/pa + phone-agent.sh). `pa help
 ```
 pa help [ACTION|--brief]  this text, the agent's line(s) for ACTION, or one line per action (--brief)
 pa q ACTION ARGS  send ACTION through the running agent's queue instead (needs phone-agent.sh running).
-pa start TASK [--agent NAME] [--force]  take the phone for TASK: shown in pa snap; refused while another holds it
-pa end  release the phone        pa holder   who holds it (old name: pa lock)
+pa start TASK [--agent NAME] [--exclusive [--ttl S]] [--force]
+pa end [TASK]  end session (and release any lease)     pa holder   active sessions, leases & locks
+pa run [--class shared|daemon:NAME|screen|perf|reboot] [--task T] [--wait S] -- CMD...
+pa lease acquire TASK --class screen|perf|exclusive [--ttl 180] [--wait 300] | renew TASK | release [TASK|--all] | sta
+pa locks [--json]  live flock + lease status
+pa overlay add|put|set|drop|suspend|resume|status|promote ...
+pa train enqueue|status|boot|drop ...
+pa test submit|status|wait|result|list|cancel ...
 pa log [N] [--task T]  the journal: every action that changed the phone, every boot seen, notes
 pa note TEXT  journal something done by hand ("pressed power", "cellular data off")
 pa flashed [NAME] [--manifest FILE]
@@ -147,14 +153,16 @@ Output over CTX_MAX (60) lines is cut; the full text goes to logs/ctx-out/ (path
 | `pa-snap.sysctls` | sysctls `pa snap` reads (one per line; edit freely; missing ones show an sctl error line) |
 | `pa-tidy.py` | pa-tidy.py: find what can be archived in the project folder and WSL, and (only with --apply) move it to an attic. |
 | `pace-k5.py` | pace-k5.py KLOG [RUN]: xnu 1114 pacing ring (SWEET PACE: f lines from kern.sweet_pace_dump=1) per fpsbench phase. |
+| `palock.py` | palock.py: deadlock-free resource-scoped POSIX locks, crash-safe barriers, and short TTL leases for WSL `pa`. |
 | `phone-agent.sh` | phone-agent: lets Claude drive the phone from this WSL session through the shared project folder. |
 | `phonelog.py` | phonelog: what was done to the phone, by whom, and which kernel is really running. |
-| `prof/` | files: frame.py, mainpass.py, perfrun.sh, prof-an.py, prof.sh, stagedis.cpp |
+| `prof/` | files: abshots-ctl.sh, abshots-diff.py, abshots.sh, drawcost.py, frame.py, ir3sweep-diff.py, ir3sweep.cpp, ir3sweep.sh, ... |
 | `pstk.py` | pstk.py OUT NAME... : pstack every phone process whose path contains NAME, symbolicate with ipsw + the |
 | `pwr-drain.sh` | pwr-drain.sh — PWR-03 repeatable battery drain & top-waker sampler (survives USB unplug). |
 | `quickwins-launchd.py` | Optional boot-time tweaks for the iOS root: launchd.plist jobs and one SpringBoard default. |
 | `rd-summary.py` | rd-summary.py: one submission's command stream (an hm HM_RD_DUMP or Turnip FD_RD_DUMP .rd / .rd.gz), summarised per |
 | `redfin-fpsbench.sh` | redfin-fpsbench.sh LABEL [KLOG_PA]: fixed touch script over the kernel command server, then one row in |
+| `secret-scan.py` | secret-scan.py: scan repo text, staged changes, or checkpoint/learning text for accidental PII and secrets. |
 | `session-analyse.py` | session-analyse.py DIR [options]: slow-moment finder for a free-form UI session (pa session) or any sweettrace. |
 | `spindump-sym.py` | spindump-sym.py REPORT [-o OUT] [--kernel KDIR] [--top N]: symbolicate an on-phone spindump report. |
 | `state.py` | state.py: the redfin phone's desired state (state/redfin.toml, in git) against what is on the phone. |
@@ -167,10 +175,12 @@ Output over CTX_MAX (60) lines is cut; the full text goes to logs/ctx-out/ (path
 | `swtr-reduce.py` | swtr-reduce.py IN.swtr OUT.swtr [PROC ...]: keep only what sweet-trace.py needs for the frame chain of the given |
 | `swtr_perfetto.py` | swtr_perfetto.py TRACE.swtr OUT.json [--procs NAME,...] [--from MS] [--to MS] |
 | `sym-setup.sh` | 2026-10-28: symbolication kit in WSL: ipsw (blacktop) + the phone's iOS 16.7 dyld shared cache, from the IPSW dmgs. |
+| `testrunner.py` | testrunner.py: Phase 3 declarative multi-agent build + overlay/train + partitioned test runner (`pa test`). |
 | `tid-bringup.sh` | Touch ID bring-up for ws-tid-g/h kernels. sweetfpcd is started BEFORE biometrickitd's first catacomb load |
 | `token-ledger.py` | token-ledger.py: tokens the phone agent hands back to Claude, per kernel cycle. |
 | `tools-doc.py` | Make docs/tools.md from the tools' own help text, so the list of tools is never out of date. |
 | `track.py` | track: task checkpoints and learnings, committed straight to main so every session sees them at once. |
+| `train.py` | train.py: Phase 3 ephemeral multi-patch kernel train packer, coalescer, ctx ref publisher, and bounded auto-bisect. |
 | `vendor/` | files: avb, mkbootimg |
 | `wake-top.sh` | wake-top.sh [--kernel BUILD_DIR] [--file SAVED] [--irq] [--reset] [--secs N] |
 | `xnu-tree-convert.sh` | Used once on 2026-11-18 (redfin-int d07a2b7 -> xnu-main af6d91e). Env: PRISTINE, DXB, REDFIN_MD. |
@@ -210,6 +220,7 @@ Output over CTX_MAX (60) lines is cut; the full text goes to logs/ctx-out/ (path
 | `redfin-camsensor.py` | Read a Pixel 5 camera sensor module file (Qualcomm CamX "QTI Chromatix Header", Parameter Parser V2.0.0): |
 | `redfin-camtab.py` | Make a camera sensor's register tables for the kernel (bsd/dev/sweet_cam.c, "poke c 21 N [MODE]") out of |
 | `redfin-camtune.py` | Make a camera's colour tuning for the phone's camera plug-in (phone/audio/camera_isp.c, isp_load_tuning(): the |
+| `redfin-extract-fairplay.py` | Extract com.apple.driver.FairPlayIOKit from the owner's own iOS 16.7.16 kernelcache |
 | `redfin-install-audio.sh` | Install RedwoodAudio.driver (phone/audio, the CoreAudio HAL plug-in for the speaker and the haptics) |
 | `redfin-install-hexagon-wsl.sh` | Install fastrpcd and the files the ADSP's sensors PD reads (WS-D) -- in WSL, like redfin-install-wifi-wsl.sh. |
 | `redfin-install-root-wsl.sh` | Write the iOS root image to the Pixel 5's userdata partition, from WSL, through TWRP. |

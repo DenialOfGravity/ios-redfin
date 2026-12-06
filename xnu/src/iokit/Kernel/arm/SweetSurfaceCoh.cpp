@@ -87,6 +87,12 @@ sweet_surface_coh_after(const uint32_t *ids, const uint64_t *pas, const uint8_t 
 			while ((old == 0 || (int32_t)(fence - old) > 0) &&
 			    !__atomic_compare_exchange_n(&s->cohWriteFence, &old, fence, false, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED)) {
 			}
+			/* GPU-16: bump IOSurface seed (+0xc) on GPU writes, matching Apple IOGPU/AGX and SweetM2Scaler
+			 * so cross-process consumers (backboardd HM_XR_REUSE, HM_YCBCR, CoreAnimation) see fresh pixels */
+			if (s->state != NULL) {
+				volatile uint32_t *seed = (volatile uint32_t *)((uint8_t *)s->state->getBytesNoCopy() + 0xcu);
+				__atomic_fetch_add(seed, 1u, __ATOMIC_RELEASE);
+			}
 			__atomic_fetch_add(&coh_st.marks, 1, __ATOMIC_RELAXED);
 		}
 		s->release();

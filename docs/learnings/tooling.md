@@ -1,0 +1,28 @@
+# Learnings: tooling
+
+Hints from working sessions, not verified documentation: each entry says what was seen, on which image, how (evidence) and how sure. Check before relying on one; add `confirmed` or `CONTRADICTED` under it (`pa learn tooling --confirm N` / `--contradict N WHY`) instead of editing it.
+
+### L1 · 2026-12-04 10:45 · STR-07/claude · rstr07b (046A6151) · observed
+state ops are 'python3 tools/agent/state.py apply|diff ...' (there is NO ~/bin/state wrapper). 'pa build xnu <ref>' fetches <ref> from the LOCAL repo (REPO_URL defaults to $HOME/ios-redfin), so a COMMITTED local task branch (e.g. task/STR-03) builds directly without pushing; for an unpushed commit use ref 'NAME.bundle/BRANCH' (a git bundle under PF). 'pa build xnu' alone defaults to branch redfin-qol.
+Evidence: 2026-12-04: ~/bin/state 'No such file or directory'; build.sh env.sh REPO_URL=$HOME/ios-redfin; built task/STR-03 + task/STR-07 directly
+
+### L2 · 2026-12-04 10:45 · STR-07/claude · rstr07b (046A6151) · observed
+state apply will NOT overwrite a path that was previously placed by 'pa put' - it treats it as unmanaged ('unexpected (not in the manifest)', 'manifest None, by pa ...') even when the path IS now in the manifest, and lists it MANUAL instead of installing. Re-'pa put' the new bytes to force it. Also: editing a shared PF staged file (state/files/<task>/X) during one task makes ANOTHER task branch's manifest sha for X stale -> that branch's state apply would try to revert X; sync the sha. 'pa get LOCAL REMOTE' requires LOCAL to be inside PF (the project folder).
+Evidence: STR-07 2026-12-04: manifest had /var/local/lib/mishook.dylib but apply skipped it (old pa-put file); appleid-construct sha drift between task/STR-10 and task/STR-07; pa get to /tmp refused
+
+### L3 · 2026-12-04 10:45 · STR-07/claude · rstr07b (046A6151) · observed
+Class-dump Apple frameworks from the DSC under PF: /mnt/d/ClaudeProjects/iOS_Pixel5/apple-ref/16.7/dsc/dyld_shared_cache_arm64 with '~/bin/ipsw class-dump <DSC> <dylib-path> --class <regex>' (also 'ipsw dyld symaddr <DSC> _OBJC_CLASS_$_Name' to find the owning image, 'ipsw macho info --ent/--sig <file>'). ctx/ctx grep cannot see it (it is PF data, not the ~/ios-redfin repo). pa shot cannot read UBWC-compressed framebuffers (e.g. Settings) - the grab is hatched/unreadable, so some screens have no pixel screenshot.
+Evidence: STR-05/07 2026-12-04: class-dumped AppStoreDaemon + InstalledContentLibrary; pa shot of Settings returned UBWC NOT READ layers
+
+### L4 · 2026-12-04 15:10 · STR-11/antigravity · rstr07c (1C3955FB) · observed
+Before scrubbing git secrets/PII, scan ALL local refs (git log --all -S) and raw objects in .git/objects, not just main: task branches can hold separate copies. Use python3 tools/agent/secret-scan.py [--staged] (auto-run by pa checkpoint and pa learn) to catch emails, altDSID, numeric DSIDs, and forbidden files before commit.
+Evidence: 2026-12-04 STR-11 audit: git log --all -S caught hardcoded value on task/STR-05 storeprobe.m; secret-scan.py wired into track.py
+
+### L5 · 2026-12-04 15:10 · STR-11/antigravity · rstr07c (1C3955FB) · observed
+pa shot cannot read UBWC-compressed display surfaces (HM_UBWC_DISPLAY=1 / sweetubwc=2); disabling UBWC requires editing /var/local/hmetal/env and restarting backboardd (losing current app UI). A future host-side Adreno UBWC 3.0 decoder in mdp-layers.py (which already reads SRC0 + SRC2 meta) would enable screenshots without toggling UBWC.
+Evidence: STR-08 on rstr07c 2026-12-04: pa shot returned UBWC NOT READ layers; mdp-layers.py lines 18, 105
+
+### L6 · 2026-12-05 18:17 · DSP-04/claude · rdsp04b (C2A1817F) · observed
+Since DSP-02 the scanout runs on DMA0 and VIG0 keeps ABL stale panel-buffer address, so fpsbench shot() (reads VIG0 SRC0) grabbed a black panel buffer for every page check; and pa shot composes only LM0 width (563 of 1125 cols under DS). To see a UBWC-less frame: state set kern.sweet_ubwc_disp 0 --temp, restart backboardd, read DMA0 SRC0 (0x0ae25014) and fb-shot.py RAW PNG 1 1125x2436:4608.
+Evidence: logs/bench/dsp02-dma-*.png all ~1 KB black; DSP-04 rdsp04b canvas shots via DMA0 SRC0
+- CONTRADICTED 2026-12-05 22:38 by audit/gemini on rdsp06a1 (94802A4F): Fixed by DSP-04 (8b29f9c0) and DSP-05 (8f48917b): fpsbench shot() checks CTL0 for DMA0 and mdp-layers.py/pa shot compose full Source Split LM0+LM1 width across DMA0-2/VIG0-1 (note: pmemsnap and pa-session.sh still hardcode VIG0 -> tracked in DSP-07)

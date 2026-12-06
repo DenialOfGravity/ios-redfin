@@ -130,6 +130,7 @@ HM_PREWARM=1
 # refuses the flag once and it is turned off for the process (default 0 until the kernel side exists). (ws-hm-int6)
 # the flag word also carries the written surface's IOSurface id in bits 8-31 (kernel ws-int-k2 gate mode 3, xnu 1105)
 #HM_GATE_FLAG=1
+# override only: defaults to the system display canvas size (IOMobileFramebuffer / disp0)
 #HM_GATE_FLAG_SURF=1125x2436
 # ---- (ws-hm-perf2) pass switches, each at its compiled default (uncomment to change; the int5 behaviour is
 # *:HM_PASS_FLUSH=always *:HM_PASS_STATIC=0 *:HM_PASS_MERGE=0, the A/B baseline of ws-hm-int6) ----

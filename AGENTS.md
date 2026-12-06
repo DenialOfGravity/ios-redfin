@@ -1,7 +1,7 @@
 # Working on ios-redfin (Pixel 5; forked from ios-flame, the Pixel 4 port)
 
 - Read in this order: `README.md` (where everything is), `docs/devices/redfin.md` (what works), `docs/boot.md` and
-  `docs/build-and-test.md` (how to boot, build, install and check), `docs/tools.md` (every tool, generated). Old logs
+  `docs/build-and-test.md` (how to boot, build, install and check), `docs/phone-env.md` (phone shell binaries, missing tools, `pa` & UBWC caveats), `docs/tools.md` (every tool, generated). Old logs
   and plans are in `docs/history/`: background only, never current truth.
 - Work is tracked in `tasks/` only (`tasks/README.md`): one file per task, `pa tasks`, `pa newtask`, `pa checkpoint` for
   milestones (exact results and what is still open; observations apart from guesses).
@@ -29,24 +29,34 @@
 - Keep out of git: partition dumps, device trees and logs from a phone (serials, IMEI, network names),
   Apple's files (IPSW parts, the root image, shared cache, kernelcache, anything translated from Apple's
   shaders), Google and Qualcomm images and firmware, and Wi-Fi credentials (`/var/local/wlan.conf` lives on
-  the phone only).
+  the phone only), and personal Apple ID info (emails, `altDSID`, numeric `DSID`). Run `python3 tools/agent/secret-scan.py --staged` before committing docs/tools (`pa checkpoint` and `pa learn` enforce it automatically).
 
 ## Every phone session (since 2026-11-30)
 
 - Start: `pa log 20` (what happened before you: actions, boots seen, owner notes), then `pa start <TASK> --agent <you>`
-  (refused while someone else holds the phone; never `--force` without the owner) and `pa snap --short`. Its first line
-  is the truth about the boot: `verified`, `NOT VERIFIED yet`, `MISMATCH`, `NOT REBOOTED` or `UNEXPECTED`. Do not trust
-  a boot that is not `verified`; files such as `agent/last-boot.txt` and `KNOWN-GOOD.txt` are retired history.
+  (registers your concurrent session without locking out other agents; pass `--exclusive` only when owner-assisted manual
+  debugging genuinely requires exclusive phone control) and `pa snap --short`. Its first line is the truth about the boot:
+  `verified`, `NOT VERIFIED yet`, `MISMATCH`, `NOT REBOOTED` or `UNEXPECTED` (plus `[TASK@sha+...]` train constituents
+  and `overlays: ...` when co-resident patches are mounted). Do not trust a boot that is not `verified`.
 - Set `PA_ACTOR=<TASK>/<you>` so the journal (`logs/journal.jsonl` in the workspace) names you. pa journals every action
   that changes the phone by itself; write down what it cannot see with `pa note TEXT`.
-- Before working on an area: `pa learnings` / `pa learnings TOPIC`: hints from earlier sessions (not facts: check the
-  evidence). Write what you had to find out with `pa learn TOPIC "..." --evidence "..."`.
+- Learnings (targeted lookup, do not read all files): before digging into an area, check `pa learnings` (or
+  `docs/learnings/INDEX.md`) and query only the relevant topic (`pa learnings TOPIC` or `pa learnings --grep RE`).
+  Hints are not facts — verify the evidence. Whenever you uncover a non-obvious port quirk, dead end, or root cause,
+  record it with `pa learn TOPIC "..." --evidence "..."` (or `--confirm N` / `--contradict N "why"`).
+- Context hygiene: prefer `pa oslog PROC SECS` over raw `oslog`, filter verbose greps/logs in WSL (excluding
+  `xnu/patches/`), and delegate broad read-only sweeps to a subagent so raw dumps stay out of the main thread.
 - Checkpoint as you go: commit work in progress on `task/<ID>` and run `pa checkpoint <ID> "what is done, what is next"`
   at every milestone. A session can stop at any moment (tokens); the next one must be able to continue from that.
 - `pa tasks` shows every task; `STALE` means doing but quiet for 2 h (its session probably died). Leave a stale task
   and its worktree alone unless the owner assigns it to you; then `pa start <ID> --resume`.
-- The phone lease ends after 20 min without pa calls from the holder (`PA_ACTOR`); then anyone may `pa start`.
-- End: `pa end`. The owner adds manual actions with `pa note` ("pressed power", "cellular data off").
+- Concurrency & locks (`HK-05`, `tools/agent/palock.py`): commands acquire short resource-scoped POSIX locks automatically
+  (Class 0 reads run in parallel; Class 1 daemon/overlay writes lock only that resource; Class 2 UI actions queue FIFO on
+  `screen.lock`; Class 3 perf benches drain background activity; Class 4 reboots coalesce). Wrap multi-step UI sequences
+  in `pa run --class screen --task <ID> -- '...'` so locks are never held across LLM turns; use `pa test submit` to build,
+  mount/boot, and capture partitioned klog/oslog results independently alongside other agents.
+- End: `pa end <TASK>` (and `pa overlay drop <TASK>` once your task is merged or paused). The owner adds manual actions
+  with `pa note` ("pressed power", "cellular data off").
 
 ## Tools live in this repo (since 2026-11-30)
 
@@ -60,9 +70,11 @@
 
 - The phone's configuration lives in git: `state/redfin.toml` (files + build provenance + sha256, flag/env file
   contents, boot sysctls, expected processes, retired paths). See `state/README.md`.
-- To change the phone: edit the manifest in your worktree, then `state apply --manifest ~/wt/<ID>/state/redfin.toml`
-  (dry run first with `--dry-run`; no push, no GitHub). It installs only what drifted, restarts only the processes
-  named, re-dumps and verifies. It never reboots or flashes. The default manifest is the local `main`'s.
+- While multiple tasks work concurrently, test your task's userspace changes with **composable overlays** instead of
+  overwriting another agent's files via whole-manifest `state apply`: `pa overlay add <ID> --manifest ~/wt/<ID>/state/redfin.toml`
+  (or `pa overlay put <ID> LOCAL REMOTE` / `pa overlay set <ID> KEY VAL`, then `pa overlay drop <ID>`). Overlays diff
+  against `main`, compose KV flag files by key, reject cross-task path/key collisions (`exit 75`), and survive kernel
+  train reboots (`sync-post-boot`). Use full `state apply` once merged to `main` (or when resetting the whole phone).
 - Never write a file on the phone in place, least of all a Mach-O, dylib, bundle file, plist or `_CodeSignature`
   file, and also not for rollbacks: put it as `NAME.st-new` in the same directory and `mv` it over the target (a new
   vnode). Writing over a mapped binary keeps the vnode's cached code-signature blob of the OLD file, new pages fail

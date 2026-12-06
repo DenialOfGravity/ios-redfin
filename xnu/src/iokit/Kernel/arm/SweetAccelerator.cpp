@@ -40,6 +40,7 @@
 #include <IOKit/IOUserClient.h>
 #include <IOKit/IOKitKeys.h>
 #include <IOKit/IOBufferMemoryDescriptor.h>
+#include <IOKit/IOMultiMemoryDescriptor.h>
 #include <pexpert/pexpert.h>
 #include "SweetSurface.h"
 #include "SweetGPUABI.h"
@@ -65,6 +66,7 @@ void sweet_gpu_window_free(uint64_t base);
 int sweet_gpu_map_at(uint64_t iova, const uint64_t *pages, uint32_t npages);
 void sweet_gpu_unmap_at(uint64_t iova, uint64_t len);
 uint32_t sweet_gpu_submit_v2(const uint64_t *iova, const uint32_t *dwords, unsigned n, uint32_t flags, bool *busy);  /* 1104: flags */
+void sweet_scan_wait_surfaces(const uint32_t *ids, const uint8_t *writes, uint32_t n);
 unsigned sweet_gpu_ibmax(void);         /* 1038: kern.sweet_gpu_ibmax */
 int sweet_gpu_wait_fence_ns(uint32_t fence, uint64_t timeout_ns);
 bool sweet_gpu_lost(uint64_t *epoch, uint32_t last_fence);
@@ -72,7 +74,10 @@ bool sweet_gpu_lost_spare(uint64_t *epoch, uint32_t last_fence, int self_pid, ui
 uint64_t sweet_gpu_recoveries(void);
 uint64_t sweet_gpu_timestamp(void);
 int sweet_gpu_pool_alloc(uint64_t bytes, uint64_t *pa);
-int sweet_gpu_pool_alloc_owned(uint64_t bytes, uint64_t *pa, int owner, int *zeroed);   /* 1315 */
+int sweet_gpu_pool_alloc_owned(uint64_t bytes, uint64_t *pa, int owner, int *zeroed);
+int sweet_gpu_pool_alloc_owned_quiet(uint64_t bytes, uint64_t *pa, int owner, int *zeroed, bool quiet);
+int sweet_gpu_pool_alloc_sg(uint64_t bytes, uint64_t *pas, uint64_t *lens, uint32_t max_segs, uint32_t *nseg_out, int owner, int *zeroed);
+void sweet_gpu_pool_free_sg(const uint64_t *pas, const uint64_t *lens, uint32_t nseg);   /* 1315 */
 uint64_t sweet_gpu_pool_avail(void);
 void sweet_gpu_pool_free(uint64_t pa, uint64_t bytes);
 uint64_t sweet_gpu_pool_largest(void);                                  /* 1097 */
@@ -93,11 +98,16 @@ extern uint32_t sweet_mtl_drainall;                                     /* 1097:
 #define SWEET_V2_PAGEBUF        1024            /* 4K pages per sweet_gpu_map_at call */
 
 /* One v2 buffer object (slot + 1 = handle = CPU-map token) */
+#define SWEET_V2_SG_MAX         64              /* GPU-16: max physical chunks per SG pool BO */
+
+/* One v2 buffer object (slot + 1 = handle = CPU-map token) */
 struct SweetV2BO {
 	IOMemoryDescriptor *md;         /* NULL: free slot */
 	uint64_t bytes;                 /* 4K multiple, as asked */
 	uint64_t iova;                  /* GPU address while mapped, else 0 */
-	uint64_t pool_pa;               /* allocated: its memory in the GPU pool (sweet_gpu_pool_alloc) */
+	uint64_t pool_pa;               /* allocated (contiguous): its memory in the GPU pool */
+	IOAddressRange *sg_ranges;      /* GPU-16: non-NULL when allocated via SG (sg_count chunks) */
+	uint32_t sg_count;              /* GPU-16: 0 = contiguous pool_pa, >0 = sg_ranges[sg_count] */
 	bool imported;                  /* the client's own pages (no CPU-map token) */
 	bool surfChecked;               /* 1258: looked up among the IOSurfaces (kern.sweet_surf_inuse != 0) */
 	uint32_t surfId;                /* 1258: the IOSurface whose byte 0 the import starts at (0: none) ... */
@@ -232,9 +242,11 @@ class SweetAcceleratorUserClient : public IOUserClient {
 	    uint64_t *pas, uint8_t *writes);     /* 1258 */
 	/* 0156: freed pool buffers >= 1 MB kept for this client's next allocation of the same size (no new pool
 	 * range, no 10 MB bzero per CoreAnimation intermediate); never shared across clients */
-	struct { IOMemoryDescriptor *md; uint64_t pa, len; } fReuse[16];
+	struct { IOMemoryDescriptor *md; uint64_t pa, len; uint32_t seq; } fReuse[16];
 	uint64_t fReuseBytes;
 	uint32_t fReuseHits;
+	uint32_t fReuseSeq;
+	uint32_t fSgAllocs;
 	void v2ReuseDrain(void);
 
 public:
@@ -409,8 +421,8 @@ SweetAcceleratorUserClient::v2PoolAllowed(uint64_t len)
 	}
 	if (why != NULL) {
 		fRefused++;
-		/* 1097: the first 4 refusals of a client and every 32nd (was: the first only) */
-		if (!fCapLogged || fRefused <= 4 || (fRefused & 31) == 0) {
+		/* GPU-16: first 4, powers of 2 up to 4096, then every 65536th (prevents klog floods) */
+		if (!fCapLogged || fRefused <= 4 || (fRefused <= 4096 && (fRefused & (fRefused - 1)) == 0) || (fRefused % 65536) == 0) {
 			fCapLogged = true;
 			IOLog("SWEET MTL: v2 %s: %llu MB buffer refused #%u (holds %llu MB, %llu MB of the pool free, largest block %llu KB): %s\n",
 			    fName, len >> 20, fRefused, fPoolBytes >> 20, sweet_gpu_pool_avail() >> 20, sweet_gpu_pool_largest() >> 10, why);
@@ -764,7 +776,26 @@ static OSArray *sweet_zombies;          /* OSData {IOMemoryDescriptor *, pa} */
 struct sweet_zombie {
 	IOMemoryDescriptor *md;
 	uint64_t pa;
+	IOAddressRange *sg_ranges;
+	uint32_t sg_count;
 };
+
+static void
+sweet_pool_free_backing(uint64_t pa, uint64_t len, IOAddressRange *sg_ranges, uint32_t sg_count)
+{
+	if (sg_count > 0 && sg_ranges != NULL) {
+		uint64_t pas[SWEET_V2_SG_MAX], lens[SWEET_V2_SG_MAX];
+		uint32_t n = sg_count > SWEET_V2_SG_MAX ? SWEET_V2_SG_MAX : sg_count;
+		for (uint32_t i = 0; i < n; i++) {
+			pas[i] = sg_ranges[i].address;
+			lens[i] = sg_ranges[i].length;
+		}
+		sweet_gpu_pool_free_sg(pas, lens, n);
+		IODelete(sg_ranges, IOAddressRange, sg_count);
+	} else {
+		sweet_gpu_pool_free(pa, len);
+	}
+}
 
 static void
 sweet_zombie_sweep(void)
@@ -778,8 +809,10 @@ sweet_zombie_sweep(void)
 		const struct sweet_zombie *z = d != NULL ? (const struct sweet_zombie *)d->getBytesNoCopy() : NULL;
 		if (z != NULL && z->md->getRetainCount() <= 1) {
 			uint64_t len = z->md->getLength(), pa = z->pa;
+			IOAddressRange *sg = z->sg_ranges;
+			uint32_t sgc = z->sg_count;
 			z->md->release();
-			sweet_gpu_pool_free(pa, len);
+			sweet_pool_free_backing(pa, len, sg, sgc);
 			sweet_zombies->removeObject(i);
 			continue;
 		}
@@ -789,12 +822,12 @@ sweet_zombie_sweep(void)
 }
 
 static void
-sweet_pool_release(IOMemoryDescriptor *md, uint64_t pa)
+sweet_pool_release(IOMemoryDescriptor *md, uint64_t pa, IOAddressRange *sg_ranges = NULL, uint32_t sg_count = 0)
 {
 	if (md->getRetainCount() <= 1) {
 		uint64_t len = md->getLength();
 		md->release();
-		sweet_gpu_pool_free(pa, len);
+		sweet_pool_free_backing(pa, len, sg_ranges, sg_count);
 		return;
 	}
 	if (sweet_zombie_lock == NULL) {
@@ -807,7 +840,7 @@ sweet_pool_release(IOMemoryDescriptor *md, uint64_t pa)
 	if (sweet_zombies == NULL) {
 		sweet_zombies = OSArray::withCapacity(16);
 	}
-	struct sweet_zombie z = { md, pa };
+	struct sweet_zombie z = { md, pa, sg_ranges, sg_count };
 	OSData *d = OSData::withBytes(&z, sizeof(z));
 	if (sweet_zombies != NULL && d != NULL) {
 		sweet_zombies->setObject(d);
@@ -847,11 +880,40 @@ SweetAcceleratorUserClient::v2Release(SweetV2BO *bo)
 		uint64_t len = bo->md->getLength();
 		fPoolBytes -= len;
 		unsigned slot = 16;
-		if (len >= (1u << 20) && bo->md->getRetainCount() <= 1 && fReuseBytes + len <= (64ULL << 20)) {
-			for (unsigned i = 0; i < 16; i++) {
-				if (fReuse[i].md == NULL) {
-					slot = i;
+		/* GPU-16: only cache contiguous BOs <= 32 MB; FIFO-evict oldest entries when > 64 MB so 16 MB buffers still hit cache */
+		if (bo->sg_count == 0 && len >= (1u << 20) && len <= (32ULL << 20) && bo->md->getRetainCount() <= 1) {
+			while (fReuseBytes + len > (64ULL << 20)) {
+				unsigned oldest = 16;
+				for (unsigned i = 0; i < 16; i++) {
+					if (fReuse[i].md != NULL && (oldest == 16 || (int32_t)(fReuse[i].seq - fReuse[oldest].seq) < 0)) {
+						oldest = i;
+					}
+				}
+				if (oldest == 16) {
 					break;
+				}
+				fReuseBytes -= fReuse[oldest].len;
+				sweet_pool_release(fReuse[oldest].md, fReuse[oldest].pa);
+				fReuse[oldest].md = NULL;
+			}
+			if (fReuseBytes + len <= (64ULL << 20)) {
+				for (unsigned i = 0; i < 16; i++) {
+					if (fReuse[i].md == NULL) {
+						slot = i;
+						break;
+					}
+				}
+				if (slot == 16) {
+					unsigned oldest = 0;
+					for (unsigned i = 1; i < 16; i++) {
+						if ((int32_t)(fReuse[i].seq - fReuse[oldest].seq) < 0) {
+							oldest = i;
+						}
+					}
+					fReuseBytes -= fReuse[oldest].len;
+					sweet_pool_release(fReuse[oldest].md, fReuse[oldest].pa);
+					fReuse[oldest].md = NULL;
+					slot = oldest;
 				}
 			}
 		}
@@ -859,9 +921,10 @@ SweetAcceleratorUserClient::v2Release(SweetV2BO *bo)
 			fReuse[slot].md = bo->md;
 			fReuse[slot].pa = bo->pool_pa;
 			fReuse[slot].len = len;
+			fReuse[slot].seq = ++fReuseSeq;
 			fReuseBytes += len;
 		} else {
-			sweet_pool_release(bo->md, bo->pool_pa);
+			sweet_pool_release(bo->md, bo->pool_pa, bo->sg_ranges, bo->sg_count);
 		}
 	}
 	bzero(bo, sizeof(*bo));
@@ -1001,31 +1064,85 @@ SweetAcceleratorUserClient::v2Method(uint32_t method, const void *in, uint32_t i
 			}
 		}
 		IOLockUnlock(fLock);
+		IOAddressRange *sg_ranges = NULL;
+		uint32_t sg_count = 0;
 		if (md == NULL) {
 			int zeroed = 0;         /* 1315: the buddy pool zeroed it (or it holds only this process's old bytes) */
-			if (sweet_gpu_pool_alloc_owned(len, &pa, fPid, &zeroed)) {
+			bool allow_sg = (rq->contiguous == 0);
+			if (sweet_gpu_pool_alloc_owned_quiet(len, &pa, fPid, &zeroed, true)) {
 				IOLockLock(fLock);
 				v2ReuseDrain();		/* give the cache back and try once more */
 				IOLockUnlock(fLock);
-				if (sweet_gpu_pool_alloc_owned(len, &pa, fPid, &zeroed)) {
+				if (sweet_gpu_pool_alloc_owned_quiet(len, &pa, fPid, &zeroed, true)) {
 					/* 1097: then every other client's cache (kern.sweet_gpu_pool_drainall), once more */
 					uint64_t back = sweet_mtl_drainall != 0 ? sweet_mtl_reuse_drain_all() : 0;
-					if (back == 0 || sweet_gpu_pool_alloc_owned(len, &pa, fPid, &zeroed)) {
-						fRefused++;
-						if (fRefused <= 4 || (fRefused & 31) == 0) {
-							IOLog("SWEET MTL: v2 %s: no pool block of %llu bytes #%u (holds %llu MB, %llu MB of the pool free, "
-							    "largest block %llu KB, %llu MB of caches given back)\n", fName, len, fRefused, fPoolBytes >> 20,
-							    sweet_gpu_pool_avail() >> 20, sweet_gpu_pool_largest() >> 10, back >> 20);
+					if (back == 0 || sweet_gpu_pool_alloc_owned_quiet(len, &pa, fPid, &zeroed, allow_sg)) {
+						/* GPU-16: fall back to non-contiguous scatter-gather chunks mapped via SMMU + IOAddressRange */
+						uint64_t pas[SWEET_V2_SG_MAX], lens[SWEET_V2_SG_MAX];
+						uint32_t nseg = 0;
+						if (!allow_sg || sweet_gpu_pool_alloc_sg(len, pas, lens, SWEET_V2_SG_MAX, &nseg, fPid, &zeroed) != 0 || nseg == 0) {
+							if (allow_sg && back == 0) {
+								/* already logged by sweet_gpu_pool_alloc_sg */
+							}
+							fRefused++;
+							if (fRefused <= 4 || (fRefused <= 4096 && (fRefused & (fRefused - 1)) == 0) || (fRefused % 65536) == 0) {
+								IOLog("SWEET MTL: v2 %s: no pool block of %llu bytes #%u (holds %llu MB, %llu MB of the pool free, "
+								    "largest block %llu KB, %llu MB of caches given back)\n", fName, len, fRefused, fPoolBytes >> 20,
+								    sweet_gpu_pool_avail() >> 20, sweet_gpu_pool_largest() >> 10, back >> 20);
+							}
+							return kIOReturnNoMemory;
 						}
-						return kIOReturnNoMemory;
+						if (nseg == 1) {
+							pa = pas[0];
+						} else {
+							sg_ranges = IONew(IOAddressRange, nseg);
+							if (sg_ranges == NULL) {
+								sweet_gpu_pool_free_sg(pas, lens, nseg);
+								return kIOReturnNoMemory;
+							}
+							for (uint32_t i = 0; i < nseg; i++) {
+								sg_ranges[i].address = pas[i];
+								sg_ranges[i].length = lens[i];
+							}
+							sg_count = nseg;
+							fSgAllocs++;
+							if (fSgAllocs <= 8 || (fSgAllocs & 63) == 0) {
+								IOLog("SWEET MTL: v2 %s: SG alloc %llu KB in %u chunks #%u (%llu MB free)\n",
+								    fName, len >> 10, nseg, fSgAllocs, sweet_gpu_pool_avail() >> 20);
+							}
+						}
 					}
 				}
 			}
-			md = IOMemoryDescriptor::withPhysicalAddress(pa, len, kIODirectionInOut);
+			if (sg_count > 0) {
+				/*
+				 * GPU-16: wrap each contiguous physical chunk in its own withPhysicalAddress
+				 * descriptor inside an IOMultiMemoryDescriptor so every chunk keeps
+				 * pagerContig=true and maps with VM_WIMG_WCOMB (Normal-NC, safe for dc zva)
+				 * instead of non-contiguous device-pager Device-nGnRE.
+				 */
+				IOMemoryDescriptor *subs[SWEET_V2_SG_MAX];
+				uint32_t built = 0;
+				for (uint32_t i = 0; i < sg_count; i++) {
+					subs[i] = IOMemoryDescriptor::withPhysicalAddress(sg_ranges[i].address, sg_ranges[i].length, kIODirectionInOut);
+					if (subs[i] == NULL) {
+						break;
+					}
+					built++;
+				}
+				if (built == sg_count) {
+					md = IOMultiMemoryDescriptor::withDescriptors(subs, sg_count, kIODirectionInOut, false);
+				}
+				for (uint32_t i = 0; i < built; i++) {
+					subs[i]->release();
+				}
+			} else {
+				md = IOMemoryDescriptor::withPhysicalAddress(pa, len, kIODirectionInOut);
+			}
 			IOMemoryMap *km = md != NULL && !zeroed ? md->map(kIOMapWriteCombineCache) : NULL;
 			if (md == NULL || (km == NULL && !zeroed)) {
 				OSSafeReleaseNULL(md);
-				sweet_gpu_pool_free(pa, len);
+				sweet_pool_free_backing(pa, len, sg_ranges, sg_count);
 				return kIOReturnNoMemory;
 			}
 			if (km != NULL) {
@@ -1039,6 +1156,8 @@ SweetAcceleratorUserClient::v2Method(uint32_t method, const void *in, uint32_t i
 		IOReturn r = v2NewSlot(md, rq->bytes, false, &h);
 		if (r == kIOReturnSuccess) {
 			fBO[h - 1].pool_pa = pa;
+			fBO[h - 1].sg_ranges = sg_ranges;
+			fBO[h - 1].sg_count = sg_count;
 			fPoolBytes += len;
 			if (fPoolBytes > fPoolPeak) {
 				fPoolPeak = fPoolBytes;
@@ -1066,7 +1185,7 @@ SweetAcceleratorUserClient::v2Method(uint32_t method, const void *in, uint32_t i
 		IOLockUnlock(fLock);
 		if (r != kIOReturnSuccess) {
 			md->release();
-			sweet_gpu_pool_free(pa, len);
+			sweet_pool_free_backing(pa, len, sg_ranges, sg_count);
 			return r;
 		}
 		rp->handle = h;
@@ -1281,6 +1400,9 @@ SweetAcceleratorUserClient::v2Method(uint32_t method, const void *in, uint32_t i
 		}
 		if (coh) {
 			sweet_surface_coh_before(hids, hpas, nhold);    /* 1314: CPU-written surfaces cleaned before the job */
+		}
+		if (nhold > 0) {
+			sweet_scan_wait_surfaces(hids, hwr, nhold);     /* gate writes to live detached scanout layers (e.g. Photos DMA0) */
 		}
 		bool busy = false;
 		uint32_t fence = sweet_gpu_submit_v2(iova, dw, nbuf,

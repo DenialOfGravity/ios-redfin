@@ -9,3 +9,7 @@ Evidence: GPU-03 46f411aa HM_GMEM_COVERED: v4 bench gpu03-cov0 vs gpu03-cov1, se
 ### L2 · 2026-12-02 01:19 · GPU-05/claude · rdsp01a (0944DF45) · observed
 CoreAnimation's home pass (1125x2436) draws into and framebuffer-fetches a MEMORYLESS BGRA8 colour attachment a1; in sysmem that is a full-size linear buffer costing ~2.9 ms of a 6.9 ms pass. HM_UBWC_MEMLESS=1 (plug-in) makes it UBWC: pass -> 5.5 ms. HM_MEMLESS_LOG=1 lists each pass class's attachments.
 Evidence: GPU-05: logs/hmt/gpu05-prof-1201-2357 vs gpu05-memless1-prof-1202-0019 (drawcost.py), v4 gpu05-memless0/1
+
+### L3 · 2026-12-04 20:41 · GPU-10/antigravity · rgpu10a (E2610C69) · observed
+Hardware binning (hakios_metal_cb_set_gmem_binning) is already enabled by default in HakiosMetalCA.orig.m:5146 (HM_GMEM_BINNING env switch dropped in 754e7a2e). On Adreno 620, binned GMEM cuts textured linear passes W10/W12 by 10-22.5% (UCHE -44%), but raising backboardd's HM_GMEM cap from auto (8 tiles) to auto,64 regresses live UI pacing (CC 83.6->81.2%, open 84.7->80.6%, pages 83.8->83.0%) because CA's display and memoryless surfaces are already UBWC-compressed in sysmem.
+Evidence: GPU-10: perfrun.sh W5/W8/W10/W12; benchsum gpu10-p1p3 vs gpu10-gmem64 (3 runs each, rkmv01d)

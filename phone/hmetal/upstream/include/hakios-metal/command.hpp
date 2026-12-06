@@ -51,6 +51,11 @@ void poolStats(uint64_t out[kPoolKinds + 2]);
 // every queue's idle memory let go (CommandQueue::trim); FORCE: what is idle at all, not only what has been for HM_POOL_IDLE_S.
 // Returns the bytes freed. Called by newBuffer when the kernel refuses an allocation, and past HM_POOL_SOFT_MB.
 uint64_t trimAllQueues(bool force);
+// (GPU-12) Pool OOM purge hook: called by newBuffer() after trimAllQueues(true) when the kernel
+// still refuses an allocation, so C API devices can purge MTLPurgeableStateVolatile resources.
+using PoolPurgeHook = uint64_t (*)(Gpu&);
+void setPoolPurgeHook(PoolPurgeHook hook);
+uint64_t runPoolPurgeHook(Gpu& gpu);
 // (redfin hm-int4) HM_DEADFILL's draws taken back in this process, every command buffer (render.cpp)
 uint64_t fillsDropped();
 // (ws-hm-cull) HM_CULL / HM_DEADFILL=2 counts in this process (render.cpp cullResolve): OUT[0] draws culled, [1] their
@@ -829,8 +834,10 @@ private:
     std::vector<YcLate> ycLate_;
     // (redfin hm-ycsync) HM_YCBCR_SYNC bit 2: the decodes sent, published (ycbcrDone) by submit once their buffer is on the ring
     std::vector<YcLate> ycPublish_;
+    std::vector<XrLate> xrPublish_;   // (GPU-16) XR GPU decodes published after submit puts decode buffer on ring
 public:
     void ycbcrPublish(bool sent);
+    void xrPublish(bool sent);
 private:
     std::shared_ptr<Buffer> paramsYc_;   // a decode buffer's parameters, 64 bytes a dispatch
     uint32_t paramsYcUsed_ = 0;
@@ -962,6 +969,13 @@ private:
     bool calibrated_ = false;
     std::atomic<uint64_t> faultsSeen_{0};   // (redfin) GET_PARAM FAULTS as the waiter read it last
     std::atomic<bool> faultsKnown_{false};
+#if defined(__APPLE__)
+    // (GPU-11) HM_WAITER_SCHED=follow (default 1): upgrade hakios.metal.waiter to match a higher-priority
+    // submitting thread (e.g. backboardd's policy 2 / prio 54, matching hakios.metal.defer & CA render-server).
+    // HM_WAITER_SCHED=0 or qos keeps QOS_CLASS_USER_INTERACTIVE (prio 37).
+    std::atomic<int> waiterWantPolicy_{-1};
+    std::atomic<int> waiterWantPrio_{0};
+#endif
     std::unique_ptr<Bo> takeCommandBo(size_t bytes, int* error);
     void recoverAfterReset(CommandBuffer& hung, uint64_t faults);   // (redfin hmv6) HM_RESET_RECOVER, lock_ held
     int64_t lastCompletedAt_ = 0;   // (redfin hm-cache) the waiter's last completion (CommandBuffer::startedAt_)
