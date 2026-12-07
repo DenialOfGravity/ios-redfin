@@ -2313,7 +2313,7 @@ hakios_metal_program* hakios_metal_program_new_bitcode_constants(const void* vsB
         fsCount = 0;
     }
     // the FS's device buffers past the VS's in the one IBO table the two share
-    std::unique_ptr<CompiledStage> fs = compileStage(fsBitcode, fsSize, &why, constantsOf(fsConstants, fsCount), vs->stage.k.numSsbos);
+    std::unique_ptr<CompiledStage> fs = compileStage(fsBitcode, fsSize, &why, constantsOf(fsConstants, fsCount), vs->stage.k.numIbos);
     if (fs == nullptr) {
         failed(why);
         return nullptr;

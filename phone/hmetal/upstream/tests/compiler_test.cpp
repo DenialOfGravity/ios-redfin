@@ -939,17 +939,15 @@ TEST(compiler_link_refuses_what_the_first_draw_does_not_serve) {
     m->stage.k.numTextureSlots = 4;
     CHECK(link(vs, m) != nullptr);
     m = copyOf(fs);
-    m->stage.k.textures[1].kind = kTexImage;
-    CHECK(link(vs, m) == nullptr);
-    expectRefusal(why, "the fragment stage tri_flat_fs stores through texture 1 as an image: images in a draw (the 3D IBO table) are not served");
+    m->stage.k.textures[1].kind = kTexImage;   // storage images in a draw now link (3D IBO table, DSP-12)
+    CHECK(link(vs, m) != nullptr);
     m = copyOf(vs);
-    m->stage.k.textures[0].kind = kTexSampled;   // and in a vertex stage (SB6_VS_TEX); an image there is refused as in the FS
+    m->stage.k.textures[0].kind = kTexSampled;   // and in a vertex stage (SB6_VS_TEX); images link too
     m->stage.k.numTextureSlots = 1;
     m->stage.k.samplerMask = 1;
     CHECK(link(m, fs) != nullptr);
     m->stage.k.textures[0].kind = kTexImage;
-    CHECK(link(m, fs) == nullptr);
-    expectRefusal(why, "the vertex stage tri_flat_vs stores through texture 0 as an image: images in a draw (the 3D IBO table) are not served");
+    CHECK(link(m, fs) != nullptr);
     m = copyOf(fs);
     m->stage.numColorOutputs = 2;   // [[color(1)]] counted and not written: a gap, which links (the draw serves gaps)
     CHECK(link(vs, m) != nullptr);

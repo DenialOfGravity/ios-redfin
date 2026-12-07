@@ -242,6 +242,7 @@ struct vd {
 	int stop, dead, invalid, emitting, reader_on, opened, sent_cfg, drained, reopen, fails, nerr;
 	int hevc;		/* 4e: an hvc1 instance */
 	int bit10, full_range;	/* DSP-10: 10-bit HEVC Main10 ('x420'/'xf20' P010) */
+	int has_slot;		/* DSP-12: owns the process-wide single Venus hardware slot */
 	int lost, parked, recon_used, just_recon;	/* vdcold: connection lost (reader parked), reconnect done */
 	int got_pic, need_sync, sync_wait;		/* a picture in this venusd session; resync before the next frame */
 	unsigned err_sess;				/* vdstop: the venusd session of the last error counted */
@@ -361,10 +362,23 @@ static int send_msg(struct vd *v, int type, uint64_t pts, uint32_t seq, const vo
 	return r;
 }
 
+/* DSP-12: Venus hardware serves one decode session at a time. When a process (e.g. mediaserverd) already
+ * has an active vtvenus session, concurrent sessions (QuickLook scrubber / ThumbnailExtension) fall back
+ * cleanly to VideoToolbox's software decoder via ERR_NO_DECODER instead of hitting -EBUSY/ERR_NOT_NOW on
+ * DecodeFrame and stalling mediaserverd into a watchdog SIGKILL. */
+static int hw_slot_busy;
+
+static void release_slot(struct vd *v)
+{
+	if (v && __atomic_exchange_n(&v->has_slot, 0, __ATOMIC_ACQ_REL))
+		__atomic_store_n(&hw_slot_busy, 0, __ATOMIC_RELEASE);
+}
+
 static void vd_unref(struct vd *v)
 {
 	if (__atomic_sub_fetch(&v->refs, 1, __ATOMIC_ACQ_REL))
 		return;
+	release_slot(v);
 	vx_close(&v->xp);
 	if (v->fmt)
 		CFRelease(v->fmt);
@@ -967,6 +981,7 @@ static void hang_up(struct vd *v)
 	pthread_mutex_lock(&v->txmu);
 	vx_shutdown(&v->xp);
 	pthread_mutex_unlock(&v->txmu);
+	release_slot(v);
 	say("given up: venusd connection closed (%u frames in, %u out, %u dropped, %u venusd session(s))%s", v->n_in,
 	    v->n_out, v->n_drop, v->n_sess, cfg.reconnect && cfg.revive_ms ? ", a fresh try after VTVENUS_REVIVE_MS" : "");
 }
@@ -1130,6 +1145,7 @@ static OSStatus dec_invalidate(CMBaseObjectRef o)
 		pthread_mutex_unlock(&v->txmu);
 	}
 	cr_release(v);	/* vdcredit */
+	release_slot(v);
 	say("invalidated: %u frames in, %u out (%u through credited surfaces), %u dropped, %u venusd session(s)", v->n_in,
 	    v->n_out, v->n_surf, v->n_drop, v->n_sess);
 	return 0;
@@ -1272,24 +1288,36 @@ static OSStatus dec_start_session(CMBaseObjectRef o, VTVideoDecoderSession sessi
 	OSStatus st = parse_format(v, fmt, &v->ps, &v->ps_len, &v->nal_len, &v->w, &v->h, &v->bit10, &v->full_range);
 	if (st)
 		return st;
+	int expected = 0;
+	if (!__atomic_compare_exchange_n(&hw_slot_busy, &expected, 1, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+		say("session busy: another vtvenus session is active in this process -> software fallback");
+		return ERR_NO_DECODER;
+	}
+	v->has_slot = 1;
 	v->fmt = CFRetain(fmt);
 	v->session = session;
-	if (set_pool(v, v->w, v->h))
+	if (set_pool(v, v->w, v->h)) {
+		release_slot(v);
 		return ERR_MALFUNCTION;
+	}
 	__atomic_add_fetch(&v->refs, 1, __ATOMIC_ACQ_REL);
 	v->reader_on = 1;
 	if (pthread_create(&v->reader, NULL, reader, v)) {
 		v->reader_on = 0;
 		__atomic_sub_fetch(&v->refs, 1, __ATOMIC_ACQ_REL);
+		release_slot(v);
 		ERRLOG(v, "no reader thread");
 		return ERR_MALFUNCTION;
 	}
 	st = cfg.lazy ? 0 : venus_open(v);	/* vdcold: lazy, the first DecodeFrame OPENs */
-	if (!st)
-		say("session started: %s%s %dx%d, NAL length %d, parameter sets %zu B%s", v->hevc ? "hvc1" : "avc1",
-		    v->bit10 ? (v->full_range ? " 10-bit(xf20)" : " 10-bit(x420)") : "", v->w, v->h,
-		    v->nal_len, v->ps_len, cfg.lazy ? ", venusd OPEN at the first frame" : "");
-	return st;
+	if (st) {
+		release_slot(v);
+		return st;
+	}
+	say("session started: %s%s %dx%d, NAL length %d, parameter sets %zu B%s", v->hevc ? "hvc1" : "avc1",
+	    v->bit10 ? (v->full_range ? " 10-bit(xf20)" : " 10-bit(x420)") : "", v->w, v->h,
+	    v->nal_len, v->ps_len, cfg.lazy ? ", venusd OPEN at the first frame" : "");
+	return 0;
 }
 
 static Boolean dec_can_accept(CMBaseObjectRef o, CMFormatDescriptionRef fmt)
@@ -1741,6 +1769,8 @@ static OSStatus create_instance(FourCharCode codec, CFAllocatorRef alloc, CMBase
 		on;
 	}))
 		snprintf(why, sizeof why, "kern.sweet_venus_on=0 and no %s", ON_FILE);
+	else if (__atomic_load_n(&hw_slot_busy, __ATOMIC_ACQUIRE))
+		snprintf(why, sizeof why, "another vtvenus session is active in this process");
 	else if (vx_connect(&xp, VENUSD_SOCK) < 0)
 		snprintf(why, sizeof why, "no SweetVenus or venusd at %s (%s)", VENUSD_SOCK, strerror(errno));
 	if (!__atomic_exchange_n(&process_logged, 1, __ATOMIC_ACQ_REL))
