@@ -34,6 +34,7 @@
 #include "../tests/fixtures/xr_decode_bc.hpp"   // (redfin hmv11) HM_XR_GPU's kernel
 #include "../tests/fixtures/xr_encode_bc.hpp"   // (redfin hm-int5) HM_XR_WB=gpu's kernel
 #include "../tests/fixtures/ycbcr_decode_bc.hpp"   // (redfin hmyc) HM_YCBCR=native's kernel
+#include "../tests/fixtures/p010_decode_bc.hpp"    // (DSP-13) HM_YCBCR=native 10-bit P010 -> RGBA16Unorm kernel
 
 namespace hakios::metal {
 
@@ -6465,6 +6466,28 @@ const CompiledKernel* ycKernel() {
     made = k.release();
     return made;
 }
+const CompiledKernel* p010Kernel() {
+    static std::mutex m;
+    static CompiledKernel* made = nullptr;
+    static bool tried = false;
+    std::lock_guard<std::mutex> g(m);
+    if (tried) return made;
+    tried = true;
+    std::string why;
+    if (!hasCompiler()) {
+        render::notify("HM_YCBCR: no shader compiler in this build; P010 surfaces converted on the processor");
+        return nullptr;
+    }
+    std::unique_ptr<CompiledKernel> k = compileAir(kernels::p010_decode_bc, sizeof kernels::p010_decode_bc, &why);
+    if (k == nullptr) {
+        render::notify("HM_YCBCR: p010_decode refused by the compiler (" + why + "); P010 surfaces converted on the processor");
+        return nullptr;
+    }
+    render::notify("HM_YCBCR: p010_decode compiled (" + std::to_string(k->kernel.numWords) + " words, " + std::to_string(k->resources.size()) +
+                   " resources); 10-bit P010 surfaces unpacked to RGBA16Unorm on the GPU, ordered on the ring");
+    made = k.release();
+    return made;
+}
 }  // namespace
 
 void CommandBuffer::ycbcrCountReuse() { gYc[6]++; }
@@ -6492,12 +6515,15 @@ std::shared_ptr<CommandBuffer> CommandBuffer::ycbcrDecodeDeferred() {
     if (ycLate_.empty()) return nullptr;
     const uint64_t t0 = queue_.gpu().transport().nowNs();
     std::shared_ptr<CommandBuffer> pre;
-    const CompiledKernel* yk = ycbcrGpuOn() ? ycKernel() : nullptr;
+    const bool gpuOn = ycbcrGpuOn();
     for (YcLate& l : ycLate_) {
-        if (yk == nullptr || l.source == nullptr || l.copy == nullptr) break;
+        if (!gpuOn || l.source == nullptr || l.copy == nullptr) break;
         const Texture& src = *l.source;
         const Texture& dst = *l.copy;
         const Texture::Ycbcr& yc = src.ycbcr();
+        const bool isP010 = (yc.planes == 2);
+        const CompiledKernel* yk = isP010 ? p010Kernel() : ycKernel();
+        if (yk == nullptr) continue;
         if (src.buffer() == nullptr || dst.buffer() == nullptr || dst.compressed() || dst.bytesPerRow() % 4 != 0 || dst.width() < src.width() ||
             dst.height() < src.height() || yc.matrix == 0) {
             continue;
@@ -6521,7 +6547,7 @@ std::shared_ptr<CommandBuffer> CommandBuffer::ycbcrDecodeDeferred() {
         const uint64_t base = std::min(yc.lumaOffset, yc.chromaOffset) & ~uint64_t(63);
         int32_t p[16] = {int32_t(src.width()), int32_t(src.height()), int32_t((yc.lumaOffset - base) / 4), int32_t(yc.lumaRow / 4),
                          int32_t((yc.chromaOffset - base) / 4), int32_t(yc.chromaRow / 4), int32_t(dst.bytesPerRow() / 4), yc.planes ? 1 : 0};
-        Texture::ycbcrCoefficients(yc.matrix, yc.full, p + 8);
+        if (!isP010) Texture::ycbcrCoefficients(yc.matrix, yc.full, p + 8);
         memcpy(static_cast<uint8_t*>(pre->paramsYc_->contents()) + at, p, sizeof p);
         const uint64_t dstOff = dst.gpuAddress() - dst.buffer()->gpuAddress();
         std::vector<Binding> b(3);
@@ -6529,7 +6555,8 @@ std::shared_ptr<CommandBuffer> CommandBuffer::ycbcrDecodeDeferred() {
         b[1] = Binding{src.buffer().get(), base};
         b[2] = Binding{dst.buffer().get(), dstOff};
         const uint32_t local[3] = {8, 8, 1};
-        const uint32_t groups[3] = {((src.width() + 3) / 4 + 7) / 8, (src.height() + 7) / 8, 1};
+        const uint32_t groups[3] = {isP010 ? (((src.width() + 1) / 2 + 7) / 8) : (((src.width() + 3) / 4 + 7) / 8),
+                                    (src.height() + 7) / 8, 1};
         if (!pre->dispatch(yk->kernel, groups, local, b)) {
             static std::atomic<uint32_t> said{0};
             if (said.fetch_add(1) < 8) render::notify("HM_YCBCR: ycbcr_decode dispatch refused (" + pre->error() + "); converted on the processor");
@@ -6553,7 +6580,8 @@ std::shared_ptr<CommandBuffer> CommandBuffer::ycbcrDecodeDeferred() {
             if (!l.gpu) continue;
             gYc[0]++;
             static std::atomic<uint32_t> verified{0};
-            if (verified.load() < ycbcrVerifyCount() && verified.fetch_add(1) < ycbcrVerifyCount()) verify.emplace_back(l.source, l.copy);
+            if (l.source->ycbcr().planes != 2 && verified.load() < ycbcrVerifyCount() && verified.fetch_add(1) < ycbcrVerifyCount())
+                verify.emplace_back(l.source, l.copy);
         }
         CommandQueue* q = &queue_;
         pre->addCompletedHandler([q, verify](CommandBuffer& cb) {
@@ -6568,7 +6596,7 @@ std::shared_ptr<CommandBuffer> CommandBuffer::ycbcrDecodeDeferred() {
                     const uint8_t* base = s->buffer() != nullptr ? static_cast<const uint8_t*>(s->buffer()->contents()) : nullptr;
                     if (got == nullptr || base == nullptr) continue;
                     Texture::ycbcrConvertRows(base + yc.lumaOffset, yc.lumaRow, base + yc.chromaOffset, yc.chromaRow, s->width(), s->height(),
-                                              yc.matrix, yc.full, yc.planes, want.data(), uint64_t(s->width()) * 4);
+                                              yc.matrix, yc.full, yc.planes != 0, want.data(), uint64_t(s->width()) * 4);
                     uint64_t bad = 0, worst = 0;
                     for (uint32_t y = 0; y < s->height(); y++) {
                         const uint8_t* g = got + uint64_t(y) * cc.bytesPerRow();

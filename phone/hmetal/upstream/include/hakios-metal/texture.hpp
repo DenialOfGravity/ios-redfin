@@ -521,7 +521,7 @@ public:
     struct Ycbcr {
         uint8_t matrix = 0;        // 1 BT.601, 2 BT.709 (0: not such a texture)
         bool full = true;          // full range ('420f'), else video range ('420v': luma 16-235, chroma 16-240)
-        bool planes = false;       // 540: the planes as they are, R Cr, G Y, B Cb (VideoToolbox applies the matrix itself)
+        uint8_t planes = 0;        // 1 (540): raw 8-bit R Cr, G Y, B Cb; 2 (543): raw 10-bit P010 -> RGBA16Unorm (DSP-13)
         uint64_t lumaOffset = 0, chromaOffset = 0;   // in the surface's memory
         uint32_t lumaRow = 0, chromaRow = 0;
     };

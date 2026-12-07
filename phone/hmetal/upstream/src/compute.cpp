@@ -669,6 +669,39 @@ bool CommandBuffer::dispatchAny(const Kernel& k, const uint32_t* groups, const B
         }
         b = &withScratch;
     }
+    // (DSP-13) HM_YCBCR=native in compute dispatches (e.g. HDRProcessing hdr10_packed420_cif10 sampling format 543):
+    // substitute the GPU-decoded copy (queued in ycLate_ for ycbcrDecodeDeferred) just like CommandBuffer::draw().
+    for (size_t i = 0; i < b->textures.size(); i++) {
+        const Texture* t = b->textures[i];
+        if (t == nullptr || !t->ycbcrDecoded()) continue;
+        const Texture* decoded = nullptr;
+        for (const auto& [src, copy] : ycDecoded_) {
+            if (src == t) decoded = copy.get();
+        }
+        if (decoded == nullptr) {
+            bool decode = false;
+            uint64_t gen = 0;
+            std::shared_ptr<Texture> c = t->ycbcrCopyFor(queue_.gpu(), &decode, &gen, &why);
+            if (c == nullptr) return refuseWork("a two-plane YCbCr texture's decoded copy in compute: " + why);
+            keepAlive(c);
+            if (decode) {
+                YcLate l;
+                l.source = Texture::byResourceId(t->resourceId());
+                l.copy = c;
+                l.gen = gen;
+                ycLate_.push_back(std::move(l));
+            } else {
+                ycbcrCountReuse();
+            }
+            ycDecoded_.emplace_back(t, c);
+            decoded = c.get();
+        }
+        if (b != &withScratch) {
+            withScratch = *b;
+            b = &withScratch;
+        }
+        withScratch.textures[i] = decoded;
+    }
     pm4::Stream added;
     const bool encoded = args != nullptr ? compute::encodeIndirect(added, k, args->gpuAddress() + offset, loc, *b, immediates, program, table.gpuAddress(),
                                                                    table.contents(), &why, options)
