@@ -2,30 +2,56 @@
 
 | | |
 |---|---|
-| State | todo |
-| Owner | unassigned |
+| State | doing |
+| Owner | DSP-14/owner |
 | Branch | `task/DSP-14` (worktree `~/wt/DSP-14`) |
-| Priority | - |
-| Value / complexity | ?/5 / ?/5 |
-| Phone use | none / light / heavy |
-| Owner needed | no |
-| Depends on | nothing |
-| Related | - |
-| Kernel changes | commits on `task/DSP-14` in `xnu/src` |
+| Priority | tier 1 of 4 |
+| Value / complexity | 5/5 (smooth landscape HDR10 video + fixes 4 visual/IOSurface bugs across QuickLook, Control Center, and Notification Center) / 3/5 |
+| Phone use | light (RAM boot + HakiosMetal deploy + live landscape HDR10 verification) |
+| Owner needed | yes (final visual confirmation after live verification; phone is physically resting in landscape-right on desk) |
+| Depends on | DSP-13 |
+| Related | DSP-12, DSP-13 |
+| Kernel changes | `f1942617` on `task/DSP-14` in `xnu/src/iokit/Kernel/arm/SweetSurface.cpp` (`kSweetSurfaceLimits`) |
 
 ## Problem
 
-(what is wrong or missing, with the evidence)
+During landscape playback of `Jellyfin-1080p-HDR10.mp4` in Files/QuickLook (real hardware landscape-right, `rotation 3`), 5 distinct issues occurred:
+1. **Landscape ~8.6-14 fps & 99% GPU busy (`~64 ms/frame`):** VIG0 hardware plane cannot rotate in landscape, forcing full CoreAnimation GPU composition every frame:
+   - `p010_decode` compute wrote 16.6 MB via `stib` (`9.94 ms/frame`) and churned 16.6 MB GEM BOs (`302 -> 0` fixed in `52df6295` + `3969d2fb`, dropping portrait HDR10 GPU busy `94% -> 41%`).
+   - `edr_scale_lph` (`24.45 ms` in 1 draw) and `fixed_frag_lph_cph` (`~23 ms` in 1 draw) performed 6 divergent 16-bit `ldib` SSBO loads/pixel from `[[buffer(7)]]` (`CA::OGL::Metal::GammaLUTs`, 131,072 B) through UCHE (`16.44M` loads/frame).
+   - `xr_decode` compute wrote 16.6 MB `'w30r'` -> `RGBA16Float` via `stib` (`~13.7 ms/frame`), and `Texture::adopt` did not recycle `xrCopy_[0..1]`, causing 55-73 ms `gem-new` allocation spikes under `*:HM_TEX_CACHE=0`.
+2. **Blank QuickLook `2172x96` scrubber thumbnails:** `backboardd` logged `Failed to create 2172x96 image slot (alpha=1 wide=1) [0x5 (os/kern) failure]`. Disassembly of `QuartzCore` (`CA::Render::Context::new_image_slot` @ `0x18836b470`) and `IOSurface.framework` (`IOSurfaceGetPropertyMaximum` @ `0x1a3984e90` -> selector 13 unpacker @ `0x1a3983eb8`) showed `QuartzCore` fast-paths `<= 2048` px, and for `> 2048` px checks `IOSurfaceGetPropertyMaximum(kIOSurfaceWidth/Height)` from `kSweetSurfaceLimits` (`+0x8` bpr, `+0xc` width, `+0x10` height, `+0x14` u16 bpe), which `SweetSurface.cpp` left zeroed!
+3. **Notification Center media card ~9.4% dark rectangular corner triangles:** Under `HM_CA_B3A8=1` (`HM_XR10=0`), `hakiosViewWithPixelFormat:` unconditionally called `hm_xr10_format`, remapping `550` (`RGB10A8_2P_XR10`) -> `80` (`BGRA8Unorm`) over raw 30-bit XR10 plane-0 bytes (`0x18060180` for `(0,0,0)` -> `BGRA8` premultiplied alpha `0x18 / 255 = 9.4%`).
+4. **Control Center Brightness Slider 90-deg rotated/squished screen bleed-through** & **5. Control Center close 0.2 s squished portrait snap:**
+   - Under `*:HM_TEX_CACHE=0`, `Clear` passes on a fresh turned `HakiosMetalTexture` left `_turnGenKnown = NO`, causing subsequent `Load` passes in the same CB to reverse-blit a 3-frames-old `_turnedSurface` over Pass 0.
+   - On Apple AGX, `MTLTextureDescriptor.rotation` (`1..3`) rotates render-target rasterization while `setFragmentTexture:` samples the unrotated `sw x sh` `IOSurface` (`_turnedSurface`). `hakiosSetTexture:` was binding the rotated `_texture` without flushing pending turned draws into `_turnedSurface`.
 
 ## Goal
 
+Fix all 5 issues cleanly in `phone/hmetal` and `xnu/src`, pass 100% of host A635 + A620 tests, build `hmetal-mesa` + `xnu`, RAM-boot and deploy on the Pixel 5 (keeping its physical hardware landscape orientation on the desk), and verify smooth landscape HDR10 playback + clean screenshots across QuickLook, Control Center, and Notification Center.
+
 ## Steps
 
-1. 
+1. [DONE `52df6295`, `3969d2fb`] Vectorize `p010_decode`, add per-`Gpu` YCbCr BO pool, add rotated `'b3a8'`/XR blit support, and implement RB-accelerated `p010_rb` (`THREAD128`).
+2. [DONE `f2b5e542`] Lower read-only 131,072-byte `GammaLUTs` fragment SSBOs (`HM_LUT_TEX=1`) to `256x256` `FMT6_16_UINT` TP L1 `isam` fetches (`HAKIOS_METAL_CACHE_FORMAT` bumped `4 -> 5`); add RB-accelerated `xr_rb_fs` (`HM_XR_RB=1`, `THREAD128`) + `RGBA16Float` `xrCopy_` BO pooling; preserve `550`/`551` views over `'b3a8'`; fix turned-framebuffer `_turnGenKnown` on `Clear`/`DontCare` and flush+bind `_turnedSurface` (`hakiosSampledTexture`) on shader sampling. Host suites: **420/420 A635, 420/420 A620, 0 failures**.
+3. [DONE `f1942617`] Populate `SweetSurface.cpp` `kSweetSurfaceLimits` `+0x8` (`max bpr`), `+0xc` (`max width = 16384`), `+0x10` (`max height = 16384`), `+0x14` (`u16 max bpe = 16`).
+4. [NEXT — ON-PHONE BUILD, RAM-BOOT & VERIFY]
+   - Build both targets from committed `task/DSP-14` (`HEAD = f1942617`):
+     - `PA_ACTOR=DSP-14/<agent> pa build hmetal-mesa task/DSP-14`
+     - `PA_ACTOR=DSP-14/<agent> pa build xnu task/DSP-14`
+   - Repack & RAM-boot XNU (`pa mkimage rdsp14a builds/xnu/task_DSP-14-f1942617...` + `pa boot rdsp14a`; NEVER flash without explicit per-flash owner approval; confirm `pa snap --short` says `verified`), and deploy `HakiosMetal.bundle` via `pa overlay` or `/var/local/hmetal/lib/HakiosMetal.bundle` + `sweetctl render`.
+   - **IMPORTANT:** Phone is physically resting on its side in real hardware landscape-right (`rotation 3`) on the owner's desk — do NOT call `sensd --orient-set 1`. For `pa shot`, temporarily set `HM_UBWC_DISPLAY=0` in `/var/local/hmetal/env` (since `pmemsnap` cannot decompress UBWC) and restore `HM_UBWC_DISPLAY=1` + `sweetctl render` afterward.
+   - Verify all 5 items live in landscape (`Jellyfin-1080p-HDR10.mp4` in Files):
+     1. QuickLook scrubber bar renders video thumbnails; `oslogshow` has 0 `Failed to create 2172x96 image slot` errors.
+     2. Landscape HDR10 playback achieves ~55-60 fps (`SWEET SCANOUT`, `SWEET GPU DCVS`, `HM_PROF=2`), `0` refusals, `0` 16.6 MB `gem-new` churn.
+     3. Control Center pulled down over playing HDR10 video (`pa shot` inspected visually): Brightness Slider has clean frosted blur with zero rotated/squished bleed-through.
+     4. Closing Control Center in landscape has zero 0.2 s squished portrait flash.
+     5. Notification Center pulled down over playing HDR10 video (`pa shot` inspected visually, with CC closed first): media card rounded corners have zero ~9.4%-darkened corner triangles.
 
 ## Done when
 
+- All 5 landscape HDR10 issues above are verified fixed on the phone with numerical metrics + visual `pa shot` inspection, `/var/local/hmetal/env` is restored clean (`pa snap --drift`), and owner confirms hands-on.
+
 ## Stop and report if
 
-## Result log
-
+- Any shader refusal, GPU fault, or `backboardd` crash/fallback (`pa fallback`) occurs on the new build.
