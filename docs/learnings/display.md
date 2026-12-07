@@ -73,3 +73,7 @@ Evidence: DSP-12 commit e39fac8b (rdsp12a): fixed backboardd SIGSEGV at 0x0 in C
 ### L18 · 2026-12-07 11:44 · DSP-12/antigravity · rdsp12a (525CD3C2) · observed
 On iOS 16.7.16, QuartzCore ships native edr_scale_lph/edr_scale_lpf; substituting inplace_copy_lph via hm_stand_ins='always' mismatches std_vert0_lph varyings and crashes backboardd.
 Evidence: DSP-12 commit 3295b3d7 (plugin.py): switching hm_stand_ins always->'' fixed backboardd crash on HDR compositing
+
+### L19 · 2026-12-07 11:44 · DSP-12/antigravity · rdsp12a (525CD3C2) · observed
+HDRProcessing.framework hdr10_packed420_cif10 samples MTLPixelFormatRGB10_420_2P (543) as (R=Cr, G=Y, B=Cb), swizzles <g,b,r> internally, and multiplies unorm by 4096.0 (0xH6C00), so an RGBA16Unorm (110) shadow populated with raw MSB-aligned P010 (val & 0xFFC0u) in (Cr, Y, Cb, 0xFFFF) gives exact HDR10 colors.
+Evidence: DSP-12 commit 3295b3d7: disassembled HDRProcessing.framework/default.metallib hdr10_packed420_cif10 + live screengrab color match vs SW
