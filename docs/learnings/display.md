@@ -85,3 +85,7 @@ Evidence: DSP-12 commit 3295b3d7 (vtvenus.c): isolated via venus-off + no-play Q
 ### L21 · 2026-12-07 13:49 · DSP-13/owner · rdsp13a (1BD0A572) · observed
 CA::HDRProcessorInternal outputs a 'w30r' (0x77333072, BGR10_XR: [9:0]=B [19:10]=G [29:20]=R, 0.0=384 1.0=894) IOSurface as layer 0; SweetFramebuffer must accept 'w30r' on VIG0 (SSPP_FMT_XRGB2101010=0x000276ff, SSPP_UNPACK=0x03020001, VIG_CSC_10BIT op_mode=1 RGB->RGB affine PRE_CLAMP=[384,894], PRE_BIAS=-384, M=diag(0x0403), POST_CLAMP=[0,1023], auto PP_DITHER) and in fallback paths, or every HDR swap hits not-fitted and freezes the physical display while CARenderServer screenshots still look normal.
 Evidence: DSP-13 rdsp13a (1BD0A572): fixed not-fitted 143->0; live 286/286 1L and 100/100 2L mix direct VIG0 scanout, 0 dropped, 0 failed
+
+### L22 · 2026-12-07 13:49 · DSP-13/owner · rdsp13a (1BD0A572) · observed
+HakiosMetal CommandBuffer::dispatchAny must also substitute t->ycbcrDecoded() textures into ycLate_ (just like draw) so compute shaders like HDRProcessing hdr10_packed420_cif10 can use HM_YCBCR=native GPU decode (p010_decode.ll) instead of CPU shadow copies.
+Evidence: DSP-13 HakiosMetal 2587b2248a: 600 GPU decodes / 10.0 s (60 fps), pool steady 104 MB, FIQCA displayed 71/377 -> 342/359, swap->latch 62->15.8 ms
