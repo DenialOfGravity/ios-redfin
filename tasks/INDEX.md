@@ -3,11 +3,10 @@
 Generated from the task files by `pa tasks` tooling (track.py index) on every state change: do not edit it.
 The task file is the truth. Live view with activity and STALE flags: `pa tasks` (`--all` for done ones).
 
-## doing (4)
+## doing (3)
 
 | Task | Title | Owner | Priority | Value / complexity | Phone | Owner needed | Depends on |
 |---|---|---|---|---|---|---|---|
-| [DSP-14](DSP-14.md) | Fix landscape HDR10 performance, rotated b3a8 textures, NC dark corners, scrubber thumbnails, and CC close snap | DSP-14/owner | tier 1 of 4 | 5/5 (smooth landscape HDR10 video + fixes 4 visual/IOSurface bugs across QuickLook, Control Center, and Notification Center) / 3/5 | light (RAM boot + HakiosMetal deploy + live landscape HDR10 verification) | yes (final visual confirmation after live verification; phone is physically resting in landscape-right on desk) | DSP-13 |
 | [SYS-02](SYS-02.md) | Root-cause the spontaneous resets | mcp | tier 2 of 4 | 5/5 / 4/5 | light | no | SYS-01 (helps, not required) |
 | [STR-05](STR-05.md) | App Store Stage C — on-device encrypted IPA + SINF download | STR-05/claude | tier 4 of 4 | 3/5 / 3/5 | heavy | no (uses an owner-owned app under the already signed-in research Apple ID) | STR-04 |
 | [HK-03](HK-03.md) | Agent tooling: cut shell bypass and context use (redfin-mcp fixes, Claude ctx nudges) | HK-03/claude | - | 3/5 / 2/5 | none | restart of the running MCP server after merge | nothing |
@@ -36,6 +35,7 @@ The task file is the truth. Live view with activity and STALE flags: `pa tasks` 
 | [RES-01](RES-01.md) | Never-tried feature sweep | unassigned | tier 1 of 4 | 3/5 / 1/5 | heavy (interactive) | Some items need the owner (USB-C audio adapter, USB stick, BT LE device). | nothing |
 | [RES-02](RES-02.md) | Owner hands-on eyeball validation for DSP-07 + GPU-18 (Maps, Photos, NV12, Night Shift, Safari >360p policy) | unassigned | tier 1 of 4 | 4/5 (closes human visual sign-off on merged DSP-07 + GPU-18 changes and decides Safari >360p policy) / 1/5 | light (interactive eyeball only, ~2–3 minutes; no builds or reboots) | yes (owner hands-on visual check on the phone + policy call on Safari YouTube >360p) | DSP-07 (merged `e3fb5cec`, `rtr-0007` / `3B9F4BAA`), GPU-18 (merged `5b3c2dee`, `task_GPU-18-7492924496`) |
 | [SEN-03](SEN-03.md) | Night Shift: validate the hardware matrix path | unassigned | tier 1 of 4 | 3/5 / 2/5 | light | Owner eyeballs the colour change. | nothing |
+| [DSP-15](DSP-15.md) | Draw rotated framebuffers straight into the display surface (no turn copies) | unassigned | tier 2 of 4 | 4/5 (CC/NC and every landscape frame lose ~10 ms of GPU) / 4/5 | light (overlay deploy + one profiled landscape session) | yes (final visual check in landscape) | DSP-14 |
 | [MED-05](MED-05.md) | Camera: ultra-wide, flash and anti-banding validation | unassigned | tier 2 of 4 | 3/5 / 2/5 | heavy | Owner: one bright-light anti-banding check and a flash photo in a dim room. | nothing |
 | [PWR-04](PWR-04.md) | Charging: charger detection and fast-charge policy | unassigned | tier 2 of 4 | 3/5 / 3/5 | light | Owner plugs a wall charger (and USB-PD charger if available). | nothing |
 | [TEL-05](TEL-05.md) | Proximity: on during calls, off otherwise | unassigned | tier 2 of 4 | 3/5 / 3/5 | heavy (calls) | One test call. | nothing |
@@ -43,6 +43,7 @@ The task file is the truth. Live view with activity and STALE flags: `pa tasks` 
 | [KMV-03](KMV-03.md) | fastrpcd audit (ADSP FastRPC) | unassigned | tier 3 of 4 | 2/5 / 2/5 | light | no | nothing |
 | [KMV-06](KMV-06.md) | Camera sensor control and 3A timing in the kernel | unassigned | tier 3 of 4 | 3/5 / 4/5 | heavy | no | nothing |
 | [KMV-09](KMV-09.md) | Native kernel IOAudio2 driver and VideoToolbox encoder slot (retire RedwoodAudio audio/haptics and vtvenc injection) | unassigned | tier 3 of 4 | 3/5 (moves audio, haptics, and video encoder discovery to Apple-native kernel/plug-in boundaries inside mediaserverd) / 5/5 | none for Phase 1 (research & ABI spec); heavy for Phase 2 (audio/call/haptic/video-encode regression tests) | yes (Phase 2 audio/call/haptic listening check) | nothing (KMV-01 done; coordinates with KMV-06 / MED-06) |
+| [MED-08](MED-08.md) | QuickLook video scrubber thumbnails: ThumbnailExtension killed at its memory limit | unassigned | tier 3 of 4 | 3/5 (thumbnails in the QuickLook scrubber and Files) / 3/5 | light | yes (confirm thumbnails) | nothing |
 | [NET-01](NET-01.md) | NFC: tag reading and long writes | unassigned | tier 3 of 4 | 2/5 / 2/5 | light | Owner taps an NFC tag (needs one). | nothing |
 | [NET-03](NET-03.md) | Wi-Fi: interrupt-driven CE path and WMI power save | unassigned | tier 3 of 4 | 3/5 / 4/5 | heavy | no | nothing |
 | [SEN-04](SEN-04.md) | Torch: UI state sync + shared SPMI lock | unassigned | tier 3 of 4 | 2/5 / 2/5 | light | no | nothing |
@@ -60,15 +61,14 @@ The task file is the truth. Live view with activity and STALE flags: `pa tasks` 
 | [SYS-07](SYS-07.md) | Research & design: Hardware-backed AppleKeyStore (SEP replacement) via QSEE / Titan M | unassigned | tier 4 of 4 | 3/5 (real hardware-sealed Keychain / Data Protection keys instead of stub keystore) / 5/5 | none for Phase 1 (research & security design); heavy for Phase 2 (QSEE/Titan M integration + boot/lock tests) | yes (sign-off on any key-wrapping / data-protection migration before touching persisted keychain data) | KMV-02 (kernel QSEECOM path makes QSEE Keymaster/Gatekeeper access much cleaner; helpful, not required for Phase 1) |
 | [TEL-09](TEL-09.md) | Visual Voicemail revisit | unassigned | tier 4 of 4 | 1/5 / 2/5 | light | no | nothing |
 | [TEL-10](TEL-10.md) | VoLTE / Wi-Fi calling research | unassigned | tier 4 of 4 | 2/5 / 5/5 | none | no | nothing |
-| [DSP-15](DSP-15.md) | Draw rotated framebuffers straight into the display surface (no turn copies) | unassigned | - | ?/5 / ?/5 | none / light / heavy | no | nothing |
-| [MED-08](MED-08.md) | QuickLook video scrubber thumbnails: ThumbnailExtension killed at its memory limit | unassigned | - | ?/5 / ?/5 | none / light / heavy | no | nothing |
 | [TEL-11](TEL-11.md) | Mobile data activation retry storm (CommCenter ~290 % CPU, phone at 75-78 °C) | unassigned | - | 5 / 3 | light (read-only diagnosis first; one owner action) | yes: toggle Cellular Data off/on once (step 1); confirm the SIM's data plan still has allowance | nothing |
 
-## done (73)
+## done (74)
 
 | Task | Title | Owner | Priority | Value / complexity | Phone | Owner needed | Depends on |
 |---|---|---|---|---|---|---|---|
 | [DSP-12](DSP-12.md) | Fix backboardd HDR tonemap crash (SweetSurface bulk attachments + state+0x28) | DSP-12/antigravity | tier 1 of 4 | 5/5 (unblocks live HDR10/HLG video playback in Files/QuickLook/Photos without crashing backboardd/SpringBoard) / 1/5 | light (RAM boot + live HDR10 playback check) | yes (visual check of HDR10 playback in Files/Photos) | DSP-10 |
+| [DSP-14](DSP-14.md) | Fix landscape HDR10 performance, rotated b3a8 textures, NC dark corners, scrubber thumbnails, and CC close snap | DSP-14/owner | tier 1 of 4 | 5/5 (smooth landscape HDR10 video + fixes 4 visual/IOSurface bugs across QuickLook, Control Center, and Notification Center) / 3/5 | light (RAM boot + HakiosMetal deploy + live landscape HDR10 verification) | yes (final visual confirmation after live verification; phone is physically resting in landscape-right on desk) | DSP-13 |
 | [GPU-01](GPU-01.md) | Metal performance: eliminate remaining UI/scroll hitches and 90 Hz swap->latch gap | mcp | tier 1 of 4 | 5/5 / 4/5 | heavy (A/B benchmarks, hm-trace, visual checks) | no (optional eyeball check for UBWC/GMEM visual cleanliness) | nothing |
 | [GPU-03](GPU-03.md) | Static-prefix reuse and hidden-draw removal for CoreAnimation's full-screen passes (the wallpaper stack) | GPU-03/claude | tier 1 of 4 | 5/5 / 4/5 | heavy (profiles, v4 bench A/B, pixel diffs) | no | GPU-01 merged (its result is the baseline: HakiosMetal `188fa00d` + `HM_MEMLESS=1`) |
 | [GPU-04](GPU-04.md) | Per-draw GPU cost: slow colour fills, Control Center's blur chain, app-open snapshot passes | GPU-04/claude | tier 1 of 4 | 4/5 / 3/5 | heavy (hmbench, profiles, v4 bench) | no | GPU-03's HM_CULL fix merged (HakiosMetal ffac7d0edc: the baseline) |
