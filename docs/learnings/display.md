@@ -69,3 +69,7 @@ Evidence: rdsp10a (3DDB106E) + vtvenus 3d67f4fe: bit-exact CRC match vs Apple SW
 ### L17 · 2026-12-07 11:44 · DSP-12/antigravity · rdsp12a (525CD3C2) · observed
 SweetSurface SetBulkAttachments must copy all 15 bitmask fields (bits 0..14 incl. MasteringDisplayColorVolume +0x40 and ContentLightLevelInfo +0x58) and set sharedState+0x28=1 so IOSurfaceClientCopyAllValues returns non-NULL in CA::HDRProcessorInternal::tonemap_surface_internal.
 Evidence: DSP-12 commit e39fac8b (rdsp12a): fixed backboardd SIGSEGV at 0x0 in CFDictionaryGetValue during HDR10 playback
+
+### L18 · 2026-12-07 11:44 · DSP-12/antigravity · rdsp12a (525CD3C2) · observed
+On iOS 16.7.16, QuartzCore ships native edr_scale_lph/edr_scale_lpf; substituting inplace_copy_lph via hm_stand_ins='always' mismatches std_vert0_lph varyings and crashes backboardd.
+Evidence: DSP-12 commit 3295b3d7 (plugin.py): switching hm_stand_ins always->'' fixed backboardd crash on HDR compositing
