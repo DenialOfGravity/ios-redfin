@@ -65,3 +65,7 @@ Evidence: rdsp10a (3DDB106E) + LineageOS redbull lito-sde.dtsi / dsi-panel-s6e3h
 ### L16 · 2026-12-06 23:47 · DSP-10/antigravity · rdsp10a (3DDB106E) · observed
 SM7250 Venus (IRIS1 VIDEO.IR.1.2-00068-PROD-2) natively supports 10-bit HEVC Main10 decode in split-OPB mode: DPB (SV_B_OUTPUT) = HFI_COLOR_FORMAT_YUV420_TP10_UBWC (0xc002), OPB (SV_B_OUTPUT2) = HFI_COLOR_FORMAT_P010 (0x4003), SV_P_BITDEPTH (0x1003007) = VIDC_BITDEPTH_10 (0x20002), OPB layout ystride=ALIGN(w*2,128), yscan=ALIGN(h,32). Hardware writes standard MSB-aligned 10-bit P010 (bits [15:6], low6==0) directly into iOS 'x420'/'xf20' IOSurfaces for zero-copy VIG0 P010 BT.2020 CSC_10BIT scanout. ExampleIPB.videodecoder (vtvenus.dylib) must register VTSupportedProfileArray=[1,2] for VideoToolbox to route HEVC Main10.
 Evidence: rdsp10a (3DDB106E) + vtvenus 3d67f4fe: bit-exact CRC match vs Apple SW on ITU-T FATE Main10 (DBLK_A 8/8, WPP_A 48/48) & 1280x720 HDR10+ (5481ddc6), 256/256 WP_A remote mediaserverd, 0 SMMU faults, 0 drops; 300/300 H.264 1080p encode + 30/30 8-bit HEVC no regressions
+
+### L17 · 2026-12-07 11:44 · DSP-12/antigravity · rdsp12a (525CD3C2) · observed
+SweetSurface SetBulkAttachments must copy all 15 bitmask fields (bits 0..14 incl. MasteringDisplayColorVolume +0x40 and ContentLightLevelInfo +0x58) and set sharedState+0x28=1 so IOSurfaceClientCopyAllValues returns non-NULL in CA::HDRProcessorInternal::tonemap_surface_internal.
+Evidence: DSP-12 commit e39fac8b (rdsp12a): fixed backboardd SIGSEGV at 0x0 in CFDictionaryGetValue during HDR10 playback
