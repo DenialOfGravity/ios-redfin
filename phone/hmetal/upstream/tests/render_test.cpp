@@ -342,8 +342,8 @@ TEST(render_refuses_what_the_first_draw_does_not_serve_by_name) {
         p.vs.k.numSsbos = 1;   // a device buffer: the 3D IBO table, refused here for want of the buffer
         p.vs.k.numIbos = 1;
         refused(r, p, pass, d, "hand_vs: no buffer bound at index 0 (a device buffer it addresses)");
-        p.vs.k.numIbos = 2;    // an image beside it
-        refused(r, p, pass, d, "hand_vs has 2 IBO slots for 1 device buffer(s): images in a draw are not served");
+        p.vs.k.numIbos = 49;   // more IBO slots than the 3D IBO table holds (48)
+        refused(r, p, pass, d, "hand_vs has 49 IBO slots for 1 device buffer(s): 3D IBO table holds 48");
         p = handProgram();
         p.fs.k.numUbos = 1;   // an indexed constant buffer: served through a UBO descriptor, refused here for want of the buffer
         refused(r, p, pass, d, "hand_fs: no buffer bound at index 0 (a constant buffer it indexes)");
@@ -400,8 +400,9 @@ TEST(render_refuses_what_the_first_draw_does_not_serve_by_name) {
             CHECK_EQ(st.lastDraw.fsTextureCount, 0u);
         }
         p = handProgram();
+        p.fs.k.numIbos = 3;
         p.fs.k.textures[2].kind = kTexImage;
-        refused(r, p, pass, d, "hand_fs stores through texture 2 as an image: images in a draw (the 3D IBO table) are not served");
+        refused(r, p, pass, d, "hand_fs: no texture bound at index 2 (an image it addresses)");
         p = handProgram();
         p.fs.k.samplerMask = 1u << 16;
         refused(r, p, pass, d, "hand_fs names texture or sampler indices past 15: the tables hold 16");

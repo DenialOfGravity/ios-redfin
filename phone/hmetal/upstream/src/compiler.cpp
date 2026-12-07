@@ -1601,7 +1601,10 @@ bool writesMemoryOf(nir_shader* nir) {
                 if (instr->type != nir_instr_type_intrinsic) continue;
                 switch (nir_instr_as_intrinsic(instr)->intrinsic) {
                 case nir_intrinsic_store_ssbo: case nir_intrinsic_ssbo_atomic: case nir_intrinsic_ssbo_atomic_swap: case nir_intrinsic_store_global:
-                case nir_intrinsic_global_atomic: case nir_intrinsic_global_atomic_swap: case nir_intrinsic_store_deref: {
+                case nir_intrinsic_global_atomic: case nir_intrinsic_global_atomic_swap:
+                case nir_intrinsic_image_store: case nir_intrinsic_image_atomic: case nir_intrinsic_image_atomic_swap:
+                case nir_intrinsic_image_deref_store: case nir_intrinsic_image_deref_atomic: case nir_intrinsic_image_deref_atomic_swap:
+                case nir_intrinsic_store_deref: {
                     if (nir_instr_as_intrinsic(instr)->intrinsic == nir_intrinsic_store_deref) {
                         nir_deref_instr* d = nir_src_as_deref(nir_instr_as_intrinsic(instr)->src[0]);
                         if (!nir_deref_mode_may_be(d, nir_var_mem_ssbo | nir_var_mem_global)) break;
@@ -3212,8 +3215,8 @@ std::unique_ptr<CompiledStage> compileStageOnce(const void* bitcode, size_t size
     if (!inlineSamplersOf(t, &out->inlineSamplers, why)) return nullptr;
     // a fragment stage's device buffers past the vertex stage's in the one IBO table: every SSBO index the front end
     // emitted plus IBO_BASE, and ir3's count of them (num_ssbos, the table's extent) as far again
-    if (iboBase != 0 && t.nir->info.stage == MESA_SHADER_FRAGMENT && t.nir->info.num_ssbos != 0) {
-        nir_shader_intrinsics_pass(t.nir, shiftSsbo, nir_metadata_control_flow, &iboBase);
+    if (iboBase != 0 && t.nir->info.stage == MESA_SHADER_FRAGMENT && (t.nir->info.num_ssbos != 0 || t.nir->info.num_images != 0)) {
+        if (t.nir->info.num_ssbos != 0) nir_shader_intrinsics_pass(t.nir, shiftSsbo, nir_metadata_control_flow, &iboBase);
         t.nir->info.num_ssbos += iboBase;
         out->iboBase = iboBase;
     }
@@ -3278,18 +3281,9 @@ std::unique_ptr<CompiledProgram> linkProgram(std::shared_ptr<CompiledStage> vs, 
     (void)V;
     for (const CompiledStage* s : {vs.get(), fs.get()}) {
         const Kernel& k = s->stage.k;
-        // pushed constant ranges are served (render.cpp: pushedRanges, the compute rule); a device buffer (the 3D IBO table)
-        // and an indexed constant buffer (a UBO descriptor) are not yet
-        // device buffers link: the draw loads the 3D IBO table and refuses there what it cannot (two stages disagreeing
-        // about an index, nothing bound); images in a draw are refused below with the textures' rule
-        // sampled textures are served in both stages (render.cpp: the VS_TEX and FS_TEX groups, the FS's prefetch); an
-        // image in either is not yet -- render::encode says the same at the draw
-        for (uint32_t i = 0; i < kMaxTextureSlots; i++) {
-            if (k.textures[i].kind == kTexImage) {
-                refuse(why, stageName(*s) + " stores through texture " + std::to_string(i) + " as an image: images in a draw (the 3D IBO table) are not served");
-                return nullptr;
-            }
-        }
+        // pushed constant ranges, indexed UBOs, sampled textures, device buffers (SSBOs), and storage images
+        // (through the 3D IBO table, DSP-12) all link; the draw validates bindings against kMaxGfxIbos.
+        (void)k;
     }
     // [[color(0)]] and up to seven after it, without a gap: the draw's rule (render.cpp), said here at the pipeline's
     // creation; the class of each output past 0 is held to its attachment's format by the draw, which knows the format
