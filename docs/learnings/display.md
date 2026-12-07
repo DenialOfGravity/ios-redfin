@@ -77,3 +77,7 @@ Evidence: DSP-12 commit 3295b3d7 (plugin.py): switching hm_stand_ins always->'' 
 ### L19 · 2026-12-07 11:44 · DSP-12/antigravity · rdsp12a (525CD3C2) · observed
 HDRProcessing.framework hdr10_packed420_cif10 samples MTLPixelFormatRGB10_420_2P (543) as (R=Cr, G=Y, B=Cb), swizzles <g,b,r> internally, and multiplies unorm by 4096.0 (0xH6C00), so an RGBA16Unorm (110) shadow populated with raw MSB-aligned P010 (val & 0xFFC0u) in (Cr, Y, Cb, 0xFFFF) gives exact HDR10 colors.
 Evidence: DSP-12 commit 3295b3d7: disassembled HDRProcessing.framework/default.metallib hdr10_packed420_cif10 + live screengrab color match vs SW
+
+### L20 · 2026-12-07 11:44 · DSP-12/antigravity · rdsp12a (525CD3C2) · observed
+mediaserverd trips a 9 s SIGKILL watchdog (exit reason ns=2 code=9) if a second concurrent vtvenus session (e.g. QuickLook scrubber / FigAssetImageGeneratorServer) returns ERR_NOT_NOW on DecodeFrame; an atomic hw_slot_busy check returning ERR_NO_DECODER (-12906) from create_instance/dec_start_session lets VideoToolbox fall back cleanly to Apple SW HEVC Main10 while keeping HW Venus active.
+Evidence: DSP-12 commit 3295b3d7 (vtvenus.c): isolated via venus-off + no-play QuickLook; fixed -> 18-22+ s zero-crash Files/QuickLook HDR10 playback + 74.6 fps vtdecode
