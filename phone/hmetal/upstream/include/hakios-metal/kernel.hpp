@@ -84,6 +84,7 @@ struct KernelTexture {
                        // its own 1x1 texture there, and the slot may be sampled in more than one dimension (nir_air.h)
     uint8_t fbTarget;  // a slot a framebuffer fetch reads ([[color(n)]] as an argument): n + 1, and the draw binds colour
                        // attachment n there at the level it draws; 0 for any other slot (compiler.cpp: lowerFbRead)
+    uint8_t lutBuffer = 0; // (DSP-14) read-only 131072-byte 16-bit LUT [[buffer(n)]] lowered to 256x256 R16Uint TP texture: n + 1
 };
 
 struct Kernel {

@@ -229,6 +229,7 @@ public:
     void encoderEnd();
     // (redfin hmv4) PASS with its extended-range attachments drawn through their companions (render.cpp); false with *why
     bool xrRedirect(const RenderPass& given, RenderPass* out, const RenderPass** use, std::string* why);
+    void recordXrDrawn(const Texture& dst, const std::shared_ptr<void>& targetVoid);
     // -copyFromTexture:...toTexture:... and the scaled copies under it: rectangle S of SRC's mip level SL into rectangle D
     // of DST's level DL by the 2D engine, a pass of its own (render::encodeBlit says what it takes)
     bool blit(const Texture& src, uint32_t srcLevel, render::BlitRect s, const Texture& dst, uint32_t dstLevel, render::BlitRect d, bool linear,

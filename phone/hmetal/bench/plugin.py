@@ -80,6 +80,12 @@ phone (apple-ref/<version>/) to compare versions and to replay a log's pipeline 
     caller's scheduling; the hooks that asked the core on the caller's thread answer from the plug-in's own marks; the
     commit's "sent" mark posted after it (waitUntilScheduled waits for the kernel submit); HM_PROF>=2 "prof: pace ...
     defer" line, HM_TRACE C records dq= dj= qd= dl= ks= (HMD_EDITS)
+  - (DSP-14) a landscape framebuffer over a 2-plane 'b3a8' surface (HM_CA_B3A8=1) or an extended-range one is turned
+    like the others, drawn in RGBA16Float for 550..555 and reporting its surface's format; views keep 550/551 over
+    'b3a8'; a Clear/DontCare pass marks the turned texture current (no reverse turn over it later in the buffer); a
+    texture bound for sampling first turns any pending framebuffer drawn over the same IOSurface and is sampled
+    upright (as AGX samples a rotated render target's surface). Core switches of the same task, all default on, 0
+    rolls back: HM_LUT_TEX, HM_XR_RB, HM_YCBCR_P010_RB (bench/hm-env.default) (HM_DSP14_EDITS, HM_B3A8_ROT_EDITS)
 """
 import sys
 
@@ -3644,7 +3650,16 @@ HM_B3A8_EDITS = [
      '\t\t}\n'),
 ]
 
+HM_B3A8_ROT_EDITS = [
+    # (DSP-14) Allow rotated 'b3a8' (2-plane RGB10A8_2P_XR10) and XR ('w30r'/'&w4a') surfaces in the turned-framebuffer path.
+    # Upright wraps the surface via hm_new_iosurface_tex (passing 'b3a8' plane 1 A8 offset/pitch); drawn uses RGBA16Float
+    # (matching XrTarget's companion format) and CommandBuffer::blit rotates drawn <-> upright's companion + xr_encode.
+    ('\t\tif (rotation >= 1 && rotation <= 3 && IOSurfaceGetPlaneCount(surface) <= 1 && plane == 0) {\n\t\t\tconst BOOL quarter = rotation != 2;\n\t\t\tconst size_t sw = IOSurfaceGetWidth(surface), sh = IOSurfaceGetHeight(surface);\n\n\t\t\tif (quarter ? ([descriptor width] == sh && [descriptor height] == sw) : ([descriptor width] == sw && [descriptor height] == sh)) {\n\t\t\t\thakios_metal_texture *upright = hakios_metal_texture_new_iosurface(_gpu, IOSurfaceGetID(surface), 0, (unsigned)[descriptor pixelFormat],\n\t\t\t\t\t\t\t\t\t\t\t\t   (unsigned)sw, (unsigned)sh,\n\t\t\t\t\t\t\t\t\t\t\t\t   (unsigned)(MTLTextureUsageShaderRead | MTLTextureUsageRenderTarget));\n\t\t\t\thakios_metal_texture *drawn = upright == NULL ? NULL :\n\t\t\t\t\t\t\t      hakios_metal_texture_new_levels(_gpu, 2, (unsigned)[descriptor pixelFormat], (unsigned)[descriptor width],\n\t\t\t\t\t\t\t\t\t\t\t      (unsigned)[descriptor height], 1,\n\t\t\t\t\t\t\t\t\t\t\t      (unsigned)(MTLTextureUsageShaderRead | MTLTextureUsageRenderTarget));\n',
+     '\t\tif (rotation >= 1 && rotation <= 3 && (IOSurfaceGetPlaneCount(surface) <= 1 || (hm_ca_b3a8_on() && hm_b3a8_surface(surface))) && plane == 0) {\n\t\t\tconst BOOL quarter = rotation != 2;\n\t\t\tconst size_t sw = IOSurfaceGetWidth(surface), sh = IOSurfaceGetHeight(surface);\n\n\t\t\tif (quarter ? ([descriptor width] == sh && [descriptor height] == sw) : ([descriptor width] == sw && [descriptor height] == sh)) {\n\t\t\t\tMTLTextureDescriptor *upDesc = [[descriptor copy] autorelease];\n\t\t\t\t[upDesc setWidth:sw];\n\t\t\t\t[upDesc setHeight:sh];\n\t\t\t\tconst MTLPixelFormat pf = [descriptor pixelFormat];\n\t\t\t\tconst BOOL isXr = (pf == (MTLPixelFormat)550 || pf == (MTLPixelFormat)551 || pf == (MTLPixelFormat)552 ||\n\t\t\t\t\t\t   pf == (MTLPixelFormat)553 || pf == (MTLPixelFormat)554 || pf == (MTLPixelFormat)555);\n\t\t\t\tconst unsigned drawnFmt = isXr ? (unsigned)MTLPixelFormatRGBA16Float : (unsigned)pf;\n\t\t\t\thakios_metal_texture *upright = hm_new_iosurface_tex(_gpu, surface, 0, upDesc,\n\t\t\t\t\t\t\t\t\t     MTLTextureUsageShaderRead | MTLTextureUsageRenderTarget);\n\t\t\t\thakios_metal_texture *drawn = upright == NULL ? NULL :\n\t\t\t\t\t\t\t      hakios_metal_texture_new_levels(_gpu, 2, drawnFmt, (unsigned)[descriptor width],\n\t\t\t\t\t\t\t\t\t      (unsigned)[descriptor height], 1,\n\t\t\t\t\t\t\t\t\t      (unsigned)(MTLTextureUsageShaderRead | MTLTextureUsageRenderTarget));\n'),
+]
+
 EDITS += HM_B3A8_EDITS   # (ws-hm-alib) HM_CA_B3A8
+EDITS += HM_B3A8_ROT_EDITS   # (DSP-14) rotated 'b3a8' and XR framebuffers
 
 
 # ---- (redfin hm-trace) HM_TRACE=1/2: per command buffer and per draw trace, first-use events, hitches -------------------
@@ -6290,6 +6305,159 @@ HM_DSP12_EDITS = [
 ]
 
 
+
+# (DSP-14)
+#   1. Preserve MTLPixelFormatRGB10A8_2P_XR10 (550/551) on views over 'b3a8' IOSurface textures under HM_CA_B3A8=1
+#      (previously hm_xr10_format mapped 550->80 BGRA8Unorm in hakiosViewWithPixelFormat:, reinterpreting raw 30-bit
+#      XR10 zero word 0x18060180 as premultiplied BGRA8 alpha 0x18/255 = 9.4% dark corner triangles outside rounded cards).
+#   2. Turned-framebuffer coherency & unrotated IOSurface sampling:
+#      - Mark _turnGen current on Clear/DontCare passes so later Load passes in the same CB under HM_TEX_CACHE=0 never
+#        reverse-blit a 3-frames-old surface back over Pass 0.
+#      - On AGX, MTLTextureDescriptor.rotation rotates render-target rasterization while shader sampling reads the
+#        unrotated IOSurface (_turnedSurface): flush any pending turned writes for that IOSurface ID before sampling and
+#        bind hakiosSampledTexture (_turnedSurface), fixing Control Center Brightness Slider bleed-through and the 0.2 s
+#        Control Center close squished portrait flash.
+#   3. A turned framebuffer reports its surface's pixel format: an extended-range one (550..555) is drawn into an
+#      RGBA16Float texture (HM_B3A8_ROT_EDITS), and -pixelFormat read that texture's 115, so a view of the framebuffer
+#      in its own format (550) went to the core as BGRA8 over RGBA16Float (found in review; not yet seen on the phone).
+HM_DSP14_EDITS = [
+    ('- (MTLPixelFormat)pixelFormat       { return _ycbcr != 0 || _ycbcrNative ? _ycbcrFormat : (MTLPixelFormat)hakios_metal_texture_format(_texture); }\n',
+     '- (MTLPixelFormat)pixelFormat       { return _ycbcr != 0 || _ycbcrNative ? _ycbcrFormat :\n'
+     '\t\t\t\t      _turnedSurface != NULL ? (MTLPixelFormat)hakios_metal_texture_format(_turnedSurface) :   /* (DSP-14) its surface\'s */\n'
+     '\t\t\t\t      (MTLPixelFormat)hakios_metal_texture_format(_texture); }\n'),
+    ('\tformat = (unsigned)hm_xr10_format([[[descriptor colorAttachments] objectAtIndexedSubscript:0] pixelFormat]);   /* (redfin hmv4) */\n',
+     '\tformat = hm_ca_b3a8_on() ? (unsigned)[[[descriptor colorAttachments] objectAtIndexedSubscript:0] pixelFormat] :\n'
+     '\t\t (unsigned)hm_xr10_format([[[descriptor colorAttachments] objectAtIndexedSubscript:0] pixelFormat]);   /* (redfin hmv4, DSP-14) */\n'),
+    ('\tpixelFormat = hm_xr10_format(pixelFormat);   /* (redfin hmv4) */\n',
+     '\tif ([self pixelFormat] != (MTLPixelFormat)550 && [self pixelFormat] != (MTLPixelFormat)551) {\n'
+     '\t\tpixelFormat = hm_xr10_format(pixelFormat);   /* (redfin hmv4, DSP-14: preserve 550/551 over b3a8) */\n'
+     '\t}\n'),
+    ('- (void)hakiosRefreshTurned:(hakios_metal_cb *)cb;   /* (redfin hmv4) */\n',
+     '- (void)hakiosRefreshTurned:(hakios_metal_cb *)cb;   /* (redfin hmv4) */\n'
+     '- (void)hakiosMarkTurnedCurrent;                     /* (DSP-14) */\n'
+     '- (hakios_metal_texture *)hakiosSampledTexture;      /* (DSP-14) */\n'
+     '- (uint32_t)hakiosSurfaceID;                         /* (DSP-14) */\n'),
+    ('\t_turnGen = gen;\n\t_turnGenKnown = YES;\n}\n',
+     '\t_turnGen = gen;\n\t_turnGenKnown = YES;\n}\n\n'
+     '- (void)hakiosMarkTurnedCurrent\n{\n'
+     '\tif (_turnedSurface != NULL && _iosurface != NULL) {\n'
+     '\t\t_turnGen = hm_surface_gen(IOSurfaceGetID(_iosurface), 0);\n'
+     '\t\t_turnGenKnown = YES;\n'
+     '\t}\n}\n\n'
+     '- (hakios_metal_texture *)hakiosSampledTexture\n{\n'
+     '\tif (_turnedSurface != NULL) return _turnedSurface;\n'
+     '\tif (_parent != nil && !_ownsView) return [(HakiosMetalTexture *)_parent hakiosSampledTexture];\n'
+     '\treturn _texture;\n}\n\n'
+     '- (uint32_t)hakiosSurfaceID\n{\n'
+     '\tif (_iosurface != NULL) return IOSurfaceGetID(_iosurface);\n'
+     '\tif (_parent != nil) return [(HakiosMetalTexture *)_parent hakiosSurfaceID];\n'
+     '\treturn 0;\n}\n'),
+    ('\t\tif (t != nil && [t isKindOfClass:[HakiosMetalTexture class]] && [(HakiosMetalTexture *)t hakiosIsTurned]) {\n'
+     '\t\t\tif ([[[d colorAttachments] objectAtIndexedSubscript:i] loadAction] == MTLLoadActionLoad) {   /* (redfin hmv4) HM_ROTFIX */\n'
+     '\t\t\t\t[(HakiosMetalTexture *)t hakiosRefreshTurned:[(HakiosMetalCommandBuffer *)cb hakiosCommandBuffer]];\n'
+     '\t\t\t}\n'
+     '\t\t\t[(HakiosMetalCommandBuffer *)cb hakiosTurnAtCommit:t];\n'
+     '\t\t\tcontinue;\n'
+     '\t\t}\n',
+     '\t\tif (t != nil && [t isKindOfClass:[HakiosMetalTexture class]] && [(HakiosMetalTexture *)t hakiosIsTurned]) {\n'
+     '\t\t\tif ([[[d colorAttachments] objectAtIndexedSubscript:i] loadAction] == MTLLoadActionLoad) {   /* (redfin hmv4) HM_ROTFIX */\n'
+     '\t\t\t\t[(HakiosMetalTexture *)t hakiosRefreshTurned:[(HakiosMetalCommandBuffer *)cb hakiosCommandBuffer]];\n'
+     '\t\t\t} else {\n'
+     '\t\t\t\t[(HakiosMetalTexture *)t hakiosMarkTurnedCurrent];   /* (DSP-14) */\n'
+     '\t\t\t}\n'
+     '\t\t\t[(HakiosMetalCommandBuffer *)cb hakiosTurnAtCommit:t];\n'
+     '\t\t\tcontinue;\n'
+     '\t\t}\n'),
+    ('- (void)hakiosTurnAtCommit:(id)texture;\n',
+     '- (void)hakiosTurnAtCommit:(id)texture;\n'
+     '- (void)hakiosFlushTurnedSurface:(uint32_t)surfaceId;   /* (DSP-14) */\n'),
+    ('- (void)hakiosTurnAtCommit:(id)texture\n{\n'
+     '\tif (_turned == nil) _turned = [[NSMutableArray alloc] init];\n'
+     '\tif (![_turned containsObject:texture]) [_turned addObject:texture];\n'
+     '}\n',
+     '- (void)hakiosTurnAtCommit:(id)texture\n{\n'
+     '\tif (_turned == nil) _turned = [[NSMutableArray alloc] init];\n'
+     '\tif (![_turned containsObject:texture]) [_turned addObject:texture];\n'
+     '}\n\n'
+     '- (void)hakiosFlushTurnedSurface:(uint32_t)surfaceId\n{\n'
+     '\tif (surfaceId == 0 || _turned == nil || [_turned count] == 0) return;\n'
+     '\tfor (NSUInteger i = [_turned count]; i > 0; i--) {\n'
+     '\t\tHakiosMetalTexture *t = [_turned objectAtIndex:i - 1];\n'
+     '\t\tif ([t hakiosSurfaceID] == surfaceId) {\n'
+     '\t\t\t[t retain];\n'
+     '\t\t\t[_turned removeObjectAtIndex:i - 1];\n'
+     '\t\t\t[t hakiosTurnInto:_cb];\n'
+     '\t\t\t[t release];\n'
+     '\t\t}\n'
+     '\t}\n}\n'),
+    ('\t[texture retain];\n'
+     '\t[table[index] release];\n'
+     '\ttable[index] = texture;\n'
+     '\tif (_hmFast) {   /* (ws-hm-plugcpu) */\n'
+     '\t\t(vertex ? _hmVsTexH : _hmFsTexH)[index] = texture != nil ? [(HakiosMetalTexture *)texture hakiosTexture] : NULL;\n'
+     '\t}\n',
+     '\t[texture retain];\n'
+     '\t[table[index] release];\n'
+     '\ttable[index] = texture;\n'
+     '\tif (texture != nil && [self hakiosCb] == [_commandBuffer hakiosCommandBuffer]) {   /* (DSP-14) */\n'
+     '\t\tconst uint32_t sid = [(HakiosMetalTexture *)texture hakiosSurfaceID];\n'
+     '\t\tif (sid != 0 && [(HakiosMetalTexture *)texture hakiosTexture] != _pass.color0) {\n'
+     '\t\t\t[_commandBuffer hakiosFlushTurnedSurface:sid];\n'
+     '\t\t}\n'
+     '\t}\n'
+     '\tif (_hmFast) {   /* (ws-hm-plugcpu) */\n'
+     '\t\t(vertex ? _hmVsTexH : _hmFsTexH)[index] = texture != nil ? [(HakiosMetalTexture *)texture hakiosSampledTexture] : NULL;\n'
+     '\t}\n'),
+    ('\tfor (unsigned i = 0; i < _fsHighestTexture; i++) {\n'
+     '\t\tfsTex[i] = _fsTextures[i] != nil ? [_fsTextures[i] hakiosTexture] : NULL;\n',
+     '\tfor (unsigned i = 0; i < _fsHighestTexture; i++) {\n'
+     '\t\tfsTex[i] = _fsTextures[i] != nil ? [_fsTextures[i] hakiosSampledTexture] : NULL;\n'),
+    ('\tfor (unsigned i = 0; i < _vsHighestTexture; i++) {\n'
+     '\t\tvsTex[i] = _vsTextures[i] != nil ? [_vsTextures[i] hakiosTexture] : NULL;\n',
+     '\tfor (unsigned i = 0; i < _vsHighestTexture; i++) {\n'
+     '\t\tvsTex[i] = _vsTextures[i] != nil ? [_vsTextures[i] hakiosSampledTexture] : NULL;\n'),
+    ('\t[texture retain];\n'
+     '\t[_textures[index] release];\n'
+     '\t_textures[index] = texture;\n'
+     '\t/* a surface read through a copy:',
+     '\t[texture retain];\n'
+     '\t[_textures[index] release];\n'
+     '\t_textures[index] = texture;\n'
+     '\tif (texture != nil) {   /* (DSP-14) */\n'
+     '\t\tconst uint32_t sid = [(HakiosMetalTexture *)texture hakiosSurfaceID];\n'
+     '\t\tif (sid != 0) [_commandBuffer hakiosFlushTurnedSurface:sid];\n'
+     '\t}\n'
+     '\t/* a surface read through a copy:'),
+    ('\tfor (unsigned i = 0; i < _highestTexture; i++) {\n'
+     '\t\ttextures[i] = _textures[i] != nil ? [_textures[i] hakiosTexture] : NULL;\n'
+     '\t}\n'
+     '\tfor (unsigned i = 0; i < _highestSampler; i++) {\n'
+     '\t\tsamplers[i] = _samplers[i] != nil ? [_samplers[i] hakiosSampler] : NULL;\n'
+     '\t}\n'
+     '\t/* hakios-metal judges',
+     '\tfor (unsigned i = 0; i < _highestTexture; i++) {\n'
+     '\t\ttextures[i] = _textures[i] != nil ? (([_textures[i] usage] & MTLTextureUsageShaderWrite) != 0 ? [_textures[i] hakiosTexture] : [_textures[i] hakiosSampledTexture]) : NULL;\n'
+     '\t}\n'
+     '\tfor (unsigned i = 0; i < _highestSampler; i++) {\n'
+     '\t\tsamplers[i] = _samplers[i] != nil ? [_samplers[i] hakiosSampler] : NULL;\n'
+     '\t}\n'
+     '\t/* hakios-metal judges'),
+    ('\tfor (unsigned i = 0; i < _highestTexture; i++) {\n'
+     '\t\ttextures[i] = _textures[i] != nil ? [_textures[i] hakiosTexture] : NULL;\n'
+     '\t}\n'
+     '\tfor (unsigned i = 0; i < _highestSampler; i++) {\n'
+     '\t\tsamplers[i] = _samplers[i] != nil ? [_samplers[i] hakiosSampler] : NULL;\n'
+     '\t}\n'
+     '\thakios_metal_cb_set_threadgroup_length',
+     '\tfor (unsigned i = 0; i < _highestTexture; i++) {\n'
+     '\t\ttextures[i] = _textures[i] != nil ? (([_textures[i] usage] & MTLTextureUsageShaderWrite) != 0 ? [_textures[i] hakiosTexture] : [_textures[i] hakiosSampledTexture]) : NULL;\n'
+     '\t}\n'
+     '\tfor (unsigned i = 0; i < _highestSampler; i++) {\n'
+     '\t\tsamplers[i] = _samplers[i] != nil ? [_samplers[i] hakiosSampler] : NULL;\n'
+     '\t}\n'
+     '\thakios_metal_cb_set_threadgroup_length'),
+]
+
 def main():
     src = apply(open(sys.argv[1]).read())
     src, scopes = hmt_scopes(src)   # (redfin hm-trace)
@@ -6312,6 +6480,7 @@ def main():
     src = apply(src, HM_GPU13_EDITS)   # (GPU-13) supportsSampleCount: and maxThreadgroupMemoryLength
     src = apply(src, HM_GPU16_EDITS)   # (GPU-16) buffer-refusal rate-limit/backoff + background GPU pool purge
     src = apply(src, HM_DSP12_EDITS)   # (DSP-12) native edr_scale_lph/lpf + MTLPixelFormatRGB10_420_2P (543) P010 shadow
+    src = apply(src, HM_DSP14_EDITS)   # (DSP-14) 'b3a8' view preservation + turned-surface coherency & sampling
     open(sys.argv[2], 'w').write(src)
     print('plugin.py: %d edits, %d hm-trace scopes, %d plug-fast edits, %d nouc edits, %d phase2 edits' % (
         len(EDITS), sum(scopes.values()), len(HM_PLUGCPU_EDITS), len(HM_NOUC_EDITS), len(PHASE2_EDITS)))

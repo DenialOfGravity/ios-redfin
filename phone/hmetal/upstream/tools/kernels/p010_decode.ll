@@ -1,7 +1,8 @@
-; p010_decode (DSP-13, HM_YCBCR=native for format 543): two-plane 10-bit P010 ('x420'/'xf20') IOSurface
+; p010_decode (DSP-13/DSP-14, HM_YCBCR=native for format 543): two-plane 10-bit P010 ('x420'/'xf20') IOSurface
 ; unpacked straight from GPU memory into an RGBA16Unorm (110) texture with (R=Cr, G=Y, B=Cb, A=0xFFFF)
 ; raw MSB-aligned 10-bit code values (val & 0xFFC0) for HDRProcessing's hdr10_packed420_cif10 compute shader.
-; Two pixels per thread: one uint32 luma word (Y0, Y1) + one uint32 chroma word (Cb, Cr) -> four uint32 stores.
+; (DSP-14) 2x2 pixel quad per thread (dispatched with 64x1 workgroups): one uint32 chroma load shared across both rows,
+; two uint32 luma loads, and two 128-bit coalesced <4 x i32> vector stores (with <2 x i32> edge fallback for odd widths).
 ;
 ;     struct P { uint w, h, lumaOff, lumaPitch, chromaOff, chromaPitch, dstPitch; };
 ;     kernel void p010_decode(constant P& p [[buffer(0)]], device const uint* src [[buffer(1)]], device uint* dst [[buffer(2)]],
@@ -19,8 +20,9 @@ entry:
   %ph = getelementptr inbounds i32, ptr addrspace(2) %p, i64 1
   %h = load i32, ptr addrspace(2) %ph, align 4
   %x = shl i32 %gx, 1
+  %y0 = shl i32 %gy, 1
   %inx = icmp ult i32 %x, %w
-  %iny = icmp ult i32 %gy, %h
+  %iny = icmp ult i32 %y0, %h
   %in = and i1 %inx, %iny
   br i1 %in, label %body, label %done
 
@@ -36,61 +38,95 @@ body:
   %pdp = getelementptr inbounds i32, ptr addrspace(2) %p, i64 6
   %dp = load i32, ptr addrspace(2) %pdp, align 4
 
-  %lrow = mul i32 %gy, %lp
-  %li0 = add i32 %lo, %lrow
-  %li = add i32 %li0, %gx
-  %lz = zext i32 %li to i64
-  %lptr = getelementptr inbounds i32, ptr addrspace(1) %src, i64 %lz
-  %l = load i32, ptr addrspace(1) %lptr, align 4
-
-  %cy = lshr i32 %gy, 1
-  %crow = mul i32 %cy, %cp
+  ; Shared chroma load for both rows y0 and y0+1 (4:2:0)
+  %crow = mul i32 %gy, %cp
   %ci0 = add i32 %co, %crow
   %ci = add i32 %ci0, %gx
   %cz = zext i32 %ci to i64
   %cptr = getelementptr inbounds i32, ptr addrspace(1) %src, i64 %cz
   %c = load i32, ptr addrspace(1) %cptr, align 4
 
-  %y0 = and i32 %l, 65472
-  %y1s = lshr i32 %l, 16
-  %y1 = and i32 %y1s, 65472
   %cb = and i32 %c, 65472
   %crs = lshr i32 %c, 16
   %cr = and i32 %crs, 65472
-
   %hi = or i32 %cb, -65536
-  %y0h = shl i32 %y0, 16
-  %lo0 = or i32 %cr, %y0h
 
-  %orow = mul i32 %gy, %dp
+  ; Row 0 luma load
+  %lrow0 = mul i32 %y0, %lp
+  %li00 = add i32 %lo, %lrow0
+  %li0 = add i32 %li00, %gx
+  %lz0 = zext i32 %li0 to i64
+  %lptr0 = getelementptr inbounds i32, ptr addrspace(1) %src, i64 %lz0
+  %l0 = load i32, ptr addrspace(1) %lptr0, align 4
+
+  %y00 = and i32 %l0, 65472
+  %y01s = lshr i32 %l0, 16
+  %y01 = and i32 %y01s, 65472
+  %y00h = shl i32 %y00, 16
+  %lo00 = or i32 %cr, %y00h
+
+  %orow0 = mul i32 %y0, %dp
   %x2 = shl i32 %x, 1
-  %obase = add i32 %orow, %x2
-
-  %o0z = zext i32 %obase to i64
+  %obase0 = add i32 %orow0, %x2
+  %o0z = zext i32 %obase0 to i64
   %o0p = getelementptr inbounds i32, ptr addrspace(1) %dst, i64 %o0z
-  store i32 %lo0, ptr addrspace(1) %o0p, align 4
-
-  %o1 = add i32 %obase, 1
-  %o1z = zext i32 %o1 to i64
-  %o1p = getelementptr inbounds i32, ptr addrspace(1) %dst, i64 %o1z
-  store i32 %hi, ptr addrspace(1) %o1p, align 4
 
   %x1 = add i32 %x, 1
-  %in1 = icmp ult i32 %x1, %w
-  br i1 %in1, label %pix1, label %done
+  %full2 = icmp ult i32 %x1, %w
+  br i1 %full2, label %row0_vec4, label %row0_vec2
 
-pix1:
-  %y1h = shl i32 %y1, 16
-  %lo1 = or i32 %cr, %y1h
-  %o2 = add i32 %obase, 2
-  %o2z = zext i32 %o2 to i64
-  %o2p = getelementptr inbounds i32, ptr addrspace(1) %dst, i64 %o2z
-  store i32 %lo1, ptr addrspace(1) %o2p, align 4
+row0_vec4:
+  %y01h = shl i32 %y01, 16
+  %lo01 = or i32 %cr, %y01h
+  %v0a = insertelement <4 x i32> undef, i32 %lo00, i32 0
+  %v0b = insertelement <4 x i32> %v0a, i32 %hi, i32 1
+  %v0c = insertelement <4 x i32> %v0b, i32 %lo01, i32 2
+  %v0d = insertelement <4 x i32> %v0c, i32 %hi, i32 3
+  store <4 x i32> %v0d, ptr addrspace(1) %o0p, align 16
+  br label %check_row1
 
-  %o3 = add i32 %obase, 3
-  %o3z = zext i32 %o3 to i64
-  %o3p = getelementptr inbounds i32, ptr addrspace(1) %dst, i64 %o3z
-  store i32 %hi, ptr addrspace(1) %o3p, align 4
+row0_vec2:
+  %e0a = insertelement <2 x i32> undef, i32 %lo00, i32 0
+  %e0b = insertelement <2 x i32> %e0a, i32 %hi, i32 1
+  store <2 x i32> %e0b, ptr addrspace(1) %o0p, align 8
+  br label %check_row1
+
+check_row1:
+  %y1 = add i32 %y0, 1
+  %iny1 = icmp ult i32 %y1, %h
+  br i1 %iny1, label %row1, label %done
+
+row1:
+  %li1 = add i32 %li0, %lp
+  %lz1 = zext i32 %li1 to i64
+  %lptr1 = getelementptr inbounds i32, ptr addrspace(1) %src, i64 %lz1
+  %l1 = load i32, ptr addrspace(1) %lptr1, align 4
+
+  %y10 = and i32 %l1, 65472
+  %y11s = lshr i32 %l1, 16
+  %y11 = and i32 %y11s, 65472
+  %y10h = shl i32 %y10, 16
+  %lo10 = or i32 %cr, %y10h
+
+  %obase1 = add i32 %obase0, %dp
+  %o1z = zext i32 %obase1 to i64
+  %o1p = getelementptr inbounds i32, ptr addrspace(1) %dst, i64 %o1z
+  br i1 %full2, label %row1_vec4, label %row1_vec2
+
+row1_vec4:
+  %y11h = shl i32 %y11, 16
+  %lo11 = or i32 %cr, %y11h
+  %v1a = insertelement <4 x i32> undef, i32 %lo10, i32 0
+  %v1b = insertelement <4 x i32> %v1a, i32 %hi, i32 1
+  %v1c = insertelement <4 x i32> %v1b, i32 %lo11, i32 2
+  %v1d = insertelement <4 x i32> %v1c, i32 %hi, i32 3
+  store <4 x i32> %v1d, ptr addrspace(1) %o1p, align 16
+  br label %done
+
+row1_vec2:
+  %e1a = insertelement <2 x i32> undef, i32 %lo10, i32 0
+  %e1b = insertelement <2 x i32> %e1a, i32 %hi, i32 1
+  store <2 x i32> %e1b, ptr addrspace(1) %o1p, align 8
   br label %done
 
 done:
@@ -107,6 +143,6 @@ done:
 !3 = !{}
 !4 = !{!5, !6, !7, !8}
 !5 = !{i32 0, !"air.buffer", !"air.buffer_size", i32 28, !"air.location_index", i32 0, i32 1, !"air.read", !"air.address_space", i32 2, !"air.arg_type_size", i32 28, !"air.arg_type_align_size", i32 4, !"air.arg_type_name", !"P", !"air.arg_name", !"p"}
-!6 = !{i32 1, !"air.buffer", !"air.location_index", i32 1, i32 1, !"air.read", !"air.address_space", i32 1, !"air.arg_type_size", i32 4, !"air.arg_type_align_size", i32 4, !"air.arg_type_name", !"uint", !"air.arg_name", !"src"}
-!7 = !{i32 2, !"air.buffer", !"air.location_index", i32 2, i32 1, !"air.read_write", !"air.address_space", i32 1, !"air.arg_type_size", i32 4, !"air.arg_type_align_size", i32 4, !"air.arg_type_name", !"uint", !"air.arg_name", !"dst"}
+!6 = !{i32 1, !"air.buffer", !"air.buffer_size", i32 4, !"air.location_index", i32 1, i32 1, !"air.read", !"air.address_space", i32 1, !"air.arg_type_size", i32 4, !"air.arg_type_align_size", i32 4, !"air.arg_type_name", !"uint", !"air.arg_name", !"src"}
+!7 = !{i32 2, !"air.buffer", !"air.buffer_size", i32 4, !"air.location_index", i32 2, i32 1, !"air.read_write", !"air.address_space", i32 1, !"air.arg_type_size", i32 4, !"air.arg_type_align_size", i32 4, !"air.arg_type_name", !"uint", !"air.arg_name", !"dst"}
 !8 = !{i32 3, !"air.thread_position_in_grid", !"air.arg_type_name", !"uint2", !"air.arg_name", !"gid"}

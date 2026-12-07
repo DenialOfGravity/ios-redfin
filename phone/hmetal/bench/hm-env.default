@@ -171,6 +171,18 @@ HM_PREWARM=1
 #HM_DEFER_NAME=hakios.metal.defer
 #HM_DEFER_THREAD=com.apple.coreanimation.
 
+# (DSP-14) HM_LUT_TEX=1 (default): read-only 131072-byte 16-bit LUT buffers in fragment shaders (CoreAnimation's
+# GammaLUTs, [[buffer(7)]] of edr_scale_* and fixed_frag_*) read through the texture cache (a 256x256 R16Uint view,
+# bit-exact) instead of divergent SSBO loads. Part of the stage cache's key (cache format 5). Roll back: HM_LUT_TEX=0.
+#HM_LUT_TEX=1
+# (DSP-14) HM_XR_RB=1 (default): extended-range surfaces ('w30r', '&w4a', 'b3a8') decoded to their RGBA16Float copy by
+# a full-screen draw (texture reads, render-backend writes) instead of the xr_decode compute kernel; a refused draw
+# falls back to the kernel. Roll back: HM_XR_RB=0.
+#HM_XR_RB=1
+# (DSP-14) HM_YCBCR_P010_RB=1 (default): 10-bit P010 video frames (format 543) unpacked to RGBA16Unorm by a full-screen
+# draw instead of the p010_decode compute kernel (DSP-13). Roll back: HM_YCBCR_P010_RB=0.
+#HM_YCBCR_P010_RB=1
+
 # (ws-hm-csdiff) HM_RD_DUMP=<dir>: the command stream as Mesa .rd files for cffdump / tools/agent/rd-summary.py (default
 # off). With it set, write a number N into <dir>/hm_<process>_<pid>.trigger to dump the next N submissions as
 # <dir>/hm_<process>_<pid>_submitNNNNN.rd; HM_RD_DUMP_BOS=all every BO of the process (default: those the submission
