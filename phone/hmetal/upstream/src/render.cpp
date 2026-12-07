@@ -577,11 +577,36 @@ struct ClearWords {
 
 uint32_t channelsOf(const FormatInfo& f) {
     switch (f.fmt6) {
-    case FMT6_8_UNORM: case FMT6_16_FLOAT: case FMT6_32_UINT: case FMT6_32_FLOAT: case FMT6_16_UNORM: case FMT6_16_UINT: case FMT6_16_SINT: return 1;
-    case FMT6_8_8_UNORM: case FMT6_16_16_FLOAT: case FMT6_32_32_FLOAT: return 2;
+    case FMT6_8_UNORM: case FMT6_8_SNORM: case FMT6_8_UINT: case FMT6_8_SINT: case FMT6_16_FLOAT: case FMT6_32_UINT: case FMT6_32_SINT:
+    case FMT6_32_FLOAT: case FMT6_16_UNORM: case FMT6_16_UINT: case FMT6_16_SINT: return 1;
+    case FMT6_8_8_UNORM: case FMT6_8_8_SNORM: case FMT6_8_8_UINT: case FMT6_8_8_SINT: case FMT6_16_16_FLOAT: case FMT6_16_16_UINT:
+    case FMT6_16_16_SINT: case FMT6_32_32_FLOAT: case FMT6_32_32_UINT: case FMT6_32_32_SINT: return 2;
     case FMT6_5_6_5_UNORM: case FMT6_11_11_10_FLOAT: return 3;
     default: return 4;
     }
+}
+
+bool intClearChannel(const FormatInfo& f, uint32_t channel, double c, uint32_t* out, std::string* why) {
+    if (f.element == kElemInt) {
+        if (c < -2147483648.0 || c > 2147483647.0 || c != std::floor(c)) {
+            if (why != nullptr) {
+                refuse(why, "a clear colour of " + std::to_string(c) + " in channel " + n(channel) + " of " + f.name +
+                                ": a signed integer target takes whole numbers -2147483648 to 2147483647");
+            }
+            return false;
+        }
+        *out = uint32_t(int32_t(c));
+        return true;
+    }
+    if (c < 0.0 || c > 4294967295.0 || c != std::floor(c)) {
+        if (why != nullptr) {
+            refuse(why, "a clear colour of " + std::to_string(c) + " in channel " + n(channel) + " of " + f.name +
+                            ": an integer target takes whole numbers 0 to 4294967295");
+        }
+        return false;
+    }
+    *out = uint32_t(c);
+    return true;
 }
 
 bool clearWords(const FormatInfo& f, const double colour[4], ClearWords* out, std::string* why) {
@@ -616,14 +641,22 @@ bool clearWords(const FormatInfo& f, const double colour[4], ClearWords* out, st
         out->ifmt = R2D_FLOAT32;
         for (uint32_t i = 0; i < channels; i++) out->value[i] = fui(float(colour[i]));
         return true;
-    case FMT6_32_UINT: case FMT6_32_32_32_32_UINT:
+    case FMT6_32_UINT: case FMT6_32_SINT: case FMT6_32_32_UINT: case FMT6_32_32_SINT: case FMT6_32_32_32_32_UINT: case FMT6_32_32_32_32_SINT:
         out->ifmt = R2D_INT32;
         for (uint32_t i = 0; i < channels; i++) {
-            const double c = colour[i];
-            if (c < 0.0 || c > 4294967295.0 || c != std::floor(c)) {
-                return refuse(why, "a clear colour of " + std::to_string(c) + " in channel " + n(i) + " of " + f.name + ": an integer target takes whole numbers 0 to 4294967295");
-            }
-            out->value[i] = uint32_t(c);
+            if (!intClearChannel(f, i, colour[i], &out->value[i], why)) return false;
+        }
+        return true;
+    case FMT6_16_16_UINT: case FMT6_16_16_SINT: case FMT6_16_16_16_16_UINT: case FMT6_16_16_16_16_SINT:
+        out->ifmt = R2D_INT16;
+        for (uint32_t i = 0; i < channels; i++) {
+            if (!intClearChannel(f, i, colour[i], &out->value[i], why)) return false;
+        }
+        return true;
+    case FMT6_8_8_8_8_UINT: case FMT6_8_8_8_8_SINT:
+        out->ifmt = R2D_INT8;
+        for (uint32_t i = 0; i < channels; i++) {
+            if (!intClearChannel(f, i, colour[i], &out->value[i], why)) return false;
         }
         return true;
     default:
@@ -2974,10 +3007,11 @@ bool gmemPlan(const RenderPass& pass, GmemPlan* plan, std::string* why, uint32_t
         const Texture& t = *a.texture;
         const FormatInfo& f = t.info();
         const std::string which = "colour attachment " + n(i) + " (" + f.name + " " + n(t.width()) + "x" + n(t.height()) + ")";
-        // (the formats the phone's GMEM test draws; another size or class is left in sysmem until one does)
+        // (the formats the phone's GMEM test draws; another size is left in sysmem until one does)
         if (t.samples() != 1 || f.depth || f.twoPlane || f.blockW != 1 || f.blockH != 1 || f.pvrtcBpp != 0 ||
-            (f.bytesPerPixel != 4 && f.bytesPerPixel != 8) || f.element != kElemFloat) {
-            return refuse(why, which + ": GMEM takes single-sampled 4- and 8-byte float formats");
+            (f.bytesPerPixel != 4 && f.bytesPerPixel != 8) ||
+            (f.element != kElemFloat && f.element != kElemUint && f.element != kElemInt)) {
+            return refuse(why, which + ": GMEM takes single-sampled 4- and 8-byte float or integer formats");
         }
         if (a.level >= t.levels()) return refuse(why, which + ": no such level");
         if (t.compressed() && !gmemUbwcOn()) return refuse(why, which + ": compressed (HM_GMEM_UBWC=1: its tiles loaded and stored through its flags)");
@@ -3131,6 +3165,27 @@ bool gmemClearWords(const FormatInfo& f, const double rgba[4], uint32_t out[4]) 
         out[1] = halfOf(float(rgba[2])) | halfOf(float(rgba[3])) << 16;
         return true;
     }
+    if (f.element == kElemUint || f.element == kElemInt) {
+        const uint32_t channels = channelsOf(f);
+        uint32_t u[4] = {};
+        for (uint32_t c = 0; c < channels; c++) {
+            if (!intClearChannel(f, c, rgba[c], &u[c], nullptr)) return false;
+        }
+        switch (f.fmt6) {
+        case FMT6_32_UINT: case FMT6_32_SINT: case FMT6_32_32_UINT: case FMT6_32_32_SINT:
+            for (uint32_t c = 0; c < channels; c++) out[c] = u[c];
+            return true;
+        case FMT6_16_16_UINT: case FMT6_16_16_SINT: case FMT6_16_16_16_16_UINT: case FMT6_16_16_16_16_SINT:
+            out[0] = (u[0] & 0xffffu) | ((u[1] & 0xffffu) << 16);
+            out[1] = (u[2] & 0xffffu) | ((u[3] & 0xffffu) << 16);
+            return true;
+        case FMT6_8_8_8_8_UINT: case FMT6_8_8_8_8_SINT:
+            out[0] = (u[0] & 0xffu) | ((u[1] & 0xffu) << 8) | ((u[2] & 0xffu) << 16) | ((u[3] & 0xffu) << 24);
+            return true;
+        default:
+            return false;
+        }
+    }
     return false;
 }
 
@@ -3236,7 +3291,7 @@ void encodeGmem(pm4::Stream& stream, const RenderPass& pass, const GmemPlan& pla
             regs(stream, REG_A6XX_RB_BLIT_FLAG_DST, {0, 0, 0});
         }
         reg(stream, REG_A6XX_RB_BLIT_BASE_GMEM, plan.base[i]);
-        reg(stream, REG_A6XX_RB_BLIT_INFO, rbBlitInfo(type, false));
+        reg(stream, REG_A6XX_RB_BLIT_INFO, rbBlitInfo(type, f.element != kElemFloat));
         event(stream, BLIT);
     };
     auto blitDepth = [&](a6xx_blit_event_type type) {
@@ -3393,8 +3448,9 @@ void encodeGmem(pm4::Stream& stream, const RenderPass& pass, const GmemPlan& pla
             // a Clear in the tile (clear_gmem_attachment): the base format, the colour, all four components
             for (uint32_t i = 0; clearWords != nullptr && i < kMaxColorOutputs; i++) {
                 if (!((clear >> i) & 1)) continue;
-                reg(stream, REG_A6XX_RB_BLIT_DST_INFO, rbBlitDstInfo(colorFmt(attachmentOf(pass, i).texture->info()), TILE6_LINEAR, WZYX));
-                reg(stream, REG_A6XX_RB_BLIT_INFO, rbBlitInfo(BLIT_EVENT_CLEAR, false, 0xf));
+                const FormatInfo& cf = attachmentOf(pass, i).texture->info();
+                reg(stream, REG_A6XX_RB_BLIT_DST_INFO, rbBlitDstInfo(colorFmt(cf), TILE6_LINEAR, WZYX));
+                reg(stream, REG_A6XX_RB_BLIT_INFO, rbBlitInfo(BLIT_EVENT_CLEAR, cf.element != kElemFloat, 0xf));
                 reg(stream, REG_A6XX_RB_BLIT_BASE_GMEM, plan.base[i]);
                 reg(stream, REG_A6XX_RB_UNKNOWN_88D0, 0);
                 regs(stream, REG_A6XX_RB_BLIT_CLEAR_COLOR_DW0, {clearWords[i][0], clearWords[i][1], clearWords[i][2], clearWords[i][3]});
@@ -5434,9 +5490,16 @@ bool CommandBuffer::draw(const Program& program, const RenderPass& passGiven, co
         } else if (gmem && tuning_) {
             const uint32_t last = queue_.lastDraws(kind, ordinal);
             const uint32_t cls = last <= 1 ? 0 : last < 16 ? 1 : last < 64 ? 2 : last < 128 ? 3 : 4;
+            bool hasIntColor = false;
+            for (uint32_t i = 0; i < kMaxColorOutputs; i++) {
+                const Texture* t = i == 0 ? pass.color0 : pass.more[i - 1].texture;
+                if (t != nullptr && t->info().element != kElemFloat) hasIntColor = true;
+            }
+            const bool intFbSmall = program.fs.fbRead != 0 && hasIntColor && pass.color0 != nullptr && !pass.color0->compressed() &&
+                                    (plan.tiles() <= 8 || memlessLift) && last >= 2;
             const bool fbReadSmall = render::gmemFbreadOn() && program.fs.fbRead != 0 &&
                                      pass.color0 != nullptr && !pass.color0->compressed() && plan.tiles() <= 8;
-            if (gmemAuto_ && last <= 5 && !fbReadSmall) {
+            if (gmemAuto_ && last <= 5 && !fbReadSmall && !intFbSmall) {
                 gmem = false;
                 gmemWhy_ = "auto: its like had " + std::to_string(last) + " draws last time (5 or fewer: sysmem)";
             } else {
