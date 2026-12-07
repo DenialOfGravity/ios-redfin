@@ -5,3 +5,7 @@ Hints from working sessions, not verified documentation: each entry says what wa
 ### L1 · 2026-12-07 19:46 · DSP-14/owner · rdsp13a (1BD0A572) · observed
 On Apple AGX, MTLTextureDescriptor.rotation (1..3) rotates render-target rasterization only while shader sampling (setFragmentTexture:) reads the unrotated IOSurface in unrotated IOSurface UVs; turned HakiosMetalTextures must flush pending turned draws into _turnedSurface and bind _turnedSurface when sampled
 Evidence: backboardd-2422.hmt C 1406 P 8/9 Brightness Slider UVs (206..918/1125, 1245..1452/2436) & frame 1648 CC close; fixed in f2b5e542
+
+### L2 · 2026-12-07 19:46 · DSP-14/owner · rdsp13a (1BD0A572) · observed
+CoreAnimation GammaLUTs ([[buffer(7)]], 131072 B = 2x[32768xhalf]) executes 6 divergent 16-bit SSBO loads/px (~24.45 ms/draw on A620 UCHE ldib in edr_scale_lph); lowering before ir3_finalize_nir (prior to ir3-ssbo-subdword widening) to a 256x256 FMT6_16_UINT TP txf/isam texture fetch eliminates all SSBO descriptors and caches LUT reads in TP L1 bit-identically
+Evidence: bbd-hm.log HM_PROF=2 edr_scale_lph 24.45ms + compiler_test/render_test dsp14_gamma_lut_* 420/420 A635+A620; f2b5e542
