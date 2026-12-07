@@ -950,7 +950,10 @@ void CommandBuffer::finish(Status s, bool recycle) {
         queue_.giveSlabs(&slabs_);   // (done with: the GPU has finished with this buffer, or never had it)
         keptAny_.clear();
         xrDecoded_.clear();   // (GPU-16) release XR copy refs so xrDecodeReuse reuses slots in place
-        if ((Texture::ycbcrSync() & 1) != 0) ycDecoded_.clear();
+        if ((Texture::ycbcrSync() & 1) != 0) {
+            for (auto& kv : ycDecoded_) Texture::recycleYcCopy(std::move(kv.second));
+            ycDecoded_.clear();
+        }
     }
     for (auto& h : handlers_) {
         h(*this);

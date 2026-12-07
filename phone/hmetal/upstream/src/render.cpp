@@ -4022,6 +4022,67 @@ private:
 bool xrGpuOn();
 }  // namespace
 
+void CommandBuffer::recordXrDrawn(const Texture& dst, const std::shared_ptr<void>& targetVoid) {
+    std::shared_ptr<Texture::XrTarget> x = std::static_pointer_cast<Texture::XrTarget>(targetVoid);
+    const uint64_t at = x->drew();
+    keepAlive(x);
+    bool found = false;
+    for (auto& [key, rec] : xrDrawn_) {
+        if (key == x.get()) {
+            XrDrawn* d = static_cast<XrDrawn*>(rec.get());
+            d->at = at;
+            d->w = std::max(d->w, dst.width());   // (redfin hm-int5) another texture of the same surface
+            d->h = std::max(d->h, dst.height());
+            found = true;
+        }
+    }
+    if (!found) {
+        Texture::xrLocalWrite();   // (redfin xrreuse) a pass or blit wrote an extended-range target
+        auto rec = std::make_shared<XrDrawn>();
+        rec->source = Texture::byResourceId(dst.resourceId());
+        rec->target = x;
+        rec->at = at;
+        rec->w = dst.width();
+        rec->h = dst.height();
+        if (xrDrawn_.empty() && Texture::xrWriteBackMode() != 0) {
+            addCompletedHandler([](CommandBuffer& cb) {
+                if (cb.status() != kCompleted) return;
+                for (auto& [key, r] : cb.xrDrawn_) {
+                    const XrDrawn* d = static_cast<const XrDrawn*>(r.get());
+                    if (d->source == nullptr) continue;
+                    if (d->gpu) {   // (redfin hm-int5) HM_XR_WB=gpu: the rows were written by this buffer's xr_encode
+                        xrEncodeVerify(*d);
+                        d->target->settled(d->at);
+                        continue;
+                    }
+                    if (!xrWbSyncOn()) {
+                        XrWriteBacks::the().post(*d);
+                        continue;
+                    }
+                    // (redfin hmv10) HM_XR_WB_SYNC: here, before the buffer's own handlers
+                    const uint64_t t0 = cb.queue_.gpu().transport().nowNs();
+                    {
+                        std::lock_guard<std::mutex> w(d->target->wb);
+                        d->source->xrWriteBack(*d->target, d->w, d->h);
+                    }
+                    d->target->settled(d->at);
+                    const uint64_t us = (cb.queue_.gpu().transport().nowNs() - t0) / 1000;
+                    gXrStats[8]++;
+                    gXrStats[9] += us;
+                    static std::atomic<uint32_t> said{0};
+                    if (us > 8000 && said.fetch_add(1) < 40) {
+                        render::notify("XR write-back of surface " + render::n(d->source->surface()) + " (" + render::n(d->source->width()) +
+                                       "x" + render::n(d->source->height()) + ") on the completion thread: " + render::n(uint32_t(us / 1000)) +
+                                       " ms (HM_XR_WB_SYNC)");
+                    }
+                }
+                cb.xrDrawn_.clear();
+            });
+        }
+        xrDrawn_.emplace_back(x.get(), rec);
+    }
+}
+
 bool CommandBuffer::xrRedirect(const RenderPass& given, RenderPass* out, const RenderPass** use, std::string* why) {
     *use = &given;
     auto xrOf = [](const Texture* t) { return t != nullptr && t->info().xr != 0; };
@@ -4057,63 +4118,7 @@ bool CommandBuffer::xrRedirect(const RenderPass& given, RenderPass* out, const R
                 if (x == nullptr) return false;
             }
         }
-        const uint64_t at = x->drew();
-        keepAlive(x);
-        bool found = false;
-        for (auto& [key, rec] : xrDrawn_) {
-            if (key == x.get()) {
-                XrDrawn* d = static_cast<XrDrawn*>(rec.get());
-                d->at = at;
-                d->w = std::max(d->w, t->width());   // (redfin hm-int5) another texture of the same surface
-                d->h = std::max(d->h, t->height());
-                found = true;
-            }
-        }
-        if (!found) {
-            Texture::xrLocalWrite();   // (redfin xrreuse) a pass drew into an extended-range target
-            auto rec = std::make_shared<XrDrawn>();
-            rec->source = Texture::byResourceId(t->resourceId());
-            rec->target = x;
-            rec->at = at;
-            rec->w = t->width();
-            rec->h = t->height();
-            if (xrDrawn_.empty() && Texture::xrWriteBackMode() != 0) {
-                addCompletedHandler([](CommandBuffer& cb) {
-                    if (cb.status() != kCompleted) return;
-                    for (auto& [key, r] : cb.xrDrawn_) {
-                        const XrDrawn* d = static_cast<const XrDrawn*>(r.get());
-                        if (d->source == nullptr) continue;
-                        if (d->gpu) {   // (redfin hm-int5) HM_XR_WB=gpu: the rows were written by this buffer's xr_encode
-                            xrEncodeVerify(*d);
-                            d->target->settled(d->at);
-                            continue;
-                        }
-                        if (!xrWbSyncOn()) {
-                            XrWriteBacks::the().post(*d);
-                            continue;
-                        }
-                        // (redfin hmv10) HM_XR_WB_SYNC: here, before the buffer's own handlers
-                        const uint64_t t0 = cb.queue_.gpu().transport().nowNs();
-                        {
-                            std::lock_guard<std::mutex> w(d->target->wb);
-                            d->source->xrWriteBack(*d->target, d->w, d->h);
-                        }
-                        d->target->settled(d->at);
-                        const uint64_t us = (cb.queue_.gpu().transport().nowNs() - t0) / 1000;
-                        gXrStats[8]++;
-                        gXrStats[9] += us;
-                        static std::atomic<uint32_t> said{0};
-                        if (us > 8000 && said.fetch_add(1) < 40) {
-                            render::notify("XR write-back of surface " + render::n(d->source->surface()) + " (" + render::n(d->source->width()) +
-                                           "x" + render::n(d->source->height()) + ") on the completion thread: " + render::n(uint32_t(us / 1000)) +
-                                           " ms (HM_XR_WB_SYNC)");
-                        }
-                    }
-                    cb.xrDrawn_.clear();
-                });
-            }
-            xrDrawn_.emplace_back(x.get(), rec);
-        }
+        recordXrDrawn(*t, x);
         t = t->xrRenderView(*x);   // (redfin hm-int5) the companion, or this texture's region of its surface's
         return true;
     };
@@ -5858,6 +5863,70 @@ bool CommandBuffer::draw(const Program& program, const RenderPass& passGiven, co
 bool CommandBuffer::blit(const Texture& src, uint32_t srcLevel, render::BlitRect s, const Texture& dst, uint32_t dstLevel, render::BlitRect d, bool linear,
                          const render::Options& options) {
     memlessDemote(&src);   // (redfin memless)
+    // (DSP-14) Extended-range ('b3a8' / 'w30r' / '&w4a') rotated/copied blits go through their RGBA16Float companions,
+    // decoded on the GPU beforehand when reading an unsettled surface and written back by xrEncodeAppend at commit.
+    if (src.info().xr != 0 || dst.info().xr != 0) {
+        std::string why;
+        const Texture* srcUse = &src;
+        const Texture* dstUse = &dst;
+        std::shared_ptr<Texture::XrTarget> srcX, dstX;
+        if (src.info().xr != 0) {
+            if (srcLevel != 0) return refuseWork(std::string("a ") + src.info().name + " blit source at mip level " + render::n(srcLevel));
+            srcX = src.xrLive();
+            if (srcX == nullptr) {
+                std::shared_ptr<const Texture> srcRef;
+                bool gpuLoad = false;
+                if (xrGpuOn() && hasCompiler() && src.bytesPerRow() % 4 == 0 && src.buffer() != nullptr && !src.compressed()) {
+                    srcRef = Texture::byResourceId(src.resourceId());
+                    gpuLoad = srcRef != nullptr;
+                }
+                srcX = src.xrTarget(queue_.gpu(), !gpuLoad, &why);
+                if (srcX == nullptr) return refuseWork(why);
+                if (gpuLoad && !srcX->live()) {
+                    if (srcX->tex->width() == src.width() && srcX->tex->height() == src.height() && srcX->tex->bytesPerRow() % 8 == 0) {
+                        XrLate l;
+                        l.source = std::move(srcRef);
+                        l.copy = srcX->tex;
+                        l.isTarget = true;
+                        xrLate_.push_back(std::move(l));
+                    } else {
+                        srcX = src.xrTarget(queue_.gpu(), true, &why);
+                        if (srcX == nullptr) return refuseWork(why);
+                    }
+                }
+            }
+            keepAlive(srcX);
+            srcUse = src.xrRenderView(*srcX);
+        }
+        if (dst.info().xr != 0) {
+            if (dstLevel != 0) return refuseWork(std::string("a ") + dst.info().name + " blit destination at mip level " + render::n(dstLevel));
+            const bool fullOverwrite = (d.x == 0 && d.y == 0 && d.w == dst.width() && d.h == dst.height());
+            std::shared_ptr<const Texture> dstRef;
+            bool gpuLoad = false;
+            if (!fullOverwrite && xrGpuOn() && hasCompiler() && dst.bytesPerRow() % 4 == 0 && dst.buffer() != nullptr && !dst.compressed()) {
+                dstRef = Texture::byResourceId(dst.resourceId());
+                gpuLoad = dstRef != nullptr;
+            }
+            dstX = dst.xrTarget(queue_.gpu(), !fullOverwrite && !gpuLoad, &why);
+            if (dstX == nullptr) return refuseWork(why);
+            if (gpuLoad && !dstX->live()) {
+                if (dstX->tex->width() == dst.width() && dstX->tex->height() == dst.height() && dstX->tex->bytesPerRow() % 8 == 0) {
+                    XrLate l;
+                    l.source = std::move(dstRef);
+                    l.copy = dstX->tex;
+                    l.isTarget = true;
+                    xrLate_.push_back(std::move(l));
+                } else {
+                    dstX = dst.xrTarget(queue_.gpu(), true, &why);
+                    if (dstX == nullptr) return refuseWork(why);
+                }
+            }
+            dstUse = dst.xrRenderView(*dstX);
+        }
+        const bool ok = blitInto(*srcUse, srcLevel, s, *dstUse, dstLevel, d, linear, options);
+        if (ok && dstX != nullptr) recordXrDrawn(dst, dstX);
+        return ok;
+    }
     // A compressed texture's rows are its truth (Texture::staging): a copy reads them and writes them, and a draw that
     // samples it after one wrote copies them into the compressed layout first (freshen)
     if (src.staging() != nullptr || dst.staging() != nullptr) {
@@ -6524,7 +6593,7 @@ std::shared_ptr<CommandBuffer> CommandBuffer::ycbcrDecodeDeferred() {
         const bool isP010 = (yc.planes == 2);
         const CompiledKernel* yk = isP010 ? p010Kernel() : ycKernel();
         if (yk == nullptr) continue;
-        if (src.buffer() == nullptr || dst.buffer() == nullptr || dst.compressed() || dst.bytesPerRow() % 4 != 0 || dst.width() < src.width() ||
+        if (src.buffer() == nullptr || dst.buffer() == nullptr || dst.compressed() || dst.bytesPerRow() % (isP010 ? 16 : 4) != 0 || dst.width() < src.width() ||
             dst.height() < src.height() || yc.matrix == 0) {
             continue;
         }
@@ -6554,9 +6623,9 @@ std::shared_ptr<CommandBuffer> CommandBuffer::ycbcrDecodeDeferred() {
         b[0] = Binding{pre->paramsYc_.get(), at};
         b[1] = Binding{src.buffer().get(), base};
         b[2] = Binding{dst.buffer().get(), dstOff};
-        const uint32_t local[3] = {8, 8, 1};
-        const uint32_t groups[3] = {isP010 ? (((src.width() + 1) / 2 + 7) / 8) : (((src.width() + 3) / 4 + 7) / 8),
-                                    (src.height() + 7) / 8, 1};
+        const uint32_t local[3] = {isP010 ? 64u : 8u, isP010 ? 1u : 8u, 1u};
+        const uint32_t groups[3] = {isP010 ? (((src.width() + 1) / 2 + 63) / 64) : (((src.width() + 3) / 4 + 7) / 8),
+                                    isP010 ? ((src.height() + 1) / 2) : ((src.height() + 7) / 8), 1u};
         if (!pre->dispatch(yk->kernel, groups, local, b)) {
             static std::atomic<uint32_t> said{0};
             if (said.fetch_add(1) < 8) render::notify("HM_YCBCR: ycbcr_decode dispatch refused (" + pre->error() + "); converted on the processor");

@@ -3644,7 +3644,16 @@ HM_B3A8_EDITS = [
      '\t\t}\n'),
 ]
 
+HM_B3A8_ROT_EDITS = [
+    # (DSP-14) Allow rotated 'b3a8' (2-plane RGB10A8_2P_XR10) and XR ('w30r'/'&w4a') surfaces in the turned-framebuffer path.
+    # Upright wraps the surface via hm_new_iosurface_tex (passing 'b3a8' plane 1 A8 offset/pitch); drawn uses RGBA16Float
+    # (matching XrTarget's companion format) and CommandBuffer::blit rotates drawn <-> upright's companion + xr_encode.
+    ('\t\tif (rotation >= 1 && rotation <= 3 && IOSurfaceGetPlaneCount(surface) <= 1 && plane == 0) {\n\t\t\tconst BOOL quarter = rotation != 2;\n\t\t\tconst size_t sw = IOSurfaceGetWidth(surface), sh = IOSurfaceGetHeight(surface);\n\n\t\t\tif (quarter ? ([descriptor width] == sh && [descriptor height] == sw) : ([descriptor width] == sw && [descriptor height] == sh)) {\n\t\t\t\thakios_metal_texture *upright = hakios_metal_texture_new_iosurface(_gpu, IOSurfaceGetID(surface), 0, (unsigned)[descriptor pixelFormat],\n\t\t\t\t\t\t\t\t\t\t\t\t   (unsigned)sw, (unsigned)sh,\n\t\t\t\t\t\t\t\t\t\t\t\t   (unsigned)(MTLTextureUsageShaderRead | MTLTextureUsageRenderTarget));\n\t\t\t\thakios_metal_texture *drawn = upright == NULL ? NULL :\n\t\t\t\t\t\t\t      hakios_metal_texture_new_levels(_gpu, 2, (unsigned)[descriptor pixelFormat], (unsigned)[descriptor width],\n\t\t\t\t\t\t\t\t\t\t\t      (unsigned)[descriptor height], 1,\n\t\t\t\t\t\t\t\t\t\t\t      (unsigned)(MTLTextureUsageShaderRead | MTLTextureUsageRenderTarget));\n',
+     '\t\tif (rotation >= 1 && rotation <= 3 && (IOSurfaceGetPlaneCount(surface) <= 1 || (hm_ca_b3a8_on() && hm_b3a8_surface(surface))) && plane == 0) {\n\t\t\tconst BOOL quarter = rotation != 2;\n\t\t\tconst size_t sw = IOSurfaceGetWidth(surface), sh = IOSurfaceGetHeight(surface);\n\n\t\t\tif (quarter ? ([descriptor width] == sh && [descriptor height] == sw) : ([descriptor width] == sw && [descriptor height] == sh)) {\n\t\t\t\tMTLTextureDescriptor *upDesc = [[descriptor copy] autorelease];\n\t\t\t\t[upDesc setWidth:sw];\n\t\t\t\t[upDesc setHeight:sh];\n\t\t\t\tconst MTLPixelFormat pf = [descriptor pixelFormat];\n\t\t\t\tconst BOOL isXr = (pf == (MTLPixelFormat)550 || pf == (MTLPixelFormat)551 || pf == (MTLPixelFormat)552 ||\n\t\t\t\t\t\t   pf == (MTLPixelFormat)553 || pf == (MTLPixelFormat)554 || pf == (MTLPixelFormat)555);\n\t\t\t\tconst unsigned drawnFmt = isXr ? (unsigned)MTLPixelFormatRGBA16Float : (unsigned)pf;\n\t\t\t\thakios_metal_texture *upright = hm_new_iosurface_tex(_gpu, surface, 0, upDesc,\n\t\t\t\t\t\t\t\t\t     MTLTextureUsageShaderRead | MTLTextureUsageRenderTarget);\n\t\t\t\thakios_metal_texture *drawn = upright == NULL ? NULL :\n\t\t\t\t\t\t\t      hakios_metal_texture_new_levels(_gpu, 2, drawnFmt, (unsigned)[descriptor width],\n\t\t\t\t\t\t\t\t\t      (unsigned)[descriptor height], 1,\n\t\t\t\t\t\t\t\t\t      (unsigned)(MTLTextureUsageShaderRead | MTLTextureUsageRenderTarget));\n'),
+]
+
 EDITS += HM_B3A8_EDITS   # (ws-hm-alib) HM_CA_B3A8
+EDITS += HM_B3A8_ROT_EDITS   # (DSP-14) rotated 'b3a8' and XR framebuffers
 
 
 # ---- (redfin hm-trace) HM_TRACE=1/2: per command buffer and per draw trace, first-use events, hitches -------------------

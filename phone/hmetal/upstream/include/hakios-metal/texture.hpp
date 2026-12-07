@@ -536,6 +536,8 @@ public:
     // the copy a draw samples: the last one decoded, if it is of the surface's GEN (DECODE false), else one no buffer in
     // flight holds, to be decoded at commit (DECODE true, GEN the generation it will hold)
     std::shared_ptr<Texture> ycbcrCopyFor(Gpu& gpu, bool* decode, uint64_t* gen, std::string* why) const;
+    // (DSP-14) return an idle decoded YCbCr copy to the per-Gpu reuse pool when its last ref drops
+    static void recycleYcCopy(std::shared_ptr<Texture> copy);
     // a decode of GEN into COPY was sent (or done on the processor): later draws take COPY without decoding
     void ycbcrDone(const std::shared_ptr<Texture>& copy, uint64_t gen) const;
     // the processor's decode into COPY (the GPU's fallback): the same integers as the kernel, bit for bit

@@ -9221,3 +9221,108 @@ TEST(gpu01_a_binned_pass_keeps_the_lean_memoryless_bins) {
     }
     CHECK_EQ(coordsWrong(*t), 0u);
 }
+
+// (DSP-14) Rotated 'b3a8' (RGB10A8_2P_XR10) framebuffer blit: drawn (RGBA16Float 64x16) -> upright ('b3a8' 16x64,
+// rotation 3) writes plane 0 XR10 codes and plane 1 A8 alpha via companion + xrWriteBack, and the reverse blit reads
+// them back cleanly.
+TEST(dsp14_b3a8_two_plane_surface_rotated_blit_writes_and_reads_xr_and_alpha) {
+    CommandBuffer::setXrGpuForTesting(0);
+    struct Back { ~Back() { CommandBuffer::setXrGpuForTesting(-1); } } back;
+    Rig r;
+    r.fake->addSurface(71, 16, 64, 64, 0x62336138u, 0, 2);   // 'b3a8' 16x64 (plane 0: 64*64=4096, plane 1 at +4096)
+    TextureDesc du;
+    du.format = PixelFormat::kRGB10A8_2P_XR10;
+    du.width = 16;
+    du.height = 64;
+    du.usage = kTextureUsageRead | kTextureUsageRenderTarget;
+    const Texture::SurfacePlane alphaPlane{4096, 64};
+    std::string why;
+    auto upright = Texture::wrapSurface(*r.gpu, 71, du, &why, &alphaPlane);
+    CHECK(upright != nullptr);
+    if (upright == nullptr) { std::printf("       %s\n", why.c_str()); return; }
+
+    auto drawn = target(r, 64, 16, kTextureUsageRead | kTextureUsageRenderTarget, PixelFormat::kRGBA16Float);
+    auto cb0 = clearOnce(r, clearPass(drawn.get(), 0.25, 0.5, 1.0, 0.5));
+    CHECK(cb0->status() == CommandBuffer::kCompleted);
+
+    render::Options rot3;
+    rot3.rotate2d = 3;
+    auto cb1 = r.queue->commandBuffer();
+    CHECK(cb1->blit(*drawn, 0, render::BlitRect{0, 0, 64, 16}, *upright, 0, render::BlitRect{0, 0, 16, 64}, false, rot3));
+    cb1->commit();
+    cb1->waitUntilCompleted();
+    CHECK(cb1->status() == CommandBuffer::kCompleted);
+
+    // Plane 0: R=0.25->512, G=0.5->639, B=1.0->894; Plane 1: A=0.5->128
+    const uint32_t word = 894u | (639u << 10) | (512u << 20);
+    uint8_t want[4];
+    memcpy(want, &word, 4);
+    CHECK(allPixels(*upright, want, 4));
+    const uint8_t* aPlane = static_cast<const uint8_t*>(upright->buffer()->contents()) + alphaPlane.offset;
+    uint32_t badA = 0;
+    for (uint32_t y = 0; y < 64; y++) {
+        for (uint32_t x = 0; x < 16; x++) {
+            const int diff = int(aPlane[y * alphaPlane.rowBytes + x]) - 128;
+            if (diff < -1 || diff > 1) badA++;
+        }
+    }
+    CHECK_EQ(badA, 0u);
+
+    // Reverse rotated blit: upright ('b3a8' 16x64) -> drawn2 (RGBA16Float 64x16, rotation 1)
+    auto drawn2 = target(r, 64, 16, kTextureUsageRead | kTextureUsageRenderTarget, PixelFormat::kRGBA16Float);
+    render::Options rot1;
+    rot1.rotate2d = 1;
+    auto cb2 = r.queue->commandBuffer();
+    CHECK(cb2->blit(*upright, 0, render::BlitRect{0, 0, 16, 64}, *drawn2, 0, render::BlitRect{0, 0, 64, 16}, false, rot1));
+    cb2->commit();
+    cb2->waitUntilCompleted();
+    CHECK(cb2->status() == CommandBuffer::kCompleted);
+    const uint16_t* px = static_cast<const uint16_t*>(drawn2->contents());
+    // Quantized round-trip: (512-384)/510=0.25098 (0x3404), (639-384)/510=0.5 (0x3800), (894-384)/510=1.0 (0x3c00), 128/255=0.50196 (0x3804)
+    CHECK_EQ(px[0], 0x3404u);
+    CHECK_EQ(px[1], 0x3800u);
+    CHECK_EQ(px[2], 0x3c00u);
+    CHECK_EQ(px[3], 0x3804u);
+    CHECK_EQ(r.fake->stats().faults, 0u);
+}
+
+// (DSP-14) Per-Gpu YCbCr decoded copy pool reuses the same RGBA16Unorm BO across distinct P010 wrapper textures
+// (HDRProcessing creates a fresh MTLTexture per frame).
+TEST(dsp14_p010_two_plane_surface_ycbcr_copy_pool_reuses_bo) {
+    Rig r;
+    r.fake->addSurface(72, 64, 16, 128, 0x78343230u, 0, 2);   // 'x420' 64x16 P010 (Y: 2048 B, UV at 2048: 1024 B)
+    Texture::Ycbcr yc;
+    yc.lumaOffset = 0;
+    yc.lumaRow = 128;
+    yc.chromaOffset = 2048;
+    yc.chromaRow = 128;
+    yc.matrix = 2;
+    yc.full = false;
+    yc.planes = 2;
+
+    uint64_t addr1 = 0;
+    {
+        std::string why;
+        auto t1 = Texture::wrapSurfaceYcbcr(*r.gpu, 72, 64, 16, yc, &why);
+        CHECK(t1 != nullptr);
+        if (t1 == nullptr) return;
+        bool dec = false;
+        uint64_t gen = 0;
+        auto c1 = t1->ycbcrCopyFor(*r.gpu, &dec, &gen, &why);
+        CHECK(c1 != nullptr && dec);
+        if (c1 == nullptr) return;
+        addr1 = c1->gpuAddress();
+        CHECK(addr1 != 0);
+    }
+    // t1 and c1 dropped -> c1 recycled into gYcPool
+    std::string why;
+    auto t2 = Texture::wrapSurfaceYcbcr(*r.gpu, 72, 64, 16, yc, &why);
+    CHECK(t2 != nullptr);
+    if (t2 == nullptr) return;
+    bool dec2 = false;
+    uint64_t gen2 = 0;
+    auto c2 = t2->ycbcrCopyFor(*r.gpu, &dec2, &gen2, &why);
+    CHECK(c2 != nullptr && dec2);
+    if (c2 == nullptr) return;
+    CHECK_EQ(c2->gpuAddress(), addr1);
+}

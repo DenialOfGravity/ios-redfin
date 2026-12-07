@@ -1180,6 +1180,9 @@ std::shared_ptr<Texture> Texture::adopt(Texture* t) {
             std::lock_guard<std::mutex> g2(gIdLock);
             gTextures.erase(id);
         }
+        for (int i = 0; i < kYcSlots; i++) {
+            if (x->ycCopy_[i] != nullptr) Texture::recycleYcCopy(std::move(x->ycCopy_[i]));
+        }
         delete x;
     });
     gTextures[id] = s;
@@ -2154,6 +2157,92 @@ void Texture::ycbcrCopyStats(uint64_t out[4]) {
     out[3] = 0;
 }
 
+// (DSP-14) Per-Gpu reusable pool for YCbCr decoded copy textures (RGBA16Unorm / RGBA8Unorm).
+// HDRProcessing wraps each incoming P010 IOSurface in a fresh MTLTexture per frame; without a pool, every frame
+// allocates and frees a 16.6 MB RGBA16Unorm BO (~3.3 ms kernel gem-new/frame, ~150 MB pool churn).
+namespace {
+struct YcPoolEntry {
+    const Gpu* gpu = nullptr;
+    PixelFormat format = PixelFormat::kRGBA8Unorm;
+    uint32_t width = 0, height = 0;
+    uint64_t bytes = 0;
+    std::shared_ptr<Texture> tex;
+};
+std::mutex gYcPoolLock;
+std::vector<YcPoolEntry> gYcPool;
+uint64_t gYcPoolBytes = 0;
+constexpr size_t kYcPoolMaxEntries = 6;
+constexpr uint64_t kYcPoolMaxBytes = 96ull << 20;
+
+std::shared_ptr<Texture> takeYcCopyFromPool(const Gpu& gpu, PixelFormat fmt, uint32_t w, uint32_t h) {
+    std::lock_guard<std::mutex> g(gYcPoolLock);
+    for (auto it = gYcPool.begin(); it != gYcPool.end(); ++it) {
+        if (it->gpu == &gpu && it->format == fmt && it->width == w && it->height == h && it->tex.use_count() == 1) {
+            std::shared_ptr<Texture> out = std::move(it->tex);
+            gYcPoolBytes -= it->bytes;
+            gYcPool.erase(it);
+            return out;
+        }
+    }
+    return nullptr;
+}
+
+uint64_t purgeYcCopyPool(uint64_t maxBytes) {
+    std::vector<std::shared_ptr<Texture>> drop;
+    uint64_t freed = 0;
+    {
+        std::lock_guard<std::mutex> g(gYcPoolLock);
+        while (!gYcPool.empty() && gYcPoolBytes > maxBytes) {
+            freed += gYcPool.front().bytes;
+            gYcPoolBytes -= gYcPool.front().bytes;
+            drop.push_back(std::move(gYcPool.front().tex));
+            gYcPool.erase(gYcPool.begin());
+        }
+    }
+    return freed;
+}
+}  // namespace
+
+void forgetYcCopyPool(const Gpu* gpu) {
+    std::vector<std::shared_ptr<Texture>> drop;
+    {
+        std::lock_guard<std::mutex> g(gYcPoolLock);
+        for (auto it = gYcPool.begin(); it != gYcPool.end();) {
+            if (it->gpu == gpu) {
+                gYcPoolBytes -= it->bytes;
+                drop.push_back(std::move(it->tex));
+                it = gYcPool.erase(it);
+            } else {
+                ++it;
+            }
+        }
+    }
+}
+
+void Texture::recycleYcCopy(std::shared_ptr<Texture> copy) {
+    if (copy == nullptr || copy.use_count() != 1 || copy->buffer() == nullptr || copy->surface() != 0 ||
+        copy->levels() != 1 || copy->type() != TextureType::k2D) {
+        return;
+    }
+    const PixelFormat fmt = copy->format();
+    if (fmt != PixelFormat::kRGBA16Unorm && fmt != PixelFormat::kRGBA8Unorm) return;
+    const uint64_t bytes = copy->buffer()->length();
+    if (bytes == 0 || bytes > kYcPoolMaxBytes) return;
+    const Gpu* gpu = &copy->buffer()->bo().gpu();
+    std::vector<std::shared_ptr<Texture>> evict;
+    {
+        std::lock_guard<std::mutex> g(gYcPoolLock);
+        if (copy.use_count() != 1) return;
+        while (!gYcPool.empty() && (gYcPool.size() >= kYcPoolMaxEntries || gYcPoolBytes + bytes > kYcPoolMaxBytes)) {
+            gYcPoolBytes -= gYcPool.front().bytes;
+            evict.push_back(std::move(gYcPool.front().tex));
+            gYcPool.erase(gYcPool.begin());
+        }
+        gYcPoolBytes += bytes;
+        gYcPool.push_back(YcPoolEntry{gpu, fmt, copy->width(), copy->height(), bytes, std::move(copy)});
+    }
+}
+
 std::shared_ptr<Texture> Texture::ycbcrCopyFor(Gpu& gpu, bool* decode, uint64_t* gen, std::string* why) const {
     ycUseSeq_.store(gDecodeUseSeq.fetch_add(1, std::memory_order_relaxed), std::memory_order_relaxed);
     std::lock_guard<std::mutex> g(ycLock_);
@@ -2196,11 +2285,17 @@ std::shared_ptr<Texture> Texture::ycbcrCopyFor(Gpu& gpu, bool* decode, uint64_t*
         d.width = desc_.width;
         d.height = desc_.height;
         d.usage = kTextureUsageRead;
-        std::shared_ptr<Texture> c = make(gpu, d, why);
-        if (c == nullptr) return nullptr;
+        std::shared_ptr<Texture> c = takeYcCopyFromPool(gpu, d.format, d.width, d.height);
+        const bool fromPool = (c != nullptr);
+        if (!fromPool) {
+            c = make(gpu, d, why);
+            if (c == nullptr) return nullptr;
+            gYcCopy[0]++;
+            if (empty >= 0) gYcCopy[1]++;
+        } else {
+            gYcCopy[2]++;
+        }
         for (int k = 0; k < 4; k++) c->swizzle_[k] = swizzle_[k];   // (ws-hm-planes) a swizzled YCbCr texture's copy reads through it
-        gYcCopy[0]++;
-        if (empty >= 0) gYcCopy[1]++;
         ycCopy_[i] = c;
         return c;
     }
@@ -2218,10 +2313,15 @@ std::shared_ptr<Texture> Texture::ycbcrCopyFor(Gpu& gpu, bool* decode, uint64_t*
         d.width = desc_.width;
         d.height = desc_.height;
         d.usage = kTextureUsageRead;
-        copy = make(gpu, d, why);
-        if (copy == nullptr) return nullptr;
+        copy = takeYcCopyFromPool(gpu, d.format, d.width, d.height);
+        if (copy == nullptr) {
+            copy = make(gpu, d, why);
+            if (copy == nullptr) return nullptr;
+            gYcCopy[0]++;
+        } else {
+            gYcCopy[2]++;
+        }
         for (int k = 0; k < 4; k++) copy->swizzle_[k] = swizzle_[k];   // (ws-hm-planes)
-        gYcCopy[0]++;
     }
     return copy;
 }
@@ -2285,12 +2385,12 @@ uint64_t Texture::purgeDecodedCopies(uint64_t budgetBytes, const Texture* keep) 
             }
         }
     }
-    if (live.empty()) return 0;
     if (budgetBytes == 0) {
-        uint64_t freed = 0;
+        uint64_t freed = purgeYcCopyPool(0);
         for (const auto& t : live) freed += t->dropIdleDecodedCopies(true);
         return freed;
     }
+    if (live.empty()) return purgeYcCopyPool(budgetBytes);
     struct Entry {
         std::shared_ptr<Texture> tex;
         uint64_t seq = 0;
