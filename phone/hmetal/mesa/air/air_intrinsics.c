@@ -612,12 +612,18 @@ math_op(struct air_ctx *c, const struct air_inst *in, const struct air_name *n, 
    } else if (!strcmp(op, "mul_hi")) {
       r = is_signed ? nir_imul_high(&c->b, a[0], a[1]) : nir_umul_high(&c->b, a[0], a[1]);
    } else if (!strcmp(op, "popcount")) {
-      r = nir_bit_count(&c->b, a[0]);
+      r = nir_u2uN(&c->b, nir_bit_count(&c->b, a[0]), a[0]->bit_size);
    } else if (!strcmp(op, "clz")) {
-      r = nir_uclz(&c->b, a[0]);
+      if (a[0]->bit_size < 32) {
+         nir_def *lz = nir_uclz(&c->b, nir_u2u32(&c->b, a[0]));
+         r = nir_u2uN(&c->b, nir_iadd_imm(&c->b, lz, -(int)(32 - a[0]->bit_size)),
+                      a[0]->bit_size);
+      } else {
+         r = nir_uclz(&c->b, a[0]);
+      }
    } else if (!strcmp(op, "ctz")) {
       /* Metal's ctz returns the type's width when the value is zero */
-      nir_def *lsb = nir_find_lsb(&c->b, a[0]);
+      nir_def *lsb = nir_u2uN(&c->b, nir_find_lsb(&c->b, a[0]), a[0]->bit_size);
       r = nir_bcsel(&c->b, nir_ieq_imm(&c->b, a[0], 0),
                     nir_imm_intN_t(&c->b, a[0]->bit_size, a[0]->bit_size), lsb);
    } else if (!strcmp(op, "reverse_bits")) {

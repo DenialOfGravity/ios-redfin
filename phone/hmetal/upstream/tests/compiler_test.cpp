@@ -1862,3 +1862,47 @@ TEST(dsp14_xr_rb_fs_compiles_at_thread128) {
     CHECK_EQ(fs->stage.k.numTextureSlots, 3u);
     CHECK_EQ(uint32_t(fs->stage.colorHalf[0]), 1u);
 }
+
+TEST(gpu19_ctz_i16_compiles) {
+    if (!hasCompiler()) return;
+    std::vector<uint8_t> bc = bitcodeOf("ctz_i16_id");
+    CHECK(!bc.empty());
+    if (bc.empty()) return;
+    std::string why;
+    auto k = compileAir(bc.data(), bc.size(), &why, {});
+    CHECK(k != nullptr);
+    if (k == nullptr) std::printf("       %s\n", why.c_str());
+}
+
+TEST(gpu19_calleeless_early_return_compiles) {
+    if (!hasCompiler()) return;
+    std::vector<uint8_t> bc = bitcodeOf("ret_jump_id");
+    CHECK(!bc.empty());
+    if (bc.empty()) return;
+    std::string why;
+    auto k = compileAir(bc.data(), bc.size(), &why, {});
+    CHECK(k != nullptr);
+    if (k == nullptr) std::printf("       %s\n", why.c_str());
+}
+
+TEST(gpu19_compute_stagein_cleanly_refused) {
+    if (!hasCompiler()) return;
+    std::vector<uint8_t> bc = bitcodeOf("cs_stagein_id");
+    CHECK(!bc.empty());
+    if (bc.empty()) return;
+    std::string why;
+    auto k = compileAir(bc.data(), bc.size(), &why, {});
+    CHECK(k == nullptr);
+    CHECK(why.find("stage_in") != std::string::npos);
+}
+
+TEST(gpu19_vec9_const_cleanly_refused) {
+    if (!hasCompiler()) return;
+    std::vector<uint8_t> bc = bitcodeOf("vec9_const_id");
+    CHECK(!bc.empty());
+    if (bc.empty()) return;
+    std::string why;
+    auto k = compileAir(bc.data(), bc.size(), &why, {});
+    CHECK(k == nullptr);
+    CHECK(why.find("front end refused") != std::string::npos);
+}

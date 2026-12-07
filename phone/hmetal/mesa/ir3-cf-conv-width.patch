@@ -1,0 +1,31 @@
+ir3/cf: require all uses of a folded conversion source to agree on halfness
+
+all_uses_safe_conv() checks that every OPC_MOV use of conv_src is a safe
+conversion, and that every use yields the same opcode on conv_src, but does not
+check that all uses agree on whether the converted destination is half (<= 16b)
+or full (32b). When one use narrows (e.g. cov.u16u8) and another widens
+(e.g. cov.u16u32), try_conversion_folding() sets conv_src's destination to
+half and rewrite_src_uses() rewrites the widening cov.u16u32 into an invalid
+`mov.u32u32 ssa, hssa`, failing ir3_validate().
+
+--- a/src/freedreno/ir3/ir3_cf.c
++++ b/src/freedreno/ir3/ir3_cf.c
+@@ -77,12 +77,15 @@
+ {
+    opc_t opc = conv_src->opc;
+    bool first = true;
++   bool half = false;
+    foreach_ssa_use (use, conv_src) {
+       opc_t new_opc = opc;
+       if (!is_safe_conv(use, src_type, &new_opc))
+          return false;
+       /* Check if multiple uses have conflicting requirements on the opcode.
+        */
+-      if (!first && opc != new_opc)
++      if (!first && (opc != new_opc || is_half(use) != half))
+          return false;
++      if (first)
++         half = is_half(use);
+       first = false;
+       opc = new_opc;
+    }

@@ -1,0 +1,59 @@
+nir/opt_phi_precision: handle 8-bit phis with load_const sources
+
+find_widening_op() accepts 8-bit integer widening conversions (bit_size == 8),
+but can_convert_load_const() only checks 16-bit bounds and
+try_move_widening_src() hardcodes nir_i2i16() for load_const sources, producing
+an invalid phi mixing 8-bit and 16-bit sources. Use bit_size in both.
+
+--- a/src/compiler/nir/nir_opt_phi_precision.c
++++ b/src/compiler/nir/nir_opt_phi_precision.c
+@@ -266,21 +266,28 @@
+ }
+ 
+ static bool
+-can_convert_load_const(nir_load_const_instr *lc, nir_op op)
++can_convert_load_const(nir_load_const_instr *lc, nir_op op, unsigned bit_size)
+ {
+    nir_alu_type type = op_to_type(op);
+ 
+    /* Note that we only handle phi's with bit_size == 32: */
+    assert(lc->def.bit_size == 32);
+ 
++   if (type == nir_type_float && bit_size != 16)
++      return false;
++   if (type != nir_type_float && bit_size != 8 && bit_size != 16)
++      return false;
++
+    for (unsigned i = 0; i < lc->def.num_components; i++) {
+       switch (type) {
+       case nir_type_int:
+-         if (lc->value[i].i32 != (int32_t)(int16_t)lc->value[i].i32)
++         if (bit_size == 8 ? lc->value[i].i32 != (int32_t)(int8_t)lc->value[i].i32
++                           : lc->value[i].i32 != (int32_t)(int16_t)lc->value[i].i32)
+             return false;
+          break;
+       case nir_type_uint:
+-         if (lc->value[i].u32 != (uint32_t)(uint16_t)lc->value[i].u32)
++         if (bit_size == 8 ? lc->value[i].u32 != (uint32_t)(uint8_t)lc->value[i].u32
++                           : lc->value[i].u32 != (uint32_t)(uint16_t)lc->value[i].u32)
+             return false;
+          break;
+       case nir_type_float:
+@@ -349,7 +356,7 @@
+       if (instr->type != nir_instr_type_load_const)
+          continue;
+ 
+-      if (!can_convert_load_const(nir_instr_as_load_const(instr), op))
++      if (!can_convert_load_const(nir_instr_as_load_const(instr), op, *bit_size))
+          return INVALID_OP;
+    }
+ 
+@@ -394,7 +401,7 @@
+          if (op_to_type(op) == nir_type_float) {
+             new_src = nir_f2f16(b, &lc->def);
+          } else {
+-            new_src = nir_i2i16(b, &lc->def);
++            new_src = nir_i2iN(b, &lc->def, bit_size);
+          }
+       } else {
+          /* at this point we know the sources source is a conversion: */
