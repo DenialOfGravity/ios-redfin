@@ -35,6 +35,8 @@
 #include "../tests/fixtures/xr_encode_bc.hpp"   // (redfin hm-int5) HM_XR_WB=gpu's kernel
 #include "../tests/fixtures/ycbcr_decode_bc.hpp"   // (redfin hmyc) HM_YCBCR=native's kernel
 #include "../tests/fixtures/p010_decode_bc.hpp"    // (DSP-13) HM_YCBCR=native 10-bit P010 -> RGBA16Unorm kernel
+#include "../tests/fixtures/p010_rb_vs_bc.hpp"     // (DSP-14) RB fullscreen triangle VS for P010 -> RGBA16Unorm
+#include "../tests/fixtures/p010_rb_fs_bc.hpp"     // (DSP-14) RB TP+CCU fragment shader for P010 -> RGBA16Unorm
 
 namespace hakios::metal {
 
@@ -6557,6 +6559,45 @@ const CompiledKernel* p010Kernel() {
     made = k.release();
     return made;
 }
+// (DSP-14) RB-accelerated P010 -> RGBA16Unorm fullscreen draw (TP L1 texture reads + RB CCU wide burst writes at
+// THREAD128, bypassing the ~2 GB/s Adreno 620 stib SSBO write bottleneck). HM_YCBCR_P010_RB=0 forces compute fallback.
+bool p010RbOn() {
+    static const bool on = [] {
+        const char* e = getenv("HM_YCBCR_P010_RB");
+        return e == nullptr || e[0] == 0 || strcmp(e, "0") != 0;
+    }();
+    return on;
+}
+const CompiledProgram* p010RbProgram() {
+    static std::mutex m;
+    static CompiledProgram* made = nullptr;
+    static bool tried = false;
+    std::lock_guard<std::mutex> g(m);
+    if (tried) return made;
+    tried = true;
+    if (!hasCompiler()) return nullptr;
+    std::string why;
+    std::shared_ptr<CompiledStage> vs = compileStage(kernels::p010_rb_vs_bc, sizeof kernels::p010_rb_vs_bc, &why);
+    if (vs == nullptr) {
+        render::notify("HM_YCBCR: p010_rb_vs refused (" + why + "); using compute p010_decode");
+        return nullptr;
+    }
+    std::shared_ptr<CompiledStage> fs = compileStage(kernels::p010_rb_fs_bc, sizeof kernels::p010_rb_fs_bc, &why);
+    if (fs == nullptr) {
+        render::notify("HM_YCBCR: p010_rb_fs refused (" + why + "); using compute p010_decode");
+        return nullptr;
+    }
+    std::unique_ptr<CompiledProgram> prog = linkProgram(vs, fs, PixelFormat::kRGBA16Unorm, &why);
+    if (prog == nullptr) {
+        render::notify("HM_YCBCR: p010_rb link refused (" + why + "); using compute p010_decode");
+        return nullptr;
+    }
+    render::notify("HM_YCBCR: p010_rb compiled (VS " + std::to_string(vs->stage.k.numWords) + " words, FS " +
+                   std::to_string(fs->stage.k.numWords) + " words, dbl=" + std::to_string(fs->stage.k.doubleThreadsize ? 1 : 0) +
+                   "); 10-bit P010 unpacked through TP+RB into RGBA16Unorm");
+    made = prog.release();
+    return made;
+}
 }  // namespace
 
 void CommandBuffer::ycbcrCountReuse() { gYc[6]++; }
@@ -6591,14 +6632,62 @@ std::shared_ptr<CommandBuffer> CommandBuffer::ycbcrDecodeDeferred() {
         const Texture& dst = *l.copy;
         const Texture::Ycbcr& yc = src.ycbcr();
         const bool isP010 = (yc.planes == 2);
-        const CompiledKernel* yk = isP010 ? p010Kernel() : ycKernel();
-        if (yk == nullptr) continue;
-        if (src.buffer() == nullptr || dst.buffer() == nullptr || dst.compressed() || dst.bytesPerRow() % (isP010 ? 16 : 4) != 0 || dst.width() < src.width() ||
+        if (src.buffer() == nullptr || dst.buffer() == nullptr || dst.compressed() || dst.width() < src.width() ||
             dst.height() < src.height() || yc.matrix == 0) {
             continue;
         }
-        if (pre == nullptr) {
-            pre = queue_.commandBuffer();
+        // (DSP-14) Fast RB fullscreen triangle path for even-sized 64-byte-aligned P010 surfaces (1920x1080, 4K, etc.)
+        if (isP010 && p010RbOn() && (src.width() & 1u) == 0 && (src.height() & 1u) == 0 &&
+            (dst.usage() & kTextureUsageRenderTarget) != 0 &&
+            yc.lumaOffset % 64 == 0 && yc.lumaRow % 64 == 0 && yc.chromaOffset % 64 == 0 && yc.chromaRow % 64 == 0) {
+            if (const CompiledProgram* rpProg = p010RbProgram()) {
+                TextureDesc yd;
+                yd.format = PixelFormat::kR16Unorm;
+                yd.width = src.width();
+                yd.height = src.height();
+                yd.usage = kTextureUsageRead;
+                TextureDesc uvd;
+                uvd.format = PixelFormat::kRG16Unorm;
+                uvd.width = src.width() / 2;
+                uvd.height = src.height() / 2;
+                uvd.usage = kTextureUsageRead;
+                std::string why;
+                std::shared_ptr<Texture> yTex = Texture::overBuffer(src.buffer(), yc.lumaOffset, yc.lumaRow, yd, &why);
+                std::shared_ptr<Texture> uvTex = yTex != nullptr ? Texture::overBuffer(src.buffer(), yc.chromaOffset, yc.chromaRow, uvd, &why) : nullptr;
+                if (yTex != nullptr && uvTex != nullptr) {
+                    if (pre == nullptr) pre = queue_.commandBuffer();
+                    RenderPass rp;
+                    rp.color0 = &dst;
+                    rp.load = LoadAction::kDontCare;
+                    rp.store = StoreAction::kStore;
+                    Draw dc;
+                    dc.vertexCount = 3;
+                    dc.viewport = Viewport{0.0, 0.0, double(src.width()), double(src.height()), 0.0, 1.0};
+                    Bindings fsb;
+                    fsb.textures = {yTex.get(), uvTex.get()};
+                    if (pre->draw(rpProg->program, rp, dc, Bindings{}, fsb)) {
+                        pre->keepAlive(yTex);
+                        pre->keepAlive(uvTex);
+                        pre->keepAlive(l.source);
+                        pre->keepAlive(l.copy);
+                        l.gpu = true;
+                        continue;
+                    } else {
+                        static std::atomic<uint32_t> saidRb{0};
+                        if (saidRb.fetch_add(1) < 8) render::notify("HM_YCBCR: p010_rb draw refused (" + pre->error() + "); falling back");
+                        pre = nullptr;
+                        break;
+                    }
+                }
+            }
+        }
+        const CompiledKernel* yk = isP010 ? p010Kernel() : ycKernel();
+        if (yk == nullptr) continue;
+        if (dst.bytesPerRow() % (isP010 ? 16 : 4) != 0) {
+            continue;
+        }
+        if (pre == nullptr) pre = queue_.commandBuffer();
+        if (pre->paramsYc_ == nullptr) {
             std::string why;
             std::shared_ptr<Buffer> params = queue_.takeBuffer(4096, &why);
             if (params == nullptr || params->contents() == nullptr) {
@@ -6639,7 +6728,7 @@ std::shared_ptr<CommandBuffer> CommandBuffer::ycbcrDecodeDeferred() {
         pre->keepAlive(l.copy);
         l.gpu = true;
     }
-    if (pre != nullptr && pre->counts().dispatches == 0) pre = nullptr;
+    if (pre != nullptr && pre->counts().dispatches == 0 && pre->counts().draws == 0) pre = nullptr;
     if (pre == nullptr) {
         for (YcLate& l : ycLate_) l.gpu = false;
     } else {

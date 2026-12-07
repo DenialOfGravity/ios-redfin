@@ -9326,3 +9326,46 @@ TEST(dsp14_p010_two_plane_surface_ycbcr_copy_pool_reuses_bo) {
     if (c2 == nullptr) return;
     CHECK_EQ(c2->gpuAddress(), addr1);
 }
+
+// (DSP-14) RB-accelerated P010 -> RGBA16Unorm unpack (TP L1 R16Unorm+RG16Unorm reads + RB CCU draw at THREAD128):
+// verifies compilation, linkage, TP/RB PM4 emission on FakeGpu with 0 faults, and that ycbcrDecodeDeferred uses the
+// RB draw path (not compute dispatch) for even-sized 64-byte-aligned P010 surfaces.
+TEST(dsp14_p010_two_plane_surface_rb_draw_encodes_cleanly) {
+    if (!hasCompiler()) return;
+    Rig r;
+    const uint32_t W = 64, H = 16;
+    r.fake->addSurface(73, W, H, 128, 0x78343230u, 0, 2);   // 'x420' 64x16 P010: Y=2048 B at 0, UV=1024 B at 2048
+    Texture::Ycbcr yc;
+    yc.lumaOffset = 0;
+    yc.lumaRow = 128;
+    yc.chromaOffset = 2048;
+    yc.chromaRow = 128;
+    yc.matrix = 2;
+    yc.full = false;
+    yc.planes = 2;
+    std::string why;
+    auto t = Texture::wrapSurfaceYcbcr(*r.gpu, 73, W, H, yc, &why);
+    CHECK(t != nullptr);
+    if (t == nullptr) { std::printf("       %s\n", why.c_str()); return; }
+
+    auto out = target(r, W, H, kTextureUsageRead | kTextureUsageRenderTarget, PixelFormat::kRGBA8Unorm);
+    const Program prog{kernels::tri_color_vs_air, kernels::tri_tex_fs_air, Linkage{}, "tri_tex"};
+    Bindings fsb;
+    fsb.textures = {t.get()};
+    const auto before = r.fake->stats();
+    auto cb = r.queue->commandBuffer();
+    CHECK(cb->draw(prog, clearPass(out.get(), 0, 0, 0, 1), wholeDraw(6, W, H), Bindings{}, fsb));
+    cb->commit();
+    cb->waitUntilCompleted();
+    CHECK(cb->status() == CommandBuffer::kCompleted);
+    const auto after = r.fake->stats();
+    CHECK_EQ(after.faults, 0u);
+    if (after.faults) std::printf("       %s\n", after.lastFault.c_str());
+    CHECK_EQ(after.draws - before.draws, 2u);         // 1 RB P010 decode draw in pre + 1 sampling draw in cb
+    CHECK_EQ(after.dispatches - before.dispatches, 0u); // took RB path, not compute fallback
+
+    bool dec = true;
+    uint64_t gen = 0;
+    auto gpuCopy = t->ycbcrCopyFor(*r.gpu, &dec, &gen, &why);
+    CHECK(gpuCopy != nullptr && !dec);
+}

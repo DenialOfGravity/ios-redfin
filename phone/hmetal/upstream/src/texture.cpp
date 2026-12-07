@@ -2284,7 +2284,7 @@ std::shared_ptr<Texture> Texture::ycbcrCopyFor(Gpu& gpu, bool* decode, uint64_t*
         d.format = p010 ? PixelFormat::kRGBA16Unorm : PixelFormat::kRGBA8Unorm;
         d.width = desc_.width;
         d.height = desc_.height;
-        d.usage = kTextureUsageRead;
+        d.usage = p010 ? (kTextureUsageRead | kTextureUsageRenderTarget) : kTextureUsageRead;
         std::shared_ptr<Texture> c = takeYcCopyFromPool(gpu, d.format, d.width, d.height);
         const bool fromPool = (c != nullptr);
         if (!fromPool) {
@@ -2312,7 +2312,7 @@ std::shared_ptr<Texture> Texture::ycbcrCopyFor(Gpu& gpu, bool* decode, uint64_t*
         d.format = p010 ? PixelFormat::kRGBA16Unorm : PixelFormat::kRGBA8Unorm;
         d.width = desc_.width;
         d.height = desc_.height;
-        d.usage = kTextureUsageRead;
+        d.usage = p010 ? (kTextureUsageRead | kTextureUsageRenderTarget) : kTextureUsageRead;
         copy = takeYcCopyFromPool(gpu, d.format, d.width, d.height);
         if (copy == nullptr) {
             copy = make(gpu, d, why);
