@@ -80,6 +80,12 @@ phone (apple-ref/<version>/) to compare versions and to replay a log's pipeline 
     caller's scheduling; the hooks that asked the core on the caller's thread answer from the plug-in's own marks; the
     commit's "sent" mark posted after it (waitUntilScheduled waits for the kernel submit); HM_PROF>=2 "prof: pace ...
     defer" line, HM_TRACE C records dq= dj= qd= dl= ks= (HMD_EDITS)
+  - (DSP-14) a landscape framebuffer over a 2-plane 'b3a8' surface (HM_CA_B3A8=1) or an extended-range one is turned
+    like the others, drawn in RGBA16Float for 550..555 and reporting its surface's format; views keep 550/551 over
+    'b3a8'; a Clear/DontCare pass marks the turned texture current (no reverse turn over it later in the buffer); a
+    texture bound for sampling first turns any pending framebuffer drawn over the same IOSurface and is sampled
+    upright (as AGX samples a rotated render target's surface). Core switches of the same task, all default on, 0
+    rolls back: HM_LUT_TEX, HM_XR_RB, HM_YCBCR_P010_RB (bench/hm-env.default) (HM_DSP14_EDITS, HM_B3A8_ROT_EDITS)
 """
 import sys
 
@@ -6311,7 +6317,14 @@ HM_DSP12_EDITS = [
 #        unrotated IOSurface (_turnedSurface): flush any pending turned writes for that IOSurface ID before sampling and
 #        bind hakiosSampledTexture (_turnedSurface), fixing Control Center Brightness Slider bleed-through and the 0.2 s
 #        Control Center close squished portrait flash.
+#   3. A turned framebuffer reports its surface's pixel format: an extended-range one (550..555) is drawn into an
+#      RGBA16Float texture (HM_B3A8_ROT_EDITS), and -pixelFormat read that texture's 115, so a view of the framebuffer
+#      in its own format (550) went to the core as BGRA8 over RGBA16Float (found in review; not yet seen on the phone).
 HM_DSP14_EDITS = [
+    ('- (MTLPixelFormat)pixelFormat       { return _ycbcr != 0 || _ycbcrNative ? _ycbcrFormat : (MTLPixelFormat)hakios_metal_texture_format(_texture); }\n',
+     '- (MTLPixelFormat)pixelFormat       { return _ycbcr != 0 || _ycbcrNative ? _ycbcrFormat :\n'
+     '\t\t\t\t      _turnedSurface != NULL ? (MTLPixelFormat)hakios_metal_texture_format(_turnedSurface) :   /* (DSP-14) its surface\'s */\n'
+     '\t\t\t\t      (MTLPixelFormat)hakios_metal_texture_format(_texture); }\n'),
     ('\tformat = (unsigned)hm_xr10_format([[[descriptor colorAttachments] objectAtIndexedSubscript:0] pixelFormat]);   /* (redfin hmv4) */\n',
      '\tformat = hm_ca_b3a8_on() ? (unsigned)[[[descriptor colorAttachments] objectAtIndexedSubscript:0] pixelFormat] :\n'
      '\t\t (unsigned)hm_xr10_format([[[descriptor colorAttachments] objectAtIndexedSubscript:0] pixelFormat]);   /* (redfin hmv4, DSP-14) */\n'),
