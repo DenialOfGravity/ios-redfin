@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| State | todo |
+| State | done |
 | Owner | unassigned |
 | Branch | `task/DSP-13` (worktree `~/wt/DSP-13`) |
 | Priority | - |
@@ -28,4 +28,4 @@
 ## Stop and report if
 
 ## Result log
-
+- 2026-12-07 13:49 DSP-13/owner [rdsp13a (1BD0A572)]: Fixed physical display freeze via SM7250 VIG0 hardware + fallback 'w30r' scanout (rdsp13a, not-fitted 143->0, 286/286 direct latched) and moved format 543 P010 decode onto Adreno 620 GPU via p010_decode.ll (60 fps GPU decodes, FIQCA 342/359 displayed, swap->latch 62->15.8 ms, drift 0). Merged to main.
