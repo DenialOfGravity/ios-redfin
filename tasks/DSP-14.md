@@ -55,3 +55,6 @@ Fix all 5 issues cleanly in `phone/hmetal` and `xnu/src`, pass 100% of host A635
 ## Stop and report if
 
 - Any shader refusal, GPU fault, or `backboardd` crash/fallback (`pa fallback`) occurs on the new build.
+
+## Result log
+- 2026-12-07 19:46 DSP-14/owner [rdsp13a (1BD0A572)]: All 5 landscape HDR10 fixes implemented, unit-tested (420/420 A635, 420/420 A620, 0 failures), and committed on task/DSP-14 (f2b5e542 HakiosMetal + f1942617 XNU SweetSurface). Ready for next agent to pa build hmetal-mesa + xnu, RAM-boot, deploy, and live-verify in hardware landscape.
