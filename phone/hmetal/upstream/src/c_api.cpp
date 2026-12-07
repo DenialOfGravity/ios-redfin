@@ -1426,7 +1426,7 @@ hakios_metal_texture* hakios_metal_texture_new_ycbcr(hakios_metal_device* d, uns
     Texture::Ycbcr yc;
     yc.matrix = uint8_t(matrix > 255 ? 0 : matrix);
     yc.full = full != 0;
-    yc.planes = planes != 0;
+    yc.planes = uint8_t(planes > 255 ? 0 : planes);
     yc.lumaOffset = lumaOffset;
     yc.lumaRow = lumaRow;
     yc.chromaOffset = chromaOffset;

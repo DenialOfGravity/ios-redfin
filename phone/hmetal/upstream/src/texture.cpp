@@ -2089,9 +2089,12 @@ std::shared_ptr<Texture> Texture::wrapSurfaceYcbcr(Gpu& gpu, uint32_t surfaceId,
     } kept{gpu, buffer};
     const std::string name = "IOSurface " + n(surfaceId);
     const uint32_t f420 = 0x34323066u, v420 = 0x34323076u;   // '420f', '420v'
-    if (s.planes != 2 || (s.pixelFormat != f420 && s.pixelFormat != v420) || (yc.matrix != 1 && yc.matrix != 2)) {
+    const uint32_t x420 = 0x78343230u, xf20 = 0x78663230u;   // 'x420', 'xf20' (DSP-13: 10-bit P010)
+    const bool p010 = (yc.planes == 2);
+    const bool fmtOk = p010 ? (s.pixelFormat == x420 || s.pixelFormat == xf20) : (s.pixelFormat == f420 || s.pixelFormat == v420);
+    if (s.planes != 2 || !fmtOk || (yc.matrix != 1 && yc.matrix != 2)) {
         refuse(why, "a YCbCr texture over " + name + " of " + n(s.planes) + " plane(s), pixel format " + n(s.pixelFormat) + " and matrix " +
-                        n(yc.matrix) + ": a two-plane '420f' or '420v' surface, BT.601 (1) or BT.709 (2), is what it takes");
+                        n(yc.matrix) + ": a two-plane " + std::string(p010 ? "'x420' or 'xf20' P010" : "'420f' or '420v'") + " surface, BT.601 (1) or BT.709 (2), is what it takes");
         return nullptr;
     }
     if (width == 0 || height == 0 || width > 16384 || height > 16384 || width > s.width || height > s.height) {
@@ -2099,8 +2102,10 @@ std::shared_ptr<Texture> Texture::wrapSurfaceYcbcr(Gpu& gpu, uint32_t surfaceId,
         return nullptr;
     }
     const uint64_t cw = (uint64_t(width) + 1) / 2, ch = (uint64_t(height) + 1) / 2;
-    if (yc.lumaRow % 4 != 0 || yc.lumaOffset % 4 != 0 || yc.lumaRow < width || yc.lumaOffset + uint64_t(yc.lumaRow) * height > s.size ||
-        yc.chromaRow % 4 != 0 || yc.chromaOffset % 4 != 0 || yc.chromaRow < 2 * cw || yc.chromaOffset + uint64_t(yc.chromaRow) * ch > s.size) {
+    const uint64_t minLuma = p010 ? uint64_t(width) * 2 : uint64_t(width);
+    const uint64_t minChroma = p010 ? 4 * cw : 2 * cw;
+    if (yc.lumaRow % 4 != 0 || yc.lumaOffset % 4 != 0 || yc.lumaRow < minLuma || yc.lumaOffset + uint64_t(yc.lumaRow) * height > s.size ||
+        yc.chromaRow % 4 != 0 || yc.chromaOffset % 4 != 0 || yc.chromaRow < minChroma || yc.chromaOffset + uint64_t(yc.chromaRow) * ch > s.size) {
         refuse(why, name + "'s planes, luma rows of " + n(yc.lumaRow) + " bytes from " + n(yc.lumaOffset) + ", chroma rows of " + n(yc.chromaRow) +
                         " from " + n(yc.chromaOffset) + ", in its " + n(s.size) + " bytes: each plane wants a pitch and a start that are multiples "
                         "of 4 bytes, rows that hold its width, and its rows inside the surface");
@@ -2181,12 +2186,13 @@ std::shared_ptr<Texture> Texture::ycbcrCopyFor(Gpu& gpu, bool* decode, uint64_t*
             return ycCopy_[pick];
         }
         const int i = empty >= 0 ? empty : (ycDoneSlot_ + 1 + kYcSlots) % kYcSlots;
+        const bool p010 = (yc_.planes == 2);
         if (const uint64_t budget = decodedCopyCacheBudgetBytes(); budget != 0) {
-            const uint64_t want = uint64_t(desc_.width) * desc_.height * 4ull;
+            const uint64_t want = uint64_t(desc_.width) * desc_.height * (p010 ? 8ull : 4ull);
             purgeDecodedCopies(budget > want ? budget - want : 1ull, this);
         }
         TextureDesc d;
-        d.format = PixelFormat::kRGBA8Unorm;
+        d.format = p010 ? PixelFormat::kRGBA16Unorm : PixelFormat::kRGBA8Unorm;
         d.width = desc_.width;
         d.height = desc_.height;
         d.usage = kTextureUsageRead;
@@ -2202,12 +2208,13 @@ std::shared_ptr<Texture> Texture::ycbcrCopyFor(Gpu& gpu, bool* decode, uint64_t*
     std::shared_ptr<Texture>& copy = ycCopy_[slot];
     if (copy != nullptr && copy.use_count() > 1) copy = nullptr;
     if (copy == nullptr) {
+        const bool p010 = (yc_.planes == 2);
         if (const uint64_t budget = decodedCopyCacheBudgetBytes(); budget != 0) {
-            const uint64_t want = uint64_t(desc_.width) * desc_.height * 4ull;
+            const uint64_t want = uint64_t(desc_.width) * desc_.height * (p010 ? 8ull : 4ull);
             purgeDecodedCopies(budget > want ? budget - want : 1ull, this);
         }
         TextureDesc d;
-        d.format = PixelFormat::kRGBA8Unorm;
+        d.format = p010 ? PixelFormat::kRGBA16Unorm : PixelFormat::kRGBA8Unorm;
         d.width = desc_.width;
         d.height = desc_.height;
         d.usage = kTextureUsageRead;
@@ -2370,8 +2377,23 @@ bool Texture::ycbcrDecodeInto(Texture& copy) const {
     uint8_t* out = static_cast<uint8_t*>(copy.contents());
     const uint8_t* base = buffer_->contents() != nullptr ? static_cast<const uint8_t*>(buffer_->contents()) : nullptr;
     if (out == nullptr || base == nullptr || yc_.matrix == 0 || copy.width() < desc_.width || copy.height() < desc_.height) return false;
+    if (yc_.planes == 2) {
+        const uint64_t outRow = copy.bytesPerRow();
+        for (uint32_t y = 0; y < desc_.height; y++) {
+            const uint16_t* lr = reinterpret_cast<const uint16_t*>(base + yc_.lumaOffset + uint64_t(y) * yc_.lumaRow);
+            const uint16_t* cr = reinterpret_cast<const uint16_t*>(base + yc_.chromaOffset + uint64_t(y >> 1) * yc_.chromaRow);
+            uint64_t* dst = reinterpret_cast<uint64_t*>(out + uint64_t(y) * outRow);
+            for (uint32_t x = 0; x < desc_.width; x++) {
+                const uint64_t yv = lr[x] & 0xFFC0u;
+                const uint64_t cb = cr[(x >> 1) * 2] & 0xFFC0u;
+                const uint64_t cv = cr[(x >> 1) * 2 + 1] & 0xFFC0u;
+                dst[x] = cv | (yv << 16) | (cb << 32) | (0xFFFFull << 48);
+            }
+        }
+        return true;
+    }
     ycbcrConvertRows(base + yc_.lumaOffset, yc_.lumaRow, base + yc_.chromaOffset, yc_.chromaRow, desc_.width, desc_.height, yc_.matrix, yc_.full,
-                     yc_.planes, out, copy.bytesPerRow());
+                     yc_.planes != 0, out, copy.bytesPerRow());
     return true;
 }
 

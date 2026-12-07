@@ -24,6 +24,7 @@
 #include "fixtures/a620/fill_id_air.hpp"
 #include "fixtures/tex_copy_air.hpp"
 #include "fixtures/ycbcr_decode_bc.hpp"   // (hm-int3) a kernel through the stage cache
+#include "fixtures/p010_decode_bc.hpp"    // (DSP-13) GPU P010 -> RGBA16Unorm kernel
 #include "fixtures/a620/tex_copy_air.hpp"
 #include "fixtures/tex_fill_air.hpp"
 #include "fixtures/a620/tex_fill_air.hpp"
@@ -1805,4 +1806,17 @@ TEST(compiler_int_fbfetch) {
     if (s->listing.find("(u32)") == std::string::npos) {
         std::printf("       listing missing (u32):\n%s\n", s->listing.c_str());
     }
+}
+
+TEST(p010_decode_kernel_compiles) {
+    if (!hasCompiler()) return;
+    std::string why;
+    auto k = compileAir(kernels::p010_decode_bc, sizeof kernels::p010_decode_bc, &why);
+    CHECK(k != nullptr);
+    if (k == nullptr) {
+        std::printf("       p010_decode refused: %s\n", why.c_str());
+        return;
+    }
+    CHECK(k->kernel.numWords > 0);
+    CHECK_EQ(k->resources.size(), 3u);
 }
