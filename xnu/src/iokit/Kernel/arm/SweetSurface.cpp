@@ -6,7 +6,8 @@
  * talks to the user client below:
  *
  *   sel 13  limits: struct out 0x18, u16 at +0x16 must be 1 (ABI version),
- *           +0 offset alignment mask, +4 bytes-per-row alignment mask
+ *           +0 offset alignment mask, +4 bytes-per-row alignment mask,
+ *           +8 max bytesPerRow, +0xc max width, +0x10 max height, +0x14 u16 max bytesPerElement
  *   sel 0   create: scalar [parent id], struct in = serialized property
  *           dictionary (binary or XML), struct out = lock result (0xa68)
  *   sel 4   lookup by id: scalar [id], struct out = lock result
@@ -1486,6 +1487,10 @@ IOSurfaceRootUserClient::externalMethod(uint32_t selector, IOExternalMethodArgum
 		uint32_t mask = sweet_surface_limits_mask();   /* 1096 kern.sweet_surfalign_limits (1: 63, as before) */
 		put32(limits, 0x0, mask);
 		put32(limits, 0x4, mask);
+		put32(limits, 0x8, SWEET_SURFACE_MAX_DIM * 16u);   /* max bytesPerRow */
+		put32(limits, 0xc, SWEET_SURFACE_MAX_DIM);         /* max width */
+		put32(limits, 0x10, SWEET_SURFACE_MAX_DIM);        /* max height */
+		limits[0x14] = 16;                                 /* u16 max bytesPerElement */
 		limits[0x16] = 1;
 		sweet_surf_log_once("sel", selector);
 		return sweet_struct_out(args, limits, sizeof(limits));
