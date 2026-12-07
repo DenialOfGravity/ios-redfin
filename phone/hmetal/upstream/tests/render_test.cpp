@@ -33,6 +33,9 @@
 #include "fixtures/tri_attr_vs_air.hpp"
 #include "fixtures/tri_cflat_fs_air.hpp"
 #include "fixtures/tri_tex_fs_air.hpp"
+#include "fixtures/tri_lut_fs_bc.hpp"
+#include "fixtures/p010_rb_vs_bc.hpp"
+#include "fixtures/xr_rb_fs_bc.hpp"
 #include "fixtures/tri_null_fs_air.hpp"
 #include "fixtures/tri_mrt_fs_air.hpp"
 #include "fixtures/tri_fb_fs_air.hpp"
@@ -9368,4 +9371,85 @@ TEST(dsp14_p010_two_plane_surface_rb_draw_encodes_cleanly) {
     uint64_t gen = 0;
     auto gpuCopy = t->ycbcrCopyFor(*r.gpu, &dec, &gen, &why);
     CHECK(gpuCopy != nullptr && !dec);
+}
+
+TEST(dsp14_gamma_lut_draw_binds_buffer_as_256x256_r16uint_texture) {
+    if (!hasCompiler()) return;
+    Rig r;
+    std::string why;
+    std::shared_ptr<CompiledStage> vs = compileStage(kernels::p010_rb_vs_bc, sizeof kernels::p010_rb_vs_bc, &why);
+    std::shared_ptr<CompiledStage> fs = compileStage(kernels::tri_lut_fs_bc, sizeof kernels::tri_lut_fs_bc, &why, {}, 2u);
+    CHECK(vs != nullptr && fs != nullptr);
+    if (vs == nullptr || fs == nullptr) return;
+    auto prog = linkProgram(vs, fs, PixelFormat::kRGBA8Unorm, &why);
+    CHECK(prog != nullptr);
+    if (prog == nullptr) { std::printf("       %s\n", why.c_str()); return; }
+    auto src = target(r, 8, 8, kTextureUsageRead | kTextureUsageRenderTarget, PixelFormat::kRGBA8Unorm);
+    auto out = target(r, 8, 8, kTextureUsageRead | kTextureUsageRenderTarget, PixelFormat::kRGBA8Unorm);
+    auto lut = newBuffer(*r.gpu, 131072, &why);
+    CHECK(lut != nullptr);
+    if (lut == nullptr) return;
+    Bindings fsb;
+    fsb.textures = {src.get()};
+    fsb.buffers.resize(8);
+    fsb.buffers[7] = Binding{lut.get(), 0};
+    const auto before = r.fake->stats();
+    auto cb = r.queue->commandBuffer();
+    CHECK(cb->draw(prog->program, clearPass(out.get(), 0, 0, 0, 1), wholeDraw(3, 8, 8), Bindings{}, fsb));
+    cb->commit();
+    cb->waitUntilCompleted();
+    CHECK(cb->status() == CommandBuffer::kCompleted);
+    const auto after = r.fake->stats();
+    CHECK_EQ(after.faults, 0u);
+    if (after.faults) std::printf("       %s\n", after.lastFault.c_str());
+    CHECK_EQ(after.draws - before.draws, 1u);
+}
+
+TEST(dsp14_xr_rb_decode_and_copy_pool_reuse) {
+    if (!hasCompiler()) return;
+    Rig r;
+    const uint32_t W = 64, H = 16;
+    r.fake->addSurface(88, W, H, 256, 0x77333072u);   // 'w30r' 64x16 BGR10_XR
+    TextureDesc xd;
+    xd.format = PixelFormat::kBGR10_XR;
+    xd.width = W;
+    xd.height = H;
+    xd.usage = kTextureUsageRead;
+    std::string why;
+    uint64_t copyAddr1 = 0;
+    CommandBuffer::setXrGpuForTesting(1);
+    {
+        auto t1 = Texture::wrapSurface(*r.gpu, 88, xd, &why);
+        CHECK(t1 != nullptr);
+        if (t1 == nullptr) { CommandBuffer::setXrGpuForTesting(-1); return; }
+        auto c1 = t1->xrDecode(*r.gpu, &why, false);
+        CHECK(c1 != nullptr);
+        if (c1 == nullptr) { CommandBuffer::setXrGpuForTesting(-1); return; }
+        copyAddr1 = c1->gpuAddress();
+        auto out = target(r, W, H, kTextureUsageRead | kTextureUsageRenderTarget, PixelFormat::kRGBA8Unorm);
+        const Program prog{kernels::tri_color_vs_air, kernels::tri_tex_fs_air, Linkage{}, "tri_tex"};
+        Bindings fsb;
+        fsb.textures = {t1.get()};
+        const auto before = r.fake->stats();
+        auto cb = r.queue->commandBuffer();
+        CHECK(cb->draw(prog, clearPass(out.get(), 0, 0, 0, 1), wholeDraw(6, W, H), Bindings{}, fsb));
+        cb->commit();
+        cb->waitUntilCompleted();
+        CHECK(cb->status() == CommandBuffer::kCompleted);
+        const auto after = r.fake->stats();
+        CHECK_EQ(after.faults, 0u);
+        if (after.faults) std::printf("       %s\n", after.lastFault.c_str());
+        CHECK_EQ(after.draws - before.draws, 2u);          // 1 RB XR decode draw in pre + 1 sampling draw in cb
+        CHECK_EQ(after.dispatches - before.dispatches, 0u); // took RB path, not compute fallback
+    }
+    {
+        auto t2 = Texture::wrapSurface(*r.gpu, 88, xd, &why);
+        CHECK(t2 != nullptr);
+        if (t2 != nullptr) {
+            auto c2 = t2->xrDecode(*r.gpu, &why, false);
+            CHECK(c2 != nullptr);
+            if (c2 != nullptr) CHECK_EQ(c2->gpuAddress(), copyAddr1); // recycled RGBA16Float BO!
+        }
+    }
+    CommandBuffer::setXrGpuForTesting(-1);
 }

@@ -31,7 +31,8 @@
 #include "hakios-metal/command.hpp"
 #include "hakios-metal/compiler.hpp"
 #include "hakios-metal/texture.hpp"
-#include "../tests/fixtures/xr_decode_bc.hpp"   // (redfin hmv11) HM_XR_GPU's kernel
+#include "../tests/fixtures/xr_decode_bc.hpp"
+#include "../tests/fixtures/xr_rb_fs_bc.hpp"      // (DSP-14) RB TP+CCU fragment shader for XR -> RGBA16Float   // (redfin hmv11) HM_XR_GPU's kernel
 #include "../tests/fixtures/xr_encode_bc.hpp"   // (redfin hm-int5) HM_XR_WB=gpu's kernel
 #include "../tests/fixtures/ycbcr_decode_bc.hpp"   // (redfin hmyc) HM_YCBCR=native's kernel
 #include "../tests/fixtures/p010_decode_bc.hpp"    // (DSP-13) HM_YCBCR=native 10-bit P010 -> RGBA16Unorm kernel
@@ -768,6 +769,27 @@ bool stageTextures(const Stage& fs, const Bindings& b, const RenderPass& pass, S
                 d.dword[5] &= A6XX_TEX_CONST_5_DEPTH__MASK;
                 for (uint32_t w = 6; w < 16; w++) d.dword[w] = 0;
             }
+            memcpy(out->texWords[t], d.dword, sizeof d.dword);
+            continue;
+        }
+        if (kt.lutBuffer != 0) {
+            if (((b.nullMask >> t) & 1) != 0 && t < b.textures.size() && b.textures[t] != nullptr) {
+                const Texture* tex = b.textures[t];
+                TexConst d = tex->sampledDescriptor();
+                memcpy(out->texWords[t], d.dword, sizeof d.dword);
+                out->used.push_back(tex);
+                continue;
+            }
+            const uint32_t bi = kt.lutBuffer - 1u;
+            if (bi >= b.buffers.size() || b.buffers[bi].buffer == nullptr) {
+                return refuse(why, name + ": no buffer bound at index " + n(bi) + " (a 131072-byte LUT buffer it reads)");
+            }
+            const Binding& x = b.buffers[bi];
+            const uint64_t iova = x.buffer->gpuAddress() + x.offset;
+            if (x.offset > x.buffer->length() || x.buffer->length() - x.offset < 131072u || iova % 64u != 0u) {
+                return refuse(why, name + ": buffer " + n(bi) + " bound as 131072-byte LUT texture must hold >= 131072 bytes at a 64-byte-aligned offset");
+            }
+            TexConst d = a6xx::texture2d(iova, 256, 256, 512, 1, FMT6_16_UINT, WZYX, false, false);
             memcpy(out->texWords[t], d.dword, sizeof d.dword);
             continue;
         }
@@ -1685,6 +1707,20 @@ bool encodeDraw(pm4::Stream& stream, const Program& program, const RenderPass& p
                     (uint64_t(a.texture->info().fmt6) << 2) | (a.texture->compressed() ? 2ull : 0ull));
                 mix(a.texture->bytesPerRow());
                 mix(a.texture->levels());
+            } else if (kt.lutBuffer != 0) {
+                if (((fsBindings.nullMask >> t) & 1) != 0 && t < fsBindings.textures.size() && fsBindings.textures[t] != nullptr) {
+                    mix(0x300000000ull | kt.lutBuffer);
+                    mix(fsBindings.textures[t]->gpuAddress());
+                    mix(1ull);
+                } else {
+                    const uint32_t bi = kt.lutBuffer - 1u;
+                    if (bi >= fsBindings.buffers.size() || fsBindings.buffers[bi].buffer == nullptr) { ok = false; break; }
+                    const Binding& x = fsBindings.buffers[bi];
+                    const uint64_t iova = x.buffer->gpuAddress() + x.offset;
+                    if (x.offset > x.buffer->length() || x.buffer->length() - x.offset < 131072u || iova % 64u != 0u) { ok = false; break; }
+                    mix(0x300000000ull | kt.lutBuffer);
+                    mix(iova);
+                }
             } else {
                 if (t >= fsBindings.textures.size() || fsBindings.textures[t] == nullptr) { ok = false; break; }
                 const Texture* tex = fsBindings.textures[t];
@@ -1717,7 +1753,9 @@ bool encodeDraw(pm4::Stream& stream, const Program& program, const RenderPass& p
                     if (e.numSamp != 0) memcpy(fsTex.sampWords, e.sampWords, 16ull * e.numSamp);
                     for (uint32_t t = 0; t < fs.k.numTextureSlots; t++) {
                         const KernelTexture& kt = fs.k.textures[t];
-                        if (kt.kind == kTexSampled && kt.fbTarget == 0 && t < fsBindings.textures.size() && fsBindings.textures[t] != nullptr) {
+                        if (kt.kind == kTexSampled && kt.fbTarget == 0 &&
+                            (kt.lutBuffer == 0 || ((fsBindings.nullMask >> t) & 1) != 0) &&
+                            t < fsBindings.textures.size() && fsBindings.textures[t] != nullptr) {
                             fsTex.used.push_back(fsBindings.textures[t]);
                         }
                     }
@@ -5140,6 +5178,23 @@ bool CommandBuffer::draw(const Program& program, const RenderPass& passGiven, co
         for (uint32_t i = 0; i < kMaxTextureSlots && i < k->numTextureSlots; i++) {
             const KernelTexture& kt = k->textures[i];
             if (kt.kind != kTexSampled || kt.fbTarget != 0) continue;
+            if (kt.lutBuffer != 0) {
+                const uint32_t bi = kt.lutBuffer - 1u;
+                const bool bufUnbound = render::zeroUnboundOn() && (bi >= given->buffers.size() || given->buffers[bi].buffer == nullptr);
+                const bool measured = nullFsTextures_ && k == &program.fs.k;
+                if (!bufUnbound && !measured) continue;
+                if (null == nullptr && (null = queue_.nullTexture(&why)) == nullptr) {
+                    return fail(std::string("no null texture: ") + why);
+                }
+                if (*at != with) {
+                    *with = *given;
+                    *at = with;
+                }
+                if (with->textures.size() <= i) with->textures.resize(i + 1, nullptr);
+                with->textures[i] = null.get();
+                with->nullMask |= 1u << i;
+                continue;
+            }
             const bool unbound = i >= given->textures.size() || given->textures[i] == nullptr;
             const bool measured = nullFsTextures_ && k == &program.fs.k;   // (setNullFsTextures: what a draw costs without its reads)
             if (!kt.isNull && !unbound && !measured) continue;
@@ -6170,7 +6225,45 @@ void parkStaleTable(std::shared_ptr<Buffer> t) {
 struct XrKernel {
     std::unique_ptr<CompiledKernel> k;
     std::shared_ptr<Buffer> table;
+    std::shared_ptr<Texture> tableTex;   // (DSP-14) 1024x4 R32Uint TP texture view over table (16384 B)
 };
+bool xrRbOn() {
+    static const bool on = [] {
+        const char* e = getenv("HM_XR_RB");
+        return e == nullptr || e[0] == 0 || strcmp(e, "0") != 0;
+    }();
+    return on;
+}
+const CompiledProgram* xrRbProgram() {
+    static std::mutex m;
+    static CompiledProgram* made = nullptr;
+    static bool tried = false;
+    std::lock_guard<std::mutex> g(m);
+    if (tried) return made;
+    tried = true;
+    if (!hasCompiler()) return nullptr;
+    std::string why;
+    std::shared_ptr<CompiledStage> vs = compileStage(kernels::p010_rb_vs_bc, sizeof kernels::p010_rb_vs_bc, &why);
+    if (vs == nullptr) {
+        render::notify("HM_XR_GPU: xr_rb vs refused (" + why + "); using compute xr_decode");
+        return nullptr;
+    }
+    std::shared_ptr<CompiledStage> fs = compileStage(kernels::xr_rb_fs_bc, sizeof kernels::xr_rb_fs_bc, &why);
+    if (fs == nullptr) {
+        render::notify("HM_XR_GPU: xr_rb_fs refused (" + why + "); using compute xr_decode");
+        return nullptr;
+    }
+    std::unique_ptr<CompiledProgram> prog = linkProgram(vs, fs, PixelFormat::kRGBA16Float, &why);
+    if (prog == nullptr) {
+        render::notify("HM_XR_GPU: xr_rb link refused (" + why + "); using compute xr_decode");
+        return nullptr;
+    }
+    render::notify("HM_XR_GPU: xr_rb compiled (VS " + std::to_string(vs->stage.k.numWords) + " words, FS " +
+                   std::to_string(fs->stage.k.numWords) + " words, dbl=" + std::to_string(fs->stage.k.doubleThreadsize ? 1 : 0) +
+                   "); extended-range surfaces decoded through TP+RB into RGBA16Float");
+    made = prog.release();
+    return made;
+}
 const XrKernel* xrKernel(Gpu& gpu) {
     static std::mutex m;
     static XrKernel* made = nullptr;
@@ -6181,9 +6274,17 @@ const XrKernel* xrKernel(Gpu& gpu) {
     if (made != nullptr && madeGpuId != gpu.id()) {
         std::string why;
         const std::vector<uint32_t>& t = Texture::xrGpuTable();
-        std::shared_ptr<Buffer> tb = newBuffer(gpu, 4 * t.size(), &why, kPoolTable);
+        const size_t tabBytes = std::max<size_t>(16384u, 4u * t.size());
+        std::shared_ptr<Buffer> tb = newBuffer(gpu, tabBytes, &why, kPoolTable);
         if (tb == nullptr || tb->contents() == nullptr) return nullptr;
+        memset(tb->contents(), 0, tabBytes);
         memcpy(tb->contents(), t.data(), 4 * t.size());
+        TextureDesc td;
+        td.format = PixelFormat::kR32Uint;
+        td.width = 1024;
+        td.height = 4;
+        td.usage = kTextureUsageRead;
+        made->tableTex = Texture::overBuffer(tb, 0, 4096, td, &why);
         parkStaleTable(std::move(made->table));
         made->table = std::move(tb);
         madeGpuId = gpu.id();
@@ -6202,12 +6303,22 @@ const XrKernel* xrKernel(Gpu& gpu) {
         return nullptr;
     }
     const std::vector<uint32_t>& t = Texture::xrGpuTable();
-    x->table = newBuffer(gpu, 4 * t.size(), &why, kPoolTable);
+    const size_t tabBytes = std::max<size_t>(16384u, 4u * t.size());
+    x->table = newBuffer(gpu, tabBytes, &why, kPoolTable);
     if (x->table == nullptr || x->table->contents() == nullptr) {
         render::notify("HM_XR_GPU: no buffer for xr_decode's tables (" + why + "); extended-range surfaces decoded on the processor");
         return nullptr;
     }
+    memset(x->table->contents(), 0, tabBytes);
     memcpy(x->table->contents(), t.data(), 4 * t.size());
+    {
+        TextureDesc td;
+        td.format = PixelFormat::kR32Uint;
+        td.width = 1024;
+        td.height = 4;
+        td.usage = kTextureUsageRead;
+        x->tableTex = Texture::overBuffer(x->table, 0, 4096, td, &why);
+    }
     render::notify("HM_XR_GPU: xr_decode compiled (" + std::to_string(x->k->kernel.numWords) + " words, " + std::to_string(x->k->resources.size()) +
                    " resources); extended-range surfaces decoded on the GPU, ordered on the ring (no barrier wait)");
     made = x.release();
@@ -6374,6 +6485,80 @@ std::shared_ptr<CommandBuffer> CommandBuffer::xrDecodeDeferred() {
                 gXrGpu[2]++;
                 continue;
             }
+            const uint64_t srcOff = src.gpuAddress() - src.buffer()->gpuAddress();
+            const uint32_t wide = two ? 2u : (bpp == 8 ? 1u : 0u);
+            const uint32_t lutRow = (xr == 2 || xr == 4 || xr == 6) ? 1u : 0u;
+            auto fitsTp2d = [](const Buffer& buf, uint64_t off, uint64_t pitch, uint32_t w, uint32_t h, uint32_t elemBpp) {
+                if (off % 64 != 0 || pitch % 64 != 0) return false;
+                const uint64_t rows = (uint64_t(h) + 3ull) & ~uint64_t(3);
+                return off + (rows - 1ull) * pitch + uint64_t(w) * elemBpp <= buf.length();
+            };
+            if (xrRbOn() && xk->tableTex != nullptr && (dst.usage() & kTextureUsageRenderTarget) != 0 &&
+                fitsTp2d(*src.buffer(), srcOff, src.bytesPerRow(), src.width(), src.height(), bpp) &&
+                (!two || fitsTp2d(*src.buffer(), ap.offset, ap.rowBytes, src.width(), src.height(), 1u))) {
+                if (const CompiledProgram* rpProg = xrRbProgram()) {
+                    TextureDesc sd;
+                    sd.format = (wide == 1u) ? PixelFormat::kRG32Uint : PixelFormat::kR32Uint;
+                    sd.width = src.width();
+                    sd.height = src.height();
+                    sd.usage = kTextureUsageRead;
+                    std::string why;
+                    std::shared_ptr<Texture> srcTex = Texture::overBuffer(src.buffer(), srcOff, src.bytesPerRow(), sd, &why);
+                    std::shared_ptr<Texture> alphaTex = srcTex;
+                    if (two && srcTex != nullptr) {
+                        TextureDesc ad;
+                        ad.format = PixelFormat::kR8Uint;
+                        ad.width = src.width();
+                        ad.height = src.height();
+                        ad.usage = kTextureUsageRead;
+                        alphaTex = Texture::overBuffer(src.buffer(), ap.offset, ap.rowBytes, ad, &why);
+                    }
+                    if (srcTex != nullptr && alphaTex != nullptr) {
+                        if (pre == nullptr) {
+                            pre = queue_.commandBuffer();
+                            std::shared_ptr<Buffer> params = queue_.takeBuffer(4096, &why);
+                            if (params == nullptr || params->contents() == nullptr) {
+                                pre = nullptr;
+                                break;
+                            }
+                            pre->keep(xk->table);
+                            pre->paramsXr_ = params;
+                        }
+                        const uint64_t atRb = 32ull * pre->paramsXrUsed_;
+                        if (atRb + 16 <= pre->paramsXr_->length()) {
+                            pre->paramsXrUsed_++;
+                            const uint32_t prb[4] = {wide, lutRow, 0u, 0u};
+                            memcpy(static_cast<uint8_t*>(pre->paramsXr_->contents()) + atRb, prb, sizeof prb);
+                            RenderPass rp;
+                            rp.color0 = &dst;
+                            rp.load = LoadAction::kDontCare;
+                            rp.store = StoreAction::kStore;
+                            Draw dc;
+                            dc.vertexCount = 3;
+                            dc.viewport = Viewport{0.0, 0.0, double(src.width()), double(src.height()), 0.0, 1.0};
+                            Bindings fsb;
+                            fsb.buffers = {Binding{pre->paramsXr_.get(), atRb}};
+                            fsb.textures = {srcTex.get(), xk->tableTex.get(), alphaTex.get()};
+                            if (pre->draw(rpProg->program, rp, dc, Bindings{}, fsb)) {
+                                pre->keepAlive(srcTex);
+                                pre->keepAlive(xk->tableTex);
+                                if (two) pre->keepAlive(alphaTex);
+                                pre->keep(src.buffer());
+                                pre->keep(dst.buffer());
+                                pre->keepAlive(l.source);
+                                pre->keepAlive(l.copy);
+                                l.gpu = true;
+                                gXrGpu[0]++;
+                                continue;
+                            }
+                            static std::atomic<uint32_t> saidRb{0};
+                            if (saidRb.fetch_add(1) < 8) render::notify("HM_XR_GPU: xr_rb draw refused (" + pre->error() + "); falling back");
+                            pre = nullptr;
+                            break;
+                        }
+                    }
+                }
+            }
             if (pre == nullptr) {
                 pre = queue_.commandBuffer();
                 std::string why;
@@ -6392,17 +6577,15 @@ std::shared_ptr<CommandBuffer> CommandBuffer::xrDecodeDeferred() {
                 continue;
             }
             pre->paramsXrUsed_++;
-            const uint32_t wide = two ? 2u : (bpp == 8 ? 1u : 0u);
             const uint32_t p[8] = {src.width(),
                                    src.height(),
                                    uint32_t(src.bytesPerRow() / 4),
                                    uint32_t(dst.bytesPerRow() / 4),
                                    wide,
-                                   (xr == 2 || xr == 4 || xr == 6) ? 1024u : 0u,
+                                   lutRow * 1024u,
                                    two ? uint32_t(ap.offset & 3ull) : 0u,
                                    two ? ap.rowBytes : 0u};
             memcpy(static_cast<uint8_t*>(pre->paramsXr_->contents()) + at, p, sizeof p);
-            const uint64_t srcOff = src.gpuAddress() - src.buffer()->gpuAddress();
             const uint64_t dstOff = dst.gpuAddress() - dst.buffer()->gpuAddress();
             std::vector<Binding> b(5);
             b[0] = Binding{pre->paramsXr_.get(), at};
@@ -6428,7 +6611,7 @@ std::shared_ptr<CommandBuffer> CommandBuffer::xrDecodeDeferred() {
             l.gpu = true;
             gXrGpu[0]++;   // (gXrStats[5], deferred decodes, counted at the draw)
         }
-        if (pre != nullptr && pre->counts().dispatches == 0) pre = nullptr;
+        if (pre != nullptr && pre->counts().dispatches == 0 && pre->counts().draws == 0) pre = nullptr;
         if (pre == nullptr) {
             for (XrLate& l : xrLate_) l.gpu = false;
         } else {

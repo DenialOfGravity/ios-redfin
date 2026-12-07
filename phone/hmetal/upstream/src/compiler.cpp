@@ -342,6 +342,9 @@ struct Translation {
     uint32_t* bin = nullptr;              // the assembled binary (ralloc'd under the variant)
     uint8_t fbTargets[kMaxTextureSlots] = {};   // lowerFbRead's slots: n + 1 where colour attachment n is read
     uint8_t fbElems[kMaxTextureSlots] = {};     // (GPU-14) element class per fbTarget slot (kElemFloat/kElemUint/kElemInt)
+    uint8_t lutBuffers[kMaxTextureSlots] = {};  // (DSP-14) lowerLutBuffers slots: n + 1 where 131072-byte [[buffer(n)]] is read via TP
+    uint32_t declaredTexMask = 0;               // (DSP-14) declared/walked texture+image slot mask to avoid LUT slot collisions
+    uint32_t iboBase = 0;                       // (DSP-14) fragment stage's SSBO index offset in the shared 3D IBO table
     uint8_t uboMap[kMaxHwUbos] = {};            // (GPU-18) dense hw ST6_UBO slot -> Bindings::buffers index when uboMapped
     bool uboMapped = false;
     Translation() = default;
@@ -523,7 +526,12 @@ bool scratchFoldOn() { return envOn("HM_SCRATCH_FOLD", false); }
 // (umi 05f7477 air_to_nir.c, MIT). 0: every output written, as in hm-int3. Part of the stage cache's key with
 // HM_SCRATCH_FOLD (codegenFlags).
 bool fcOutputFoldOn() { return envOn("HM_FC_OUTPUT_FOLD", true); }
-uint32_t codegenFlags() { return (scratchFoldOn() ? 1u : 0u) | (fcOutputFoldOn() ? 0u : 2u); }
+// (DSP-14) HM_LUT_TEX=1 (default): lower read-only 131072-byte 16-bit LUT device buffers (e.g. CoreAnimation's
+// GammaLUTs: 2 x [32768 x half]) in fragment shaders from divergent UCHE ldib SSBO loads to 256x256 FMT6_16_UINT
+// TP L1 texture-cached isam fetches (bit-exact across all 65536 16-bit patterns including denorms). Note bit 3 (8u)
+// avoids colliding with fePreOn()'s 4u in FrontEndMemo::flags.
+bool lutTexOn() { return envOn("HM_LUT_TEX", true); }
+uint32_t codegenFlags() { return (scratchFoldOn() ? 1u : 0u) | (fcOutputFoldOn() ? 0u : 2u) | (lutTexOn() ? 0u : 8u); }
 
 // (redfin hm-int4) HM_FE_MEMO=1 (default): the front end's NIR of a stage that is specialised (compileStage with a
 // KnownBuffer) is kept, and every later specialisation of the same bitcode + constants starts from a clone of it instead
@@ -1006,7 +1014,8 @@ bool lowerHalfDerivative(nir_builder* b, nir_intrinsic_instr* intr, void*) {
 // [[color(1)]] could not be told from one of [[color(0)]]; here two reads of a target share a slot and each target has
 // one, which the draw fills with that attachment's view (KernelTexture::fbTarget). FB_TARGETS: n + 1 at each such slot.
 // False with *WHY when the slots would run past the table.
-bool lowerFbRead(nir_shader* nir, uint8_t fbTargets[kMaxTextureSlots], uint8_t fbElems[kMaxTextureSlots], std::string* why) {
+bool lowerFbRead(nir_shader* nir, uint8_t fbTargets[kMaxTextureSlots], uint8_t fbElems[kMaxTextureSlots],
+                 const uint8_t lutBuffers[kMaxTextureSlots], std::string* why) {
     if (nir->info.stage != MESA_SHADER_FRAGMENT || !nir->info.fs.uses_fbfetch_output) return true;
     // (GPU-14) record each target's dest_type before nir_lower_fb_read overwrites it with nir_type_float32
     nir_alu_type targetType[kMaxTextureSlots];
@@ -1047,7 +1056,7 @@ bool lowerFbRead(nir_shader* nir, uint8_t fbTargets[kMaxTextureSlots], uint8_t f
                     continue;
                 }
                 if (slotOf[target] < 0) {
-                    while (nextFree < kMaxTextureSlots && BITSET_TEST(nir->info.textures_used, nextFree)) nextFree++;
+                    while (nextFree < kMaxTextureSlots && (BITSET_TEST(nir->info.textures_used, nextFree) || lutBuffers[nextFree] != 0)) nextFree++;
                     if (nextFree >= kMaxTextureSlots) {
                         ok = false;
                         continue;
@@ -1079,6 +1088,161 @@ bool lowerFbRead(nir_shader* nir, uint8_t fbTargets[kMaxTextureSlots], uint8_t f
         nir_metadata_preserve(impl, nir_metadata_control_flow);
     }
     if (!ok) return refuse(why, std::string(nir->info.name ? nir->info.name : "the function") + " reads its render targets through slots past the 16 the table holds");
+    return true;
+}
+
+uint32_t recomputeFragmentNumSsbos(nir_shader* nir, uint32_t iboBase) {
+    uint32_t maxPlus1 = 0;
+    nir_foreach_function_impl(impl, nir) {
+        nir_foreach_block(block, impl) {
+            nir_foreach_instr(instr, block) {
+                if (instr->type != nir_instr_type_intrinsic) continue;
+                nir_intrinsic_instr* in = nir_instr_as_intrinsic(instr);
+                int src = -1;
+                switch (in->intrinsic) {
+                case nir_intrinsic_load_ssbo:
+                case nir_intrinsic_ssbo_atomic:
+                case nir_intrinsic_ssbo_atomic_swap:
+                case nir_intrinsic_get_ssbo_size: src = 0; break;
+                case nir_intrinsic_store_ssbo: src = 1; break;
+                default: break;
+                }
+                if (src >= 0 && nir_src_is_const(in->src[src])) {
+                    maxPlus1 = std::max(maxPlus1, uint32_t(nir_src_as_uint(in->src[src])) + 1u);
+                }
+            }
+        }
+    }
+    return maxPlus1 != 0 ? maxPlus1 : (nir->info.num_images != 0 ? iboBase : 0u);
+}
+
+// (DSP-14) Lower read-only 131072-byte 16-bit LUT device buffers in fragment shaders to 256x256 FMT6_16_UINT
+// TP L1 texture fetches (txf / isam). Returns true if at least one buffer was lowered.
+bool lowerLutBuffers(Translation& t) {
+    nir_shader* nir = t.nir;
+    if (!lutTexOn() || nir->info.stage != MESA_SHADER_FRAGMENT || nir->info.num_ssbos == 0) return false;
+    uint64_t candidates = 0;
+    for (unsigned i = 0; i < t.info.num_resources; i++) {
+        const air_resource& r = t.info.resources[i];
+        const bool is128kLut = r.size == 131072u || (r.type_name != nullptr && strstr(r.type_name, "GammaLUTs") != nullptr);
+        if (r.kind == AIR_RESOURCE_DEVICE_BUFFER && r.argbuf_set == ~0u && !r.write && !r.ir_write &&
+            is128kLut && r.index < 64u) {
+            candidates |= 1ull << r.index;
+        }
+    }
+    if (candidates == 0) return false;
+    fePreShrink(nir);   // drop dead FC/spec branches before scanning SSBO accesses
+    candidates = 0;
+    for (unsigned i = 0; i < t.info.num_resources; i++) {
+        const air_resource& r = t.info.resources[i];
+        const bool is128kLut = r.size == 131072u || (r.type_name != nullptr && strstr(r.type_name, "GammaLUTs") != nullptr);
+        if (r.kind == AIR_RESOURCE_DEVICE_BUFFER && r.argbuf_set == ~0u && !r.write && !r.ir_write &&
+            is128kLut && r.index < 64u) {
+            candidates |= 1ull << r.index;
+        }
+    }
+    if (candidates == 0) return false;
+    uint64_t disqualified = 0;
+    uint32_t loads[64] = {};
+    nir_foreach_function_impl(impl, nir) {
+        nir_foreach_block(block, impl) {
+            nir_foreach_instr(instr, block) {
+                if (instr->type != nir_instr_type_intrinsic) continue;
+                nir_intrinsic_instr* in = nir_instr_as_intrinsic(instr);
+                switch (in->intrinsic) {
+                case nir_intrinsic_store_global:
+                case nir_intrinsic_global_atomic:
+                case nir_intrinsic_global_atomic_swap:
+                    return false;
+                case nir_intrinsic_store_ssbo: {
+                    if (!nir_src_is_const(in->src[1])) return false;
+                    const uint32_t idx = uint32_t(nir_src_as_uint(in->src[1]));
+                    if (idx >= t.iboBase && idx - t.iboBase < 64u) disqualified |= 1ull << (idx - t.iboBase);
+                    break;
+                }
+                case nir_intrinsic_ssbo_atomic:
+                case nir_intrinsic_ssbo_atomic_swap:
+                case nir_intrinsic_get_ssbo_size: {
+                    if (!nir_src_is_const(in->src[0])) return false;
+                    const uint32_t idx = uint32_t(nir_src_as_uint(in->src[0]));
+                    if (idx >= t.iboBase && idx - t.iboBase < 64u) disqualified |= 1ull << (idx - t.iboBase);
+                    break;
+                }
+                case nir_intrinsic_load_ssbo: {
+                    if (!nir_src_is_const(in->src[0])) return false;
+                    const uint32_t idx = uint32_t(nir_src_as_uint(in->src[0]));
+                    if (idx < t.iboBase || idx - t.iboBase >= 64u) break;
+                    const uint32_t orig = idx - t.iboBase;
+                    if (((candidates >> orig) & 1ull) == 0) break;
+                    if (in->def.bit_size == 16 && in->def.num_components == 1) {
+                        loads[orig]++;
+                    } else {
+                        disqualified |= 1ull << orig;
+                    }
+                    break;
+                }
+                default:
+                    break;
+                }
+            }
+        }
+    }
+    candidates &= ~disqualified;
+    if (candidates == 0) return false;
+    int slotForOrig[64];
+    for (int& s : slotForOrig) s = -1;
+    unsigned nextFree = 0;
+    bool any = false;
+    for (uint32_t orig = 0; orig < 64u; orig++) {
+        if (((candidates >> orig) & 1ull) == 0 || loads[orig] == 0) continue;
+        while (nextFree < kMaxTextureSlots &&
+               (BITSET_TEST(nir->info.textures_used, nextFree) || ((t.declaredTexMask >> nextFree) & 1u) != 0 ||
+                t.fbTargets[nextFree] != 0 || t.lutBuffers[nextFree] != 0)) {
+            nextFree++;
+        }
+        if (nextFree >= kMaxTextureSlots) break;
+        const unsigned slot = nextFree++;
+        slotForOrig[orig] = int(slot);
+        t.lutBuffers[slot] = uint8_t(orig + 1u);
+        BITSET_SET(nir->info.textures_used, slot);
+        any = true;
+    }
+    if (!any) return false;
+    nir_foreach_function_impl(impl, nir) {
+        nir_builder b = nir_builder_create(impl);
+        nir_foreach_block(block, impl) {
+            nir_foreach_instr_safe(instr, block) {
+                if (instr->type != nir_instr_type_intrinsic) continue;
+                nir_intrinsic_instr* in = nir_instr_as_intrinsic(instr);
+                if (in->intrinsic != nir_intrinsic_load_ssbo || !nir_src_is_const(in->src[0])) continue;
+                const uint32_t idx = uint32_t(nir_src_as_uint(in->src[0]));
+                if (idx < t.iboBase || idx - t.iboBase >= 64u) continue;
+                const int slot = slotForOrig[idx - t.iboBase];
+                if (slot < 0) continue;
+                b.cursor = nir_before_instr(instr);
+                nir_def* byteOff = in->src[1].ssa;
+                nir_def* elemIdx = nir_iand_imm(&b, nir_ushr_imm(&b, byteOff, 1), 0xffff);
+                nir_def* cx = nir_iand_imm(&b, elemIdx, 0xff);
+                nir_def* cy = nir_ushr_imm(&b, elemIdx, 8);
+                nir_tex_instr* tx = nir_tex_instr_create(nir, 2);
+                tx->op = nir_texop_txf;
+                tx->sampler_dim = GLSL_SAMPLER_DIM_2D;
+                tx->coord_components = 2;
+                tx->dest_type = nir_type_uint32;
+                tx->texture_index = unsigned(slot);
+                tx->sampler_index = 0;
+                tx->src[0] = nir_tex_src_for_ssa(nir_tex_src_coord, nir_vec2(&b, cx, cy));
+                tx->src[1] = nir_tex_src_for_ssa(nir_tex_src_lod, nir_imm_int(&b, 0));
+                nir_def_init(&tx->instr, &tx->def, 4, 32);
+                nir_builder_instr_insert(&b, &tx->instr);
+                nir_def* u16 = nir_u2u16(&b, nir_channel(&b, &tx->def, 0));
+                nir_def_rewrite_uses(&in->def, u16);
+                nir_instr_remove(instr);
+            }
+        }
+        nir_metadata_preserve(impl, nir_metadata_control_flow);
+    }
+    nir->info.num_ssbos = recomputeFragmentNumSsbos(nir, t.iboBase);
     return true;
 }
 
@@ -1343,15 +1507,17 @@ bool compileVariant(Translation& t, PassOrder order, std::string* why, bool nonU
     nir_shader_instructions_pass(nir, lowerUclz, nir_metadata_control_flow, nullptr);
     ir3_nir_lower_io_to_temporaries(nir);
     clock.mark("lower_io_to_temporaries", nir);
+    const bool lutLowered = lowerLutBuffers(t);
     ir3_finalize_nir(compiler, &nirOptions, nir);
     clock.mark("ir3_finalize_nir", nir);
-    if (!lowerFbRead(nir, t.fbTargets, t.fbElems, why)) return false;
+    if (!lowerFbRead(nir, t.fbTargets, t.fbElems, t.lutBuffers, why)) return false;
 
     t.shader = static_cast<ir3_shader*>(rzalloc_size(nullptr, sizeof(ir3_shader)));
     t.shader->compiler = compiler;
     t.shader->type = nir->info.stage;
     t.shader->nir = nir;
     ir3_nir_post_finalize(t.shader);
+    if (lutLowered) nir->info.num_ssbos = recomputeFragmentNumSsbos(nir, t.iboBase);
     clock.mark("ir3_nir_post_finalize", nir);
     // (and what the widening left -- f2f16 of an f2f32 -- folded as ir3's own passes leave nothing to fold: its variant
     // lowering asserts that the loop has no more to do)
@@ -1890,7 +2056,7 @@ constexpr uint32_t kCacheMagic = 0x53434d48;   // "HMCS"
 // bundle swap no longer empties it. A forgotten bump is what HM_CACHE_VERIFY=N is for. HM_CACHE_KEY=build: the old
 // key, the hash of this file, the headers and the Mesa archives (HAKIOS_METAL_CACHE_BUILD), empty after any core change.
 #ifndef HAKIOS_METAL_CACHE_FORMAT
-#define HAKIOS_METAL_CACHE_FORMAT 4   // 2: hm-int3 (ycbcr_decode + hm-cache codegen; kernels cached); 3: hm-int4 (fc output fold); 4: GPU-18 (dense UBO compaction for A620 20-slot ST6_UBO limit)
+#define HAKIOS_METAL_CACHE_FORMAT 5   // 2: hm-int3; 3: hm-int4; 4: GPU-18 (dense UBO compaction); 5: DSP-14 (KernelTexture::lutBuffer + GammaLUTs TP R16Uint lowering)
 #endif
 #ifndef HAKIOS_METAL_MESA_ID
 #define HAKIOS_METAL_MESA_ID "unknown-mesa"
@@ -3208,6 +3374,15 @@ std::unique_ptr<CompiledStage> compileStageOnce(const void* bitcode, size_t size
     // read off the NIR before any lowering touches it: the textures the instructions address and the outputs' classes
     uint32_t highestSampler = 0;
     if (!walkTextures(t.nir, out->stage.k, &highestSampler, why)) return nullptr;
+    for (uint32_t i = 0; i < kMaxTextureSlots; i++) {
+        if (out->stage.k.textures[i].kind != kTexNone) t.declaredTexMask |= 1u << i;
+    }
+    for (unsigned i = 0; i < t.info.num_resources; i++) {
+        const air_resource& r = t.info.resources[i];
+        if ((r.kind == AIR_RESOURCE_TEXTURE || r.kind == AIR_RESOURCE_IMAGE) && r.index < kMaxTextureSlots) {
+            t.declaredTexMask |= 1u << r.index;
+        }
+    }
     OutputClasses classes;
     if (!walkOutputClasses(t.nir, classes, why)) return nullptr;
     out->writesMemory = writesMemoryOf(t.nir);
@@ -3218,11 +3393,13 @@ std::unique_ptr<CompiledStage> compileStageOnce(const void* bitcode, size_t size
     if (iboBase != 0 && t.nir->info.stage == MESA_SHADER_FRAGMENT && (t.nir->info.num_ssbos != 0 || t.nir->info.num_images != 0)) {
         if (t.nir->info.num_ssbos != 0) nir_shader_intrinsics_pass(t.nir, shiftSsbo, nir_metadata_control_flow, &iboBase);
         t.nir->info.num_ssbos += iboBase;
+        t.iboBase = iboBase;
         out->iboBase = iboBase;
     }
     if (!compileVariant(t, PassOrder::kGraphics, why)) return nullptr;
     KernelHome home{out->stage.k, out->words, out->immediates, out->resources, out->name, out->listing};
     if (!fillKernel(t, home, highestSampler, why)) return nullptr;
+    if (out->stage.k.numIbos == 0) out->iboBase = 0;
     out->ir3 = ir3StatsOf(t.v);   // (ws-hm-perf)
     cbReadEnds(t.nir, &out->resources, t.uboMapped ? t.uboMap : nullptr);
     if (!fillStage(t, classes, out->stage, why)) return nullptr;
@@ -3239,6 +3416,18 @@ std::unique_ptr<CompiledStage> compileStageOnce(const void* bitcode, size_t size
         kt.fbTarget = t.fbTargets[i];
         out->stage.k.numTextureSlots = std::max(out->stage.k.numTextureSlots, i + 1);
         out->stage.fbRead = 1;
+    }
+    // (DSP-14) 131072-byte 16-bit LUT buffers lowered by lowerLutBuffers to 256x256 FMT6_16_UINT TP textures
+    for (uint32_t i = 0; i < kMaxTextureSlots; i++) {
+        if (t.lutBuffers[i] == 0) continue;
+        KernelTexture& kt = out->stage.k.textures[i];
+        kt = KernelTexture{};
+        kt.kind = kTexSampled;
+        kt.dim = kTexDim2D;
+        kt.element = kElemUint;
+        kt.read = 1;
+        kt.lutBuffer = t.lutBuffers[i];
+        out->stage.k.numTextureSlots = std::max(out->stage.k.numTextureSlots, i + 1);
     }
     // The varyings' names, VAR0 first. The front end records the VERTEX side as the mangled string after the
     // air.vertex_output key ("generated(5colorDv4_f)", air_to_nir.c:2571-2573) and the FRAGMENT side as air.arg_name

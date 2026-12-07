@@ -579,6 +579,10 @@ std::shared_ptr<Texture> Texture::xrDecode(Gpu& gpu, std::string* why, bool now)
     return copy;
 }
 
+namespace {
+std::shared_ptr<Texture> takeYcCopyFromPool(const Gpu& gpu, PixelFormat fmt, uint32_t w, uint32_t h);
+}  // namespace
+
 std::shared_ptr<Texture> Texture::xrCopyFor(Gpu& gpu, std::string* why) const {
     xrUseSeq_.store(gDecodeUseSeq.fetch_add(1, std::memory_order_relaxed), std::memory_order_relaxed);
     if (xrReuseMode() != 0) xrForget();   // (redfin xrreuse) a slot rewritten here is no longer the kept one
@@ -596,8 +600,13 @@ std::shared_ptr<Texture> Texture::xrCopyFor(Gpu& gpu, std::string* why) const {
         d.format = PixelFormat::kRGBA16Float;
         d.width = desc_.width;
         d.height = desc_.height;
-        d.usage = kTextureUsageRead;
-        copy = make(gpu, d, why);
+        d.usage = kTextureUsageRead | kTextureUsageRenderTarget;
+        copy = takeYcCopyFromPool(gpu, d.format, d.width, d.height);
+        if (copy != nullptr) {
+            for (int k = 0; k < 4; k++) copy->swizzle_[k] = swizzle_[k];
+        } else {
+            copy = make(gpu, d, why);
+        }
         if (copy == nullptr) return nullptr;
     }
     return copy;
@@ -678,8 +687,13 @@ std::shared_ptr<Texture> Texture::xrDecodeReuse(Gpu& gpu, bool* decode, XrReuseK
         d.format = PixelFormat::kRGBA16Float;
         d.width = desc_.width;
         d.height = desc_.height;
-        d.usage = kTextureUsageRead;
-        copy = make(gpu, d, why);
+        d.usage = kTextureUsageRead | kTextureUsageRenderTarget;
+        copy = takeYcCopyFromPool(gpu, d.format, d.width, d.height);
+        if (copy != nullptr) {
+            for (int k = 0; k < 4; k++) copy->swizzle_[k] = swizzle_[k];
+        } else {
+            copy = make(gpu, d, why);
+        }
         if (copy == nullptr) return nullptr;
     }
     return copy;
@@ -1182,6 +1196,9 @@ std::shared_ptr<Texture> Texture::adopt(Texture* t) {
         }
         for (int i = 0; i < kYcSlots; i++) {
             if (x->ycCopy_[i] != nullptr) Texture::recycleYcCopy(std::move(x->ycCopy_[i]));
+        }
+        for (int i = 0; i < 2; i++) {
+            if (x->xrCopy_[i] != nullptr) Texture::recycleYcCopy(std::move(x->xrCopy_[i]));
         }
         delete x;
     });
@@ -2171,8 +2188,8 @@ struct YcPoolEntry {
 std::mutex gYcPoolLock;
 std::vector<YcPoolEntry> gYcPool;
 uint64_t gYcPoolBytes = 0;
-constexpr size_t kYcPoolMaxEntries = 6;
-constexpr uint64_t kYcPoolMaxBytes = 96ull << 20;
+constexpr size_t kYcPoolMaxEntries = 8;
+constexpr uint64_t kYcPoolMaxBytes = 144ull << 20;
 
 std::shared_ptr<Texture> takeYcCopyFromPool(const Gpu& gpu, PixelFormat fmt, uint32_t w, uint32_t h) {
     std::lock_guard<std::mutex> g(gYcPoolLock);
@@ -2225,7 +2242,7 @@ void Texture::recycleYcCopy(std::shared_ptr<Texture> copy) {
         return;
     }
     const PixelFormat fmt = copy->format();
-    if (fmt != PixelFormat::kRGBA16Unorm && fmt != PixelFormat::kRGBA8Unorm) return;
+    if (fmt != PixelFormat::kRGBA16Unorm && fmt != PixelFormat::kRGBA8Unorm && fmt != PixelFormat::kRGBA16Float) return;
     const uint64_t bytes = copy->buffer()->length();
     if (bytes == 0 || bytes > kYcPoolMaxBytes) return;
     const Gpu* gpu = &copy->buffer()->bo().gpu();
@@ -2605,7 +2622,9 @@ std::shared_ptr<Texture> Texture::view(const std::shared_ptr<Texture>& parent, P
             info->bytesPerPixel == p.info().bytesPerPixel && !info->depth && !info->twoPlane && info->blockW == 1) {
             TextureDesc d = p.desc_;
             d.format = format;
-            return adopt(new Texture(p.buffer_, d, info, p.pitch_, p.offset_, p.pitchAlign_, p.surface_));
+            std::shared_ptr<Texture> t = adopt(new Texture(p.buffer_, d, info, p.pitch_, p.offset_, p.pitchAlign_, p.surface_));
+            if (info->xr >= 5 && p.info().xr >= 5) t->chroma_ = p.chroma_;
+            return t;
         }
         refuse(why, asked + ": a view of an IOSurface's, a two-plane or a multisample texture is served only as the whole of it");
         return nullptr;

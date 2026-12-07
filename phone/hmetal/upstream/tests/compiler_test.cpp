@@ -25,6 +25,8 @@
 #include "fixtures/tex_copy_air.hpp"
 #include "fixtures/ycbcr_decode_bc.hpp"   // (hm-int3) a kernel through the stage cache
 #include "fixtures/p010_decode_bc.hpp"    // (DSP-13) GPU P010 -> RGBA16Unorm kernel
+#include "fixtures/tri_lut_fs_bc.hpp"     // (DSP-14) 131072-byte GammaLUTs -> TP 256x256 R16Uint txf lowering
+#include "fixtures/xr_rb_fs_bc.hpp"       // (DSP-14) RB TP+CCU XR -> RGBA16Float fragment shader
 #include "fixtures/a620/tex_copy_air.hpp"
 #include "fixtures/tex_fill_air.hpp"
 #include "fixtures/a620/tex_fill_air.hpp"
@@ -1819,4 +1821,44 @@ TEST(p010_decode_kernel_compiles) {
     }
     CHECK(k->kernel.numWords > 0);
     CHECK_EQ(k->resources.size(), 3u);
+}
+
+TEST(dsp14_gamma_lut_ssbo_lowers_to_tp_texture) {
+    if (!hasCompiler()) return;
+    std::string why;
+    auto s = compileStage(kernels::tri_lut_fs_bc, sizeof kernels::tri_lut_fs_bc, &why, {}, 2u);
+    CHECK(s != nullptr);
+    if (s == nullptr) {
+        std::printf("       tri_lut_fs refused: %s\n", why.c_str());
+        return;
+    }
+    CHECK_EQ(s->stage.k.numSsbos, 0u);
+    CHECK_EQ(s->stage.k.numIbos, 0u);
+    CHECK_EQ(s->iboBase, 0u);
+    CHECK_EQ(s->stage.k.numTextureSlots, 2u);
+    CHECK_EQ(uint32_t(s->stage.k.textures[0].kind), uint32_t(kTexSampled));
+    CHECK_EQ(uint32_t(s->stage.k.textures[0].lutBuffer), 0u);
+    CHECK_EQ(uint32_t(s->stage.k.textures[1].kind), uint32_t(kTexSampled));
+    CHECK_EQ(uint32_t(s->stage.k.textures[1].dim), uint32_t(kTexDim2D));
+    CHECK_EQ(uint32_t(s->stage.k.textures[1].element), uint32_t(kElemUint));
+    CHECK_EQ(uint32_t(s->stage.k.textures[1].lutBuffer), 8u);   // [[buffer(7)]] -> 7 + 1
+    CHECK(s->listing.find("isam") != std::string::npos);
+    CHECK(s->listing.find("ldib") == std::string::npos);
+}
+
+
+TEST(dsp14_xr_rb_fs_compiles_at_thread128) {
+    if (!hasCompiler()) return;
+    std::string why;
+    auto fs = compileStage(kernels::xr_rb_fs_bc, sizeof kernels::xr_rb_fs_bc, &why);
+    CHECK(fs != nullptr);
+    if (fs == nullptr) {
+        std::printf("       xr_rb_fs refused: %s\n", why.c_str());
+        return;
+    }
+    CHECK(fs->stage.k.numWords > 0);
+    CHECK_EQ(fs->stage.k.doubleThreadsize, true);
+    CHECK_EQ(fs->stage.k.numSsbos, 0u);
+    CHECK_EQ(fs->stage.k.numTextureSlots, 3u);
+    CHECK_EQ(uint32_t(fs->stage.colorHalf[0]), 1u);
 }
