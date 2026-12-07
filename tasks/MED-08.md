@@ -5,27 +5,51 @@
 | State | todo |
 | Owner | unassigned |
 | Branch | `task/MED-08` (worktree `~/wt/MED-08`) |
-| Priority | - |
-| Value / complexity | ?/5 / ?/5 |
-| Phone use | none / light / heavy |
-| Owner needed | no |
+| Priority | tier 3 of 4 |
+| Value / complexity | 3/5 (thumbnails in the QuickLook scrubber and Files) / 3/5 |
+| Phone use | light |
+| Owner needed | yes (confirm thumbnails) |
 | Depends on | nothing |
-| Related | - |
-| Kernel changes | commits on `task/MED-08` in `xnu/src` |
+| Related | DSP-14 (its issue 1, moved here), DSP-12 |
+| Kernel changes | likely (`xnu/src`) |
 
 ## Problem
 
-(what is wrong or missing, with the evidence)
+Landscape HDR10 video (`Jellyfin-1080p-HDR10.mp4`) in Files/QuickLook: the thumbnail strip shows QuickLook's
+placeholder video-camera icons instead of frames (owner photo 2026-12-07).
+
+Evidence (DSP-14, rdsp14b + HakiosMetal 8b196ffc):
+- `ThumbnailExtension` killed 3 times by jetsam with reason namespace 1 code 7 (per-process memory limit) at uptime
+  518, 546 and 1112 s; also 2 kills in the live log of 2026-11-30 (before DSP-14).
+- In the same window 46 single-frame HEVC Main10 decodes returned their frame (`SWEET VENUS ... in=1 out=1`), so decode
+  works; backboardd shows no `Failed to create ... image slot` errors since DSP-14's sel-13 limits.
+- ThumbnailExtension and the QuickLook preview extension are not on hakios-metal (no per-process hm log).
+- During a 60 s scrub capture (21:32:41, logs/oslog/*-1207-213241.txt) ThumbnailExtension did not start (QuickLook
+  probably keeps the failure); the preview logged one AVErrorDecodeFailed at 21:32:44.
 
 ## Goal
 
+Thumbnails appear for the HDR10 file without ThumbnailExtension being killed: find what fills its footprint on a
+10-bit HDR frame and make the port behave like Apple hardware (no change to Apple's binaries or plists).
+
 ## Steps
 
-1. 
+1. Reproduce from a cold thumbnail cache (a fresh copy of the file in Files), capture the kernel log and
+   `pa oslog ThumbnailExtension 60 --debug` while it runs.
+2. Read the extension's memory limit and its footprint at the kill (JetsamEvent report, memorystatus), and what the
+   footprint is made of: decoder output IOSurfaces (P010 1920x1088), CPU HDR->SDR conversion buffers, IOKit mappings
+   charged to the process that Apple keeps elsewhere.
+3. Compare 8-bit H.264 and SDR HEVC thumbnails with the HDR10 one.
+4. Fix the cause in the kernel or drivers; checkpoint with the footprint before/after.
 
 ## Done when
 
+- The QuickLook scrubber and the Files grid show real thumbnails for the HDR10 file; no ThumbnailExtension jetsam kill
+  during a scrub; owner confirms.
+
 ## Stop and report if
+
+- The only fix found would raise Apple's jetsam limits or patch Apple code: report with the numbers instead.
 
 ## Result log
 

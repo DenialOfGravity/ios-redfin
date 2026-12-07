@@ -5,27 +5,63 @@
 | State | todo |
 | Owner | unassigned |
 | Branch | `task/DSP-15` (worktree `~/wt/DSP-15`) |
-| Priority | - |
-| Value / complexity | ?/5 / ?/5 |
-| Phone use | none / light / heavy |
-| Owner needed | no |
-| Depends on | nothing |
-| Related | - |
-| Kernel changes | commits on `task/DSP-15` in `xnu/src` |
+| Priority | tier 2 of 4 |
+| Value / complexity | 4/5 (CC/NC and every landscape frame lose ~10 ms of GPU) / 4/5 |
+| Phone use | light (overlay deploy + one profiled landscape session) |
+| Owner needed | yes (final visual check in landscape) |
+| Depends on | DSP-14 |
+| Related | DSP-14, GPU-01 (GPU-bound full-screen frames) |
+| Kernel changes | none expected |
 
 ## Problem
 
-(what is wrong or missing, with the evidence)
+In landscape, CoreAnimation renders into textures with `MTLTextureDescriptor.rotation` 1..3 over the portrait display
+IOSurface. The plug-in draws into a separate landscape texture (`drawn`) and lays it into the surface with a full-screen
+2D rotated blit (`hakiosTurnInto`) at commit. HM_ROTFIX also turns the surface back before a pass that loads, and since
+DSP-14 a texture bound for sampling over the same surface first turns the pending framebuffer (`hakiosFlushTurnedSurface`).
+
+Evidence (DSP-14, HM_PROF=2, owner session 2026-12-07 21:54, rdsp14b + HakiosMetal 8b196ffc, HDR10 video in QuickLook):
+- video alone 57-71 fps; with CC/NC over it 22-29 fps, GPU 96-99% busy at 625 MHz
+- backboardd GPU per frame 35-38 ms (passes' stamps), of which the turn copies are 8-9 ms: 3.8 full-screen copies a
+  frame x 2.1 ms (one per backdrop that samples the framebuffer, plus the commit turn)
+- the rest: landscape BGRA8 composition 13.5-22 ms (~29 draws), RGBA16F full-screen pass 4.6 ms, an unidentified
+  120x68-group compute dispatch 4.4 ms (not p010: p010_rb is active), blur downsamples ~3 ms, 127-144 WFIs a frame
+- learning hmetal: on AGX the rotation rotates rasterization while sampling reads the unrotated surface.
 
 ## Goal
 
+Rotate like the hardware: rasterize straight into the upright IOSurface with the rotation applied in the driver, so a
+landscape frame costs no turn copies and the surface is always current for sampling. Remove the drawn texture, the
+commit turn, the HM_ROTFIX reverse turn and the flush-before-sampling path once the direct path is verified.
+
 ## Steps
 
-1. 
+1. Read the turned-texture path: plugin.py `HM_B3A8_ROT_EDITS`, hmv4 `HM_ROTFIX`, `HM_DSP14_EDITS`; core
+   `render.cpp` viewport/scissor and `rotate2d` blits; `pa learnings hmetal`.
+2. Core: a render pass with a rotation over its colour attachments. Quarter/half turn of clip-space position in a
+   vertex-stage epilogue, viewport and scissor rectangles mapped into surface space, fragment position reads
+   (`air.position`) and derivatives (dFdx/dFdy swap for quarter turns) mapped back so shaders see landscape
+   coordinates; clears, loads and stores unchanged.
+3. Host tests for rotation 1, 2 and 3: the same draws into a rotated target must equal drawn + turned output bit for
+   bit (blending, scissor, viewport, fragment position, derivatives, partial-viewport CA passes).
+4. Plug-in: a rotated texture over the display surface becomes the surface itself with the pass rotation; keep the turn
+   path behind `HM_ROT_DIRECT=0` for A/B and rollback (default 1 once verified, in the same merge).
+5. Optional while profiling: fix the HM_PROF>=2 pace crash (hm_pf_done keeps a raw deferred-queue pointer; learning
+   hmetal) so the profile can stay on for a whole session.
+6. Phone: overlay deploy, then the DSP-14 session (video 15 s, CC x2, NC x2, portrait and back) with HM_PROF=2:
+   compare per-pass times and fps; visual checks of the CC slider, CC close, NC card corners, rotation transitions.
+7. If time allows: identify the 120x68 compute dispatch (4.4 ms a frame with CC/NC over HDR10).
 
 ## Done when
 
+- HM_PROF shows no turn copies in landscape, and backboardd's GPU time a frame with CC/NC over HDR10 drops by at least
+  8 ms against DSP-14's 35-38 ms; host tests pass on A635 and A620.
+- DSP-14's fixes still hold (CC slider, CC close, NC corners) and portrait is unchanged; owner confirms.
+
 ## Stop and report if
+
+- Any shader refusal, fallback trip (`pa fallback`), GPU fault or backboardd crash with the direct path.
+- A CoreAnimation pass that reads its own render target's surface while drawing it (needs a design decision).
 
 ## Result log
 
