@@ -81,3 +81,7 @@ Evidence: DSP-12 commit 3295b3d7: disassembled HDRProcessing.framework/default.m
 ### L20 · 2026-12-07 11:44 · DSP-12/antigravity · rdsp12a (525CD3C2) · observed
 mediaserverd trips a 9 s SIGKILL watchdog (exit reason ns=2 code=9) if a second concurrent vtvenus session (e.g. QuickLook scrubber / FigAssetImageGeneratorServer) returns ERR_NOT_NOW on DecodeFrame; an atomic hw_slot_busy check returning ERR_NO_DECODER (-12906) from create_instance/dec_start_session lets VideoToolbox fall back cleanly to Apple SW HEVC Main10 while keeping HW Venus active.
 Evidence: DSP-12 commit 3295b3d7 (vtvenus.c): isolated via venus-off + no-play QuickLook; fixed -> 18-22+ s zero-crash Files/QuickLook HDR10 playback + 74.6 fps vtdecode
+
+### L21 · 2026-12-07 13:49 · DSP-13/owner · rdsp13a (1BD0A572) · observed
+CA::HDRProcessorInternal outputs a 'w30r' (0x77333072, BGR10_XR: [9:0]=B [19:10]=G [29:20]=R, 0.0=384 1.0=894) IOSurface as layer 0; SweetFramebuffer must accept 'w30r' on VIG0 (SSPP_FMT_XRGB2101010=0x000276ff, SSPP_UNPACK=0x03020001, VIG_CSC_10BIT op_mode=1 RGB->RGB affine PRE_CLAMP=[384,894], PRE_BIAS=-384, M=diag(0x0403), POST_CLAMP=[0,1023], auto PP_DITHER) and in fallback paths, or every HDR swap hits not-fitted and freezes the physical display while CARenderServer screenshots still look normal.
+Evidence: DSP-13 rdsp13a (1BD0A572): fixed not-fitted 143->0; live 286/286 1L and 100/100 2L mix direct VIG0 scanout, 0 dropped, 0 failed
