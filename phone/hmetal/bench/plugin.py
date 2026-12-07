@@ -6180,6 +6180,88 @@ HM_GPU16_EDITS = [
 ]
 
 
+# (DSP-12) HDR10 10-bit playback fixes for iOS 16.7.16:
+#   1) QuartzCore's default.metallib on iOS 16.7.16 includes native edr_scale_lph / edr_scale_lpf;
+#      remove the iOS 16.5 "always" stand-in override so backboardd does not substitute inplace_copy_lph
+#      (which reads varying VAR1 not written by std_vert0_lph, crashing backboardd).
+#   2) Serve MTLPixelFormatRGB10_420_2P (543) over 2-plane P010 ('x420'/'xf20') IOSurfaces via an
+#      RGBA16Unorm (110) shadow copy for HDRProcessor's hdr10_packed420_cif10 compute tonemapper.
+#      Disassembly of hdr10_packed420_cif10 confirms it expects (R=Cr, G=Y, B=Cb, A=1) scaled as
+#      raw P010 uint16 unorm (v10 << 6, so sample * 4096.0 == v10 * 4: 64->256, 512->2048, 940->3760).
+HM_DSP12_EDITS = [
+    ('\t{ "edr_scale_lph", "inplace_copy_lph", "always" },\n'
+     '\t{ "edr_scale_lpf", "inplace_copy_lpf", "always" },\n',
+     '\t{ "edr_scale_lph", "inplace_copy_lph", "" },\n'
+     '\t{ "edr_scale_lpf", "inplace_copy_lpf", "" },\n'),
+    ('\tif (([descriptor pixelFormat] == 500 || [descriptor pixelFormat] == 540) && IOSurfaceGetPlaneCount(surface) == 2 && plane == 0) {\n',
+     '\tif ([descriptor pixelFormat] == 543 && IOSurfaceGetPlaneCount(surface) == 2 && plane == 0) {\n'
+     '\t\t/* (DSP-12) MTLPixelFormatRGB10_420_2P (543) over 10-bit 2-plane P010 (\'x420\'/\'xf20\') IOSurface */\n'
+     '\t\thakios_metal_texture *copy = hakios_metal_texture_new_levels(_gpu, 2, 110, (unsigned)[descriptor width],\n'
+     '\t\t\t\t\t\t\t\t\t     (unsigned)[descriptor height], 1,\n'
+     '\t\t\t\t\t\t\t\t\t     (unsigned)MTLTextureUsageShaderRead);\n'
+     '\t\tif (copy == NULL) {\n'
+     '\t\t\treturn hm_refuse_texture([NSString stringWithFormat:@"a %lux%lu RGBA16Unorm copy of a 10-bit two-plane surface: %s",\n'
+     '\t\t\t\t\t\t\t    (unsigned long)[descriptor width], (unsigned long)[descriptor height],\n'
+     '\t\t\t\t\t\t\t    hakios_metal_error()]);\n'
+     '\t\t}\n'
+     '\t\tconst MTLTextureSwizzleChannels sw = [descriptor swizzle];\n'
+     '\t\tunsigned r = sw.red, g = sw.green, b = sw.blue, a = sw.alpha;\n'
+     '\t\tHM_ONCE("DSP-12: 10-bit two-plane surface (\'%c%c%c%c\') sampled as format 543 (swizzle %u %u %u %u) via RGBA16Unorm shadow\\n",\n'
+     '\t\t\t(char)(IOSurfaceGetPixelFormat(surface) >> 24), (char)(IOSurfaceGetPixelFormat(surface) >> 16),\n'
+     '\t\t\t(char)(IOSurfaceGetPixelFormat(surface) >> 8), (char)IOSurfaceGetPixelFormat(surface),\n'
+     '\t\t\tr, g, b, a);\n'
+     '\t\tif (r != MTLTextureSwizzleRed || g != MTLTextureSwizzleGreen || b != MTLTextureSwizzleBlue || a != MTLTextureSwizzleAlpha) {\n'
+     '\t\t\thakios_metal_texture *z = hakios_metal_texture_new_swizzled(copy, r, g, b, a);\n'
+     '\t\t\tif (z != NULL) {\n'
+     '\t\t\t\thakios_metal_texture_free(copy);\n'
+     '\t\t\t\tcopy = z;\n'
+     '\t\t\t}\n'
+     '\t\t}\n'
+     '\t\tt = [[HakiosMetalTexture alloc] initWithHakiosDevice:self texture:copy descriptor:descriptor usage:MTLTextureUsageShaderRead];\n'
+     '\t\t[t hakiosShadowYCbCr:surface format:[descriptor pixelFormat]];\n'
+     '\t\treturn t;\n'
+     '\t}\n'
+     '\tif (([descriptor pixelFormat] == 500 || [descriptor pixelFormat] == 540) && IOSurfaceGetPlaneCount(surface) == 2 && plane == 0) {\n'),
+    ('- (void)hakiosConvertYCbCr\n'
+     '{\n'
+     '\tconst size_t w = hakios_metal_texture_width(_texture), h = hakios_metal_texture_height(_texture);\n'
+     '\tconst uint8_t *luma = IOSurfaceGetBaseAddressOfPlane(_iosurface, 0), *chroma = IOSurfaceGetBaseAddressOfPlane(_iosurface, 1);\n'
+     '\tconst size_t lumaRow = IOSurfaceGetBytesPerRowOfPlane(_iosurface, 0), chromaRow = IOSurfaceGetBytesPerRowOfPlane(_iosurface, 1);\n'
+     '\tconst size_t cw = IOSurfaceGetWidthOfPlane(_iosurface, 1), ch = IOSurfaceGetHeightOfPlane(_iosurface, 1);\n'
+     '\tuint8_t *rows = malloc(w * h * 4);\n',
+     '- (void)hakiosConvertYCbCr\n'
+     '{\n'
+     '\tconst size_t w = hakios_metal_texture_width(_texture), h = hakios_metal_texture_height(_texture);\n'
+     '\tconst uint8_t *luma = IOSurfaceGetBaseAddressOfPlane(_iosurface, 0), *chroma = IOSurfaceGetBaseAddressOfPlane(_iosurface, 1);\n'
+     '\tconst size_t lumaRow = IOSurfaceGetBytesPerRowOfPlane(_iosurface, 0), chromaRow = IOSurfaceGetBytesPerRowOfPlane(_iosurface, 1);\n'
+     '\tconst size_t cw = IOSurfaceGetWidthOfPlane(_iosurface, 1), ch = IOSurfaceGetHeightOfPlane(_iosurface, 1);\n'
+     '\tif (_ycbcrFormat == (MTLPixelFormat)543) {\n'
+     '\t\t/* (DSP-12) P010 10-bit MSB-aligned (\'x420\'/\'xf20\') -> RGBA16Unorm (R=Cr, G=Y, B=Cb, A=1) */\n'
+     '\t\tif (luma == NULL || chroma == NULL || cw < (w + 1) / 2 || ch < (h + 1) / 2 || lumaRow < 2 * w || chromaRow < 4 * cw) {\n'
+     '\t\t\treturn;\n'
+     '\t\t}\n'
+     '\t\tuint64_t *rows16 = malloc(w * h * 8);\n'
+     '\t\tif (rows16 == NULL) return;\n'
+     '\t\tfor (size_t y = 0; y < h; y++) {\n'
+     '\t\t\tconst uint16_t *l = (const uint16_t *)(luma + y * lumaRow);\n'
+     '\t\t\tconst uint16_t *c = (const uint16_t *)(chroma + (y >> 1) * chromaRow);\n'
+     '\t\t\tuint64_t *o = rows16 + y * w;\n'
+     '\t\t\tfor (size_t x = 0; x < w; x++) {\n'
+     '\t\t\t\tconst size_t ci = x & ~(size_t)1;\n'
+     '\t\t\t\tconst uint64_t yv = l[x] & 0xFFC0u;\n'
+     '\t\t\t\tconst uint64_t cb = c[ci] & 0xFFC0u;\n'
+     '\t\t\t\tconst uint64_t cr = c[ci + 1] & 0xFFC0u;\n'
+     '\t\t\t\to[x] = cr | (yv << 16) | (cb << 32) | (0xFFFFULL << 48);\n'
+     '\t\t\t}\n'
+     '\t\t}\n'
+     '\t\t(void)hakios_metal_texture_replace(_texture, 0, 0, (unsigned)w, (unsigned)h, rows16, (uint64_t)w * 8);\n'
+     '\t\tfree(rows16);\n'
+     '\t\treturn;\n'
+     '\t}\n'
+     '\tuint8_t *rows = malloc(w * h * 4);\n'),
+]
+
+
 def main():
     src = apply(open(sys.argv[1]).read())
     src, scopes = hmt_scopes(src)   # (redfin hm-trace)
@@ -6201,6 +6283,7 @@ def main():
     src = apply(src, HM_GPU08_EDITS)   # (GPU-08) HM_NONUNIFORM_TG, HM_APPLE3, HM_QUAD_OPS
     src = apply(src, HM_GPU13_EDITS)   # (GPU-13) supportsSampleCount: and maxThreadgroupMemoryLength
     src = apply(src, HM_GPU16_EDITS)   # (GPU-16) buffer-refusal rate-limit/backoff + background GPU pool purge
+    src = apply(src, HM_DSP12_EDITS)   # (DSP-12) native edr_scale_lph/lpf + MTLPixelFormatRGB10_420_2P (543) P010 shadow
     open(sys.argv[2], 'w').write(src)
     print('plugin.py: %d edits, %d hm-trace scopes, %d plug-fast edits, %d nouc edits, %d phase2 edits' % (
         len(EDITS), sum(scopes.values()), len(HM_PLUGCPU_EDITS), len(HM_NOUC_EDITS), len(PHASE2_EDITS)))
