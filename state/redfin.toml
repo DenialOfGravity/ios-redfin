@@ -32,12 +32,12 @@ note_dsp13 = "2026-12-07 (DSP-13): Fixed physical display freeze and frame drops
 
 # What runs: image/kernel/cmdline. Never applied by state.py (no reboots): `cycle` / `boot` do that; diff checks kern.uuid and kern.bootargs.
 [boot]
-image = "rdsp14a"
+image = "rdsp14b"
 base = "rdsp13a"
-kernel_dir = "builds/xnu/task_DSP-14-ff1d2da449"
+kernel_dir = "builds/xnu/task_DSP-14-cc9450c81a"
 kernel_branch = "task/DSP-14"
-kernel_sha = "ff1d2da449"
-kernel_uuid = "F101F256-5965-3BF3-8483-4B2E30C90903"
+kernel_sha = "cc9450c81a"
+kernel_uuid = "F2D7B5C1-E3B7-3C52-8D7A-14E81FFB7630"
 cmdline_file = "rdsp13a/rdsp13a.cmdline"
 bootargs = "debug=0xc serial=3 cpus=8 rd=ufsroot0 ufsrw=1 rootrw=1 unentitled_ios_sim_launch=1 ignition_level=1 launchd_unsecure_cache=1 wdt=-1 sweetfb_noconsole=1 sweetfb_hz=90 sweetusb=2 sweetgpufreq=4 sweetbattery=1 sweetgpu=1 sweetmtl=2 sectouch=1 sweethaptic=2 sweetbl=1 sweetnull=backboardd sweettorch=2 sweetcam=2 sweetcamdev=1 flamecpufreq=2 sweetbig=2 adsp=2 adsp_sleep=1 sndgpio=1 sound=4 mic=1 micgain=51 sweetbtnub=7 btbridge=1 sweetfbx=263 sectouchx=0xd sweetfbflip=1 sweetgov=4060 sweetrtcoff=1792779327 xram=15 sweetabp=15 sweetbb=31 sweetufs=15 sweetubwc=2 sweettouchid=1 sweetui90=29"
 
