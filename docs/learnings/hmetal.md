@@ -9,3 +9,7 @@ Evidence: backboardd-2422.hmt C 1406 P 8/9 Brightness Slider UVs (206..918/1125,
 ### L2 · 2026-12-07 19:46 · DSP-14/owner · rdsp13a (1BD0A572) · observed
 CoreAnimation GammaLUTs ([[buffer(7)]], 131072 B = 2x[32768xhalf]) executes 6 divergent 16-bit SSBO loads/px (~24.45 ms/draw on A620 UCHE ldib in edr_scale_lph); lowering before ir3_finalize_nir (prior to ir3-ssbo-subdword widening) to a 256x256 FMT6_16_UINT TP txf/isam texture fetch eliminates all SSBO descriptors and caches LUT reads in TP L1 bit-identically
 Evidence: bbd-hm.log HM_PROF=2 edr_scale_lph 24.45ms + compiler_test/render_test dsp14_gamma_lut_* 420/420 A635+A620; f2b5e542
+
+### L3 · 2026-12-07 21:57 · DSP-14/claude · rdsp14b (F2D7B5C1) · observed
+HM_PROF>=2 with HM_DEFER=1 can abort backboardd: hm_pf_done (plugin, hm-int8 pace line) keeps a raw hakios_metal_queue pointer (dqueue) and calls hakios_metal_queue_defer_thread on it every pace window; once CoreAnimation releases that queue the Deferrer is gone and std::mutex::lock throws system_error on the hakios.metal.waiter thread -> SIGABRT. Profile only briefly, or fix by caching the description / holding the queue.
+Evidence: rdsp14b + 8b196ffc, HM_PROF=2: backboardd[1271] SIGABRT 21:54:53, CrashReporter backboardd-2026-12-07-215453.ips: CommandQueue::waiter -> CommandBuffer::finish -> hm_completed -> hm_pf_done -> hakios_metal_queue_defer_thread -> Deferrer::describe (c_api.cpp:146) -> std::mutex::lock -> __throw_system_error
