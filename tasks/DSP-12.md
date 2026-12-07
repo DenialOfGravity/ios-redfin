@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| State | doing |
+| State | done |
 | Owner | DSP-12/antigravity |
 | Branch | `task/DSP-12` (worktree `~/wt/DSP-12`) |
 | Priority | tier 1 of 4 |
@@ -42,3 +42,4 @@ Populate all 15 `SetBulkAttachments` fields (`bits 0..14`, including `MasteringD
 
 ## Result log
 - 2026-12-07 00:39 DSP-12/antigravity [rdsp10a (3DDB106E)]: starting: fix backboardd SIGSEGV in CA::HDRProcessorInternal::tonemap_surface_internal (IOSurfaceCopyAllValues returned NULL because state+0x28 stayed 0)
+- 2026-12-07 11:44 DSP-12/antigravity [rdsp12a (525CD3C2)]: End-to-end 1080p 10-bit HEVC HDR10 playback in Files/QuickLook fixed and live-verified on promoted rdsp12a + HakiosMetal + vtvenus builds (18-22+ s zero-crash playback, 74.6 fps HW Main10 decode, exact colors, drift 0). Merged to main.
