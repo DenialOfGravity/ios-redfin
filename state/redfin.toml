@@ -34,15 +34,17 @@ note_med04b = "2026-12-08 (MED-04b): In-kernel Titan 175 ICP A5 M1 driver (xnu/s
 
 note_med04c = "2026-12-08 (MED-04c): Public ICP M2 plumbing in xnu/src/bsd/dev/sweet_icp.c (multi-chunk 4 KB SMMU tables, dynamic IO-region kbuf & SweetSurface mapping/sync, shbuf allocator, HFI MEM_MAP + ASYNC_INDIRECT, optional __has_include(sweet_icp_ipe.h)) + private overlay private/camera/kernel/series/1700-redfin-icp-ipe-m2.patch (ec7126b1a5) bundling MED-04a standalone C11 striping generator. Hardware verified on rmed04c (0 carve-outs, 0 SMMU faults): 1080p NV12 copy 9 ms (0/3110400 diff), 960x540 2x downscale 10 ms (sad 0.00, maxd 0), dual 1080p DISPLAY + 540p VIDEO single pass 9-10 ms (0 diff / sad 0.00), concurrent with 12 MP /dev/redwood-camera IFE streaming."
 
+note_med04d = "2026-12-08 (MED-04d): Titan 175 IPE M3 hardware IQ & live IFE->IPE pipeline in xnu/src/bsd/dev/sweet_icp.c (icp_smmu_map_phys, always-log A5 error drain, runtime-configurable kern.sweet_icp_pipe=1 default on [0=IFE-only, 1=IFE->IPE IQ, 2=IFE->IPE 1:1 bypass], kern.sweet_icp_iq=0x7, kern.sweet_icp_sharp=35, kern.sweet_icp_nr=35, auto-fallback on error, ENOTSUP stubs without private overlay) + private overlay private/camera/kernel/series/1710-redfin-icp-ipe-m3.patch (4b6d761: CST12 8<->10-bit 1:1 rescale, ASF30 2-program DMI LUT + Pixel 5 IMX363 symmetric kernels, ANR10 single-pass CYLPF spatial NR, 16/16 byte-exact +/-6 px IQ striping margins, persistent zero-copy live session in sweet_cam.c). Hardware verified on rmed04df (0 carve-outs, 0 SMMU faults): CST12 9 ms diff=0, ASF30 11 ms edge=128->135 flat=0, ANR10 10 ms var=85->2, combined IQ 11 ms (1080p) / 14 ms (2016x1512) / 49 ms (12 MP), 108/108 live IMX363 frames 14 ms avg (0 errs), owner visually approved balanced preset (sharp=35 nr=35) on 12 MP IMG_0317.JPG (-85% flat noise, -57% chroma noise, crisp zero-halo edges); public-only build verified clean (ISA check ok)."
+
 # What runs: image/kernel/cmdline. Never applied by state.py (no reboots): `cycle` / `boot` do that; diff checks kern.uuid and kern.bootargs.
 [boot]
-image = "rmed04c"
-base = "rmed04b"
-kernel_dir = "builds/xnu/task_MED-04c-854acbe792"
-kernel_branch = "task/MED-04c"
-kernel_sha = "854acbe792"
-kernel_uuid = "39D3B30B-AF10-3F58-B1B3-CAC21BCA80FD"
-cmdline_file = "rmed04c/rmed04c.cmdline"
+image = "rmed04df"
+base = "rmed04c"
+kernel_dir = "builds/xnu/task_MED-04d-da6a07625b"
+kernel_branch = "task/MED-04d"
+kernel_sha = "da6a07625b"
+kernel_uuid = "FA2EF465-A6E9-3EA4-9294-D732351E52F9"
+cmdline_file = "rmed04df/rmed04df.cmdline"
 bootargs = "debug=0xc serial=3 cpus=8 rd=ufsroot0 ufsrw=1 rootrw=1 unentitled_ios_sim_launch=1 ignition_level=1 launchd_unsecure_cache=1 wdt=-1 sweetfb_noconsole=1 sweetfb_hz=90 sweetusb=2 sweetgpufreq=4 sweetbattery=1 sweetgpu=1 sweetmtl=2 sectouch=1 sweethaptic=2 sweetbl=1 sweetnull=backboardd sweettorch=2 sweetcam=2 sweetcamdev=1 flamecpufreq=2 sweetbig=2 adsp=2 adsp_sleep=1 sndgpio=1 sound=4 mic=1 micgain=51 sweetbtnub=7 btbridge=1 sweetfbx=263 sectouchx=0xd sweetfbflip=1 sweetgov=4060 sweetrtcoff=1792779327 xram=15 sweetabp=15 sweetbb=31 sweetufs=15 sweetubwc=2 sweettouchid=1 sweetui90=29"
 
 # The boot slot: what a power press or a reset brings back. Changes only when the owner flashes (`pa flashed NAME --manifest FILE`); diff reports it apart from [boot], never as drift.
