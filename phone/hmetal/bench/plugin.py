@@ -86,6 +86,10 @@ phone (apple-ref/<version>/) to compare versions and to replay a log's pipeline 
     texture bound for sampling first turns any pending framebuffer drawn over the same IOSurface and is sampled
     upright (as AGX samples a rotated render target's surface). Core switches of the same task, all default on, 0
     rolls back: HM_LUT_TEX, HM_XR_RB, HM_YCBCR_P010_RB (bench/hm-env.default) (HM_DSP14_EDITS, HM_B3A8_ROT_EDITS)
+  - (DSP-15) HM_ROT_DIRECT=1 (default): rotated framebuffers over display IOSurfaces rasterize straight into the
+    upright surface via RenderPass::rotation (VS position epilogue, mapped viewport/scissor, FS frag_coord/dFdx/dFdy),
+    eliminating the separate landscape texture, commit turn copy, HM_ROTFIX reverse turn and pre-sampling flush.
+    HM_ROT_DIRECT=0 restores the DSP-14 turn-copy path for A/B and rollback (HM_DSP15_EDITS)
 """
 import sys
 
@@ -1154,6 +1158,21 @@ hm_xr10_descriptor(MTLTextureDescriptor *d)
  * a turn to portrait (passes straight into the surface) and back, or with another texture over the same surface, a pass
  * that loads (CoreAnimation redraws only what changed) put that old landscape frame back -- the stale landscape UI and
  * the Notes app flashing. Each IOSurface drawn into counts its writes here (hm_surface_gen). */
+/* (DSP-15) HM_ROT_DIRECT=1 (default): rasterize rotated framebuffers straight into the upright IOSurface via
+ * RenderPass::rotation (no separate landscape texture, commit turn copy, reverse turn, or pre-sampling flush).
+ * HM_ROT_DIRECT=0 restores the DSP-14 turn-copy path for A/B and rollback. */
+static int
+hm_rot_direct_on(void)
+{
+	static int on = -1;
+
+	if (on < 0) {
+		const char *e = getenv("HM_ROT_DIRECT");
+		on = e == NULL || e[0] == 0 || atoi(e) != 0;
+	}
+	return on;
+}
+
 static int
 hm_rotfix_on(void)
 {
@@ -6458,6 +6477,70 @@ HM_DSP14_EDITS = [
      '\thakios_metal_cb_set_threadgroup_length'),
 ]
 
+# (DSP-15) HM_ROT_DIRECT=1 (default): draw rotated framebuffers straight into the upright IOSurface using core
+# RenderPass::rotation (VS clip-space epilogue, mapped viewport/scissor, FS frag_coord/dFdx/dFdy). Eliminates the
+# separate landscape texture, commit turn blit, HM_ROTFIX reverse blit, and pre-sampling flush. HM_ROT_DIRECT=0
+# falls back to the DSP-14 turn-copy path for A/B testing and rollback.
+HM_DSP15_EDITS = [
+    ('\tBOOL _turnGenKnown;\n',
+     '\tBOOL _turnGenKnown;\n'
+     '\tunsigned _directRot;                 /* (DSP-15) direct rotated rasterization (0..3) into upright _texture */\n'),
+    ('- (uint32_t)hakiosSurfaceID;                         /* (DSP-14) */\n',
+     '- (uint32_t)hakiosSurfaceID;                         /* (DSP-14) */\n'
+     '- (void)hakiosSetDirectRotation:(unsigned)rotation;  /* (DSP-15) */\n'
+     '- (unsigned)hakiosDirectRotation;                    /* (DSP-15) */\n'),
+    ('- (uint32_t)hakiosSurfaceID\n{\n'
+     '\tif (_iosurface != NULL) return IOSurfaceGetID(_iosurface);\n'
+     '\tif (_parent != nil) return [(HakiosMetalTexture *)_parent hakiosSurfaceID];\n'
+     '\treturn 0;\n}\n',
+     '- (uint32_t)hakiosSurfaceID\n{\n'
+     '\tif (_iosurface != NULL) return IOSurfaceGetID(_iosurface);\n'
+     '\tif (_parent != nil) return [(HakiosMetalTexture *)_parent hakiosSurfaceID];\n'
+     '\treturn 0;\n}\n\n'
+     '- (void)hakiosSetDirectRotation:(unsigned)rotation\n{\n'
+     '\t_directRot = rotation;\n}\n\n'
+     '- (unsigned)hakiosDirectRotation\n{\n'
+     '\tif (_directRot != 0) return _directRot;\n'
+     '\tif (_parent != nil) return [(HakiosMetalTexture *)_parent hakiosDirectRotation];\n'
+     '\treturn 0;\n}\n'),
+    ('\t\t\t\thakios_metal_texture *upright = hm_new_iosurface_tex(_gpu, surface, 0, upDesc,\n'
+     '\t\t\t\t\t\t\t\t\t     MTLTextureUsageShaderRead | MTLTextureUsageRenderTarget);\n'
+     '\t\t\t\thakios_metal_texture *drawn = upright == NULL ? NULL :\n',
+     '\t\t\t\thakios_metal_texture *upright = hm_new_iosurface_tex(_gpu, surface, 0, upDesc,\n'
+     '\t\t\t\t\t\t\t\t\t     MTLTextureUsageShaderRead | MTLTextureUsageRenderTarget);\n'
+     '\t\t\t\tif (hm_rot_direct_on() && upright != NULL) {   /* (DSP-15) direct rotated rasterization */\n'
+     '\t\t\t\t\tHM_ONCE("DSP-15: rotated framebuffer over surface %u (%zux%zu -> %lux%lu, rot %lu) drawn directly (HM_ROT_DIRECT=0 restores turn copies)\\n",\n'
+     '\t\t\t\t\t\tIOSurfaceGetID(surface), sw, sh, (unsigned long)[descriptor width], (unsigned long)[descriptor height], (unsigned long)rotation);\n'
+     '\t\t\t\t\tHakiosMetalTexture *dt = [[HakiosMetalTexture alloc] initWithHakiosDevice:self texture:upright descriptor:descriptor\n'
+     '\t\t\t\t\t\t\t\t\t\tusage:(MTLTextureUsageShaderRead | MTLTextureUsageRenderTarget)];\n'
+     '\t\t\t\t\t[dt hakiosSetIOSurface:surface plane:0];\n'
+     '\t\t\t\t\t[dt hakiosSetDirectRotation:(unsigned)rotation];\n'
+     '\t\t\t\t\treturn dt;\n'
+     '\t\t\t\t}\n'
+     '\t\t\t\thakios_metal_texture *drawn = upright == NULL ? NULL :\n'),
+    ('\tif (hm_memless_log_on()) hm_memless_note(d);   /* (redfin memless) */\n'
+     '\t*texture = t0;\n\treturn YES;\n}',
+     '\tpass->rotation = t0 != nil ? [t0 hakiosDirectRotation] : 0;   /* (DSP-15) */\n'
+     '\tif (hm_memless_log_on()) hm_memless_note(d);   /* (redfin memless) */\n'
+     '\t*texture = t0;\n\treturn YES;\n}'),
+]
+
+def hm_dsp15_rot_direct(src):
+    import re
+    src, nw = re.subn(
+        r'(- \(NSUInteger\)width\s*\{\s*return )hakios_metal_texture_width\(_texture\)(;\s*\})',
+        r'\1([self hakiosDirectRotation] == 1 || [self hakiosDirectRotation] == 3) ? hakios_metal_texture_height(_texture) : hakios_metal_texture_width(_texture)\2',
+        src,
+    )
+    src, nh = re.subn(
+        r'(- \(NSUInteger\)height\s*\{\s*return )hakios_metal_texture_height\(_texture\)(;\s*\})',
+        r'\1([self hakiosDirectRotation] == 1 || [self hakiosDirectRotation] == 3) ? hakios_metal_texture_width(_texture) : hakios_metal_texture_height(_texture)\2',
+        src,
+    )
+    if nw != 1 or nh != 1:
+        raise RuntimeError('HM_DSP15: expected 1 width & 1 height getter, got %d, %d' % (nw, nh))
+    return src
+
 def main():
     src = apply(open(sys.argv[1]).read())
     src, scopes = hmt_scopes(src)   # (redfin hm-trace)
@@ -6481,6 +6564,8 @@ def main():
     src = apply(src, HM_GPU16_EDITS)   # (GPU-16) buffer-refusal rate-limit/backoff + background GPU pool purge
     src = apply(src, HM_DSP12_EDITS)   # (DSP-12) native edr_scale_lph/lpf + MTLPixelFormatRGB10_420_2P (543) P010 shadow
     src = apply(src, HM_DSP14_EDITS)   # (DSP-14) 'b3a8' view preservation + turned-surface coherency & sampling
+    src = apply(src, HM_DSP15_EDITS)   # (DSP-15) HM_ROT_DIRECT: direct rotated rasterization into upright IOSurface
+    src = hm_dsp15_rot_direct(src)     # (DSP-15) swap logical -width/-height for quarter-turn direct textures
     open(sys.argv[2], 'w').write(src)
     print('plugin.py: %d edits, %d hm-trace scopes, %d plug-fast edits, %d nouc edits, %d phase2 edits' % (
         len(EDITS), sum(scopes.values()), len(HM_PLUGCPU_EDITS), len(HM_NOUC_EDITS), len(PHASE2_EDITS)))

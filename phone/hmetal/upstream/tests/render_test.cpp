@@ -9572,3 +9572,141 @@ TEST(gpu20_int_fbfetch_gmem_with_memless_and_binning) {
         }
     }
 }
+
+// (DSP-15) Direct rotated rasterization: FakeGpu 2D rotation model, logical->surface viewport/scissor/drawArea mapping,
+// FS driver params upload for frag_coord un-rotation, and pass-merge rotation isolation.
+TEST(dsp15_rotated_pass_viewport_scissor_and_fs_driver_params) {
+    using namespace a6xx;
+    Rig r;
+    // 1. Verify FakeGpu::execCopy models a6xx_rotation 1 (90 CCW), 2 (180), 3 (90 CW) pixel-for-pixel
+    {
+        const uint32_t W = 16, H = 8;
+        auto src = target(r, W, H, kTextureUsageRead | kTextureUsageRenderTarget, PixelFormat::kRGBA8Unorm);
+        auto dstSame = target(r, W, H, kTextureUsageRead | kTextureUsageRenderTarget, PixelFormat::kRGBA8Unorm);
+        auto dstTurn = target(r, H, W, kTextureUsageRead | kTextureUsageRenderTarget, PixelFormat::kRGBA8Unorm);
+        std::vector<uint32_t> px(W * H);
+        for (uint32_t y = 0; y < H; y++)
+            for (uint32_t x = 0; x < W; x++) px[y * W + x] = 0xff000000u | (y << 8) | x;
+        std::string why;
+        CHECK(src->replace(0, 0, 0, W, H, px.data(), W * 4, &why));
+        for (uint8_t rot : {uint8_t(1), uint8_t(2), uint8_t(3)}) {
+            const bool q = rot != 2;
+            Texture& dst = q ? *dstTurn : *dstSame;
+            const uint32_t dw = q ? H : W, dh = q ? W : H;
+            render::Options o;
+            o.rotate2d = rot;
+            auto cb = r.queue->commandBuffer();
+            CHECK(cb->blit(*src, 0, render::BlitRect{0, 0, W, H}, dst, 0, render::BlitRect{0, 0, dw, dh}, false, o));
+            cb->commit();
+            cb->waitUntilCompleted();
+            CHECK(cb->status() == CommandBuffer::kCompleted);
+            std::vector<uint32_t> got(dw * dh);
+            CHECK(dst.read(0, 0, 0, dw, dh, got.data(), dw * 4, &why));
+            uint32_t bad = 0;
+            for (uint32_t y = 0; y < dh; y++) {
+                for (uint32_t x = 0; x < dw; x++) {
+                    const uint32_t want = rot == 1 ? px[x * W + (W - 1 - y)]
+                                        : rot == 2 ? px[(H - 1 - y) * W + (W - 1 - x)]
+                                                   : px[(H - 1 - x) * W + y];
+                    if (got[y * dw + x] != want) bad++;
+                }
+            }
+            CHECK_EQ(bad, 0u);
+        }
+    }
+
+    // 2. Upright 32x64 surface with rotated passes (rot 1, 2, 3): partial viewport & scissor map cleanly into surface space
+    auto surf = target(r, 32, 64, kTextureUsageRead | kTextureUsageRenderTarget, PixelFormat::kRGBA8Unorm);
+    auto lastReg = [](const pm4::Stream& st, uint32_t reg) {
+        uint32_t v = 0xdeadbeef;
+        const auto& w = st.words();
+        for (size_t i = 0; i < w.size();) {
+            pm4::Header h = pm4::decode(w[i]);
+            if (h.kind == pm4::Header::kRegisters && reg >= h.reg && reg < h.reg + h.count) v = w[i + 1 + (reg - h.reg)];
+            i += 1 + h.count;
+        }
+        return v;
+    };
+    auto fbits = [](float f) { uint32_t u; std::memcpy(&u, &f, 4); return u; };
+
+    for (uint8_t rot : {uint8_t(1), uint8_t(2), uint8_t(3)}) {
+        const bool q = rot != 2;
+        const uint32_t LW = q ? 64u : 32u, LH = q ? 32u : 64u;
+        RenderPass rp;
+        rp.color0 = surf.get();
+        rp.load = LoadAction::kClear;
+        rp.store = StoreAction::kStore;
+        rp.rotation = rot;
+
+        Draw d = wholeDraw(3, LW, LH);
+        // Partial logical viewport & scissor: (4, 6, 20, 10) and scissor (8, 8, 12, 6)
+        d.viewport = Viewport{4.0, 6.0, 20.0, 10.0, 0.0, 1.0};
+        d.scissor = Scissor{8, 8, 12, 6};
+
+        // Expected surface-space viewport & scissor
+        const double svx = rot == 1 ? 6.0 : rot == 2 ? 32.0 - 24.0 : 32.0 - 16.0;
+        const double svy = rot == 1 ? 64.0 - 24.0 : rot == 2 ? 64.0 - 16.0 : 4.0;
+        const double svw = q ? 10.0 : 20.0;
+        const double svh = q ? 20.0 : 10.0;
+        const uint32_t scx = rot == 1 ? 8u : rot == 2 ? 32u - 20u : 32u - 14u;
+        const uint32_t scy = rot == 1 ? 64u - 20u : rot == 2 ? 64u - 14u : 8u;
+        const uint32_t scw = q ? 6u : 12u;
+        const uint32_t sch = q ? 12u : 6u;
+
+        uint32_t area[4] = {};
+        CHECK(render::drawArea(rp, d, area));
+        CHECK_EQ(area[0], scx);
+        CHECK_EQ(area[1], scy);
+        CHECK_EQ(area[2], scx + scw - 1);
+        CHECK_EQ(area[3], scy + sch - 1);
+
+        Program p = flatProgram();
+        // Exercise FS driver params (IR3_DP_FS frag_size) under rotated pass
+        p.fs.k.driverParamsOffsetVec4 = 0;
+        p.fs.k.constlen = 4;
+        Encoded e(r, p, rp, d);
+        CHECK(e.ok);
+        CHECK_EQ(lastReg(e.stream, regGrasClVport(REG_A6XX_GRAS_CL_VPORT_XOFFSET, 0)), fbits(float(svx + svw / 2.0)));
+        CHECK_EQ(lastReg(e.stream, regGrasClVport(REG_A6XX_GRAS_CL_VPORT_XOFFSET, 0) + 1), fbits(float(svw / 2.0)));
+        CHECK_EQ(lastReg(e.stream, regGrasClVport(REG_A6XX_GRAS_CL_VPORT_XOFFSET, 0) + 2), fbits(float(svy + svh / 2.0)));
+        CHECK_EQ(lastReg(e.stream, regGrasClVport(REG_A6XX_GRAS_CL_VPORT_XOFFSET, 0) + 3), fbits(float(-svh / 2.0)));
+        CHECK_EQ(lastReg(e.stream, regGrasScScreenScissor(REG_A6XX_GRAS_SC_SCREEN_SCISSOR_TL, 0)), (scy << 16) | scx);
+        CHECK_EQ(lastReg(e.stream, regGrasScScreenScissor(REG_A6XX_GRAS_SC_SCREEN_SCISSOR_TL, 0) + 1), ((scy + sch - 1) << 16) | (scx + scw - 1));
+
+        // Execute on FakeGpu to verify 0 register/scissor/viewport faults
+        auto cb = r.queue->commandBuffer();
+        CHECK(cb->draw(p, rp, d, Bindings{}, Bindings{}));
+        cb->commit();
+        cb->waitUntilCompleted();
+        CHECK(cb->status() == CommandBuffer::kCompleted);
+        CHECK_EQ(r.fake->stats().faults, 0u);
+    }
+
+    // 3. Invalid rotation (> 3) refused; pass-merge separates different rotations and merges equal ones
+    {
+        Rig rb;
+        auto sb = target(rb, 32, 64, kTextureUsageRead | kTextureUsageRenderTarget, PixelFormat::kRGBA8Unorm);
+        RenderPass bad;
+        bad.color0 = sb.get();
+        bad.rotation = 4;
+        refused(rb, flatProgram(), bad, wholeDraw(3, 32, 64), "pass rotation 4: only 0..3 are served");
+
+        RenderPass r1;
+        r1.color0 = surf.get();
+        r1.load = LoadAction::kLoad;
+        r1.store = StoreAction::kStore;
+        r1.rotation = 1;
+        RenderPass r3 = r1;
+        r3.rotation = 3;
+
+        auto cb = r.queue->commandBuffer();
+        CHECK(cb->draw(flatProgram(), r1, wholeDraw(3, 64, 32), Bindings{}, Bindings{}));
+        CHECK(cb->draw(flatProgram(), r1, wholeDraw(3, 64, 32), Bindings{}, Bindings{}));
+        CHECK(cb->draw(flatProgram(), r3, wholeDraw(3, 64, 32), Bindings{}, Bindings{}));
+        cb->commit();
+        cb->waitUntilCompleted();
+        CHECK(cb->status() == CommandBuffer::kCompleted);
+        CHECK_EQ(cb->counts().passes, 2u);
+        CHECK_EQ(r.fake->stats().faults, 0u);
+    }
+}

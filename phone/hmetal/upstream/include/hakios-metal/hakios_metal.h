@@ -546,6 +546,8 @@ struct hakios_metal_render_pass {
 	unsigned depth_slice;                     /* a depth 2D array's layer drawn into (MTLRenderPassDepthAttachmentDescriptor.slice) */
 	/* (redfin hm-int5) -setDepthBias:slopeScale:clamp:, each draw reads them; 0 0 0 (a zeroed struct) is no bias */
 	float depth_bias, depth_slope_scale, depth_bias_clamp;
+	/* (DSP-15) direct rotated rasterization into an upright surface (0: none, 1..3: a6xx_rotation) */
+	unsigned rotation;
 };
 
 /* One draw: PROGRAM over VERTEX_COUNT vertices from VERTEX_START, PRIMITIVE an MTLPrimitiveType (Point 0, Line 1,

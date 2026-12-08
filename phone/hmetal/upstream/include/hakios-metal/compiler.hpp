@@ -183,7 +183,7 @@ int knownControlMask(const void* bitcode, size_t size, const FunctionConstants& 
                      std::vector<uint8_t>* mask, std::string* why);
 void setCompileBackground(bool on);
 std::unique_ptr<CompiledStage> compileStage(const void* bitcode, size_t size, std::string* why, const FunctionConstants& constants = {},
-                                           uint32_t iboBase = 0, const KnownBuffer* known = nullptr);
+                                           uint32_t iboBase = 0, const KnownBuffer* known = nullptr, uint8_t rotation = 0);
 // compileStage's choice for a stage that spilled with ir3's preamble (WITH) and was compiled again without it (WITHOUT):
 // the one that spills less, then the one with fewer registers; WITH on a tie. (CoreAnimation's fixed_frag_lph_cpf: 48
 // registers and 512 bytes of spills with the preamble, 21 and none without; its draws 6.6 ms each so, 2.6 without.)
@@ -191,7 +191,7 @@ bool preferWithoutPreamble(const Kernel& with, const Kernel& without);
 // (redfin hm-cache) the file name (with its leading '/') a stage is filed under in the cache, "" when neither
 // HAKIOS_METAL_CACHE nor HAKIOS_METAL_CACHE_SEED is set; and the text the key starts from (HM_CACHE_KEY): bench/hm-seed
 std::string stageCacheFileName(const void* bitcode, size_t size, const FunctionConstants& constants = {}, uint32_t iboBase = 0,
-                               const KnownBuffer* known = nullptr);
+                               const KnownBuffer* known = nullptr, uint8_t rotation = 0);
 const char* stageCacheKeyText();
 // (redfin hm-cache) what compileStage writes beside a stage it compiled into the writable cache (HM_CACHE_MANIFEST=1):
 // DIR/src/NAME.src, the bitcode in DIR/bc/BITCODE_NAME

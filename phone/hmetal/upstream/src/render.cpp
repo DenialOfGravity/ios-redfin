@@ -176,7 +176,7 @@ MrtWords mrtWords(const Texture& t, uint32_t level, uint32_t slice = 0) {
 
 // what both stages share with a compute Kernel, refused as compute.cpp refuses it, plus what the first draw does not
 // serve in either stage (render.hpp's list)
-bool checkStage(const Stage& s, std::string* why) {
+bool checkStage(const Stage& s, std::string* why, uint8_t rotation = 0) {
     const Kernel& k = s.k;
     auto name = [&s]() { return std::string(stageName(s)); };   // (built only for a refusal: a string a draw is an allocation a draw)
     if (k.instrlen == 0 || uint64_t(k.numWords) * 4 < uint64_t(k.instrlen) * 128) {
@@ -202,11 +202,12 @@ bool checkStage(const Stage& s, std::string* why) {
             return refuse(why, name() + " samples texture " + n(i) + " past its numTextureSlots of " + n(k.numTextureSlots) + ": the stage's tables disagree");
         }
     }
-    if (k.driverParamsOffsetVec4 >= 0 && s.kind != kStageVertex) {
-        // an FS's driver params (subgroup size, the fragment density words) are not worked out here
+    if (k.driverParamsOffsetVec4 >= 0 && s.kind != kStageVertex && !(s.kind == kStageFragment && rotation != 0)) {
+        // an FS's driver params (subgroup size, the fragment density words) are not worked out here (except DSP-15 frag_size)
         return refuse(why, name() + " reads driver params at vec4 " + n(uint32_t(k.driverParamsOffsetVec4)) + ": only a vertex stage's are served");
     }
-    if (k.driverParamsOffsetVec4 >= 0 && uint32_t(k.driverParamsOffsetVec4) + 1 > k.constlen) {
+    const uint32_t dpUnits = (s.kind == kStageFragment && rotation != 0) ? 3u : 1u;
+    if (k.driverParamsOffsetVec4 >= 0 && uint32_t(k.driverParamsOffsetVec4) + dpUnits > k.constlen) {
         return refuse(why, name() + ": its driver params at vec4 " + n(uint32_t(k.driverParamsOffsetVec4)) + " run past its constlen of " + n(k.constlen));
     }
     if (k.constantDataSize != 0 && (k.constantDataUbo == 0 || uint64_t(k.constantDataOffset) + k.constantDataSize > 4ull * k.numWords)) {
@@ -1576,7 +1577,10 @@ bool encodeDraw(pm4::Stream& stream, const Program& program, const RenderPass& p
     if (fs.kind != kStageFragment) {
         return refuse(why, std::string(stageName(fs)) + " is not a fragment stage");
     }
-    if (!checkStage(vs, why) || !checkStage(fs, why)) {
+    if (pass.rotation > 3) {
+        return refuse(why, "pass rotation " + n(pass.rotation) + ": only 0..3 are served");
+    }
+    if (!checkStage(vs, why, pass.rotation) || !checkStage(fs, why, pass.rotation)) {
         return false;
     }
     // each stage's pushed constant ranges out of its own [[buffer(n)]] table (Metal's setVertexBuffer / setFragmentBuffer)
@@ -1925,28 +1929,40 @@ bool encodeDraw(pm4::Stream& stream, const Program& program, const RenderPass& p
         return refuse(why, "cull mode " + n(draw.cullMode) + ", winding " + n(draw.winding) + ": MTLCullMode is 0 to 2, MTLWinding 0 or 1");
     }
     const auto [W, H] = windowOf(pass);
-    const Viewport& vp = draw.viewport;
-    if (!finite(vp.x) || !finite(vp.y) || !finite(vp.width) || !finite(vp.height) || !finite(vp.znear) || !finite(vp.zfar)) {
+    const uint8_t rot = pass.rotation;
+    const uint32_t LW = (rot == 1 || rot == 3) ? H : W;
+    const uint32_t LH = (rot == 1 || rot == 3) ? W : H;
+    const Viewport& lvp = draw.viewport;
+    if (!finite(lvp.x) || !finite(lvp.y) || !finite(lvp.width) || !finite(lvp.height) || !finite(lvp.znear) || !finite(lvp.zfar)) {
         return refuse(why, "a viewport with a non-finite value");
     }
-    if (!(vp.width > 0.0) || !(vp.height > 0.0)) {
-        return refuse(why, "a viewport of " + n(uint64_t(std::max(vp.width, 0.0))) + " x " + n(uint64_t(std::max(vp.height, 0.0))) + " pixels: both sides must be positive");
+    if (!(lvp.width > 0.0) || !(lvp.height > 0.0)) {
+        return refuse(why, "a viewport of " + n(uint64_t(std::max(lvp.width, 0.0))) + " x " + n(uint64_t(std::max(lvp.height, 0.0))) + " pixels: both sides must be positive");
     }
     // A viewport may reach past the target, as Metal's may (sokol's sgl sample draws through a 406 x 406 one into a 375 x
     // 812 drawable): what falls outside is clipped by the viewport scissor, which step 16 clamps to the window. One that
     // covers no pixel of the window at all would need an empty scissor, which inclusive corners cannot say: refused.
-    if (vp.x >= double(W) || vp.y >= double(H) || vp.x + vp.width <= 0.0 || vp.y + vp.height <= 0.0) {
-        return refuse(why, "viewport (" + std::to_string(vp.x) + ", " + std::to_string(vp.y) + ", " + std::to_string(vp.width) + ", " + std::to_string(vp.height) +
-                               ") covers no pixel of the " + n(W) + " x " + n(H) + " target");
+    if (lvp.x >= double(LW) || lvp.y >= double(LH) || lvp.x + lvp.width <= 0.0 || lvp.y + lvp.height <= 0.0) {
+        return refuse(why, "viewport (" + std::to_string(lvp.x) + ", " + std::to_string(lvp.y) + ", " + std::to_string(lvp.width) + ", " + std::to_string(lvp.height) +
+                               ") covers no pixel of the " + n(LW) + " x " + n(LH) + " target");
     }
-    Scissor sc = draw.scissor;
-    if (sc.width == 0) {
-        sc = Scissor{0, 0, W, H};   // render.hpp: width 0 is the whole target
-    } else if (sc.height == 0) {
-        return refuse(why, "a scissor of " + n(sc.width) + " x 0 pixels: an empty scissor draws nothing (width 0 means the whole target)");
-    } else if (uint64_t(sc.x) + sc.width > W || uint64_t(sc.y) + sc.height > H) {
-        return refuse(why, "scissor (" + n(sc.x) + ", " + n(sc.y) + ", " + n(sc.width) + ", " + n(sc.height) + ") lies outside the " + n(W) + " x " + n(H) + " target");
+    Scissor lsc = draw.scissor;
+    if (lsc.width == 0) {
+        lsc = Scissor{0, 0, LW, LH};   // render.hpp: width 0 is the whole target
+    } else if (lsc.height == 0) {
+        return refuse(why, "a scissor of " + n(lsc.width) + " x 0 pixels: an empty scissor draws nothing (width 0 means the whole target)");
+    } else if (uint64_t(lsc.x) + lsc.width > LW || uint64_t(lsc.y) + lsc.height > LH) {
+        return refuse(why, "scissor (" + n(lsc.x) + ", " + n(lsc.y) + ", " + n(lsc.width) + ", " + n(lsc.height) + ") lies outside the " + n(LW) + " x " + n(LH) + " target");
     }
+    // (DSP-15) Map logical viewport and scissor into upright surface space (W x H).
+    const Viewport vp = rot == 1   ? Viewport{lvp.y, double(H) - (lvp.x + lvp.width), lvp.height, lvp.width, lvp.znear, lvp.zfar}
+                        : rot == 2 ? Viewport{double(W) - (lvp.x + lvp.width), double(H) - (lvp.y + lvp.height), lvp.width, lvp.height, lvp.znear, lvp.zfar}
+                        : rot == 3 ? Viewport{double(W) - (lvp.y + lvp.height), lvp.x, lvp.height, lvp.width, lvp.znear, lvp.zfar}
+                                   : lvp;
+    const Scissor sc = rot == 1   ? Scissor{lsc.y, H - lsc.x - lsc.width, lsc.height, lsc.width}
+                       : rot == 2 ? Scissor{W - lsc.x - lsc.width, H - lsc.y - lsc.height, lsc.width, lsc.height}
+                       : rot == 3 ? Scissor{W - lsc.y - lsc.height, lsc.x, lsc.height, lsc.width}
+                                  : lsc;
     // --- the link: ir3_link_shaders over the two stages' tables (src/link.cpp), recomputed here so that a hand-built
     // Program needs none and the one linkProgram stored cannot disagree with the registers
     Linkage linkHere{};
@@ -2317,6 +2333,11 @@ bool encodeDraw(pm4::Stream& stream, const Program& program, const RenderPass& p
                   spFsCtrlReg0(uint32_t(fs.k.maxReg + 1), uint32_t(fs.k.maxHalfReg + 1), fs.k.branchstackHw, fsThreads, fs.totalIn != 0, fs.needFullQuad != 0,
                                fs.needPixlod != 0, fs.k.earlyPreamble && chip().hasEarlyPreamble, fs.k.mergedRegs),
                   REG_A6XX_SP_FS_CTRL_REG0, REG_A6XX_SP_FS_INSTRLEN, REG_A6XX_SP_FS_OBJ_FIRST_EXEC_OFFSET, REG_A6XX_SP_FS_PVT_MEM_HW_STACK_OFFSET);
+    }
+    // (DSP-15) FS driver params: IR3_DP_FS(frag_size) sits at dword 8 (vec4 offset +2), carrying upright surface (W, H) as floats
+    if (fs.k.driverParamsOffsetVec4 >= 0 && pass.rotation != 0) {
+        const uint32_t params[4] = {fui(float(W)), fui(float(H)), 0, 0};
+        loadDirect(stream, fs, ST6_CONSTANTS, uint32_t(fs.k.driverParamsOffsetVec4) + 2, 1, params, 4);
     }
     // 10b. the FS's textures and samplers, Gallium's FS_TEX group in its order (fd6_texture.cc:593-687): the samplers into
     // SB6_FS_TEX as ST6_SHADER (16 bytes a unit), their pointer, the textures as ST6_CONSTANTS (64), their pointer, the
@@ -3191,16 +3212,28 @@ bool gmemClearWords(const FormatInfo& f, const double rgba[4], uint32_t out[4]) 
 
 bool drawArea(const RenderPass& pass, const Draw& draw, uint32_t area[4]) {
     const auto [W, H] = windowOf(pass);
-    const Viewport& vp = draw.viewport;
-    if (!finite(vp.x) || !finite(vp.y) || !finite(vp.width) || !finite(vp.height) || !(vp.width > 0.0) || !(vp.height > 0.0) || vp.x >= double(W) ||
-        vp.y >= double(H) || vp.x + vp.width <= 0.0 || vp.y + vp.height <= 0.0) {
+    const uint8_t rot = pass.rotation;
+    if (rot > 3) return false;
+    const uint32_t LW = (rot == 1 || rot == 3) ? H : W;
+    const uint32_t LH = (rot == 1 || rot == 3) ? W : H;
+    const Viewport& lvp = draw.viewport;
+    if (!finite(lvp.x) || !finite(lvp.y) || !finite(lvp.width) || !finite(lvp.height) || !(lvp.width > 0.0) || !(lvp.height > 0.0) || lvp.x >= double(LW) ||
+        lvp.y >= double(LH) || lvp.x + lvp.width <= 0.0 || lvp.y + lvp.height <= 0.0) {
         return false;
     }
+    const Viewport vp = rot == 1   ? Viewport{lvp.y, double(H) - (lvp.x + lvp.width), lvp.height, lvp.width, lvp.znear, lvp.zfar}
+                        : rot == 2 ? Viewport{double(W) - (lvp.x + lvp.width), double(H) - (lvp.y + lvp.height), lvp.width, lvp.height, lvp.znear, lvp.zfar}
+                        : rot == 3 ? Viewport{double(W) - (lvp.y + lvp.height), lvp.x, lvp.height, lvp.width, lvp.znear, lvp.zfar}
+                                   : lvp;
     uint32_t x0 = uint32_t(std::max(0.0, std::floor(vp.x))), y0 = uint32_t(std::max(0.0, std::floor(vp.y)));
     uint32_t x1 = std::min(W, uint32_t(std::ceil(vp.x + vp.width))) - 1, y1 = std::min(H, uint32_t(std::ceil(vp.y + vp.height))) - 1;
-    const Scissor& sc = draw.scissor;
-    if (sc.width != 0) {
-        if (sc.height == 0 || uint64_t(sc.x) + sc.width > W || uint64_t(sc.y) + sc.height > H) return false;
+    const Scissor& lsc = draw.scissor;
+    if (lsc.width != 0) {
+        if (lsc.height == 0 || uint64_t(lsc.x) + lsc.width > LW || uint64_t(lsc.y) + lsc.height > LH) return false;
+        const Scissor sc = rot == 1   ? Scissor{lsc.y, H - lsc.x - lsc.width, lsc.height, lsc.width}
+                           : rot == 2 ? Scissor{W - lsc.x - lsc.width, H - lsc.y - lsc.height, lsc.width, lsc.height}
+                           : rot == 3 ? Scissor{W - lsc.y - lsc.height, lsc.x, lsc.height, lsc.width}
+                                      : lsc;
         x0 = std::max(x0, sc.x);
         y0 = std::max(y0, sc.y);
         x1 = std::min(x1, sc.x + sc.width - 1);
@@ -4682,7 +4715,7 @@ PassCullNote cullNote(const Program& program, const RenderPass& pass, const Draw
     }
     double box[4];
     bool rect = false;
-    const bool geo = caGeometry(program, d, vs, box, &rect);
+    const bool geo = pass.rotation == 0 && caGeometry(program, d, vs, box, &rect);
     if (geo && areaOk) {
         // the vertices' box rounded outward, within the area: (GPU-03) the pixels whose centres may lie inside it (single
         // sample: a pixel is drawn only when its centre is inside a triangle), with kRasterSlack for the GPU's snapping
@@ -4742,7 +4775,7 @@ bool fillAsClear(const Program& program, const RenderPass& pass, const Draw& d, 
                  const char** why) {
     auto no = [&](const char* w) { *why = w; return false; };
 
-    if (pass.color0 == nullptr || pass.depth != nullptr || pass.stencil != nullptr || pass.color0->samples() != 1) return no("pass");
+    if (pass.rotation != 0 || pass.color0 == nullptr || pass.depth != nullptr || pass.stencil != nullptr || pass.color0->samples() != 1) return no("pass");
     if (d.indirect != nullptr || d.instanceCount != 1) return no("indirect/instances");
     const Stage& F = program.fs;
     if (F.k.numTextureSlots != 0 || F.hasKill || F.fbRead) return no("fs samples/kills/fetches");
@@ -5307,6 +5340,7 @@ bool CommandBuffer::draw(const Program& program, const RenderPass& passGiven, co
     // (Store kept where either asks for it); and the slices are compared, which a pass into another layer differs by
     const bool merge = passMerge() && open_ != nullptr && !open_->gmem && !open_->dual;
     bool joins = open_ != nullptr && open_->pass.color0 == pass.color0 && open_->pass.level == pass.level && open_->pass.slice == pass.slice &&
+                 open_->pass.rotation == pass.rotation &&
                  open_->pass.depth == pass.depth && open_->pass.depthLevel == pass.depthLevel && open_->pass.depthSlice == pass.depthSlice &&
                  open_->pass.stencil == pass.stencil && !(pass.stencil != nullptr && pass.stencilLoad == LoadAction::kClear) &&
                  pass.load != LoadAction::kClear &&

@@ -473,8 +473,22 @@ inline hakios_metal_texture* wrapOwnTexture(hakios_metal_device* d, const Textur
 struct hakios_metal_sampler {
     Sampler sampler;                    // four words, copied into each dispatch's table: nothing of it stays on the GPU
 };
+struct ProgramRotCache {
+    std::vector<uint8_t> vsBitcode, fsBitcode;
+    FunctionConstants vsConstants, fsConstants;
+    bool hasKnown = false;
+    KnownBuffer known;
+    uint32_t fsIboBase = 0;
+    std::mutex lock;
+    std::shared_ptr<CompiledProgram> rotated[3];
+    void invalidate() {
+        std::lock_guard<std::mutex> g(lock);
+        for (auto& r : rotated) r.reset();
+    }
+};
 struct hakios_metal_program {
     std::shared_ptr<CompiledProgram> program;   // shared with every command buffer that drew with it and has not completed
+    std::shared_ptr<ProgramRotCache> rot;       // (DSP-15) lazy rotated variants (1..3)
     unsigned color = 0;                         // the colour format it was linked for (hakios_metal_program_specialize links again)
 };
 
@@ -2299,7 +2313,8 @@ hakios_metal_program* hakios_metal_program_new_bitcode_constants(const void* vsB
     };
     hakios_metal_program* trMade = nullptr;
     TraceLink trLink{trT0, &trMade};
-    std::unique_ptr<CompiledStage> vs = compileStage(vsBitcode, vsSize, &why, constantsOf(vsConstants, vsCount));
+    const FunctionConstants vsFc = constantsOf(vsConstants, vsCount);
+    std::unique_ptr<CompiledStage> vs = compileStage(vsBitcode, vsSize, &why, vsFc);
     if (vs == nullptr) {
         failed(why);
         return nullptr;
@@ -2313,12 +2328,23 @@ hakios_metal_program* hakios_metal_program_new_bitcode_constants(const void* vsB
         fsCount = 0;
     }
     // the FS's device buffers past the VS's in the one IBO table the two share
-    std::unique_ptr<CompiledStage> fs = compileStage(fsBitcode, fsSize, &why, constantsOf(fsConstants, fsCount), vs->stage.k.numIbos);
+    const FunctionConstants fsFc = constantsOf(fsConstants, fsCount);
+    const uint32_t fsIboBase = vs->stage.k.numIbos;
+    std::unique_ptr<CompiledStage> fs = compileStage(fsBitcode, fsSize, &why, fsFc, fsIboBase);
     if (fs == nullptr) {
         failed(why);
         return nullptr;
     }
     trMade = programOf(std::move(vs), std::move(fs), colorPixelFormat);   // (redfin hm-trace)
+    if (trMade != nullptr) {
+        auto rc = std::make_shared<ProgramRotCache>();
+        if (vsBitcode != nullptr && vsSize != 0) rc->vsBitcode.assign(static_cast<const uint8_t*>(vsBitcode), static_cast<const uint8_t*>(vsBitcode) + vsSize);
+        if (fsBitcode != nullptr && fsSize != 0) rc->fsBitcode.assign(static_cast<const uint8_t*>(fsBitcode), static_cast<const uint8_t*>(fsBitcode) + fsSize);
+        rc->vsConstants = vsFc;
+        rc->fsConstants = fsFc;
+        rc->fsIboBase = fsIboBase;
+        trMade->rot = std::move(rc);
+    }
     return trMade;
 }
 
@@ -2368,6 +2394,17 @@ hakios_metal_program* hakios_metal_program_specialize(hakios_metal_program* base
     auto* r = new hakios_metal_program;
     r->program = std::move(p);
     r->color = base->color;
+    if (base->rot != nullptr) {
+        auto rc = std::make_shared<ProgramRotCache>();
+        rc->vsBitcode = base->rot->vsBitcode;
+        rc->vsConstants = base->rot->vsConstants;
+        rc->fsBitcode.assign(static_cast<const uint8_t*>(fsBitcode), static_cast<const uint8_t*>(fsBitcode) + fsSize);
+        rc->fsConstants = fc;
+        rc->hasKnown = true;
+        rc->known = known;
+        rc->fsIboBase = was.fsIboBase;
+        r->rot = std::move(rc);
+    }
     return r;
 }
 
@@ -2527,6 +2564,7 @@ int hakios_metal_program_set_vertex_attribute(hakios_metal_program* p, unsigned 
         return -1;
     }
     p->program->program.vertexDescriptor.attributes[index] = VertexAttribute{VertexFormat(format), offset, bufferIndex};
+    if (p->rot != nullptr) p->rot->invalidate();
     return 0;
 }
 
@@ -2536,6 +2574,7 @@ int hakios_metal_program_set_vertex_layout(hakios_metal_program* p, unsigned buf
         return -1;
     }
     p->program->program.vertexDescriptor.layouts[bufferIndex] = VertexLayout{stride, VertexStep(stepFunction), stepRate};
+    if (p->rot != nullptr) p->rot->invalidate();
     return 0;
 }
 
@@ -2550,6 +2589,7 @@ int hakios_metal_program_set_samples(hakios_metal_program* p, unsigned samples) 
         return -1;
     }
     p->program->program.samples = samples;
+    if (p->rot != nullptr) p->rot->invalidate();
     return 0;
 }
 
@@ -2561,6 +2601,7 @@ int hakios_metal_program_set_blend_at(hakios_metal_program* p, unsigned index, i
     }
     const ColorBlend b{enabled != 0, rgbOp, alphaOp, srcRgb, dstRgb, srcAlpha, dstAlpha, writeMask};
     (index == 0 ? p->program->program.blend : p->program->program.moreBlend[index - 1]) = b;
+    if (p->rot != nullptr) p->rot->invalidate();
     return 0;
 }
 
@@ -2593,7 +2634,46 @@ static RenderPass passOf(const struct hakios_metal_render_pass* pass) {
     rp.stencilLoad = LoadAction(pass->stencil_load_action);
     rp.stencilStore = StoreAction(pass->stencil_store_action);
     rp.clearStencil = pass->clear_stencil;
+    rp.rotation = uint8_t(pass->rotation > 3 ? 4 : pass->rotation);
     return rp;
+}
+
+// (DSP-15) Return a lazily compiled/cached rotated CompiledProgram for rotation 1..3.
+static std::shared_ptr<CompiledProgram> programForRotation(hakios_metal_program* p, uint8_t rot, std::string* why) {
+    if (rot == 0 || p == nullptr) return p != nullptr ? p->program : nullptr;
+    if (rot > 3) {
+        *why = "pass rotation " + std::to_string(rot) + ": only 0..3 are served";
+        return nullptr;
+    }
+    if (p->rot == nullptr || p->rot->vsBitcode.empty()) {
+        *why = "rotated pass requires program bitcode for vertex epilogue";
+        return nullptr;
+    }
+    ProgramRotCache& rc = *p->rot;
+    std::lock_guard<std::mutex> g(rc.lock);
+    if (rc.rotated[rot - 1] != nullptr) return rc.rotated[rot - 1];
+    std::shared_ptr<CompiledStage> vs = compileStage(rc.vsBitcode.data(), rc.vsBitcode.size(), why, rc.vsConstants, 0, nullptr, rot);
+    if (vs == nullptr) return nullptr;
+    const Stage& baseFs = p->program->fs->stage;
+    const bool fsNeedsRot = baseFs.fragCoordRegid != a6xx::kRegidNone || baseFs.needPixlod != 0 || baseFs.needFullQuad != 0;
+    std::shared_ptr<CompiledStage> fs = p->program->fs;
+    if (fsNeedsRot) {
+        if (rc.fsBitcode.empty()) {
+            *why = "rotated pass requires fragment bitcode for frag_coord/derivative lowering";
+            return nullptr;
+        }
+        fs = compileStage(rc.fsBitcode.data(), rc.fsBitcode.size(), why, rc.fsConstants, rc.fsIboBase, rc.hasKnown ? &rc.known : nullptr, rot);
+        if (fs == nullptr) return nullptr;
+    }
+    std::unique_ptr<CompiledProgram> linked = linkProgram(std::move(vs), std::move(fs), PixelFormat(p->color), why);
+    if (linked == nullptr) return nullptr;
+    const Program& was = p->program->program;
+    linked->program.vertexDescriptor = was.vertexDescriptor;
+    linked->program.blend = was.blend;
+    for (uint32_t i = 0; i + 1 < kMaxColorOutputs; i++) linked->program.moreBlend[i] = was.moreBlend[i];
+    linked->program.samples = was.samples;
+    rc.rotated[rot - 1] = std::move(linked);
+    return rc.rotated[rot - 1];
 }
 
 // the pass's texture objects, alive until the GPU is done with them, whatever the caller frees meanwhile
@@ -2656,13 +2736,24 @@ int drawCommon(hakios_metal_cb* cb, hakios_metal_program* p, const struct hakios
             if (buffers != nullptr && buffers[i] != nullptr) b.buffers[i] = Binding{liveBuf(buffers[i]).get(), offsets != nullptr ? offsets[i] : 0};
         }
     };
+    const RenderPass rp = passOf(pass);
+    std::shared_ptr<CompiledProgram> prog = p->program;
+    if (rp.rotation != 0) {
+        std::string whyRot;
+        prog = programForRotation(p, rp.rotation, &whyRot);
+        if (prog == nullptr) {
+            failed(whyRot);
+            cb->cb->refuse(whyRot);
+            return -1;
+        }
+    }
     Bindings& vsb = fast ? cb->scratchVs : vsOwn;
     table(vsb, vsBuffers, vsOffsets, vsCount);
     // the vertex stage's textures and samplers, as hakios_metal_cb_set_vertex_textures left them, and its own constexpr
     // samplers past them, as the fragment stage's below
     for (const auto& t : cb->vsTextures) vsb.textures.push_back(t.get());
     for (const auto& m : cb->vsSamplers) vsb.samplers.push_back(m ? &*m : nullptr);
-    for (const auto& [index, sampler] : p->program->vs->inlineSamplers) {
+    for (const auto& [index, sampler] : prog->vs->inlineSamplers) {
         if (vsb.samplers.size() <= index) vsb.samplers.resize(index + 1, nullptr);
         vsb.samplers[index] = &sampler;
     }
@@ -2678,21 +2769,20 @@ int drawCommon(hakios_metal_cb* cb, hakios_metal_program* p, const struct hakios
         if (fsSamplers != nullptr && fsSamplers[i] != nullptr) fsb.samplers[i] = &fsSamplers[i]->sampler;
     }
     // the fragment function's own constexpr samplers at the indices the front end gave them (past the API's)
-    for (const auto& [index, sampler] : p->program->fs->inlineSamplers) {
+    for (const auto& [index, sampler] : prog->fs->inlineSamplers) {
         if (fsb.samplers.size() <= index) fsb.samplers.resize(index + 1, nullptr);
         fsb.samplers[index] = &sampler;
     }
     // both stages' argument-buffer members, from what the sets hold, at the indices the front end gave them
     std::vector<std::shared_ptr<const void>> members;
     std::string whyMembers;
-    if (!bindArgumentBuffers(p->program->vs->resources, &vsb, &members, &whyMembers) ||
-        !bindArgumentBuffers(p->program->fs->resources, &fsb, &members, &whyMembers)) {
+    if (!bindArgumentBuffers(prog->vs->resources, &vsb, &members, &whyMembers) ||
+        !bindArgumentBuffers(prog->fs->resources, &fsb, &members, &whyMembers)) {
         failed(whyMembers);
         cb->cb->refuse(whyMembers);
         return -1;
     }
     for (auto& m : members) cb->cb->keepAlive(std::move(m));
-    const RenderPass rp = passOf(pass);
     // what MTLRenderCommandEncoder's default viewport covers: the first attachment the pass has, colour before depth
     // (a depth-only pass's is the depth texture)
     const Texture* target = rp.color0;
@@ -2722,8 +2812,10 @@ int drawCommon(hakios_metal_cb* cb, hakios_metal_program* p, const struct hakios
         d.viewport = Viewport{viewport->x, viewport->y, viewport->width, viewport->height, viewport->znear, viewport->zfar};
     } else {
         // (the level drawn into: a pass into mip level 1 of a 512 x 512 texture covers 256 x 256)
-        d.viewport = Viewport{0, 0, target != nullptr ? double(target->level(targetLevel).width) : 1.0,
-                              target != nullptr ? double(target->level(targetLevel).height) : 1.0, 0, 1};
+        const double tw = target != nullptr ? double(target->level(targetLevel).width) : 1.0;
+        const double th = target != nullptr ? double(target->level(targetLevel).height) : 1.0;
+        const bool quarter = rp.rotation == 1 || rp.rotation == 3;
+        d.viewport = Viewport{0, 0, quarter ? th : tw, quarter ? tw : th, 0, 1};
     }
     if (scissor != nullptr) {
         d.scissor = Scissor{scissor->x, scissor->y, scissor->width, scissor->height};
@@ -2751,7 +2843,7 @@ int drawCommon(hakios_metal_cb* cb, hakios_metal_program* p, const struct hakios
             d.visibilityReset = pass->visibility_reset != 0;
         }
     }
-    if (!cb->cb->draw(p->program->program, rp, d, vsb, fsb)) {
+    if (!cb->cb->draw(prog->program, rp, d, vsb, fsb)) {
         failed(cb->cb->error().empty() ? cb->cb->lastSkipped() : cb->cb->error());
         return -1;
     }
@@ -2760,7 +2852,7 @@ int drawCommon(hakios_metal_cb* cb, hakios_metal_program* p, const struct hakios
         for (unsigned i = 0; i < fsCount; i++) if (fsBuffers != nullptr && fsBuffers[i] != nullptr) cb->cb->keepOnce(liveBuf(fsBuffers[i]));
         if (target != nullptr) cb->cb->keepOnce(target->buffer());
         keepPassAliveOnce(cb, pass);
-        cb->cb->keepAliveOnce(p->program);
+        cb->cb->keepAliveOnce(prog);
         for (unsigned i = 0; i < fsTextureCount; i++) {
             if (fsTextures != nullptr && fsTextures[i] != nullptr) cb->cb->keepAliveOnce(liveTex(fsTextures[i]));
         }
@@ -2776,7 +2868,7 @@ int drawCommon(hakios_metal_cb* cb, hakios_metal_program* p, const struct hakios
     // the target's memory and object, and the program's words, live until the GPU is done, whatever the caller frees meanwhile
     if (target != nullptr) cb->cb->keep(target->buffer());
     keepPassAlive(cb, pass);
-    cb->cb->keepAlive(p->program);
+    cb->cb->keepAlive(prog);
     for (unsigned i = 0; i < fsTextureCount; i++) {
         if (fsTextures != nullptr && fsTextures[i] != nullptr) cb->cb->keepAlive(liveTex(fsTextures[i]));   // the draw keeps the memory already
     }
