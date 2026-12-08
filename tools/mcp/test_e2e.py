@@ -87,6 +87,7 @@ async def run_tests() -> None:
     env["REDFIN_MCP_JOBS_DIR"] = str(jobs_dir)
     env["REDFIN_MCP_OUT_DIR"] = str(out_dir)
     env["REDFIN_MCP_AUDIT_LOG"] = str(audit_log_path)
+    env["REDFIN_SCRATCH_ROOT"] = str(tmp_dir / "redfin-scratch")
     env["REDFIN_MCP_STATIC_CLIENTS"] = json.dumps(
         [
             {
@@ -529,6 +530,19 @@ async def run_tests() -> None:
                         )
                         assert b_over.is_error, tool_text(b_over)
                         print("[PASS] 6j. batch() multi-call, stop_on_error, and max-calls cap")
+
+                        # Writable WSL-native scratch root
+                        sw = await session.call_tool(
+                            "fs_write",
+                            {"root": "scratch", "path": "e2e/hello.txt", "content": "ext4-scratch-ok\n", "overwrite": True},
+                        )
+                        assert not sw.is_error, tool_text(sw)
+                        sr = await session.call_tool(
+                            "fs_read",
+                            {"root": "scratch", "path": "e2e/hello.txt"},
+                        )
+                        assert not sr.is_error and "ext4-scratch-ok" in tool_text(sr), tool_text(sr)
+                        print("[PASS] 6k. scratch root (WSL ext4) writable + readable via fs_*")
 
             # 7. Audit log verification
             audit_lines = [

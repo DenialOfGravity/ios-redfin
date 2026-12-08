@@ -76,6 +76,10 @@ REPO_ROOT: Path = Path(os.environ.get("REDFIN_REPO_ROOT", str(Path.home() / "ios
 REDFIN_BUILD_ROOT: Path = Path(
     os.environ.get("REDFIN_BUILD_ROOT", str(Path.home() / "redfin-build"))
 ).expanduser().resolve()
+SCRATCH_ROOT: Path = Path(
+    os.environ.get("REDFIN_SCRATCH_ROOT", str(Path.home() / "redfin-scratch"))
+).expanduser().resolve()
+SCRATCH_ROOT.mkdir(parents=True, exist_ok=True)
 
 
 def _parse_extra_roots() -> dict[str, Path]:
@@ -98,6 +102,7 @@ def _parse_extra_roots() -> dict[str, Path]:
 ROOTS: dict[str, Path] = {
     "pf": PF_ROOT,
     "repo": REPO_ROOT,
+    "scratch": SCRATCH_ROOT,
     **({"redfin-build": REDFIN_BUILD_ROOT} if REDFIN_BUILD_ROOT.is_dir() else {}),
     **_parse_extra_roots(),
 }
