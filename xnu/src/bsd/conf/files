@@ -115,6 +115,7 @@ bsd/dev/sweet_fpc.c			standard
 bsd/dev/sweet_haptic.c			standard
 bsd/dev/sweet_torch.c			standard
 bsd/dev/sweet_cam.c			standard
+bsd/dev/sweet_icp.c			standard
 bsd/dev/sweet_audio.c			standard
 bsd/dev/sweet_sound.c			standard
 bsd/dev/sweet_cs35l41.c			standard

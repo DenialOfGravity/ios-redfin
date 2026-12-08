@@ -66,6 +66,11 @@ extern void thread_deallocate(thread_t);
 extern int sweet_se9_xfer(uint8_t addr, const uint8_t *tx, unsigned nt, uint8_t *rx, unsigned nr);
 void sweet_cam_init(void);
 int sweet_cam_cmd(unsigned what);
+/* MED-04b: refcounted Titan top + PLL0/bus + SMMU lock shared with sweet_icp.c */
+int sweet_cam_common_get(vm_offset_t *camcc_out, vm_offset_t *gcc_out, vm_offset_t *smmu_out);
+void sweet_cam_common_put(void);
+void sweet_cam_smmu_lock(void);
+void sweet_cam_smmu_unlock(void);
 
 /*
  * Only the pages used are mapped, once: XNU's I/O map is 8 MiB (osfmk/arm/io_map.c, raised by 0920) and
@@ -151,7 +156,17 @@ static struct {
 } cm;
 static LCK_GRP_DECLARE(sweet_cam_grp, "sweet_cam");
 static LCK_MTX_DECLARE(sweet_cam_lock, &sweet_cam_grp);
+static LCK_MTX_DECLARE(sweet_cam_common_lock, &sweet_cam_grp);
+static LCK_MTX_DECLARE(sweet_cam_smmu_mtx, &sweet_cam_grp);
 static int cam_sleep_chan;
+static vm_offset_t cam_common_gcc, cam_common_camcc, cam_common_smmu;
+static unsigned cam_titan_refs, cam_bus_refs;
+static bool cam_titan_gdsc_sw, cam_titan_gclk_sw;
+static bool cam_bus_pll0_sw;
+static uint32_t cam_bus_pll0_old;
+static uint32_t cam_bus_rcg_found[2];
+static bool cam_bus_rcg_set[2];
+static bool cam_bus_br_set[4];
 
 static uint32_t
 rd(vm_offset_t base, uint32_t off)
@@ -491,69 +506,140 @@ ldo_set(unsigned n, unsigned mv, bool on)
  * idle: r16a 0x80000003) and XO (r16a: 0x80000000, off; gcc-lito.c marks both critical, so Linux keeps them on).
  * (The resets of r16a-r16e were the full I/O map, not these: 0920.)
  */
+extern vm_offset_t ml_io_map_unmappable(vm_offset_t phys_addr, vm_size_t size, unsigned int flags);
+
 static bool
-camera_xo_on(void)
+cam_common_maps_locked(void)
 {
-	uint32_t ahb = rd(cm.gcc, GCC_CAMERA_AHB), xo = rd(cm.gcc, GCC_CAMERA_XO);
+	if (!cam_common_gcc) {
+		cam_common_gcc = ml_io_map_unmappable(GCC_CAM_PA, 0x1000, VM_WIMG_IO);
+	}
+	if (!cam_common_camcc) {
+		cam_common_camcc = ml_io_map_unmappable(0x0ad00000u, 0x10000, VM_WIMG_IO);
+	}
+	if (!cam_common_smmu) {
+		cam_common_smmu = ml_io_map_unmappable(0x15000000u, 0x100000, VM_WIMG_IO);
+	}
+	return cam_common_gcc && cam_common_camcc && cam_common_smmu;
+}
+
+static bool
+camera_xo_on_base(vm_offset_t gcc)
+{
+	uint32_t ahb = rd(gcc, GCC_CAMERA_AHB), xo = rd(gcc, GCC_CAMERA_XO);
 	if (!(ahb & 1u)) {
 		printf("SWEET CAM: GCC camera AHB %#x not enabled: camcc not touched\n", ahb);
 		return false;
 	}
 	if (!(xo & 1u)) {
-		wr(cm.gcc, GCC_CAMERA_XO, xo | 1u);
-		if (!wait_bits(cm.gcc, GCC_CAMERA_XO, CBCR_OFF, 0, 500)) {
-			printf("SWEET CAM: GCC camera XO %#x does not run: camcc not touched\n", rd(cm.gcc, GCC_CAMERA_XO));
+		wr(gcc, GCC_CAMERA_XO, xo | 1u);
+		if (!wait_bits(gcc, GCC_CAMERA_XO, CBCR_OFF, 0, 500)) {
+			printf("SWEET CAM: GCC camera XO %#x does not run: camcc not touched\n", rd(gcc, GCC_CAMERA_XO));
 			return false;
 		}
-		printf("SWEET CAM: GCC camera XO on (%#x); left on, as Linux keeps it\n", rd(cm.gcc, GCC_CAMERA_XO));
+		printf("SWEET CAM: GCC camera XO on (%#x); left on, as Linux keeps it\n", rd(gcc, GCC_CAMERA_XO));
 	}
 	return true;
 }
 
 static bool
-titan_up(void)
+camera_xo_on(void)
 {
-	if (!camera_xo_on()) {
-		give_up("camcc's GCC clocks");
+	return camera_xo_on_base(cm.gcc);
+}
+
+static bool
+titan_up_locked(void)
+{
+	if (!cam_common_maps_locked()) {
+		printf("SWEET CAM: common MMIO mapping failed\n");
 		return false;
 	}
-	uint32_t gclk = rd(cm.camcc, CAMCC_GDSC_CLK);
+	if (cam_titan_refs > 0) {
+		cam_titan_refs++;
+		return true;
+	}
+	if (!camera_xo_on_base(cam_common_gcc)) {
+		return false;
+	}
+	vm_offset_t top = cam_common_camcc + 0xc000u;
+	uint32_t gclk = rd(top, CAMCC_GDSC_CLK);
 	if (!(gclk & 1u)) {
-		wr(cm.camcc, CAMCC_GDSC_CLK, gclk | 1u);
-		cm.gdsc_clk_switched = true;
-		if (!wait_bits(cm.camcc, CAMCC_GDSC_CLK, CBCR_OFF, 0, 500)) {
-			give_up("camcc's GDSC clock does not run");
+		wr(top, CAMCC_GDSC_CLK, gclk | 1u);
+		cam_titan_gclk_sw = true;
+		if (!wait_bits(top, CAMCC_GDSC_CLK, CBCR_OFF, 0, 500)) {
+			wr(top, CAMCC_GDSC_CLK, rd(top, CAMCC_GDSC_CLK) & ~1u);
+			cam_titan_gclk_sw = false;
+			printf("SWEET CAM: camcc's GDSC clock does not run\n");
 			return false;
 		}
 	}
-	uint32_t g = rd(cm.camcc, TITAN_GDSCR);
-	if (!(g & 1u) && (g & (1u << 31))) {
-		return true;
+	uint32_t g = rd(top, TITAN_GDSCR);
+	if (!(!(g & 1u) && (g & (1u << 31)))) {
+		wr(top, TITAN_GDSCR, g & ~1u);
+		cam_titan_gdsc_sw = true;
+		if (!wait_bits(top, TITAN_GDSCR, 1u << 31, 1u << 31, 1000)) {
+			printf("SWEET CAM: titan top GDSC %#x does not come on\n", rd(top, TITAN_GDSCR));
+			wr(top, TITAN_GDSCR, rd(top, TITAN_GDSCR) | 1u);
+			cam_titan_gdsc_sw = false;
+			if (cam_titan_gclk_sw) {
+				wr(top, CAMCC_GDSC_CLK, rd(top, CAMCC_GDSC_CLK) & ~1u);
+				cam_titan_gclk_sw = false;
+			}
+			return false;
+		}
+		printf("SWEET CAM: titan top GDSC on (%#x)\n", rd(top, TITAN_GDSCR));
 	}
-	wr(cm.camcc, TITAN_GDSCR, g & ~1u);
-	cm.gdsc_switched = true;
-	if (!wait_bits(cm.camcc, TITAN_GDSCR, 1u << 31, 1u << 31, 1000)) {
-		printf("SWEET CAM: titan top GDSC %#x does not come on\n", rd(cm.camcc, TITAN_GDSCR));
-		give_up("a power domain that does not come on");
-		return false;
-	}
-	printf("SWEET CAM: titan top GDSC on (%#x)\n", rd(cm.camcc, TITAN_GDSCR));
+	cam_titan_refs = 1;
 	return true;
+}
+
+static void
+titan_down_locked(void)
+{
+	if (cam_titan_refs == 0) {
+		return;
+	}
+	if (--cam_titan_refs > 0) {
+		return;
+	}
+	vm_offset_t top = cam_common_camcc + 0xc000u;
+	if (cam_titan_gdsc_sw) {
+		wr(top, TITAN_GDSCR, rd(top, TITAN_GDSCR) | 1u);
+		(void)wait_bits(top, TITAN_GDSCR, 1u << 31, 0, 1000);
+		printf("SWEET CAM: titan top GDSC off (%#x)\n", rd(top, TITAN_GDSCR));
+		cam_titan_gdsc_sw = false;
+	}
+	if (cam_titan_gclk_sw) {
+		wr(top, CAMCC_GDSC_CLK, rd(top, CAMCC_GDSC_CLK) & ~1u);
+		cam_titan_gclk_sw = false;
+	}
+}
+
+static bool
+titan_up(void)
+{
+	lck_mtx_lock(&sweet_cam_common_lock);
+	bool ok = titan_up_locked();
+	lck_mtx_unlock(&sweet_cam_common_lock);
+	if (ok) {
+		cm.gdsc_switched = true;        /* tracks this caller's ref for titan_down() */
+	} else {
+		give_up("titan top GDSC");
+	}
+	return ok;
 }
 
 static void
 titan_down(void)
 {
-	if (cm.gdsc_switched) {
-		wr(cm.camcc, TITAN_GDSCR, rd(cm.camcc, TITAN_GDSCR) | 1u);
-		(void)wait_bits(cm.camcc, TITAN_GDSCR, 1u << 31, 0, 1000);
-		printf("SWEET CAM: titan top GDSC off (%#x)\n", rd(cm.camcc, TITAN_GDSCR));
-		cm.gdsc_switched = false;
+	if (!cm.gdsc_switched) {
+		return;
 	}
-	if (cm.gdsc_clk_switched) {
-		wr(cm.camcc, CAMCC_GDSC_CLK, rd(cm.camcc, CAMCC_GDSC_CLK) & ~1u);
-		cm.gdsc_clk_switched = false;
-	}
+	cm.gdsc_switched = false;
+	lck_mtx_lock(&sweet_cam_common_lock);
+	titan_down_locked();
+	lck_mtx_unlock(&sweet_cam_common_lock);
 }
 
 static bool
@@ -967,7 +1053,6 @@ probe(unsigned i)
  * The frames stay in the pool after the run; tools/flame-files.py read /dev/pmem PA LEN fetches them
  * (tools/redfin-camraw.py makes a picture). Everything else is taken back in the reverse order.
  */
-extern vm_offset_t ml_io_map_unmappable(vm_offset_t phys_addr, vm_size_t size, unsigned int flags);
 extern int sweet_gpu_pool_alloc(uint64_t bytes, uint64_t *pa);
 
 #define CAMCC_PA                0x0ad00000u
@@ -987,7 +1072,7 @@ static struct {
 	uint64_t frames_pa;
 	uint32_t smr_n, cb_n, smr_old, s2cr_old, cbar_old;
 	uint32_t cb_last;       /* + 1: the bank of the last run, taken again (r17d/f: its CBAR does not go back to 0) */
-	bool pll0_on, smmu_set, csid_on, ife_on, tpg_on;
+	bool common_held, pll0_on, smmu_set, csid_on, ife_on, tpg_on;
 } cap = { .smr_n = ~0u, .cb_n = ~0u };
 
 static uint32_t
@@ -1023,63 +1108,178 @@ cwr(uint32_t off, uint32_t value, uint32_t check)
 #define PLL_OPMODE      0x38
 #define PLL_ALPHA       0x40
 
-static bool
-pll0_up(void)
+static void
+common_bus_down_locked(void)
 {
-	uint32_t mode = crd(PLL_MODE);
-	if (mode & (1u | 1u << 20)) {
-		printf("SWEET CAM: camcc PLL0 mode %#x: running or voted (somebody else's)\n", mode);
-		give_up("PLL0 in use");
+	static const struct { bool gcc; uint32_t cbcr; } brs[4] = {
+		{ true, GCC_CAMERA_HF_AXI }, { true, GCC_CAMERA_SF_AXI },
+		{ false, 0xc124 }, { false, 0xc148 },
+	};
+	static const uint32_t rcgs[2] = { 0x7058, 0xc12c };
+
+	for (int i = 3; i >= 0; i--) {
+		if (cam_bus_br_set[i]) {
+			vm_offset_t base = brs[i].gcc ? cam_common_gcc : cam_common_camcc;
+			wr(base, brs[i].cbcr, rd(base, brs[i].cbcr) & ~1u);
+			cam_bus_br_set[i] = false;
+		}
+	}
+	for (int i = 1; i >= 0; i--) {
+		if (cam_bus_rcg_set[i]) {
+			wr(cam_common_camcc, rcgs[i] + 4, cam_bus_rcg_found[i]);
+			wr(cam_common_camcc, rcgs[i], rd(cam_common_camcc, rcgs[i]) | 1u);
+			(void)wait_bits(cam_common_camcc, rcgs[i], 1u, 0, 500);
+			cam_bus_rcg_set[i] = false;
+		}
+	}
+	if (cam_bus_pll0_sw) {
+		wr(cam_common_camcc, PLL_MODE, rd(cam_common_camcc, PLL_MODE) & ~1u);
+		wr(cam_common_camcc, PLL_USER, rd(cam_common_camcc, PLL_USER) & ~7u);
+		wr(cam_common_camcc, PLL_OPMODE, 0);
+		wr(cam_common_camcc, PLL_MODE, rd(cam_common_camcc, PLL_MODE) & ~(1u << 2));
+		wr(cam_common_camcc, PLL_MODE, cam_bus_pll0_old);
+		cam_bus_pll0_sw = false;
+		printf("SWEET CAM: camcc PLL0 off (mode %#x)\n", rd(cam_common_camcc, PLL_MODE));
+	}
+	titan_down_locked();
+}
+
+static bool
+common_bus_up_locked(void)
+{
+	if (!titan_up_locked()) {
 		return false;
 	}
-	static const struct { uint32_t off, val; } cfg[] = {
-		{ PLL_L, 0x3e }, { PLL_CAL_L, 0x44 }, { PLL_ALPHA, 0x8000 }, { PLL_CONFIG, 0x20485699 },
-		{ PLL_CONFIG_U, 0x00002261 }, { PLL_CONFIG_U1, 0x329a699c },
-		{ PLL_USER, 0x00003101 },       /* main on; even /2 ([11:8] 1), odd /3 ([15:12] 3): the post-dividers' tables */
-		{ PLL_USER_U, 0x00000805 }, { PLL_TEST_U1, 0x01800000 },
+	/* GCC HF/SF AXI branches only run once titan_top GDSC is on */
+	static const struct { const char *name; bool gcc; uint32_t cbcr; } brs[4] = {
+		{ "gcc camera_hf_axi", true, GCC_CAMERA_HF_AXI },
+		{ "gcc camera_sf_axi", true, GCC_CAMERA_SF_AXI },
+		{ "cpas_ahb", false, 0xc124 },
+		{ "camnoc_axi", false, 0xc148 },
 	};
-	for (unsigned i = 0; i < sizeof(cfg) / sizeof(cfg[0]); i++) {
-		if (!cwr(cfg[i].off, cfg[i].val, ~0u)) {
+	for (int i = 0; i < 2; i++) {
+		if (!(rd(cam_common_gcc, brs[i].cbcr) & 1u)) {
+			wr(cam_common_gcc, brs[i].cbcr, rd(cam_common_gcc, brs[i].cbcr) | 1u);
+			cam_bus_br_set[i] = true;
+			if (!wait_bits(cam_common_gcc, brs[i].cbcr, CBCR_OFF, 0, 500)) {
+				printf("SWEET CAM: branch %s %#x does not run\n", brs[i].name, rd(cam_common_gcc, brs[i].cbcr));
+				common_bus_down_locked();
+				return false;
+			}
+		}
+	}
+	uint32_t mode = rd(cam_common_camcc, PLL_MODE);
+	if (!(mode & (1u | 1u << 20))) {
+		static const struct { uint32_t off, val; } cfg[] = {
+			{ PLL_L, 0x3e }, { PLL_CAL_L, 0x44 }, { PLL_ALPHA, 0x8000 }, { PLL_CONFIG, 0x20485699 },
+			{ PLL_CONFIG_U, 0x00002261 }, { PLL_CONFIG_U1, 0x329a699c },
+			{ PLL_USER, 0x00003101 },
+			{ PLL_USER_U, 0x00000805 }, { PLL_TEST_U1, 0x01800000 },
+		};
+		cam_bus_pll0_old = mode;
+		for (unsigned i = 0; i < sizeof(cfg) / sizeof(cfg[0]); i++) {
+			wr(cam_common_camcc, cfg[i].off, cfg[i].val);
+			if (rd(cam_common_camcc, cfg[i].off) != cfg[i].val) {
+				printf("SWEET CAM: camcc PLL0 %#x <- %#x reads %#x\n", cfg[i].off, cfg[i].val,
+				    rd(cam_common_camcc, cfg[i].off));
+				common_bus_down_locked();
+				return false;
+			}
+		}
+		cam_bus_pll0_sw = true;
+		wr(cam_common_camcc, PLL_MODE, rd(cam_common_camcc, PLL_MODE) | 1u << 23);
+		wr(cam_common_camcc, PLL_MODE, rd(cam_common_camcc, PLL_MODE) & ~1u);
+		wr(cam_common_camcc, PLL_OPMODE, 0);
+		wr(cam_common_camcc, PLL_MODE, rd(cam_common_camcc, PLL_MODE) | 1u << 2);
+		wr(cam_common_camcc, PLL_OPMODE, 1);
+		if (!wait_bits(cam_common_camcc, PLL_MODE, 1u << 31, 1u << 31, 2000)) {
+			printf("SWEET CAM: camcc PLL0 does not lock (mode %#x)\n", rd(cam_common_camcc, PLL_MODE));
+			common_bus_down_locked();
+			return false;
+		}
+		wr(cam_common_camcc, PLL_USER, rd(cam_common_camcc, PLL_USER) | 7u);
+		wr(cam_common_camcc, PLL_MODE, rd(cam_common_camcc, PLL_MODE) | 1u);
+		printf("SWEET CAM: camcc PLL0 locked at 1200 MHz (mode %#x user %#x)\n",
+		    rd(cam_common_camcc, PLL_MODE), rd(cam_common_camcc, PLL_USER));
+	}
+	static const struct { const char *name; uint32_t cmd, src, div; } rcgs[2] = {
+		{ "slow_ahb 80", 0x7058, 3, 9 },                /* PLL0 odd 400 / 5 */
+		{ "camnoc_axi 150", 0xc12c, 2, 7 },             /* PLL0 even 600 / 4 */
+	};
+	for (int i = 0; i < 2; i++) {
+		cam_bus_rcg_found[i] = rd(cam_common_camcc, rcgs[i].cmd + 4);
+		uint32_t nv = (cam_bus_rcg_found[i] & ~0x371fu) | rcgs[i].src << 8 | rcgs[i].div;
+		wr(cam_common_camcc, rcgs[i].cmd + 4, nv);
+		cam_bus_rcg_set[i] = true;
+		wr(cam_common_camcc, rcgs[i].cmd, rd(cam_common_camcc, rcgs[i].cmd) | 1u);
+		if (!wait_bits(cam_common_camcc, rcgs[i].cmd, 1u, 0, 500)) {
+			printf("SWEET CAM: RCG %s cmd %#x does not update\n", rcgs[i].name, rd(cam_common_camcc, rcgs[i].cmd));
+			common_bus_down_locked();
 			return false;
 		}
 	}
-	cap.pll0_on = true;
-	if (!cwr(PLL_MODE, crd(PLL_MODE) | 1u << 23, 1u << 23) || !cwr(PLL_MODE, crd(PLL_MODE) & ~1u, 1) ||
-	    !cwr(PLL_OPMODE, 0, 1) || !cwr(PLL_MODE, crd(PLL_MODE) | 1u << 2, 1u << 2) || !cwr(PLL_OPMODE, 1, 1)) {
-		return false;
+	for (int i = 2; i < 4; i++) {
+		if (!(rd(cam_common_camcc, brs[i].cbcr) & 1u)) {
+			wr(cam_common_camcc, brs[i].cbcr, rd(cam_common_camcc, brs[i].cbcr) | 1u);
+			cam_bus_br_set[i] = true;
+			if (!wait_bits(cam_common_camcc, brs[i].cbcr, CBCR_OFF, 0, 500)) {
+				printf("SWEET CAM: branch %s %#x does not run\n", brs[i].name, rd(cam_common_camcc, brs[i].cbcr));
+				common_bus_down_locked();
+				return false;
+			}
+		}
 	}
-	if (!wait_bits(cap.camcc, PLL_MODE, 1u << 31, 1u << 31, 2000)) {
-		printf("SWEET CAM: camcc PLL0 does not lock (mode %#x)\n", crd(PLL_MODE));
-		give_up("a PLL that does not lock");
-		return false;
-	}
-	if (!cwr(PLL_USER, crd(PLL_USER) | 7u, 7u) || !cwr(PLL_MODE, crd(PLL_MODE) | 1u, 1u)) {
-		return false;
-	}
-	printf("SWEET CAM: camcc PLL0 locked at 1200 MHz (mode %#x user %#x)\n", crd(PLL_MODE), crd(PLL_USER));
 	return true;
 }
 
-static void
-pll0_down(void)
+int
+sweet_cam_common_get(vm_offset_t *camcc_out, vm_offset_t *gcc_out, vm_offset_t *smmu_out)
 {
-	if (!cap.pll0_on) {
-		return;
+	lck_mtx_lock(&sweet_cam_common_lock);
+	if (!cam_common_maps_locked()) {
+		lck_mtx_unlock(&sweet_cam_common_lock);
+		return ENOMEM;
 	}
-	wr(cap.camcc, PLL_MODE, crd(PLL_MODE) & ~1u);
-	wr(cap.camcc, PLL_USER, crd(PLL_USER) & ~7u);
-	wr(cap.camcc, PLL_OPMODE, 0);
-	wr(cap.camcc, PLL_MODE, crd(PLL_MODE) & ~(1u << 2));
-	cap.pll0_on = false;
-	printf("SWEET CAM: camcc PLL0 off (mode %#x)\n", crd(PLL_MODE));
+	if (cam_bus_refs == 0) {
+		if (!common_bus_up_locked()) {
+			lck_mtx_unlock(&sweet_cam_common_lock);
+			return EIO;
+		}
+	}
+	cam_bus_refs++;
+	if (camcc_out) *camcc_out = cam_common_camcc;
+	if (gcc_out) *gcc_out = cam_common_gcc;
+	if (smmu_out) *smmu_out = cam_common_smmu;
+	lck_mtx_unlock(&sweet_cam_common_lock);
+	return 0;
 }
 
-/* ---- RCGs and branches ---- */
+void
+sweet_cam_common_put(void)
+{
+	lck_mtx_lock(&sweet_cam_common_lock);
+	if (cam_bus_refs > 0 && --cam_bus_refs == 0) {
+		common_bus_down_locked();
+	}
+	lck_mtx_unlock(&sweet_cam_common_lock);
+}
+
+void
+sweet_cam_smmu_lock(void)
+{
+	lck_mtx_lock(&sweet_cam_smmu_mtx);
+}
+
+void
+sweet_cam_smmu_unlock(void)
+{
+	lck_mtx_unlock(&sweet_cam_smmu_mtx);
+}
+
+/* ---- IFE-exclusive RCGs and branches (shared slow_ahb/camnoc_axi/cpas_ahb/GCC AXI owned by sweet_cam_common) ---- */
 
 struct cap_rcg { const char *name; uint32_t cmd, src, div; uint32_t found; bool set; };
 static struct cap_rcg cap_rcgs[] = {
-	{ "slow_ahb 80", 0x7058, 3, 9 },                /* PLL0 odd 400 / 5 (field 2n - 1) */
-	{ "camnoc_axi 150", 0xc12c, 2, 7 },             /* PLL0 even 600 / 4 */
 	{ "cphy_rx 300", 0xa064, 2, 3 },                /* even / 2 */
 	{ "csiNphytimer 300", 0, 2, 3 },                /* even / 2: the sensor's PHY (0x6004 + 0x24 n) */
 	{ "ife_lite_csid 300", 0xc020, 2, 3 },          /* even / 2 */
@@ -1087,17 +1287,16 @@ static struct cap_rcg cap_rcgs[] = {
 };
 struct cap_branch { const char *name; bool gcc; uint32_t cbcr; bool set; };
 static struct cap_branch cap_branches[] = {
-	{ "gcc camera_hf_axi", true, GCC_CAMERA_HF_AXI }, { "gcc camera_sf_axi", true, GCC_CAMERA_SF_AXI },
-	{ "cpas_ahb", false, 0xc124 }, { "camnoc_axi", false, 0xc148 }, { "csiphyN", false, 0 }, { "csiNphytimer", false, 0 },
+	{ "csiphyN", false, 0 }, { "csiNphytimer", false, 0 },
 	{ "ife_lite_csid", false, 0xc038 }, { "ife_lite_cphy_rx", false, 0xc040 }, { "ife_lite", false, 0xc01c },
 };
 
 static bool
 cap_clocks_up(unsigned phy)
 {
-	cap_rcgs[3].cmd = 0x6004u + 0x24u * phy;
-	cap_branches[4].cbcr = 0x6020u + 0x24u * phy;   /* csiphyN */
-	cap_branches[5].cbcr = 0x601cu + 0x24u * phy;   /* csiNphytimer */
+	cap_rcgs[1].cmd = 0x6004u + 0x24u * phy;
+	cap_branches[0].cbcr = 0x6020u + 0x24u * phy;   /* csiphyN */
+	cap_branches[1].cbcr = 0x601cu + 0x24u * phy;   /* csiNphytimer */
 	for (unsigned i = 0; i < sizeof(cap_rcgs) / sizeof(cap_rcgs[0]); i++) {
 		struct cap_rcg *r = &cap_rcgs[i];
 		r->found = crd(r->cmd + 4);
@@ -1155,7 +1354,7 @@ cap_clocks_down(void)
 /* ---- the apps SMMU: the IFEs' streams through a context bank with translation off (phone/wifi/radio.c) ---- */
 
 static bool
-cap_smmu_up(void)
+cap_smmu_up_locked(void)
 {
 	uint32_t id0 = rd(cap.smmu, 0x20), id1 = rd(cap.smmu, 0x24);
 	uint32_t nsmr = id0 & 0xff, ncb = id1 & 0xff, psize = (id1 >> 31) ? 0x10000 : 0x1000, npage = 1u << (((id1 >> 28) & 7) + 1);
@@ -1234,6 +1433,15 @@ cap_smmu_up(void)
 	return true;
 }
 
+static bool
+cap_smmu_up(void)
+{
+	sweet_cam_smmu_lock();
+	bool ok = cap_smmu_up_locked();
+	sweet_cam_smmu_unlock();
+	return ok;
+}
+
 static unsigned cam_step_ms;            /* (below) */
 
 static void
@@ -1261,7 +1469,9 @@ cap_smmu_faults(void)
 static void
 cap_smmu_down(void)
 {
+	sweet_cam_smmu_lock();
 	if (!cap.smmu_set) {
+		sweet_cam_smmu_unlock();
 		return;
 	}
 	cap_smmu_faults();
@@ -1279,6 +1489,7 @@ cap_smmu_down(void)
 	    rd(cap.smmu, cap.smmu_gr1 + 4 * cap.cb_n), rd(cap.smmu, cap.smmu_gr1 + 0x800 + 4 * cap.cb_n), rd(cap.smmu_cb, 0),
 	    cap.smr_n, rd(cap.smmu, 0x800 + 4 * cap.smr_n), rd(cap.smmu, 0xc00 + 4 * cap.smr_n));
 	cap.smmu_set = false;
+	sweet_cam_smmu_unlock();
 }
 
 /* ---- CSID-lite 0 and IFE-lite 0 (HackiOS's code, the same register files) ---- */
@@ -1554,13 +1765,11 @@ static bool
 cap_up(unsigned phy)
 {
 	cstep("mappings");
-	if (!cap.camcc) {
-		cap.camcc = ml_io_map_unmappable(CAMCC_PA, 0x10000, VM_WIMG_IO);
+	if (!cap.csid) {
 		cap.csid = ml_io_map_unmappable(CSID_LITE_PA, 0x1000, VM_WIMG_IO);
 		cap.ife = ml_io_map_unmappable(IFE_LITE_PA, 0x4000, VM_WIMG_IO);
-		cap.smmu = ml_io_map_unmappable(SMMU_PA, 0x100000, VM_WIMG_IO); /* all of it: cap_smmu_up() reads the banks' SCTLRs */
 	}
-	if (!cap.camcc || !cap.csid || !cap.ife || !cap.smmu) {
+	if (!cap.csid || !cap.ife) {
 		give_up("mappings");
 		return false;
 	}
@@ -1569,14 +1778,12 @@ cap_up(unsigned phy)
 		return false;
 	}
 	cm.broken = false;
-	cstep("titan");
-	if (!titan_up()) {
+	cstep("titan+PLL0+bus");
+	if (sweet_cam_common_get(&cap.camcc, NULL, &cap.smmu) != 0) {
+		give_up("common camera clocks/titan");
 		return false;
 	}
-	cstep("PLL0");
-	if (!pll0_up()) {
-		return false;
-	}
+	cap.common_held = true;
 	cstep("clocks");
 	if (!cap_clocks_up(phy)) {
 		return false;
@@ -1592,8 +1799,10 @@ cap_down(void)
 	paths_down();
 	cap_smmu_down();
 	cap_clocks_down();
-	pll0_down();
-	titan_down();
+	if (cap.common_held) {
+		cap.common_held = false;
+		sweet_cam_common_put();
+	}
 	cm.broken = was;
 }
 

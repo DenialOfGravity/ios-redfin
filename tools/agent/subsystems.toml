@@ -46,6 +46,8 @@ conflicts = ["gpu", "mdp", "core-exclusive"]
 [subsystems.camera]
 paths = [
   "xnu/src/iokit/Kernel/arm/SweetCam*",
+  "xnu/src/bsd/dev/sweet_cam.c",
+  "xnu/src/bsd/dev/sweet_icp.c",
   "private/camera/**",
 ]
 conflicts = ["camera", "video", "core-exclusive"]

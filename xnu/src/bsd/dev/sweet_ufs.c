@@ -73,6 +73,7 @@ extern void sweet_sects_init(void);
 extern void sweet_haptic_init(void);
 extern void sweet_torch_init(void);
 extern void sweet_cam_init(void);
+extern void sweet_icp_init(void);
 extern void sweet_audio_init(void);
 extern void sweet_voicedev_init(void);     /* 1091 */
 extern void redwood_adsp_init(void);
@@ -2327,6 +2328,7 @@ sweet_ufs_init(void)
 	sweet_haptic_init();	/* redfin DRV2624 (sweethaptic=1) */
 	sweet_torch_init();	/* redfin flash LED (sweettorch=2): bsd/dev/sweet_torch.c */
 	sweet_cam_init();	/* redfin camera sensors (sweetcam=1/2): bsd/dev/sweet_cam.c */
+	sweet_icp_init();	/* MED-04b: Titan 175 ICP A5 back end (kern.sweet_icp): bsd/dev/sweet_icp.c */
 	sweet_audio_init();	/* /dev/redwood-audio, /dev/redwood-haptic: bsd/dev/sweet_audio.c */
 	sweet_voicedev_init();	/* 1091: /dev/redwood-voice (idle unless kern.sweet_voice_proxy 2): bsd/dev/sweet_voicedev.c */
 	redwood_adsp_init();	/* the audio DSP (adsp=1): bsd/dev/sweet_adsp.c */
