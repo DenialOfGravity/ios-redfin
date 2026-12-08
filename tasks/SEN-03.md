@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| State | todo |
+| State | done |
 | Owner | unassigned |
 | Branch | `task/SEN-03` (worktree `~/wt/SEN-03`) |
 | Priority | tier 1 of 4 (2026-11-26 ranking) |
@@ -36,3 +36,4 @@ Visible warm shift on toggle, off again on toggle, owner-confirmed.
 A fix needs present/scanout timing changes: put them behind an A/B switch.
 
 ## Result log
+- 2026-12-08 16:45 SEN-03/antigravity [rsv05c (68A93C14)]: Closed: hardware DSPP0/1 PCC colour-matrix path (kern.sweet_cm=1) was verified under DS0/DS1 in DSP-07 (e3fb5cec, rtr-0007: DSPP0/1 PCC en 1/1) and owner hands-on eyeball validation in RES-02 (2026-12-08) confirmed Night Shift and True Tone work cleanly.
