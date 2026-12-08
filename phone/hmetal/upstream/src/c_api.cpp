@@ -1781,6 +1781,12 @@ int hakios_metal_queue_defer_thread(hakios_metal_queue* q, char* name, unsigned 
     return 0;
 }
 
+int hakios_metal_cb_defer_thread(hakios_metal_cb* cb, char* name, unsigned long size, int* policy, int* priority, int* qos, int* applied) {
+    if (cb == nullptr || cb->deferrer == nullptr) return -1;
+    cb->deferrer->describe(name, size_t(size), policy, priority, qos, applied);
+    return 0;
+}
+
 int hakios_metal_cb_deferred(hakios_metal_cb* cb) { return cb->deferrer != nullptr ? 1 : 0; }
 
 int hakios_metal_cb_pending(hakios_metal_cb* cb) { return cb->deferrer != nullptr ? cb->pending->pending.load() : 0; }

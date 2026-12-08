@@ -4326,7 +4326,6 @@ hmd_cont_ns(void)   /* the core's transport clock (mach_continuous_time), as hm_
 }
 
 static int64_t hmd_caller_done_ns;                   /* the caller's hm time of buffers completed since the last frame (atomic) */
-static hakios_metal_queue *volatile hmd_queue_seen;  /* a deferred queue, for the pace line's thread */
 
 /* a deferred buffer's "sent" mark, on the thread after its commit (or here, not deferred): the held-commit semaphore, the
  * scheduled handlers, the reference -commit took for it */
@@ -4357,7 +4356,6 @@ HMD_DECIDE = r"""/* (ws-hm-defer) HM_DEFER, decided at the queue's first command
 		if (!hakios_metal_queue_deferred(_queue) && (mode == 2 || (mode == 1 && ca))) {
 			hakios_metal_queue_set_deferred2(_queue, 1, hm_defer_name());
 		}
-		if (hakios_metal_queue_deferred(_queue)) hmd_queue_seen = _queue;
 		if (mode != 0 && said++ < 12) {
 			hm_print("defer: queue %p %s (HM_DEFER=%d): first command buffer made on thread '%s' (policy %d priority %d)%s%s\n", (void *)self,
 				 hakios_metal_queue_deferred(_queue) ? "records deferred" : "records on the caller's thread", mode, name, policy,
@@ -4431,7 +4429,6 @@ HMD_PACE = r"""		{   /* (ws-hm-defer) the caller's hm time, the deferred thread'
 			unsigned long long dc[6];
 			const unsigned nd = hm_pf.nd;
 			float qdmax = 0;
-			hakios_metal_queue *dqueue = hmd_queue_seen;
 			char tn[64] = "-";
 			int pol = 0, pri = 0, qos = 0, ap = 0;
 
@@ -4441,14 +4438,14 @@ HMD_PACE = r"""		{   /* (ws-hm-defer) the caller's hm time, the deferred thread'
 			hm_pf_stat(hm_pf.dl, nd, &lm, &lq);
 			hm_pf_stat(hm_pf.qd, nd, &qm, &qq);
 			hakios_metal_defer_counts(dc);
-			if (dqueue != NULL) hakios_metal_queue_defer_thread(dqueue, tn, sizeof(tn), &pol, &pri, &qos, &ap);
+			const int hasDefer = cb != NULL && hakios_metal_cb_defer_thread(cb, tn, sizeof(tn), &pol, &pri, &qos, &ap) == 0;
 			hm_print("prof: pace %.1f s: defer (HM_DEFER=%d): mean/p95 ms a frame: hm on the caller's thread %.2f/%.2f | deferred "
 				 "thread on the frame's buffer %.2f/%.2f | commit -> core commit %.2f/%.2f | queue depth at commit %.1f/%.0f (max "
 				 "%.0f) | deferred threads busy %.2f a frame (%llu jobs) | callers waited for them %llu times, %.2f ms a frame | "
 				 "deepest queue %llu | thread '%s' policy %d priority %d qos %#x %s\n",
 				 secs, hm_defer_mode(), cm, cq, dm, dqq, lm, lq, qm, qq, qdmax, (dc[0] - hm_pf.dc[0]) / 1e6 / fr,
 				 dc[1] - hm_pf.dc[1], dc[2] - hm_pf.dc[2], (dc[3] - hm_pf.dc[3]) / 1e6 / fr, dc[5], tn, pol, pri, qos,
-				 dqueue == NULL ? "(no deferred queue)" : ap > 0 ? "(taken)" : ap < 0 ? "(REFUSED by the system)" : "(not yet)");
+				 !hasDefer ? "(no deferred queue)" : ap > 0 ? "(taken)" : ap < 0 ? "(REFUSED by the system)" : "(not yet)");
 			memcpy(hm_pf.dc, dc, sizeof(dc));
 		}
 """

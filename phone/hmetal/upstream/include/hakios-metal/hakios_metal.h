@@ -628,6 +628,9 @@ int hakios_metal_queue_deferred(hakios_metal_queue *queue);
  * when QUEUE does not record deferred. Any pointer may be NULL. */
 int hakios_metal_queue_defer_thread(hakios_metal_queue *queue, char *name, unsigned long size, int *policy, int *priority, int *qos,
 				    int *applied);
+/* (DSP-15) the same from a live command buffer (safe after its queue is freed; -1 when CB does not record deferred) */
+int hakios_metal_cb_defer_thread(hakios_metal_cb *cb, char *name, unsigned long size, int *policy, int *priority, int *qos,
+				 int *applied);
 /* 1 when CB records deferred (its queue did when it was made) */
 int hakios_metal_cb_deferred(hakios_metal_cb *cb);
 /* CB's jobs posted to the deferred thread and not yet done, without waiting (0 when not deferred) */
