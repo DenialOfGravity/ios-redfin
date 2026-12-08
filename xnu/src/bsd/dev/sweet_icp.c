@@ -55,6 +55,7 @@ extern void sweet_cam_common_put(void);
 extern void sweet_cam_smmu_lock(void);
 extern void sweet_cam_smmu_unlock(void);
 extern void *sweet_vmmu_alloc_kbuf(uint64_t len, void **kva_out, int *err);
+extern void *sweet_vmmu_pin_surface(uint32_t id, uint64_t *len, uint32_t info[4], int *err);
 extern uint64_t sweet_vmmu_pa(void *pin, uint64_t off);
 extern void sweet_vmmu_unpin(void *pin);
 extern kern_return_t kernel_thread_start(thread_continue_t, void *, thread_t *);
@@ -129,6 +130,7 @@ void sweet_icp_init(void);
 #define HFI_CMD_SYS_PING                0x00010005u
 #define HFI_CMD_IPEBPS_CREATE_HANDLE    0x01010008u
 #define HFI_CMD_IPEBPS_ASYNC_DIRECT     0x0101000au
+#define HFI_CMD_IPEBPS_ASYNC_INDIRECT   0x0101000eu
 #define HFI_MSG_SYS_INIT_DONE           0x00020001u
 #define HFI_MSG_SYS_PC_PREP_DONE        0x00020002u
 #define HFI_MSG_SYS_DEBUG               0x00020003u
@@ -136,11 +138,15 @@ void sweet_icp_init(void);
 #define HFI_MSG_EVENT_NOTIFY            0x00020008u
 #define HFI_MSG_IPEBPS_CREATE_HANDLE_ACK 0x01020008u
 #define HFI_MSG_IPEBPS_ASYNC_DIRECT_ACK 0x0102000au
+#define HFI_MSG_IPEBPS_ASYNC_INDIRECT_ACK 0x0102000eu
 #define HFI_PROP_SYS_DEBUG_CFG          0x1u
 #define HFI_PROP_SYS_UBWC_CFG           0x2u
 #define HFI_DEBUG_MODE_QUEUE            0x1u
 #define HFI_HANDLE_IPE_NON_RT           3u
+#define HFI_OP_IPE_CONFIG_IO            5u
+#define HFI_OP_IPE_FRAME_PROCESS        6u
 #define HFI_OP_IPE_DESTROY              8u
+#define HFI_OP_IPE_MEM_MAP              0xeu
 
 /* Linux IOVA layout for the ICP SMMU bank (lito-camera.dtsi iova-mem-map) */
 #define ICP_IOVA_FW             0x00000000u
@@ -211,6 +217,16 @@ struct icp_kbuf {
 	uint32_t len;
 };
 
+struct icp_io_buf {
+	void *pin;
+	uint8_t *kva;
+	uint32_t iova;
+	uint32_t len;
+};
+
+#define ICP_TBL_MAX_CHUNKS      8u
+#define ICP_IOVA_IO_HI          0x3fc00000u
+
 static LCK_GRP_DECLARE(sweet_icp_grp, "sweet_icp");
 static LCK_MTX_DECLARE(sweet_icp_lock, &sweet_icp_grp);
 static int icp_wait_chan;
@@ -232,11 +248,12 @@ static struct {
 	/* Wired kernel buffers */
 	struct icp_kbuf fw, hfi, shbuf, secheap, qdss;
 
-	/* SMMU state */
-	vm_offset_t tbl_va;
-	uint64_t tbl_pa;
-	uint32_t tbl_next;
-	uint32_t l3_off[512];
+	/* SMMU multi-chunk 4 KB table pool (up to 8 x 64 KB = 128 tables = 252 MB IOVA) */
+	struct { vm_offset_t va; uint64_t pa; } tbl_chunks[ICP_TBL_MAX_CHUNKS];
+	unsigned tbl_nchunks, tbl_chunk_used;
+	struct { vm_offset_t va; uint64_t pa; } l1_tbl, l2_tbl, l3_tbl[512];
+	uint32_t io_next;
+	uint32_t sh_next;
 	bool smmu_on;
 	int cb;
 	uint32_t cb_last;               /* +1: reuse previous CB if free */
@@ -263,7 +280,8 @@ static struct {
 	uint32_t runs;
 	bool ping_ok;
 	char status[192];
-} icp = { .cb = -1, .status = "state=idle" };
+	char m2_status[256];
+} icp = { .cb = -1, .status = "state=idle", .m2_status = "state=idle" };
 
 /* ---- MMIO & time helpers ---- */
 static inline uint32_t
@@ -652,32 +670,147 @@ icp_bufs_alloc(void)
 }
 
 static int
-icp_smmu_map_kbuf(uint32_t iova, struct icp_kbuf *b, bool priv)
+icp_smmu_alloc_tbl(vm_offset_t *va_out, uint64_t *pa_out)
 {
-	if ((iova | b->len) & 0xfffu || (uint64_t)iova + b->len > 0x40000000ULL) {
+	if (icp.tbl_nchunks == 0 || icp.tbl_chunk_used >= 16u) {
+		if (icp.tbl_nchunks >= ICP_TBL_MAX_CHUNKS) {
+			return ENOMEM;
+		}
+		vm_offset_t tva = 0;
+		if (kmem_alloc_contig(kernel_map, &tva, 0x10000u, PAGE_MASK, 0, 0,
+		    KMA_DATA | KMA_ZERO, VM_KERN_MEMORY_IOKIT) != KERN_SUCCESS) {
+			return ENOMEM;
+		}
+		ppnum_t pn = pmap_find_phys(kernel_pmap, (addr64_t)tva);
+		if (!pn) {
+			kmem_free(kernel_map, tva, 0x10000u);
+			return ENOMEM;
+		}
+		icp.tbl_chunks[icp.tbl_nchunks].va = tva;
+		icp.tbl_chunks[icp.tbl_nchunks].pa = ptoa_64(pn) + (tva & PAGE_MASK);
+		clean_dcache(tva, 0x10000u, FALSE);
+		icp.tbl_nchunks++;
+		icp.tbl_chunk_used = 0;
+	}
+	unsigned ci = icp.tbl_nchunks - 1u;
+	*va_out = icp.tbl_chunks[ci].va + 0x1000ULL * icp.tbl_chunk_used;
+	*pa_out = icp.tbl_chunks[ci].pa + 0x1000ULL * icp.tbl_chunk_used;
+	icp.tbl_chunk_used++;
+	return 0;
+}
+
+static void
+icp_smmu_free_tbls(void)
+{
+	for (unsigned i = 0; i < icp.tbl_nchunks; i++) {
+		if (icp.tbl_chunks[i].va) {
+			kmem_free(kernel_map, icp.tbl_chunks[i].va, 0x10000u);
+			icp.tbl_chunks[i].va = 0;
+			icp.tbl_chunks[i].pa = 0;
+		}
+	}
+	icp.tbl_nchunks = 0;
+	icp.tbl_chunk_used = 0;
+	icp.l1_tbl.va = 0;
+	icp.l1_tbl.pa = 0;
+	icp.l2_tbl.va = 0;
+	icp.l2_tbl.pa = 0;
+	memset(icp.l3_tbl, 0, sizeof(icp.l3_tbl));
+	icp.io_next = ICP_IOVA_IO;
+	icp.sh_next = 0;
+}
+
+static void
+icp_smmu_tlb_flush(void)
+{
+	if (!icp.smmu_on) {
+		return;
+	}
+	__builtin_arm_dsb(0xb);
+	icp_wr(icp.smmu, icp.cbp_off + 0x610u, (uint32_t)icp.cb);       /* TLBIASID */
+	icp_wr(icp.smmu, icp.cbp_off + 0x7f0u, 0u);                     /* TLBSYNC */
+	(void)icp_wait_bits(icp.smmu, icp.cbp_off + 0x7f4u, 1u, 0u, 500);
+}
+
+static int
+icp_smmu_map_pin(uint32_t iova, void *pin, uint32_t len, bool priv)
+{
+	if ((iova | len) & 0xfffu || (uint64_t)iova + len > 0x40000000ULL) {
 		return EINVAL;
 	}
-	uint64_t *l2 = (uint64_t *)(icp.tbl_va + 0x1000u);
+	uint64_t *l2 = (uint64_t *)icp.l2_tbl.va;
 	uint64_t attr = priv ? ICP_SMMU_PTE_PRIV : ICP_SMMU_PTE_DATA;
-	for (uint32_t o = 0; o < b->len; o += 0x1000u) {
+	uint32_t o = 0;
+	while (o < len) {
 		uint32_t a = iova + o;
 		uint32_t i2 = a >> 21;
-		if (!icp.l3_off[i2]) {
-			if (icp.tbl_next + 0x1000u > 0x10000u) {
-				return ENOMEM;
+		uint32_t run = 0x200000u - (a & 0x1fffffu);
+		if (run > len - o) {
+			run = len - o;
+		}
+		if (!icp.l3_tbl[i2].va) {
+			int err = icp_smmu_alloc_tbl(&icp.l3_tbl[i2].va, &icp.l3_tbl[i2].pa);
+			if (err != 0) {
+				return err;
 			}
-			icp.l3_off[i2] = icp.tbl_next;
-			icp.tbl_next += 0x1000u;
-			l2[i2] = (icp.tbl_pa + icp.l3_off[i2]) | 3ULL;
+			l2[i2] = icp.l3_tbl[i2].pa | 3ULL;
+			clean_dcache((vm_offset_t)&l2[i2], 8u, FALSE);
 		}
-		uint64_t pa = sweet_vmmu_pa(b->pin, o);
-		if (!pa || (pa & 0xfffULL)) {
-			return EFAULT;
+		uint64_t *l3 = (uint64_t *)icp.l3_tbl[i2].va;
+		uint32_t first = (a >> 12) & 0x1ffu;
+		uint32_t npg = run >> 12;
+		for (uint32_t k = 0; k < npg; k++) {
+			uint64_t pa = sweet_vmmu_pa(pin, (uint64_t)o + ((uint64_t)k << 12));
+			if (!pa || (pa & 0xfffULL)) {
+				return EFAULT;
+			}
+			l3[first + k] = pa | attr;
 		}
-		uint64_t *l3 = (uint64_t *)(icp.tbl_va + icp.l3_off[i2]);
-		l3[(a >> 12) & 0x1ffu] = pa | attr;
+		clean_dcache((vm_offset_t)&l3[first], npg * 8u, FALSE);
+		o += run;
+	}
+	__builtin_arm_dsb(0xb);
+	if (icp.smmu_on) {
+		icp_smmu_tlb_flush();
 	}
 	return 0;
+}
+
+static void __unused
+icp_smmu_unmap_range(uint32_t iova, uint32_t len)
+{
+	if (!icp.l2_tbl.va || ((iova | len) & 0xfffu) || (uint64_t)iova + len > 0x40000000ULL) {
+		return;
+	}
+	uint32_t o = 0;
+	while (o < len) {
+		uint32_t a = iova + o;
+		uint32_t i2 = a >> 21;
+		uint32_t run = 0x200000u - (a & 0x1fffffu);
+		if (run > len - o) {
+			run = len - o;
+		}
+		if (icp.l3_tbl[i2].va) {
+			uint64_t *l3 = (uint64_t *)icp.l3_tbl[i2].va;
+			uint32_t first = (a >> 12) & 0x1ffu;
+			uint32_t npg = run >> 12;
+			for (uint32_t k = 0; k < npg; k++) {
+				l3[first + k] = 0ULL;
+			}
+			clean_dcache((vm_offset_t)&l3[first], npg * 8u, FALSE);
+		}
+		o += run;
+	}
+	__builtin_arm_dsb(0xb);
+	if (icp.smmu_on) {
+		icp_smmu_tlb_flush();
+	}
+}
+
+static int
+icp_smmu_map_kbuf(uint32_t iova, struct icp_kbuf *b, bool priv)
+{
+	return icp_smmu_map_pin(iova, b->pin, b->len, priv);
 }
 
 static bool
@@ -726,46 +859,31 @@ icp_smmu_down(void)
 		icp.smmu_on = false;
 	}
 	sweet_cam_smmu_unlock();
-	if (icp.tbl_va) {
-		kmem_free(kernel_map, icp.tbl_va, 0x10000u);
-		icp.tbl_va = 0;
-		icp.tbl_pa = 0;
-	}
+	icp_smmu_free_tbls();
 }
 
 static int
 icp_smmu_up(void)
 {
-	/* Allocate 64 KB contiguous page table pool (16 x 4 KB tables: L1 + L2 + 6 L3s = 8 used) */
-	vm_offset_t tva = 0;
-	if (kmem_alloc_contig(kernel_map, &tva, 0x10000u, PAGE_MASK, 0, 0,
-	    KMA_DATA | KMA_ZERO, VM_KERN_MEMORY_IOKIT) != KERN_SUCCESS) {
-		ICP_SAY("SMMU table alloc failed\n");
-		return ENOMEM;
-	}
-	ppnum_t pn = pmap_find_phys(kernel_pmap, (addr64_t)tva);
-	if (!pn) {
-		kmem_free(kernel_map, tva, 0x10000u);
-		return ENOMEM;
-	}
-	icp.tbl_va = tva;
-	icp.tbl_pa = ptoa_64(pn) + (tva & PAGE_MASK);
-	memset(icp.l3_off, 0, sizeof(icp.l3_off));
-	icp.tbl_next = 0x2000u;
-	*(uint64_t *)icp.tbl_va = (icp.tbl_pa + 0x1000u) | 3ULL;
-
+	icp_smmu_free_tbls();
 	int err;
+	if ((err = icp_smmu_alloc_tbl(&icp.l1_tbl.va, &icp.l1_tbl.pa)) != 0 ||
+	    (err = icp_smmu_alloc_tbl(&icp.l2_tbl.va, &icp.l2_tbl.pa)) != 0) {
+		ICP_SAY("SMMU L1/L2 table alloc failed\n");
+		icp_smmu_free_tbls();
+		return err;
+	}
+	*(uint64_t *)icp.l1_tbl.va = icp.l2_tbl.pa | 3ULL;
+	clean_dcache(icp.l1_tbl.va, 8u, FALSE);
+
 	if ((err = icp_smmu_map_kbuf(ICP_IOVA_FW, &icp.fw, true)) != 0 ||
 	    (err = icp_smmu_map_kbuf(ICP_IOVA_SHARED, &icp.hfi, false)) != 0 ||
 	    (err = icp_smmu_map_kbuf(ICP_IOVA_SHBUF, &icp.shbuf, false)) != 0 ||
 	    (err = icp_smmu_map_kbuf(ICP_IOVA_SECHEAP, &icp.secheap, false)) != 0 ||
 	    (err = icp_smmu_map_kbuf(ICP_IOVA_QDSS, &icp.qdss, false)) != 0) {
-		kmem_free(kernel_map, icp.tbl_va, 0x10000u);
-		icp.tbl_va = 0;
+		icp_smmu_free_tbls();
 		return err;
 	}
-	clean_dcache(icp.tbl_va, 0x10000u, FALSE);
-	__builtin_arm_dsb(0xb);
 
 	sweet_cam_smmu_lock();
 	uint32_t id0 = icp_rd(icp.smmu, 0x20u), id1 = icp_rd(icp.smmu, 0x24u);
@@ -787,8 +905,7 @@ icp_smmu_up(void)
 			if (icp_sid_match(smr, icp_sids[k].sid, icp_sids[k].mask)) {
 				ICP_SAY("SMMU SMR%u (%#x) already claims SID %#x\n", i, smr, icp_sids[k].sid);
 				sweet_cam_smmu_unlock();
-				kmem_free(kernel_map, icp.tbl_va, 0x10000u);
-				icp.tbl_va = 0;
+				icp_smmu_free_tbls();
 				return EBUSY;
 			}
 		}
@@ -815,8 +932,7 @@ icp_smmu_up(void)
 	if (cb < 0 || (uint64_t)(npage + (uint32_t)cb + 1u) * psize > 0x100000ULL) {
 		ICP_SAY("SMMU: no free context bank\n");
 		sweet_cam_smmu_unlock();
-		kmem_free(kernel_map, icp.tbl_va, 0x10000u);
-		icp.tbl_va = 0;
+		icp_smmu_free_tbls();
 		return ENOSPC;
 	}
 
@@ -836,8 +952,7 @@ icp_smmu_up(void)
 		if (icp.slot[k] < 0) {
 			ICP_SAY("SMMU: no free SMR slot\n");
 			sweet_cam_smmu_unlock();
-			kmem_free(kernel_map, icp.tbl_va, 0x10000u);
-			icp.tbl_va = 0;
+			icp_smmu_free_tbls();
 			return ENOSPC;
 		}
 	}
@@ -855,7 +970,7 @@ icp_smmu_up(void)
 	}
 
 	uint32_t cbp = icp.cbp_off, gr1 = icp.gr1_off;
-	uint64_t ttbr_val = icp.tbl_pa | ((uint64_t)(uint32_t)cb << 48);
+	uint64_t ttbr_val = icp.l1_tbl.pa | ((uint64_t)(uint32_t)cb << 48);
 	icp_wr(icp.smmu, cbp, 0u);
 	icp_wr(icp.smmu, cbp + 0x58u, 0xffffffffu);
 	icp_wr64(icp.smmu, cbp + 0x20u, ttbr_val);
@@ -882,8 +997,7 @@ icp_smmu_up(void)
 		icp_wr(icp.smmu, gr1 + 4u * (uint32_t)cb, icp.old_cbar);
 		icp_wr(icp.smmu, gr1 + 0x800u + 4u * (uint32_t)cb, icp.old_cba2r);
 		sweet_cam_smmu_unlock();
-		kmem_free(kernel_map, icp.tbl_va, 0x10000u);
-		icp.tbl_va = 0;
+		icp_smmu_free_tbls();
 		return EIO;
 	}
 
@@ -1417,6 +1531,205 @@ fail:
 	return err;
 }
 
+/* ---- Public IO-region, SHBUF, and HFI IPE/BPS async helpers (MED-04c) ---- */
+static void __unused
+icp_io_sync(struct icp_io_buf *b, uint32_t off, uint32_t len)
+{
+	if (!b || !b->pin || off >= b->len) {
+		return;
+	}
+	uint32_t avail = b->len - off;
+	if (!len || len > avail) {
+		len = avail;
+	}
+	uint32_t end = off + len;
+	for (uint32_t o = off & ~0xfffu; o < end; o += 0x1000u) {
+		uint64_t pa = sweet_vmmu_pa(b->pin, o);
+		if (!pa) {
+			continue;
+		}
+		uint32_t a = o < off ? off : o;
+		uint32_t e = (o + 0x1000u) < end ? (o + 0x1000u) : end;
+		flush_dcache64(pa + (a - o), e - a, TRUE);
+	}
+	__builtin_arm_dsb(0xb);
+}
+
+static int __unused
+icp_io_alloc(uint32_t len, struct icp_io_buf *out)
+{
+	memset(out, 0, sizeof(*out));
+	if (!len) {
+		return EINVAL;
+	}
+	uint32_t alen = (len + 0x3fffu) & ~0x3fffu;
+	uint32_t stride = ((alen + 0xffffu) & ~0xffffu) + 0x10000u;     /* 64 KB guard gap */
+	if (icp.io_next < ICP_IOVA_IO || icp.io_next > ICP_IOVA_IO_HI - stride) {
+		return ENOSPC;
+	}
+	int err = 0;
+	void *kva = NULL;
+	void *pin = sweet_vmmu_alloc_kbuf(alen, &kva, &err);
+	if (!pin || !kva) {
+		return err ? err : ENOMEM;
+	}
+	uint32_t iova = icp.io_next;
+	err = icp_smmu_map_pin(iova, pin, alen, false);
+	if (err != 0) {
+		sweet_vmmu_unpin(pin);
+		return err;
+	}
+	icp.io_next += stride;
+	out->pin = pin;
+	out->kva = (uint8_t *)kva;
+	out->iova = iova;
+	out->len = alen;
+	icp_io_sync(out, 0, alen);
+	return 0;
+}
+
+static int __unused
+icp_io_map_surface(uint32_t surf_id, struct icp_io_buf *out)
+{
+	memset(out, 0, sizeof(*out));
+	uint64_t slen = 0;
+	uint32_t info[4] = { 0 };
+	int err = 0;
+	void *pin = sweet_vmmu_pin_surface(surf_id, &slen, info, &err);
+	if (!pin || !slen || slen > (128ULL << 20)) {
+		if (pin) {
+			sweet_vmmu_unpin(pin);
+		}
+		return err ? err : EINVAL;
+	}
+	uint32_t alen = ((uint32_t)slen + 0xfffu) & ~0xfffu;
+	uint32_t stride = ((alen + 0xffffu) & ~0xffffu) + 0x10000u;
+	if (icp.io_next < ICP_IOVA_IO || icp.io_next > ICP_IOVA_IO_HI - stride) {
+		sweet_vmmu_unpin(pin);
+		return ENOSPC;
+	}
+	uint32_t iova = icp.io_next;
+	err = icp_smmu_map_pin(iova, pin, alen, false);
+	if (err != 0) {
+		sweet_vmmu_unpin(pin);
+		return err;
+	}
+	icp.io_next += stride;
+	out->pin = pin;
+	out->kva = NULL;
+	out->iova = iova;
+	out->len = alen;
+	return 0;
+}
+
+static void __unused
+icp_io_free(struct icp_io_buf *b)
+{
+	if (!b || !b->pin) {
+		return;
+	}
+	icp_smmu_unmap_range(b->iova, b->len);
+	sweet_vmmu_unpin(b->pin);
+	memset(b, 0, sizeof(*b));
+}
+
+static void __unused
+icp_sh_reset(void)
+{
+	if (icp.shbuf.kva) {
+		bzero(icp.shbuf.kva, icp.shbuf.len);
+		icp_buf_flush_all(&icp.shbuf);
+	}
+	icp.sh_next = 0;
+}
+
+static uint32_t __unused
+icp_sh_alloc(uint32_t len, uint8_t **kva_out)
+{
+	uint32_t alen = (len + 0xfffu) & ~0xfffu;
+	if (!alen || !icp.shbuf.kva || icp.sh_next + alen > icp.shbuf.len) {
+		return 0;
+	}
+	uint32_t off = icp.sh_next;
+	icp.sh_next += alen;
+	uint8_t *kva = icp.shbuf.kva + off;
+	bzero(kva, alen);
+	flush_dcache((vm_offset_t)kva, alen, FALSE);
+	__builtin_arm_dsb(0xb);
+	if (kva_out) {
+		*kva_out = kva;
+	}
+	return ICP_IOVA_SHBUF + off;
+}
+
+static void __unused
+icp_sh_flush(uint32_t iova, uint32_t len)
+{
+	if (!icp.shbuf.kva || iova < ICP_IOVA_SHBUF || iova >= ICP_IOVA_SHBUF + icp.shbuf.len) {
+		return;
+	}
+	uint32_t off = iova - ICP_IOVA_SHBUF;
+	if (len > icp.shbuf.len - off) {
+		len = icp.shbuf.len - off;
+	}
+	flush_dcache((vm_offset_t)(icp.shbuf.kva + off), len, FALSE);
+	__builtin_arm_dsb(0xb);
+}
+
+static int __unused
+icp_hfi_mem_map(uint32_t handle, uint32_t iova, uint32_t len)
+{
+	uint32_t mm[14] = {
+		56u, HFI_CMD_IPEBPS_ASYNC_DIRECT, HFI_OP_IPE_MEM_MAP,
+		0x6666u, 0u, 0u, 0u, 1u, handle, 0u, 0u, 1u, iova, len
+	};
+	uint32_t m[64];
+	int err = icp_cmd(mm);
+	if (err != 0) {
+		return err;
+	}
+	err = icp_wait_msg(HFI_MSG_IPEBPS_ASYNC_DIRECT_ACK, m, 64u, 2000u);
+	if (err != 0) {
+		return err;
+	}
+	if (m[2] != HFI_OP_IPE_MEM_MAP || m[7] != 0u) {
+		ICP_SAY("MEM_MAP %#x+%#x failed (op %u err %u)\n", iova, len, m[2], m[7]);
+		return EIO;
+	}
+	return 0;
+}
+
+static int __unused
+icp_hfi_async_indirect(uint32_t opcode, uint32_t req_hi, uint32_t req_lo, uint32_t handle,
+    uint32_t cmd_iova, uint32_t *ack_out, uint32_t ack_words, unsigned timeout_ms)
+{
+	uint32_t cmd[10] = {
+		40u, HFI_CMD_IPEBPS_ASYNC_INDIRECT, opcode,
+		req_hi, 0u, req_lo, 0u, 1u, handle, cmd_iova
+	};
+	int err = icp_cmd(cmd);
+	if (err != 0) {
+		return err;
+	}
+	err = icp_wait_msg(HFI_MSG_IPEBPS_ASYNC_INDIRECT_ACK, ack_out, ack_words, timeout_ms);
+	if (err != 0) {
+		return err;
+	}
+	if (ack_out[2] != opcode) {
+		ICP_SAY("ASYNC_INDIRECT ack opcode %u != expected %u\n", ack_out[2], opcode);
+		return EIO;
+	}
+	return 0;
+}
+
+/* Optional private IPE M2/M3 overlay (private/camera/kernel/series/, never in public repo) */
+#if defined(__has_include)
+#if __has_include("sweet_icp_ipe.h")
+#define SWEET_ICP_HAVE_IPE 1
+#include "sweet_icp_ipe.h"
+#endif
+#endif
+
 /* ---- Sysctls ---- */
 static int
 sysctl_sweet_icp SYSCTL_HANDLER_ARGS
@@ -1477,6 +1790,46 @@ SYSCTL_INT(_kern, OID_AUTO, sweet_icp_irq, CTLFLAG_RW | CTLFLAG_LOCKED,
 
 SYSCTL_INT(_kern, OID_AUTO, sweet_icp_dbg, CTLFLAG_RW | CTLFLAG_LOCKED,
     &icp_dbg_mask, 0, "MED-04b: ICP firmware debug queue mask");
+
+static int
+sysctl_sweet_icp_m2 SYSCTL_HANDLER_ARGS
+{
+#pragma unused(oidp, arg1, arg2)
+	int val = 0, changed = 0;
+	int err = sysctl_io_number(req, val, sizeof(val), &val, &changed);
+	if (err != 0 || !changed) {
+		return err;
+	}
+	if (val < 1 || val > 2) {
+		return EINVAL;
+	}
+#if defined(SWEET_ICP_HAVE_IPE)
+	lck_mtx_lock(&sweet_icp_lock);
+	err = icp_m2_selftest_locked(val);
+	lck_mtx_unlock(&sweet_icp_lock);
+	return err;
+#else
+	ICP_SAY("M2 self-test requires private/camera IPE overlay (not built)\n");
+	return ENOTSUP;
+#endif
+}
+SYSCTL_PROC(_kern, OID_AUTO, sweet_icp_m2, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED,
+    0, 0, sysctl_sweet_icp_m2, "I",
+    "MED-04c: Titan 175 IPE M2 self-test (1=1080p copy + 2x downscale, 2=dual DISPLAY+VIDEO)");
+
+static int
+sysctl_sweet_icp_m2_state SYSCTL_HANDLER_ARGS
+{
+#pragma unused(oidp, arg1, arg2)
+	char buf[256];
+	lck_mtx_lock(&sweet_icp_lock);
+	strlcpy(buf, icp.m2_status, sizeof(buf));
+	lck_mtx_unlock(&sweet_icp_lock);
+	return SYSCTL_OUT(req, buf, strlen(buf) + 1);
+}
+SYSCTL_PROC(_kern, OID_AUTO, sweet_icp_m2_state, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED,
+    0, 0, sysctl_sweet_icp_m2_state, "A",
+    "MED-04c: Titan 175 IPE M2 self-test result");
 
 /* ---- Boot self-test thread (runs when kern.sweet_icp default >= 1) ---- */
 static void

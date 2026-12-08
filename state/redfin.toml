@@ -32,15 +32,17 @@ note_dsp13 = "2026-12-07 (DSP-13): Fixed physical display freeze and frame drops
 
 note_med04b = "2026-12-08 (MED-04b): In-kernel Titan 175 ICP A5 M1 driver (xnu/src/bsd/dev/sweet_icp.c, kern.sweet_icp=1 default on) boots /var/local/fw/CAMERA_ICP.elf from on-demand wired XNU pages (0 carve-outs, 0 B idle RAM, unblocking SYS-06), translating Apps-SMMU bank (AP=00 fw PTEs, 8 SMRs, 0 faults), GIC SPI 463 (INTID 495) IRQ, HFI SYS_INIT + PING + IPE_NON_RT handle; refcounted sweet_cam_common Titan/PLL0/bus + SMMU lock in sweet_cam.c allows concurrent IFE capture and ICP."
 
+note_med04c = "2026-12-08 (MED-04c): Public ICP M2 plumbing in xnu/src/bsd/dev/sweet_icp.c (multi-chunk 4 KB SMMU tables, dynamic IO-region kbuf & SweetSurface mapping/sync, shbuf allocator, HFI MEM_MAP + ASYNC_INDIRECT, optional __has_include(sweet_icp_ipe.h)) + private overlay private/camera/kernel/series/1700-redfin-icp-ipe-m2.patch (ec7126b1a5) bundling MED-04a standalone C11 striping generator. Hardware verified on rmed04c (0 carve-outs, 0 SMMU faults): 1080p NV12 copy 9 ms (0/3110400 diff), 960x540 2x downscale 10 ms (sad 0.00, maxd 0), dual 1080p DISPLAY + 540p VIDEO single pass 9-10 ms (0 diff / sad 0.00), concurrent with 12 MP /dev/redwood-camera IFE streaming."
+
 # What runs: image/kernel/cmdline. Never applied by state.py (no reboots): `cycle` / `boot` do that; diff checks kern.uuid and kern.bootargs.
 [boot]
-image = "rmed04b"
-base = "rdsp14b"
-kernel_dir = "builds/xnu/task_MED-04b-f9d11bd9a2"
-kernel_branch = "task/MED-04b"
-kernel_sha = "f9d11bd9a2"
-kernel_uuid = "002FFAF1-C0BC-3AEF-A2A3-B3DD2E6EDADE"
-cmdline_file = "rmed04b/rmed04b.cmdline"
+image = "rmed04c"
+base = "rmed04b"
+kernel_dir = "builds/xnu/task_MED-04c-854acbe792"
+kernel_branch = "task/MED-04c"
+kernel_sha = "854acbe792"
+kernel_uuid = "39D3B30B-AF10-3F58-B1B3-CAC21BCA80FD"
+cmdline_file = "rmed04c/rmed04c.cmdline"
 bootargs = "debug=0xc serial=3 cpus=8 rd=ufsroot0 ufsrw=1 rootrw=1 unentitled_ios_sim_launch=1 ignition_level=1 launchd_unsecure_cache=1 wdt=-1 sweetfb_noconsole=1 sweetfb_hz=90 sweetusb=2 sweetgpufreq=4 sweetbattery=1 sweetgpu=1 sweetmtl=2 sectouch=1 sweethaptic=2 sweetbl=1 sweetnull=backboardd sweettorch=2 sweetcam=2 sweetcamdev=1 flamecpufreq=2 sweetbig=2 adsp=2 adsp_sleep=1 sndgpio=1 sound=4 mic=1 micgain=51 sweetbtnub=7 btbridge=1 sweetfbx=263 sectouchx=0xd sweetfbflip=1 sweetgov=4060 sweetrtcoff=1792779327 xram=15 sweetabp=15 sweetbb=31 sweetufs=15 sweetubwc=2 sweettouchid=1 sweetui90=29"
 
 # The boot slot: what a power press or a reset brings back. Changes only when the owner flashes (`pa flashed NAME --manifest FILE`); diff reports it apart from [boot], never as drift.
