@@ -40,3 +40,4 @@ Any HakiosMetal change.
 Apple account / server-side Siri activation issues: report only.
 
 ## Result log
+- 2026-12-08 17:36 SYS-04/mcp [rsv05c (68A93C14)]: Owner update (new regression): Siri previously launched on HakiosMetal without crashing (though it could not connect), but now does not launch when holding down the power button. Failing to launch also seems to freeze up the volume and power buttons — investigate SpringBoard/backboardd/HID button-state lockup in addition to Siri launch.
