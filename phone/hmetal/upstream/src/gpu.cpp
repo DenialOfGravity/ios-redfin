@@ -108,6 +108,7 @@ Gpu::~Gpu() {
     }
     forgetSurfaceBuffers(this);   // (upstream 3eafdc21d) let go kept surface buffers before the transport goes
     forgetYcCopyPool(this);       // (DSP-14) release pooled YCbCr decoded copies before transport goes
+    clearPoolGpu(this);           // clear stats pointer so no caller reads a destroyed Gpu
     cacheDrop(0);   // (the cached Bos close through this Gpu's transport: before it goes)
     std::lock_guard<std::mutex> g(heapLock_);
     heapFree_.clear();
