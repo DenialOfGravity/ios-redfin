@@ -8,7 +8,7 @@
              refs/trains/* publishing, bounded auto-bisect (suspect ordering + SYS-02 spontaneous-reset retry),
              testrunner.py monotonic klog slicing, Metal fallback trip diffing, and co-resident recheck output.
 
-Runs 100% in /tmp sandboxes; never touches /mnt/d/ClaudeProjects/iOS_Pixel5, /tmp/pa-locks, or the phone.
+Runs 100% in /tmp sandboxes; never touches $PF, /tmp/pa-locks, or the phone.
 """
 from __future__ import annotations
 
@@ -126,25 +126,25 @@ class Phase1LocksAndPhonelogTests(unittest.TestCase, SandboxMixin):
 
     def test_scoped_leases_and_concurrent_pa_start(self):
         # Two concurrent tasks call `phonelog.py start` without blocking each other!
-        r1 = self.run_tool('phonelog.py', 'start', 'STR-12', '--agent', 'claude')
+        r1 = self.run_tool('phonelog.py', 'start', 'TST-12', '--agent', 'claude')
         r2 = self.run_tool('phonelog.py', 'start', 'GPU-16', '--agent', 'gemini')
         self.assertEqual(r1.returncode, 0, r1.stdout + r1.stderr)
         self.assertEqual(r2.returncode, 0, r2.stdout + r2.stderr)
-        self.assertIn('STR-12/claude', r2.stdout)
+        self.assertIn('TST-12/claude', r2.stdout)
 
-        # GPU-16 takes a `screen` lease -> STR-12 can still run `shared` Class 0, but `screen` from STR-12 times out!
+        # GPU-16 takes a `screen` lease -> TST-12 can still run `shared` Class 0, but `screen` from TST-12 times out!
         la = self.run_tool('palock.py', 'lease', 'acquire', 'GPU-16', '--class', 'screen', '--ttl', '30')
         self.assertEqual(la.returncode, 0)
-        ok_sh = self.run_tool('palock.py', 'exec', '--class', 'shared', '--task', 'STR-12', '--wait', '0.5', '--', 'true')
+        ok_sh = self.run_tool('palock.py', 'exec', '--class', 'shared', '--task', 'TST-12', '--wait', '0.5', '--', 'true')
         self.assertEqual(ok_sh.returncode, 0)
-        blk_sc = self.run_tool('palock.py', 'exec', '--class', 'screen', '--task', 'STR-12', '--wait', '0.4', '--', 'true')
+        blk_sc = self.run_tool('palock.py', 'exec', '--class', 'screen', '--task', 'TST-12', '--wait', '0.4', '--', 'true')
         self.assertEqual(blk_sc.returncode, 75)
         # GPU-16 itself can run screen commands under its own lease
         own_sc = self.run_tool('palock.py', 'exec', '--class', 'screen', '--task', 'GPU-16', '--wait', '0.5', '--', 'true')
         self.assertEqual(own_sc.returncode, 0)
 
         self.assertEqual(self.run_tool('phonelog.py', 'end', 'GPU-16').returncode, 0)
-        now_ok = self.run_tool('palock.py', 'exec', '--class', 'screen', '--task', 'STR-12', '--wait', '0.5', '--', 'true')
+        now_ok = self.run_tool('palock.py', 'exec', '--class', 'screen', '--task', 'TST-12', '--wait', '0.5', '--', 'true')
         self.assertEqual(now_ok.returncode, 0)
 
     def test_pa_run_bash_wrapper_and_locks_cli(self):
@@ -215,14 +215,14 @@ class Phase2OverlayAndCtxTests(unittest.TestCase, SandboxMixin):
 
         # Base files in PF & simulated phone root
         os.makedirs(os.path.join(self.pf, 'builds/userland/main-1111111111'), exist_ok=True)
-        b_sipa = b'sweetipa-main-v1'
+        b_sipa = b'sweettool-main-v1'
         b_wland = b'wland-main-v1'
-        open(os.path.join(self.pf, 'builds/userland/main-1111111111/sweetipa'), 'wb').write(b_sipa)
+        open(os.path.join(self.pf, 'builds/userland/main-1111111111/sweettool'), 'wb').write(b_sipa)
         open(os.path.join(self.pf, 'builds/userland/main-1111111111/wland'), 'wb').write(b_wland)
 
         os.makedirs(os.path.join(self.phone_root, 'var/local/bin'), exist_ok=True)
         os.makedirs(os.path.join(self.phone_root, 'var/local/hmetal'), exist_ok=True)
-        open(os.path.join(self.phone_root, 'var/local/bin/sweetipa'), 'wb').write(b_sipa)
+        open(os.path.join(self.phone_root, 'var/local/bin/sweettool'), 'wb').write(b_sipa)
         open(os.path.join(self.phone_root, 'var/local/bin/wland'), 'wb').write(b_wland)
         open(os.path.join(self.phone_root, 'var/local/hmetal/env'), 'w').write('HM_BASE=1\n')
         json.dump({'kern.sweet_a': 0, 'kern.sweet_b': 0}, open(os.path.join(self.phone_root, '.mock-sysctls.json'), 'w'))
@@ -236,17 +236,17 @@ firmware = ["/var/local/fw/*"]
 "kern.sweet_a" = 0
 "kern.sweet_b" = 0
 [[process]]
-name = "sweetipad"
-restart = "/var/local/bin/sweetctl kill sweetipad"
+name = "sweettoold"
+restart = "/var/local/bin/sweetctl kill sweettoold"
 [[process]]
 name = "wland"
 restart = "/var/local/bin/psx -k wland"
 [[file]]
-path = "/var/local/bin/sweetipa"
-source = "builds/userland/main-1111111111/sweetipa"
+path = "/var/local/bin/sweettool"
+source = "builds/userland/main-1111111111/sweettool"
 sha256 = "{sha256_bytes(b_sipa)}"
 mode = "755"
-restart = "sweetipad"
+restart = "sweettoold"
 [[file]]
 path = "/var/local/bin/wland"
 source = "builds/userland/main-1111111111/wland"
@@ -269,20 +269,20 @@ mode = "644"
         self.cleanup_sandbox()
 
     def test_composable_overlays_kv_merge_conflicts_suspend_and_drop(self):
-        # Task STR-12 modifies sweetipa + HM_FOO=10 + kern.sweet_a=1
-        os.makedirs(os.path.join(self.pf, 'builds/userland/task_STR-12-2222222222'), exist_ok=True)
-        b_sipa2 = b'sweetipa-str12-v2'
-        p_sipa2 = os.path.join(self.pf, 'builds/userland/task_STR-12-2222222222/sweetipa')
+        # Task TST-12 modifies sweettool + HM_FOO=10 + kern.sweet_a=1
+        os.makedirs(os.path.join(self.pf, 'builds/userland/task_TST-12-2222222222'), exist_ok=True)
+        b_sipa2 = b'sweettool-tst12-v2'
+        p_sipa2 = os.path.join(self.pf, 'builds/userland/task_TST-12-2222222222/sweettool')
         open(p_sipa2, 'wb').write(b_sipa2)
 
-        m_str12 = os.path.join(self.tmp, 'str12.toml')
+        m_tst12 = os.path.join(self.tmp, 'tst12.toml')
         txt = open(os.path.join(self.repo, 'state', 'redfin.toml')).read()
         txt_a = (txt
-                 .replace('builds/userland/main-1111111111/sweetipa', 'builds/userland/task_STR-12-2222222222/sweetipa')
-                 .replace(sha256_bytes(b'sweetipa-main-v1'), sha256_bytes(b_sipa2))
+                 .replace('builds/userland/main-1111111111/sweettool', 'builds/userland/task_TST-12-2222222222/sweettool')
+                 .replace(sha256_bytes(b'sweettool-main-v1'), sha256_bytes(b_sipa2))
                  .replace('"kern.sweet_a" = 0', '"kern.sweet_a" = 1')
                  .replace('HM_BASE=1\\n', 'HM_BASE=1\\nHM_FOO=10\\n'))
-        open(m_str12, 'w').write(txt_a)
+        open(m_tst12, 'w').write(txt_a)
 
         # Task NET-01 modifies wland + HM_BAR=20 + kern.sweet_b=2 (disjoint!)
         os.makedirs(os.path.join(self.pf, 'builds/userland/task_NET-01-3333333333'), exist_ok=True)
@@ -296,13 +296,13 @@ mode = "644"
                  .replace('HM_BASE=1\\n', 'HM_BASE=1\\nHM_BAR=20\\n'))
         open(m_net01, 'w').write(txt_b)
 
-        r_a = self.run_tool('state.py', 'overlay', 'add', 'STR-12', '--manifest', m_str12)
+        r_a = self.run_tool('state.py', 'overlay', 'add', 'TST-12', '--manifest', m_tst12)
         self.assertEqual(r_a.returncode, 0, r_a.stdout + r_a.stderr)
         r_b = self.run_tool('state.py', 'overlay', 'add', 'NET-01', '--manifest', m_net01)
         self.assertEqual(r_b.returncode, 0, r_b.stdout + r_b.stderr)
 
         # Verify BOTH binaries, BOTH KV flag keys, and BOTH boot sysctls in sweet-sysctl.conf are live simultaneously!
-        self.assertEqual(open(os.path.join(self.phone_root, 'var/local/bin/sweetipa'), 'rb').read(), b_sipa2)
+        self.assertEqual(open(os.path.join(self.phone_root, 'var/local/bin/sweettool'), 'rb').read(), b_sipa2)
         self.assertEqual(open(os.path.join(self.phone_root, 'var/local/bin/wland'), 'rb').read(), b_wland2)
         env_txt = open(os.path.join(self.phone_root, 'var/local/hmetal/env')).read()
         self.assertIn('HM_BASE=1', env_txt)
@@ -311,33 +311,33 @@ mode = "644"
         sc_conf = open(os.path.join(self.phone_root, 'var/local/sweet-sysctl.conf')).read()
         self.assertIn('kern.sweet_a 1', sc_conf)
         self.assertIn('kern.sweet_b 2', sc_conf)
-        # Intent-safe restart command from [[process]] was used (`sweetctl kill sweetipad`)
+        # Intent-safe restart command from [[process]] was used (`sweetctl kill sweettoold`)
         rlog = open(os.path.join(self.phone_root, '.mock-restarts.log')).read()
-        self.assertIn('sweetctl kill sweetipad', rlog)
+        self.assertIn('sweetctl kill sweettoold', rlog)
 
         # Conflicting 3rd task touching HM_FOO must fail with exit 75!
         r_conf = self.run_tool('state.py', 'overlay', 'set', 'BAD-99', '/var/local/hmetal/env:HM_FOO', '99')
         self.assertEqual(r_conf.returncode, 75)
-        self.assertIn('STR-12', r_conf.stderr)
+        self.assertIn('TST-12', r_conf.stderr)
 
-        # Suspend --except NET-01 -> STR-12 reverts to main while NET-01 stays active!
+        # Suspend --except NET-01 -> TST-12 reverts to main while NET-01 stays active!
         r_sus = self.run_tool('state.py', 'overlay', 'suspend', '--except', 'NET-01')
         self.assertEqual(r_sus.returncode, 0, r_sus.stdout + r_sus.stderr)
-        self.assertEqual(open(os.path.join(self.phone_root, 'var/local/bin/sweetipa'), 'rb').read(), b'sweetipa-main-v1')
+        self.assertEqual(open(os.path.join(self.phone_root, 'var/local/bin/sweettool'), 'rb').read(), b'sweettool-main-v1')
         self.assertEqual(open(os.path.join(self.phone_root, 'var/local/bin/wland'), 'rb').read(), b_wland2)
         self.assertNotIn('HM_FOO=10', open(os.path.join(self.phone_root, 'var/local/hmetal/env')).read())
         self.assertIn('HM_BAR=20', open(os.path.join(self.phone_root, 'var/local/hmetal/env')).read())
 
-        # Resume restores STR-12!
+        # Resume restores TST-12!
         r_res = self.run_tool('state.py', 'overlay', 'resume')
         self.assertEqual(r_res.returncode, 0, r_res.stdout + r_res.stderr)
-        self.assertEqual(open(os.path.join(self.phone_root, 'var/local/bin/sweetipa'), 'rb').read(), b_sipa2)
+        self.assertEqual(open(os.path.join(self.phone_root, 'var/local/bin/sweettool'), 'rb').read(), b_sipa2)
         self.assertIn('HM_FOO=10', open(os.path.join(self.phone_root, 'var/local/hmetal/env')).read())
 
-        # Drop STR-12 -> restores ONLY STR-12, leaves NET-01 untouched!
-        r_drop = self.run_tool('state.py', 'overlay', 'drop', 'STR-12')
+        # Drop TST-12 -> restores ONLY TST-12, leaves NET-01 untouched!
+        r_drop = self.run_tool('state.py', 'overlay', 'drop', 'TST-12')
         self.assertEqual(r_drop.returncode, 0, r_drop.stdout + r_drop.stderr)
-        self.assertEqual(open(os.path.join(self.phone_root, 'var/local/bin/sweetipa'), 'rb').read(), b'sweetipa-main-v1')
+        self.assertEqual(open(os.path.join(self.phone_root, 'var/local/bin/sweettool'), 'rb').read(), b'sweettool-main-v1')
         self.assertEqual(open(os.path.join(self.phone_root, 'var/local/bin/wland'), 'rb').read(), b_wland2)
         self.assertIn('HM_BAR=20', open(os.path.join(self.phone_root, 'var/local/hmetal/env')).read())
 

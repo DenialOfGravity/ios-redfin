@@ -36,7 +36,9 @@ import subprocess
 import sys
 import time
 
-DEFAULT_PF = '/mnt/d/ClaudeProjects/iOS_Pixel5'
+import os as _os, sys as _sys; _sys.path.insert(0, _os.path.dirname(_os.path.realpath(__file__)))
+from pf_env import get_pf as _get_pf
+DEFAULT_PF = _get_pf()
 DEFAULT_LOCK_DIR = '/tmp/pa-locks'
 MAX_TTL_S = 600
 DEFAULT_TTL_S = 180

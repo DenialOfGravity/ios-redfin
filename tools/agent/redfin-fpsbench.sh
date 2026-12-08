@@ -39,7 +39,7 @@
 #    hitches (3+ vsyncs), stalls (6+), worst / p95 / p99 frame interval, lost ms per s, GPU per frame, hitch causes;
 #    one row per phase in logs/bench-pace.tsv. Compare labels: pa benchsum LABEL [LABEL ...].
 set -uo pipefail
-P=/mnt/d/ClaudeProjects/iOS_Pixel5
+. "$(dirname "$(readlink -f "$0")")/pf-env.sh"
 T=${T:-$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)}	# tools/agent in the checkout
 REPO=${REPO:-$HOME/ios-redfin}
 LABEL=${1:-run}; PA=${2:-}

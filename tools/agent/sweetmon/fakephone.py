@@ -205,7 +205,7 @@ class Phone:
         return bytes(self.klog[start_in_klog:])
 
     def lines_at_boot(self):
-        self.kprint('Darwin Kernel Version 22.6.0: fakephone; rorya:xnu-8796.141.3')
+        self.kprint('Darwin Kernel Version 22.6.0: fakephone; dev:xnu-8796.141.3')
         self.kprint('SWEET BATTERY: SPMI arb=0x50010000 APIDs=512, observer reads only')
         for i in range(30):
             self.kprint('SWEET MOTION: boot line %d' % i)

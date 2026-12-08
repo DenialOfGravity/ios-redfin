@@ -37,7 +37,7 @@
 # don't); refuses while a cycle runs; checks free space first; on the phone it only writes /var/tmp/pa-sess-NAME/
 # (deleted after a complete pull). Stop: `pa session-stop`, Ctrl-C, or the time running out.
 set -uo pipefail
-P=/mnt/d/ClaudeProjects/iOS_Pixel5
+. "$(dirname "$(readlink -f "$0")")/pf-env.sh"
 T=${T:-$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)}	# tools/agent in the checkout
 PA_LIB=1 source "$T/phone-agent.sh" || { echo "session: cannot load phone-agent.sh"; exit 2; }
 set +e

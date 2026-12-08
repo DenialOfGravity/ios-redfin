@@ -68,7 +68,10 @@ def load_or_create_auth_secret() -> tuple[str, bool]:
 AUTH_SECRET, AUTH_SECRET_GENERATED = load_or_create_auth_secret()
 
 AGENT_DIR: Path = Path(__file__).resolve().parent.parent / "agent"  # tools/agent in this checkout
-PF_ROOT: Path = Path(os.environ.get("REDFIN_PF_ROOT", "/mnt/d/ClaudeProjects/iOS_Pixel5")).resolve()
+import sys as _sys
+_sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "agent"))
+from pf_env import get_pf as _get_pf
+PF_ROOT: Path = Path(_get_pf()).resolve()
 REPO_ROOT: Path = Path(os.environ.get("REDFIN_REPO_ROOT", str(Path.home() / "ios-redfin"))).resolve()
 
 

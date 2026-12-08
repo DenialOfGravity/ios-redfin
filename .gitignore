@@ -39,5 +39,11 @@ fw-*/
 cli.mjs
 TRACKER_QUEUE.md
 
-# FairPlay account credential (STR-02 Stage D) — per-device secret, never committed
+# Per-device local secrets — never commit
 secrets/
+
+# Local scratch captures and staging dumps (never commit)
+/agent/
+phone/*.raw
+phone/vig*.bin
+phone/cc/

@@ -64,7 +64,7 @@
   here, on a task branch, like any other code. These are the only copies.
 - `~/ios-redfin` always stays on `main`; `~/bin/pa`, `~/bin/ctx` and the MCP server run from it. Do task work in a
   worktree: `git worktree add ~/wt/<ID> -b task/<ID> main`.
-- `D:\ClaudeProjects\iOS_Pixel5` (`$P`/`PF`) holds data only: builds, logs, the state cache.
+- `$PF` / `$P` (configured via `~/.config/ios-redfin/env`) holds data only: builds, logs, the state cache.
 
 ## Phone state (redfin): `state/redfin.toml` is the source of truth
 

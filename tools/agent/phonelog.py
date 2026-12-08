@@ -38,7 +38,9 @@ T = os.path.dirname(os.path.realpath(__file__))
 sys.path.insert(0, T)
 import palock
 
-PF = os.environ.get('PF') or os.environ.get('P') or '/mnt/d/ClaudeProjects/iOS_Pixel5'
+import os as _os, sys as _sys; _sys.path.insert(0, _os.path.dirname(_os.path.realpath(__file__)))
+from pf_env import get_pf, get_wifi_host
+PF = get_pf()
 JOURNAL = os.path.join(PF, 'logs', 'journal.jsonl')
 BOOTED = os.path.join(PF, 'state', 'booted.json')
 HOLDER = os.path.join(PF, 'state', 'phone-holder.json')
@@ -216,7 +218,7 @@ def phone_read(wait):
     mock_cmd = os.environ.get('PA_PHONE_READ_CMD')
     link = os.environ.get('PA_LINK', 'auto')
     usb_host = os.environ.get('PHONE_HOST', '192.168.7.2')
-    wifi_host = os.environ.get('WIFI_HOST', '')
+    wifi_host = get_wifi_host()
     hosts = [usb_host] if link == 'usb' else [wifi_host] if link == 'wifi' else [usb_host, wifi_host]
     key = os.path.expanduser('~/.ssh/redfin-claude')
     while True:

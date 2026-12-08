@@ -3,7 +3,7 @@
 # host build, targeting Adreno 620 (0x06020000) by default with zero phone interaction.
 #
 # Examples:
-#   tools/agent/prof/ir3sweep.sh /mnt/d/ClaudeProjects/iOS_Pixel5/research/ca-metallib/default.metallib
+#   tools/agent/prof/ir3sweep.sh $PF/research/ca-metallib/default.metallib
 #   tools/agent/prof/ir3sweep.sh --tsv default.metallib > /tmp/base.tsv
 #   tools/agent/prof/ir3sweep.sh -f fixed_frag default.metallib
 set -euo pipefail

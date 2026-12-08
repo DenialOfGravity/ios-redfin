@@ -22,7 +22,9 @@ import subprocess
 import sys
 import time
 
-P = os.environ.get('P', '/mnt/d/ClaudeProjects/iOS_Pixel5')
+import os as _os, sys as _sys; _sys.path.insert(0, _os.path.dirname(_os.path.realpath(__file__)))
+from pf_env import get_pf
+P = get_pf()
 LOGS = os.path.join(P, 'logs')
 CRASH_DIR = os.path.join(LOGS, 'crashes')
 TWRP_IMG = os.path.join(P, 'twrp-3.7.0_11-0-redfin.img')

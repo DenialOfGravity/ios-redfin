@@ -108,12 +108,9 @@ conflicts = ["sensors", "core-exclusive"]
 
 [subsystems.store]
 paths = [
-  "xnu/src/iokit/Kernel/arm/SweetFairPlay*",
   "xnu/src/iokit/Kernel/arm/SweetAMFI*",
   "xnu/src/iokit/Kernel/arm/SweetEntitlements*",
   "xnu/src/iokit/Kernel/arm/SweetKeyStore*",
-  "phone/appleid/**",
-  "phone/sweetstore/**",
 ]
 conflicts = ["store", "core-exclusive"]
 

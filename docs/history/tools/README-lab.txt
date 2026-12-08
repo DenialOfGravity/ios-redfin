@@ -46,8 +46,8 @@ What changed
 Switching over (operator / coordinator)
 ---------------------------------------
 a. sweettrace: the userland build of ws-u-lab -> builds/userland/ws-u-lab-<sha10>/sweettrace, then
-     files get /var/local/bin/sweettrace /mnt/d/ClaudeProjects/iOS_Pixel5/backup-sweettrace.pre-lab   (old binary)
-     files put /mnt/d/ClaudeProjects/iOS_Pixel5/builds/userland/ws-u-lab-<sha10>/sweettrace /var/local/bin/sweettrace 755
+     files get /var/local/bin/sweettrace $PF/backup-sweettrace.pre-lab   (old binary)
+     files put $PF/builds/userland/ws-u-lab-<sha10>/sweettrace /var/local/bin/sweettrace 755
    Check: phone "/var/local/bin/sweettrace -h"  must list "[-f | -F PROCS] [-z | -Z LEVEL]".
    exp-run.py also works with the old binary (it notices, takes full traces and reduces them on the PC; slower).
 b. phone agent: cp tools/agent/phone-agent.sh.new tools/agent/phone-agent.sh (keep a .bak), then `ask NAME reload`.

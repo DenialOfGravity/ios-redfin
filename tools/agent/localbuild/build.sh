@@ -9,7 +9,7 @@
 set -uo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
 . "$HERE/env.sh"
-P=${P:-/mnt/d/ClaudeProjects/iOS_Pixel5}
+. "$(dirname "$(readlink -f "$0")")/../pf-env.sh"
 T=${1:?target}; REF=${2:-redfin-qol}
 if [ "$T" = xnu-tree ]; then
 	REF=${2:-xnu-main}; [ -n "${XNU_TREE_URL:-}" ] && REPO_URL=$XNU_TREE_URL

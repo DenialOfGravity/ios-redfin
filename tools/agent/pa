@@ -132,7 +132,7 @@
 #                             logs, worktrees, scratch; --apply AREA moves (never deletes) to PF/attic/<date> or
 #                             ~/attic/<date> with INDEX.tsv. Report in logs/tidy/. Keep list: tools/agent/tidy-keep.txt
 set -uo pipefail
-P=/mnt/d/ClaudeProjects/iOS_Pixel5
+. "$(dirname "$(readlink -f "$0")")/pf-env.sh"
 T=${T:-$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)}	# tools/agent in the checkout
 PA_LIB=1 source "$T/phone-agent.sh" || { echo "pa: cannot load phone-agent.sh"; exit 2; }
 [ -n "${PA_ACTOR:-}" ] && P="$P" python3 -I "$T/phonelog.py" touch 2>/dev/null	# the holder's lease: renewed by its own pa calls
@@ -166,7 +166,7 @@ queue() {	# ACTION ARGS through the running agent
 
 wifi_host() {
 	local h; h=$(curl -s -m 2 localhost:8765/api/now 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin)["link"].get("wifi_host") or "")' 2>/dev/null)
-	echo "${h:-${WIFI_HOST:-192.168.0.238}}"
+	echo "${h:-${WIFI_HOST:?set WIFI_HOST in ~/.config/ios-redfin/env}}"
 }
 pick_host() {	# -> 192.168.7.2 (USB) or the Wi-Fi address
 	case ${PA_LINK:-auto} in usb) echo 192.168.7.2; return;; wifi) wifi_host; return;; esac

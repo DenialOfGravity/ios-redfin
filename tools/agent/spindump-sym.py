@@ -13,7 +13,9 @@ the last-booted image's kernel). Images outside the cache (backboardd, app binar
 """
 import argparse, bisect, gzip, os, re, subprocess, sys, collections
 
-PF = os.environ.get('PF', '/mnt/d/ClaudeProjects/iOS_Pixel5')
+import os as _os, sys as _sys; _sys.path.insert(0, _os.path.dirname(_os.path.realpath(__file__)))
+from pf_env import get_pf
+PF = get_pf()
 DSC = os.environ.get('DSC', os.path.expanduser('~/redfin-work/dsc/dyld_shared_cache_arm64'))
 SYMDIR = os.path.join(PF, 'work', 'syms')
 FRAME = re.compile(r'\?\?\? \((?P<img>[^()]+?) \+ (?P<off>\d+)\) \[(?P<addr>0x[0-9a-f]+)\]')

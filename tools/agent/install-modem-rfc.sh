@@ -24,7 +24,7 @@
 # Phone access is only through the phone agent: `files put` (tools/flame-files.py over sweet_files TCP 2223) to copy,
 # `phone CMD` (SSH) for listing, sha256 (/var/local/tools/bin/sha256sum) and, in --remove, rm.
 set -u -o pipefail
-P=/mnt/d/ClaudeProjects/iOS_Pixel5
+. "$(dirname "$(readlink -f "$0")")/pf-env.sh"
 SRC=$P/Stock/extracted/redfin/modem_pr_so
 DST=/var/local/fw/modem
 SHA=/var/local/tools/bin/sha256sum

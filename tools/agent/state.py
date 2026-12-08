@@ -28,7 +28,7 @@
 Common options: --manifest SPEC (a file, or git:REF:PATH in the local repo; default git:main:state/redfin.toml;
 a task tests its own with git:task/ID:state/redfin.toml or ~/wt/ID/state/redfin.toml: no push needed), --via agent|direct (default: direct inside the phone agent, which sets
 PHONE_AGENT_INSIDE=1; agent from anywhere else: requests through PF/agent/inbox like any Claude request).
-Environment: PF (project folder, default /mnt/d/ClaudeProjects/iOS_Pixel5), REPO (default ~/ios-redfin).
+Environment: PF (project folder, from $PF / ~/.config/ios-redfin/env), REPO (default ~/ios-redfin).
 Nothing personal is stored: the dump never carries secret files' contents nor PIN/ICCID/IMSI-like lines.
 """
 import argparse, base64, copy, datetime, fnmatch, gzip, hashlib, json, os, plistlib, re, shlex, shutil, struct, subprocess, sys, time
@@ -41,7 +41,9 @@ except ImportError:  # python < 3.11
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 import palock
 
-PF = os.environ.get('PF') or os.environ.get('P') or '/mnt/d/ClaudeProjects/iOS_Pixel5'
+import os as _os, sys as _sys; _sys.path.insert(0, _os.path.dirname(_os.path.realpath(__file__)))
+from pf_env import get_pf
+PF = get_pf()
 REPO = os.path.expanduser(os.environ.get('REPO', '~/ios-redfin'))
 STATE = os.path.join(PF, 'state')
 OVERLAYS_DIR = os.path.join(STATE, 'overlays')
@@ -741,7 +743,13 @@ def load_temp():
 def compute_diff(m, d):
     dr = Drift()
     mg = m.get('managed', {})
-    roots, ignore = mg.get('roots', []), mg.get('ignore', [])
+    roots, ignore = mg.get('roots', []), list(mg.get('ignore', []))
+    loc_ign = os.path.join(PF, 'state', 'local-ignore.txt')
+    if os.path.isfile(loc_ign):
+        for _ln in open(loc_ign, encoding='utf-8', errors='ignore'):
+            _ln = _ln.strip()
+            if _ln and not _ln.startswith('#'):
+                ignore.append(_ln)
     volatile, stock = mg.get('volatile', []), mg.get('stock', [])
     for e in d.errors:
         dr.add('dump', '', e)

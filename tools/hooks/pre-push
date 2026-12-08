@@ -1,26 +1,40 @@
 #!/bin/bash
-# pre-push guard (2026-11-30, INT-01; extended 2026-12-04): keeps the private camera overlay, Apple launchd.plist /
-# staged PF state/files binaries, and the archive refs off GitHub.
+# pre-push guard (2026-11-30, INT-01; extended 2026-12-04 & 2026-12-08):
+# Keeps private camera overlays, private FairPlay/AppleID/SweetStore code, Apple launchd.plist /
+# staged PF state/files binaries, secrets/PII, and archive/private refs off GitHub.
 # Installed for every checkout by `git config core.hooksPath tools/hooks` (see tools/hooks/README.md).
-# Refuses the push when
-#   1. a ref is an archive/* tag or refs/archive/* (they point at the old history that still has patch 1257),
-#   2. a commit being pushed touches a forbidden path (xnu/patches/1257-*, *NOTES.private*, private/camera/,
-#      *launchd.plist*, state/files/),
-#   3. a file being pushed has the exact contents of a private camera overlay patch or PF launchd.plist copy.
-# There is no bypass on purpose: fix the commits, or ask the owner.
 set -u
 remote=${1:-origin}
-P=${P:-/mnt/d/ClaudeProjects/iOS_Pixel5}
-PRIV_RE='^xnu/patches/1257-|NOTES\.private|(^|/)private/camera/|(^|/)[^/]*launchd\.plist|^state/files/'
+REPO_ROOT=$(git rev-parse --show-toplevel 2>/dev/null || pwd)
+if [ -f "$REPO_ROOT/tools/agent/pf-env.sh" ]; then
+	# shellcheck source=../agent/pf-env.sh
+	. "$REPO_ROOT/tools/agent/pf-env.sh"
+fi
+P=${P:-${PF:-$HOME/ios-redfin-data}}
+
+PRIV_RE='^xnu/patches/1257-|NOTES\.private|(^|/)private/(camera|store)/|(^|/)[^/]*launchd\.plist|^state/files/|(^|/)sweet_(cam_ife|icp_ipe)\.h$|(^|/)SweetFairPlay|(^|/)redfin-extract-fairplay\.py$|^phone/(appleid|sweetstore|installd)/|(^|/)(sweetfpdecrypt\.c|sweetadhocsign\.m|sweetipa\.m|ipainstall\.m|ipainstall-ents\.plist|org\.iosonpixel\.sweetipad\.plist)$|^tasks/STR-[0-9]+\.md$|^docs/learnings/(accounts|apsd|codesign|fairplay|ipatool|store)\.md$|(^|/)secrets/|\.(key|ipa|sinf|supf)$'
 zero=0000000000000000000000000000000000000000
-blobs=$(for f in "$P"/private/camera/kernel/*.patch "$P"/private/camera/kernel/series/*.patch \
-	"$P"/state/files/*launchd.plist* "$P"/state/files/*/*launchd.plist*; do
-	[ -f "$f" ] && git hash-object "$f"; done | sort -u)
+
+blobs=$(
+	{
+		for d in "$P/private/camera/kernel" "$P/private/camera/tools" "$P/private/camera/regs" "$P/private/store"; do
+			[ -d "$d" ] && find "$d" -type f ! -path '*/.git/*' -size +0c
+		done
+		for f in "$P"/state/files/*launchd.plist* "$P"/state/files/*/*launchd.plist*; do
+			[ -f "$f" ] && echo "$f"
+		done
+	} | sort -u | git hash-object --stdin-paths 2>/dev/null | sort -u
+)
+
 bad=0
 while read -r lref lsha rref rsha; do
 	[ "$lsha" = "$zero" ] && continue	# deleting a remote ref: nothing new leaves
-	case $rref in refs/tags/archive/*|refs/archive/*)
-		echo "pre-push: REFUSED $rref: archive refs point at the old history (private patch 1257)"; bad=1; continue;; esac
+	case $rref in
+		refs/tags/archive/*|refs/archive/*)
+			echo "pre-push: REFUSED $rref: archive refs point at old pre-rewrite history"; bad=1; continue;;
+		refs/heads/priv*|refs/heads/scratch/*)
+			echo "pre-push: REFUSED $rref: private/scratch branches must not be pushed to $remote"; bad=1; continue;;
+	esac
 	if [ "$rsha" = "$zero" ]; then range=("$lsha" --not "--remotes=$remote"); else range=("$rsha..$lsha"); fi
 	paths=$(git log --format= --name-only "${range[@]}" | grep -E "$PRIV_RE" | sort -u)
 	if [ -n "$paths" ]; then
@@ -30,9 +44,14 @@ while read -r lref lsha rref rsha; do
 		hit=$(git rev-list --objects "${range[@]}" | awk '{print $1}' | grep -xFf <(echo "$blobs") | head -3)
 		if [ -n "$hit" ]; then echo "pre-push: REFUSED $rref: contains a forbidden private/Apple blob ($hit)"; bad=1; fi
 	fi
+	if [ "$rsha" != "$zero" ] && [ -f "$REPO_ROOT/tools/agent/secret-scan.py" ]; then
+		if ! python3 "$REPO_ROOT/tools/agent/secret-scan.py" --range "$rsha..$lsha"; then
+			echo "pre-push: REFUSED $rref: secret-scan.py reported findings in $rsha..$lsha"; bad=1
+		fi
+	fi
 done
 if [ $bad != 0 ]; then
-	echo "pre-push: nothing was pushed. Private camera work lives in private/camera; Apple launchd.plist and staged binaries live in PF/state/files/ (tools/hooks/README.md)."
+	echo "pre-push: nothing was pushed. Private camera/store work lives in \$PF/private/{camera,store}; Apple launchd.plist and staged binaries live in \$PF/state/files/ (tools/hooks/README.md)."
 	exit 1
 fi
 exit 0

@@ -10,7 +10,7 @@
 # kernel from agent/last-boot.txt + its README.txt, as spindump-sym.py). Events are data addresses (a driver's wait
 # channel), cont/bt are code. Unresolved (kext / heap) addresses stay raw.
 set -uo pipefail
-PF=${PF:-/mnt/d/ClaudeProjects/iOS_Pixel5}
+. "$(dirname "$(readlink -f "$0")")/pf-env.sh"
 KDIR= FILE= IRQ=0 RESET=0 SECS=0
 while [ $# -gt 0 ]; do
 	case $1 in

@@ -25,7 +25,7 @@ Whenever you change `phone/hmetal/upstream/src/compiler.cpp`, Mesa AIR→NIR low
 
 ```bash
 # Sweep QuartzCore's default.metallib for Adreno 620 (0x06020000, default)
-tools/agent/prof/ir3sweep.sh /mnt/d/ClaudeProjects/iOS_Pixel5/research/ca-metallib/default.metallib
+tools/agent/prof/ir3sweep.sh $PF/research/ca-metallib/default.metallib
 
 # Filter to a specific shader family and dump ir3 disassembly
 IR3_SHADER_DEBUG=disasm tools/agent/prof/ir3sweep.sh -l -f fixed_frag_lph default.metallib

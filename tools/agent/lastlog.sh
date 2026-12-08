@@ -7,7 +7,7 @@
 # --current: this boot's slot instead (checks that lines land in the copy).
 # Read only. Needs the phone up in iOS (pa sh) and a 1311+ kernel.
 set -uo pipefail
-P=${P:-/mnt/d/ClaudeProjects/iOS_Pixel5}
+. "$(dirname "$(readlink -f "$0")")/pf-env.sh"
 REPO=${REPO:-$HOME/ios-redfin}
 which=prev lines=60
 while [ $# -gt 0 ]; do

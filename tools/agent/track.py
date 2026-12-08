@@ -20,7 +20,9 @@ Learnings are hints from working sessions, not verified documentation (docs/lear
 import argparse, fcntl, glob, json, os, re, subprocess, sys, time
 
 REPO = os.path.expanduser(os.environ.get('REPO_MAIN', '~/ios-redfin'))
-PF = os.environ.get('PF') or os.environ.get('P') or '/mnt/d/ClaudeProjects/iOS_Pixel5'
+import os as _os, sys as _sys; _sys.path.insert(0, _os.path.dirname(_os.path.realpath(__file__)))
+from pf_env import get_pf
+PF = get_pf()
 T = os.path.dirname(os.path.realpath(__file__))
 WT = os.path.expanduser('~/wt')
 LDIR = os.path.join(REPO, 'docs', 'learnings')

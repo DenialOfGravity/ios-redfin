@@ -21,7 +21,9 @@ Report: PF/logs/tidy/<area>-<time>.txt (+ .json).
 """
 import argparse, datetime, fnmatch, json, os, re, subprocess, sys, time
 
-PF = os.environ.get('PF', '/mnt/d/ClaudeProjects/iOS_Pixel5')
+import os as _os, sys as _sys; _sys.path.insert(0, _os.path.dirname(_os.path.realpath(__file__)))
+from pf_env import get_pf
+PF = get_pf()
 HOME = os.path.expanduser('~')
 REPO = os.path.join(HOME, 'ios-redfin')
 NOW = time.time()

@@ -14,7 +14,7 @@
 #   /var/tmp/pwr-drain-<LABEL>.log
 set -euo pipefail
 
-PF=${PF:-/mnt/d/ClaudeProjects/iOS_Pixel5}
+. "$(dirname "$(readlink -f "$0")")/pf-env.sh"
 PA=${PA:-$HOME/bin/pa}
 REMOTE_SCRIPT=/var/tmp/pwr-drain-phone.sh
 REMOTE_PID=/var/tmp/pwr-drain.pid

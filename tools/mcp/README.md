@@ -5,7 +5,7 @@ Unified OAuth 2.1 Streamable HTTP MCP server for `iOS_Pixel5`. It exposes `redfi
 ## Quick Start
 
 ### GUI Launcher (Windows, saves settings)
-Double-click `D:\ClaudeProjects\iOS_Pixel5\Launch-Redfin-MCP.cmd` (it runs `launcher_gui.pyw` from this folder).
+Double-click `<PF>\Launch-Redfin-MCP.cmd` (it runs `launcher_gui.pyw` from this folder).
 Settings (mode, host/port, public URL, allowed hosts, tunnel name, passphrase, extra roots, stateless/JSON toggles) are saved automatically to `%APPDATA%\redfin-mcp\launcher_settings.json`.
 
 ### Localhost only
@@ -51,9 +51,9 @@ For a permanent named Cloudflare Tunnel:
 | `REDFIN_MCP_EXTRA_ROOTS` | empty | Optional extra roots: `name1=/path1,name2=/path2` |
 | `REDFIN_MCP_STATIC_CLIENTS` | empty | JSON array of static OAuth client definitions |
 | `REDFIN_MCP_STATE_DIR` | `~/.config/redfin-mcp` | Directory for `oauth_state.json`, `static_clients.json`, `secret.txt` |
-| `REDFIN_MCP_JOBS_DIR` | `/mnt/d/ClaudeProjects/iOS_Pixel5/logs/mcp-jobs` | Background job logs and persistent `jobs.json` |
-| `REDFIN_MCP_OUT_DIR` | `/mnt/d/ClaudeProjects/iOS_Pixel5/logs/mcp-out` | Full outputs saved when tool responses are truncated |
-| `REDFIN_MCP_AUDIT_LOG` | `/mnt/d/ClaudeProjects/iOS_Pixel5/logs/mcp-audit.jsonl` | Tool call audit trail |
+| `REDFIN_MCP_JOBS_DIR` | `$PF/logs/mcp-jobs` | Background job logs and persistent `jobs.json` |
+| `REDFIN_MCP_OUT_DIR` | `$PF/logs/mcp-out` | Full outputs saved when tool responses are truncated |
+| `REDFIN_MCP_AUDIT_LOG` | `$PF/logs/mcp-audit.jsonl` | Tool call audit trail |
 
 ## Tools & Resources
 

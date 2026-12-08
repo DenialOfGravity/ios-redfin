@@ -2,7 +2,7 @@
 # 2026-10-28: raw backup of the iOS root (first 16 GiB of userdata) from TWRP before growing it,
 # then fsck of the copy, then back to fastboot. Read-only on the phone. Run in WSL (via build-diag).
 set -uo pipefail
-P=/mnt/d/ClaudeProjects/iOS_Pixel5
+. "$(dirname "$(readlink -f "$0")")/pf-env.sh"
 FB=/mnt/c/platform-tools/fastboot.exe; ADB=/mnt/c/platform-tools/adb.exe
 D=/mnt/d/redfin-backup; OUT=$D/iosroot-pregrow-20261028.img
 PART=/dev/block/sda19; SIZE=17179869184

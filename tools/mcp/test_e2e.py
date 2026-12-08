@@ -27,7 +27,10 @@ AUTH_SECRET = "test-passphrase-redfin-e2e"
 SERVER_SCRIPT = str(Path(__file__).resolve().parent / "server.py")
 # scratch inside the pf root (the workspace), independent of where this checkout lives
 SCRATCH_REL = "scratch/mcp-e2e"
-SCRATCH_ABS = Path(os.environ.get("REDFIN_PF_ROOT", "/mnt/d/ClaudeProjects/iOS_Pixel5")) / SCRATCH_REL
+import sys as _sys
+_sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "agent"))
+from pf_env import get_pf as _get_pf
+SCRATCH_ABS = Path(_get_pf()) / SCRATCH_REL
 
 PNG_1X1_BYTES = base64.b64decode(
     "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="

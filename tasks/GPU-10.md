@@ -18,7 +18,7 @@
 Read [docs/redfin/gpu-perf-guide.md](../docs/redfin/gpu-perf-guide.md) before starting. Use the fast iteration ladder
 instead of jumping straight to `abshots.sh` or `fpsbench`:
 
-1. **Zero-phone shader check (WSL, ~0.4 s):** `tools/agent/prof/ir3sweep.sh --tsv /mnt/d/ClaudeProjects/iOS_Pixel5/research/ca-metallib/default.metallib` + `ir3sweep-diff.py` before/after any AIR/NIR/ir3 compiler change.
+1. **Zero-phone shader check (WSL, ~0.4 s):** `tools/agent/prof/ir3sweep.sh --tsv $PF/research/ca-metallib/default.metallib` + `ir3sweep-diff.py` before/after any AIR/NIR/ir3 compiler change.
 2. **2-second pixel regression gate (phone, 0 `backboardd` restarts):** `tools/agent/prof/mosaic.sh "HM_..."` (16 cells, 64-bit FNV-1a checksums).
 3. **Thread QoS / CPU profiling (phone):** `tprobe -t backboardd` and `tsample backboardd 200 4000 | tools/agent/prof/tsample-top.py` (sources in `phone/tools/tprobe.c`, `tsample.c`; built by `phone/tools/build.sh`).
 4. **HW counters & texture matrix:** `tools/agent/prof/perfrun.sh`, `tools/agent/prof/texmatrix.sh`.

@@ -4,7 +4,9 @@ cut to 300 chars) and the path when anything was cut. The head streams live. FIL
 import collections, os, sys
 
 path, mx = sys.argv[1], int(sys.argv[2])
-shown = path.replace('/mnt/d/ClaudeProjects/iOS_Pixel5/', '')
+import os as _os, sys as _sys; _sys.path.insert(0, _os.path.dirname(_os.path.realpath(__file__)))
+from pf_env import get_pf as _get_pf
+shown = path.replace(_get_pf().rstrip('/') + '/', '')
 head_n = mx // 2
 tail = collections.deque(maxlen=mx - head_n)
 n = 0

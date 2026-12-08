@@ -28,7 +28,9 @@ Output over CTX_MAX (60) lines is cut; the full text goes to logs/ctx-out/ (path
 import os, re, subprocess, sys, hashlib, json, fnmatch, time
 
 REPO = os.path.expanduser(os.environ.get('CTX_REPO', '~/ios-redfin'))
-PF = os.environ.get('PF') or os.environ.get('P') or '/mnt/d/ClaudeProjects/iOS_Pixel5'
+import os as _os, sys as _sys; _sys.path.insert(0, _os.path.dirname(_os.path.realpath(__file__)))
+from pf_env import get_pf
+PF = get_pf()
 CACHE = os.path.expanduser('~/.cache/ctx')
 MAXL = int(os.environ.get('CTX_MAX', '60'))
 ALIASES = {'int': 'origin/redfin-int', 'xnu': 'origin/xnu-main'}

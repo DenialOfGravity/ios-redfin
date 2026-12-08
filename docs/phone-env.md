@@ -17,7 +17,7 @@ Quick reference for working on the Pixel 5 (`redfin`) without trial-and-error. E
 ## High-friction `pa` & host-boundary notes
 
 - **Lease naming:** Always pass `--agent <name>` (`pa start <TASK> --agent <you>`) along with `PA_ACTOR=<TASK>/<you>`; omitting `--agent` registers the OS username and triggers holder-mismatch notes.
-- **`pa pull REMOTE LOCAL`:** `LOCAL` must be inside `$PF` (`/mnt/d/ClaudeProjects/iOS_Pixel5`, e.g. `scratch/...`), never `/tmp/...`.
+- **`pa pull REMOTE LOCAL`:** `LOCAL` must be inside `$PF` (configured via `~/.config/ios-redfin/env`, e.g. `scratch/...`), never `/tmp/...`.
 - **`pa shot` and UBWC:** When `HM_UBWC_DISPLAY=1` + `sweetubwc=2` are active, `mdp-layers.py` reports `NOT READ: UBWC-compressed` and draws a hatched frame. Toggling UBWC off requires editing `/var/local/hmetal/env` and restarting `backboardd` (which resets the current app UI). Do not burn a wake+shot cycle expecting pixels on UBWC screens; use `oslog`/`pa snap` instead. *(Future improvement: host-side Adreno UBWC 3.0 decoding in `tools/agent/mdp-layers.py`, which already dumps `SRC0` data + `SRC2` metadata.)*
 - **Cold boot from flashed slot (`pa flash-boot`):** USB Ethernet may stay `Persisted` in `usbipd` after a normal boot (`docs/learnings/usb.md`). Use `PA_LINK=wifi` or `pa attach`, and check `$PF/logs/phonelog-observe.log` to confirm boot verification.
 - **State diffs:** `python3 tools/agent/state.py diff` groups >12 `temp` or `unexpected` items by directory to keep output compact; pass `--verbose` or `--json` when you need every path.

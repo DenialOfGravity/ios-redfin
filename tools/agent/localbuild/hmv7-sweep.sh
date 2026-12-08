@@ -1,6 +1,6 @@
 #!/bin/bash
 # hmv7 (throwaway): compile CA's fixed_frag_lph_cpf A2Xghfc variant for the A620 on the host, with ir3's listing
-P=/mnt/d/ClaudeProjects/iOS_Pixel5; O=$P/logs/hmetal/hmv7; BR=$HOME/redfin-build
+. "$(dirname "$(readlink -f "$0")")/../pf-env.sh"; O=$P/logs/hmetal/hmv7; BR=$HOME/redfin-build
 exec > $O/sweep.log 2>&1
 set -x
 set -a; . $BR/work/hmesa/mesa/hmesa.env; set +a

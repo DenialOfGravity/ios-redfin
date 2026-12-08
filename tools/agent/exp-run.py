@@ -61,7 +61,9 @@ import subprocess
 import sys
 import time
 
-P = os.environ.get('P') or '/mnt/d/ClaudeProjects/iOS_Pixel5'  # the workspace (the tools live in the repo since 2026-11-30)
+import os as _os, sys as _sys; _sys.path.insert(0, _os.path.dirname(_os.path.realpath(__file__)))
+from pf_env import get_pf
+P = get_pf()  # the workspace (the tools live in the repo since 2026-11-30)
 TOOLS = os.path.dirname(os.path.realpath(__file__))
 PHONE = os.environ.get('PHONE_IP', '192.168.7.2')
 KEY = os.path.expanduser('~/.ssh/redfin-claude')

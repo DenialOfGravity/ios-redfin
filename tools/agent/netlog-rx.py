@@ -12,7 +12,9 @@ import argparse, datetime, json, os, re, signal, socket, sys, time
 
 ap = argparse.ArgumentParser()
 ap.add_argument('--port', type=int, default=6666)
-ap.add_argument('--dir', default='/mnt/d/ClaudeProjects/iOS_Pixel5/logs')
+import os as _os, sys as _sys; _sys.path.insert(0, _os.path.dirname(_os.path.realpath(__file__)))
+from pf_env import get_pf as _get_pf
+ap.add_argument('--dir', default=os.path.join(_get_pf(), 'logs'))
 a = ap.parse_args()
 
 os.makedirs(a.dir, exist_ok=True)
