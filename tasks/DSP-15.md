@@ -2,8 +2,8 @@
 
 | | |
 |---|---|
-| State | todo |
-| Owner | unassigned |
+| State | doing |
+| Owner | DSP-15/mcp |
 | Branch | `task/DSP-15` (worktree `~/wt/DSP-15`) |
 | Priority | tier 2 of 4 |
 | Value / complexity | 4/5 (CC/NC and every landscape frame lose ~10 ms of GPU) / 4/5 |
@@ -64,4 +64,4 @@ commit turn, the HM_ROTFIX reverse turn and the flush-before-sampling path once 
 - A CoreAnimation pass that reads its own render target's surface while drawing it (needs a design decision).
 
 ## Result log
-
+- 2026-12-08 17:39 DSP-15/mcp [rsv05c (68A93C14)]: Starting DSP-15: created worktree ~/wt/DSP-15 on task/DSP-15; auditing turned-texture path (plugin.py, render.cpp, compiler.cpp) and designing direct rotated rasterization.
