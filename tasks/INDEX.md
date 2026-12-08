@@ -3,12 +3,11 @@
 Generated from the task files by `pa tasks` tooling (track.py index) on every state change: do not edit it.
 The task file is the truth. Live view with activity and STALE flags: `pa tasks` (`--all` for done ones).
 
-## doing (3)
+## doing (2)
 
 | Task | Title | Owner | Priority | Value / complexity | Phone | Owner needed | Depends on |
 |---|---|---|---|---|---|---|---|
 | [SYS-02](SYS-02.md) | Root-cause the spontaneous resets | mcp | tier 2 of 4 | 5/5 / 4/5 | light | no | SYS-01 (helps, not required) |
-| [MED-04d](MED-04d.md) | Camera back end M3: IPE hardware IQ & live camera pipeline | MED-04d/antigravity | tier 3 of 4 | 4/5 / 5/5 | heavy | yes (visual photo/video quality A/B sign-off) | MED-04c (done) |
 | [HK-03](HK-03.md) | Agent tooling: cut shell bypass and context use (redfin-mcp fixes, Claude ctx nudges) | HK-03/claude | - | 3/5 / 2/5 | none | restart of the running MCP server after merge | nothing |
 
 ## blocked (1)
@@ -61,7 +60,7 @@ The task file is the truth. Live view with activity and STALE flags: `pa tasks` 
 | [TEL-10](TEL-10.md) | VoLTE / Wi-Fi calling research | unassigned | tier 4 of 4 | 2/5 / 5/5 | none | no | nothing |
 | [TEL-11](TEL-11.md) | Mobile data activation retry storm (CommCenter ~290 % CPU, phone at 75-78 °C) | unassigned | - | 5 / 3 | light (read-only diagnosis first; one owner action) | yes: toggle Cellular Data off/on once (step 1); confirm the SIM's data plan still has allowance | nothing |
 
-## done (68)
+## done (69)
 
 | Task | Title | Owner | Priority | Value / complexity | Phone | Owner needed | Depends on |
 |---|---|---|---|---|---|---|---|
@@ -116,6 +115,7 @@ The task file is the truth. Live view with activity and STALE flags: `pa tasks` 
 | [GPU-19](GPU-19.md) | Live triage of GPU-17 sweep: 30 compiler aborts, failing and spilling shaders that real apps reach | unassigned | tier 3 of 4 | 3/5 (turns GPU-17's 1,716 failures / 3,324 spills into the short list that real apps hit; finds compiler aborts) / 2/5 | light (pull current HakiosMetal logs, cache entries and traces; optional klog greps while opening Maps / Notes / passcode UI) | no | GPU-17 (sweep data in `$P/research/gpu17/`) |
 | [KMV-10](KMV-10.md) | Remove dead SweetFPS.dylib hooks (SweetCell/SweetCT/SweetPIN, SweetHUD boot-apply spawn) | KMV-10/antigravity | tier 3 of 4 | 2/5 (less code injected into SpringBoard, one useless process spawn per boot) / 1/5 | light (SweetFPS overlay + SpringBoard restart, cellular / SIM PIN / HUD check) | no | KMV-08 (merged: boot sysctls are kernel defaults) |
 | [MED-04b](MED-04b.md) | Camera back end M1: ICP alive | MED-04b/antigravity | tier 3 of 4 | 4/5 / 5/5 | heavy | no | MED-04a |
+| [MED-04d](MED-04d.md) | Camera back end M3: IPE hardware IQ & live camera pipeline | MED-04d/antigravity | tier 3 of 4 | 4/5 / 5/5 | heavy | yes (visual photo/video quality A/B sign-off) | MED-04c (done) |
 | [MED-06](MED-06.md) | Speaker sound quality (tuning / CS35L41 DSP) | antigravity | tier 3 of 4 | 3/5 / 4/5 | light | Owner listening tests (Phase 1 A/B sweep + Phase 3/4 sign-off). | nothing |
 | [SEN-02](SEN-02.md) | True Tone feasibility | unassigned | tier 3 of 4 | 2/5 / 3/5 | light | no | SEN-01 |
 | [SYS-05](SYS-05.md) | Design: booting the kernel without the PC | unassigned | tier 3 of 4 | 4/5 / 4/5 | none | Owner decision required before ANY implementation (safety rule: boot images RAM-only). | nothing |
