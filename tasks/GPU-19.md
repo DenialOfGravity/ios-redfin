@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| State | todo |
+| State | done |
 | Owner | unassigned |
 | Branch | `task/GPU-19` (worktree `~/wt/GPU-19`) |
 | Priority | tier 3 of 4 |
@@ -99,3 +99,4 @@ with numbers (draws, spills, waves before/after).
 
 
   - **Verification:** `pa build hmesa` (`task_GPU-19-a39d4ee862`: 59/59 A635 fixtures identical) and `hmetal-mesa` (host `424/424` A635 + `424/424` A620, `17/17` transport, `218/218` e2e with 19 skipped) passed. On phone (`HM_GMEM=0/2/auto`), `mosaic.sh` passed `16/16` against `main` golden and Settings, Maps, and Spotify launched with 0 crashes.
+- 2026-12-08 03:10 GPU-19/antigravity [rmed04d3 (66D6A8E3)]: merged: 335b4422 (task/GPU-19 a961389b -> main; 0/30 aborts, live spill triage verified host 424/424 + phone mosaic 16/16)
