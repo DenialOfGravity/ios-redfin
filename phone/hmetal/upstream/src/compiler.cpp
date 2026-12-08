@@ -1511,7 +1511,7 @@ bool rotateFragCoord(nir_builder* b, nir_intrinsic_instr* intr, void* data) {
     nir_def* fc = &intr->def;
     nir_def* x = nir_channel(b, fc, 0);
     nir_def* y = nir_channel(b, fc, 1);
-    nir_def* sz = nir_load_frag_size_ir3(b, nir_imm_int(b, 0));
+    nir_def* sz = nir_load_frag_size_ir3(b, nir_imm_int(b, 0), 0);
     nir_def* ws = nir_channel(b, sz, 0);
     nir_def* hs = nir_channel(b, sz, 1);
     nir_def* comps[4] = {};
