@@ -234,6 +234,10 @@ static int icp_wait_chan;
 static int icp_mode = 1;                /* kern.sweet_icp: 0=off, 1=probe+idle (default), 2=alive */
 static int icp_use_irq = 1;             /* kern.sweet_icp_irq: 1=SPI 463 wakeup, 0=poll */
 static int icp_dbg_mask = 0x1e;         /* kern.sweet_icp_dbg: MEDIUM|HIGH|ERROR|FATAL */
+static int icp_pipe_mode = 0;           /* MED-04d: 0=IFE-only, 1=IFE->IPE IQ, 2=IFE->IPE 1:1 bypass */
+static int icp_iq_mask = 0x3;           /* MED-04d: bit0=CST12 1:1, bit1=ASF30, bit2=ANR10, bit3=CE12 */
+static int icp_sharp_strength = 35;     /* MED-04d: ASF30 sharpening strength 0..100 */
+static int icp_nr_strength = 35;        /* MED-04d: noise-coring / ANR strength 0..100 */
 
 static struct {
 	/* MMIO */
@@ -281,7 +285,8 @@ static struct {
 	bool ping_ok;
 	char status[192];
 	char m2_status[256];
-} icp = { .cb = -1, .status = "state=idle", .m2_status = "state=idle" };
+	char pipe_status[256];
+} icp = { .cb = -1, .status = "state=idle", .m2_status = "state=idle", .pipe_status = "" };
 
 /* ---- MMIO & time helpers ---- */
 static inline uint32_t
@@ -807,6 +812,47 @@ icp_smmu_unmap_range(uint32_t iova, uint32_t len)
 	}
 }
 
+static int __unused
+icp_smmu_map_phys(uint32_t iova, uint64_t pa, uint32_t len, bool priv)
+{
+	if (!icp.l2_tbl.va || !pa || !len || ((iova | (uint32_t)pa | len) & 0xfffu) ||
+	    (uint64_t)iova + len > 0x40000000ULL) {
+		return EINVAL;
+	}
+	uint64_t *l2 = (uint64_t *)icp.l2_tbl.va;
+	uint64_t attr = priv ? ICP_SMMU_PTE_PRIV : ICP_SMMU_PTE_DATA;
+	uint32_t o = 0;
+	while (o < len) {
+		uint32_t a = iova + o;
+		uint32_t i2 = a >> 21;
+		uint32_t run = 0x200000u - (a & 0x1fffffu);
+		if (run > len - o) {
+			run = len - o;
+		}
+		if (!icp.l3_tbl[i2].va) {
+			int err = icp_smmu_alloc_tbl(&icp.l3_tbl[i2].va, &icp.l3_tbl[i2].pa);
+			if (err != 0) {
+				return err;
+			}
+			l2[i2] = icp.l3_tbl[i2].pa | 3ULL;
+			clean_dcache((vm_offset_t)&l2[i2], 8u, FALSE);
+		}
+		uint64_t *l3 = (uint64_t *)icp.l3_tbl[i2].va;
+		uint32_t first = (a >> 12) & 0x1ffu;
+		uint32_t npg = run >> 12;
+		for (uint32_t k = 0; k < npg; k++) {
+			l3[first + k] = (pa + (uint64_t)o + ((uint64_t)k << 12)) | attr;
+		}
+		clean_dcache((vm_offset_t)&l3[first], npg * 8u, FALSE);
+		o += run;
+	}
+	__builtin_arm_dsb(0xb);
+	if (icp.smmu_on) {
+		icp_smmu_tlb_flush();
+	}
+	return 0;
+}
+
 static int
 icp_smmu_map_kbuf(uint32_t iova, struct icp_kbuf *b, bool priv)
 {
@@ -1178,18 +1224,20 @@ icp_drain_dbg(void)
 		}
 		if (dbuf[i + 1u] == HFI_MSG_SYS_DEBUG) {
 			icp.dbg_lines++;
-			/* Log only first few to avoid klog spam */
-			if (icp.dbg_lines <= 8u) {
-				char t[160];
-				uint32_t len = (sz - 6u) * 4u;
-				if (len >= sizeof(t)) {
-					len = sizeof(t) - 1u;
-				}
-				memcpy(t, &dbuf[i + 6u], len);
-				t[len] = '\0';
-				for (char *p = t + strlen(t); p > t && (p[-1] == '\n' || p[-1] == '\r'); p--) {
-					p[-1] = '\0';
-				}
+			char t[160];
+			uint32_t len = (sz - 6u) * 4u;
+			if (len >= sizeof(t)) {
+				len = sizeof(t) - 1u;
+			}
+			memcpy(t, &dbuf[i + 6u], len);
+			t[len] = '\0';
+			for (char *p = t + strlen(t); p > t && (p[-1] == '\n' || p[-1] == '\r'); p--) {
+				p[-1] = '\0';
+			}
+			bool is_err = (strnstr(t, "CICP_FW_E", sizeof(t)) != NULL || strnstr(t, "CICP_FW_F", sizeof(t)) != NULL ||
+			    strnstr(t, "CDM", sizeof(t)) != NULL || strnstr(t, "Timeout", sizeof(t)) != NULL || strnstr(t, "Hang", sizeof(t)) != NULL);
+			uint32_t lim = (icp_dbg_mask > 0x1e) ? 64u : 8u;
+			if (icp.dbg_lines <= lim || (is_err && icp.dbg_lines <= 64u)) {
 				ICP_SAY("fw: %s\n", t);
 			}
 		}
@@ -1410,6 +1458,10 @@ icp_teardown_locked(void)
 	icp_power_down();
 	icp_bufs_free();
 	icp.alive = false;
+	snprintf(icp.status, sizeof(icp.status),
+	    "state=idle fw=%#x hw=%#x ping=%s handle=%#x irqs=%u cb=%d faults=%u runs=%u",
+	    icp.fw_ver, icp.hw_ver, icp.ping_ok ? "ok" : "no", icp.last_handle,
+	    icp.last_irqs, icp.cb, icp.last_faults, icp.runs);
 }
 
 /* Bring ICP up through SYS_INIT + PING + CREATE_HANDLE(IPE_NON_RT).
@@ -1745,6 +1797,9 @@ sysctl_sweet_icp SYSCTL_HANDLER_ARGS
 		return EINVAL;
 	}
 	lck_mtx_lock(&sweet_icp_lock);
+#if defined(SWEET_ICP_HAVE_IPE_M3)
+	icp_pipe_stop_locked();
+#endif
 	icp_mode = val;
 	if (val == 0) {
 		if (icp.alive) {
@@ -1800,22 +1855,25 @@ sysctl_sweet_icp_m2 SYSCTL_HANDLER_ARGS
 	if (err != 0 || !changed) {
 		return err;
 	}
-	if (val < 1 || val > 2) {
+	if (val < 1 || val > 3) {
 		return EINVAL;
 	}
 #if defined(SWEET_ICP_HAVE_IPE)
 	lck_mtx_lock(&sweet_icp_lock);
+#if defined(SWEET_ICP_HAVE_IPE_M3)
+	icp_pipe_stop_locked();
+#endif
 	err = icp_m2_selftest_locked(val);
 	lck_mtx_unlock(&sweet_icp_lock);
 	return err;
 #else
-	ICP_SAY("M2 self-test requires private/camera IPE overlay (not built)\n");
+	ICP_SAY("M2/M3 self-test requires private/camera IPE overlay (not built)\n");
 	return ENOTSUP;
 #endif
 }
 SYSCTL_PROC(_kern, OID_AUTO, sweet_icp_m2, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED,
     0, 0, sysctl_sweet_icp_m2, "I",
-    "MED-04c: Titan 175 IPE M2 self-test (1=1080p copy + 2x downscale, 2=dual DISPLAY+VIDEO)");
+    "MED-04c/d: Titan 175 IPE self-test (1=M2 copy+scale, 2=M2 dual, 3=M3 1:1+IQ+live-res)");
 
 static int
 sysctl_sweet_icp_m2_state SYSCTL_HANDLER_ARGS
@@ -1829,7 +1887,118 @@ sysctl_sweet_icp_m2_state SYSCTL_HANDLER_ARGS
 }
 SYSCTL_PROC(_kern, OID_AUTO, sweet_icp_m2_state, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED,
     0, 0, sysctl_sweet_icp_m2_state, "A",
-    "MED-04c: Titan 175 IPE M2 self-test result");
+    "MED-04c/d: Titan 175 IPE self-test result");
+
+/* ---- Live IFE -> IPE pipeline hooks & sysctls (MED-04d) ---- */
+int sweet_icp_pipe_enabled(void);
+int sweet_icp_pipe_process(uint64_t in_pa, uint32_t w, uint32_t h, uint32_t stride,
+    uint32_t uv_off, uint32_t gain_q8, uint8_t **out_kva, uint32_t *out_bytes);
+void sweet_icp_pipe_release(void);
+void sweet_icp_pipe_stop(void);
+
+int
+sweet_icp_pipe_enabled(void)
+{
+#if defined(SWEET_ICP_HAVE_IPE_M3)
+	return icp_pipe_mode > 0;
+#else
+	return 0;
+#endif
+}
+
+int
+sweet_icp_pipe_process(uint64_t in_pa, uint32_t w, uint32_t h, uint32_t stride,
+    uint32_t uv_off, uint32_t gain_q8, uint8_t **out_kva, uint32_t *out_bytes)
+{
+#if defined(SWEET_ICP_HAVE_IPE_M3)
+	if (icp_pipe_mode <= 0) {
+		return ENOTSUP;
+	}
+	lck_mtx_lock(&sweet_icp_lock);
+	int err = icp_pipe_process_locked(in_pa, w, h, stride, uv_off, gain_q8, out_kva, out_bytes);
+	if (err != 0) {
+		lck_mtx_unlock(&sweet_icp_lock);
+	}
+	/* On success, caller MUST call sweet_icp_pipe_release() after copying *out_kva */
+	return err;
+#else
+	(void)in_pa; (void)w; (void)h; (void)stride; (void)uv_off; (void)gain_q8;
+	(void)out_kva; (void)out_bytes;
+	return ENOTSUP;
+#endif
+}
+
+void
+sweet_icp_pipe_release(void)
+{
+#if defined(SWEET_ICP_HAVE_IPE_M3)
+	lck_mtx_unlock(&sweet_icp_lock);
+#endif
+}
+
+void
+sweet_icp_pipe_stop(void)
+{
+#if defined(SWEET_ICP_HAVE_IPE_M3)
+	lck_mtx_lock(&sweet_icp_lock);
+	icp_pipe_stop_locked();
+	lck_mtx_unlock(&sweet_icp_lock);
+#endif
+}
+
+static int
+sysctl_sweet_icp_pipe SYSCTL_HANDLER_ARGS
+{
+#pragma unused(oidp, arg1, arg2)
+	int val = icp_pipe_mode, changed = 0;
+	int err = sysctl_io_number(req, val, sizeof(val), &val, &changed);
+	if (err != 0 || !changed) {
+		return err;
+	}
+	if (val < 0 || val > 2) {
+		return EINVAL;
+	}
+	lck_mtx_lock(&sweet_icp_lock);
+	icp_pipe_mode = val;
+#if defined(SWEET_ICP_HAVE_IPE_M3)
+	if (val == 0) {
+		icp_pipe_stop_locked();
+	} else {
+		icp_pipe_update_status_locked();
+	}
+#endif
+	lck_mtx_unlock(&sweet_icp_lock);
+	return 0;
+}
+SYSCTL_PROC(_kern, OID_AUTO, sweet_icp_pipe, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED,
+    0, 0, sysctl_sweet_icp_pipe, "I",
+    "MED-04d: live IFE->IPE pipeline (0=IFE-only, 1=IFE+IPE IQ, 2=IFE+IPE 1:1 bypass)");
+
+static int
+sysctl_sweet_icp_pipe_state SYSCTL_HANDLER_ARGS
+{
+#pragma unused(oidp, arg1, arg2)
+	char buf[256];
+	lck_mtx_lock(&sweet_icp_lock);
+	if (icp.pipe_status[0]) {
+		strlcpy(buf, icp.pipe_status, sizeof(buf));
+	} else {
+		snprintf(buf, sizeof(buf), "pipe=%d active=0 frames=0 errs=0 iq=%#x sharp=%d nr=%d",
+		    icp_pipe_mode, icp_iq_mask, icp_sharp_strength, icp_nr_strength);
+	}
+	lck_mtx_unlock(&sweet_icp_lock);
+	return SYSCTL_OUT(req, buf, strlen(buf) + 1);
+}
+SYSCTL_PROC(_kern, OID_AUTO, sweet_icp_pipe_state, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED,
+    0, 0, sysctl_sweet_icp_pipe_state, "A",
+    "MED-04d: live IFE->IPE pipeline stats");
+
+SYSCTL_INT(_kern, OID_AUTO, sweet_icp_iq, CTLFLAG_RW | CTLFLAG_LOCKED,
+    &icp_iq_mask, 0, "MED-04d: IPE IQ bitmask (bit0=CST12, bit1=ASF30, bit2=ANR10, bit3=CE12)");
+SYSCTL_INT(_kern, OID_AUTO, sweet_icp_sharp, CTLFLAG_RW | CTLFLAG_LOCKED,
+    &icp_sharp_strength, 0, "MED-04d: IPE ASF30 sharpening strength (0..100)");
+SYSCTL_INT(_kern, OID_AUTO, sweet_icp_nr, CTLFLAG_RW | CTLFLAG_LOCKED,
+    &icp_nr_strength, 0, "MED-04d: IPE noise-coring / ANR strength (0..100)");
 
 /* ---- Boot self-test thread (runs when kern.sweet_icp default >= 1) ---- */
 static void
