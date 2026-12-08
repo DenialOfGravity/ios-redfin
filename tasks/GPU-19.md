@@ -76,3 +76,26 @@ with numbers (draws, spills, waves before/after).
 
 ## Result log
 
+- 2026-12-08 GPU-19/antigravity: Live triage & 30-abort elimination (details and per-shader TSVs kept out of git in `$P/research/gpu19/`).
+  - **Step 1 (30 GPU-17 aborts -> 0 aborts across all 1,551 functions of the 11 libraries):**
+    - Compilation runs in-process inside callers of `HakiosMetal.framework`, so any `abort()`/`SIGSEGV` crashes the process if reached. None of the 30 GPU-17 aborts appear in the live phone cache (499 unique stage names, 13,931 `.stage` files) or live pipeline logs.
+    - Root-caused and fixed 8 distinct causes across `phone/hmetal/mesa/air/` (`air_to_nir.c`, `air_intrinsics.c`) and two new ir3/NIR Mesa patches (`ir3-cf-conv-width.patch`, `ir3-phi-precision-width.patch`):
+      1. `air_to_nir.c` `param_glsl_type` mapped 1-bit/8-bit returns to 32-bit `GLSL_TYPE_UINT` -> fixed with `GLSL_TYPE_BOOL` / `GLSL_TYPE_UINT8` (11 shaders).
+      2. `air_to_nir.c` skipped `nir_lower_returns` in calleeless entrypoints -> moved unconditionally after `nir_lower_goto_ifs` (1 shader).
+      3. `air_to_nir.c` `stage_in` / `vertex_input` / `fragment_input` in compute shaders -> cleanly refused before ir3 (9 shaders).
+      4. `air_to_nir.c` `make_io_var` / `emit_return` width mismatch on `VARYING_SLOT_LAYER` / `VIEWPORT` and sub-32 integer outputs -> fixed integer widening (`b2iN`/`u2uN`) (1 shader).
+      5. `air_to_nir.c` 9-element vector constants/ops (`air_nir_vec_valid`) -> cleanly refused before `nir_op_vec` asserts (1 shader).
+      6. `air_intrinsics.c` sub-32 `ctz`/`popcount`/`clz` -> widened to/from 32-bit NIR ops (1 shader).
+      7. `ir3_cf.c` (`ir3-cf-conv-width.patch`) `all_uses_safe_conv` -> require all `OPC_MOV` uses of `conv_src` to agree on `is_half` (2 shaders).
+      8. `nir_opt_phi_precision.c` (`ir3-phi-precision-width.patch`) -> handle `bit_size == 8` with `nir_i2iN` instead of hardcoding `nir_i2i16` (3 shaders).
+      (1 remaining `sig=11` from GPU-17 was already cleanly refused at head.)
+    - Re-sweep result on all 30: **19 `ok`, 11 cleanly refused, 0 aborts** across all 1,551 shaders in those 11 libraries. Added 4 synthetic LLVM IR regression tests (`ctz_i16_id.ll`, `ret_jump_id.ll`, `cs_stagein_id.ll`, `vec9_const_id.ll`) to `compiler_test.cpp`. Host `make test MESA=1`: **424 tests, 0 failed checks** on both `a635` and `a620`.
+  - **Step 2 & 3 (Live-hit intersection & failure verdicts):**
+    - Collected 63 `.hmt` traces (3.75M QuartzCore FS draws across 15 FS names), live phone logs (`45,216` lines, 145 unique functions across backboardd, Maps, Notes, Settings, Fitness, mediaserverd, chronod), and all `13,931` phone `.stage` cache blobs (`499` unique stage names).
+    - Intersection with GPU-17 failures found only **4** names failing in default-constant `ir3sweep`: 3 of the 4 already compile `ok` on phone when specialized with real function constants (`288`, `6`, `79` cached `.stage` variants respectively), leaving **1** camera compute/fragment shader hitting unsupported argument-buffer pointer indirection + **1** depth-effect compute shader addressing texture slot 18 (past A620's 16-slot bindful TP table) as intentional/scoped refusals. Maps' `clipDistance` array outputs (13 VS) and SSAO multi-sampler prefetch (1 FS) + passcode UI's 7 tessellation shaders were not hit in active phone pipelines and remain scoped to feature tasks (`clipDistance` / tessellation / >16 textures).
+  - **Step 4 (Spills after specialization on real phone cache):**
+    - On the phone (`HM_SCRATCH_FOLD=1` + `hakios_metal_program_specialize` `KnownBuffer` + `compileStageFresh` no-preamble fallback), **all RenderBox fragment shaders**, **all VectorKit fragment shaders**, **VideoToolbox fragment shaders**, and **QuartzCore fragment shaders have 0 spilling variants (`pvtmem = 0`)** in `/var/local/hmetal/cache` despite `512`-`1536` B `pvtmem` reported under unspecialized default constants in `ir3sweep`.
+    - Only **25 of 499** cached stage names have `pvtmem = 512`, and ALL 25 have `max_freg <= 32` vec4s (well under A620's 48-vec4 register budget): inspecting disassembly (`disraw`) confirmed these `stp`/`ldp` instructions come from dynamically indexed `AIR_OP_ALLOCA` local scratch structs (e.g. RenderBox's main vertex shader and two small camera/poster vertex shaders), **not** ir3 register-allocator pressure spilling.
+
+
+  - **Verification:** `pa build hmesa` (`task_GPU-19-a39d4ee862`: 59/59 A635 fixtures identical) and `hmetal-mesa` (host `424/424` A635 + `424/424` A620, `17/17` transport, `218/218` e2e with 19 skipped) passed. On phone (`HM_GMEM=0/2/auto`), `mosaic.sh` passed `16/16` against `main` golden and Settings, Maps, and Spotify launched with 0 crashes.

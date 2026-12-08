@@ -586,6 +586,12 @@ air_nir_components(const struct air_type *t)
    return t->kind == AIR_TYPE_VECTOR ? t->count : 1;
 }
 
+static bool
+air_nir_vec_valid(unsigned n)
+{
+   return n == 1 || n == 2 || n == 3 || n == 4 || n == 5 || n == 8 || n == 16;
+}
+
 /* The glsl type a NIR function parameter needs to carry a value of this AIR
  * type, matching what air_nir_bit_size and air_nir_components say the def will
  * be. NIR tracks a value's real type by use, so the only thing that has to be
@@ -595,9 +601,12 @@ static const struct glsl_type *
 param_glsl_type(struct air_ctx *c, const struct air_type *t)
 {
    unsigned bits = air_nir_bit_size(c, t);
-   return glsl_vector_type(bits == 16 ? GLSL_TYPE_FLOAT16 :
-                           bits == 64 ? GLSL_TYPE_UINT64 : GLSL_TYPE_UINT,
-                           air_nir_components(t));
+   enum glsl_base_type base =
+      bits == 1  ? GLSL_TYPE_BOOL :
+      bits == 8  ? GLSL_TYPE_UINT8 :
+      bits == 16 ? GLSL_TYPE_FLOAT16 :
+      bits == 64 ? GLSL_TYPE_UINT64 : GLSL_TYPE_UINT;
+   return glsl_vector_type(base, air_nir_components(t));
 }
 
 /* Whether a struct member is a number this frontend can hand through a
@@ -759,6 +768,8 @@ air_constant_val(struct air_ctx *c, const struct air_constant *k)
          }
          return v;
       }
+      if (t->kind == AIR_TYPE_VECTOR && !air_nir_vec_valid(t->count))
+         return air_error(c, "instruction: a vector constant of %u elements", (unsigned)t->count), NULL;
       return air_val_ssa(c, nir_imm_zero(&c->b, air_nir_components(t), air_narrow_bits(c, t)));
 
    case AIR_CONST_UNDEF:
@@ -773,12 +784,14 @@ air_constant_val(struct air_ctx *c, const struct air_constant *k)
          struct air_ptr p = { .class = AIR_PTR_NONE, .pointee = t->elem };
          return air_val_ptr(c, p);
       }
+      if (t->kind == AIR_TYPE_VECTOR && !air_nir_vec_valid(t->count))
+         return air_error(c, "instruction: a vector constant of %u elements", (unsigned)t->count), NULL;
       return air_val_ssa(c, nir_undef(&c->b, air_nir_components(t), air_narrow_bits(c, t)));
 
    case AIR_CONST_AGGREGATE: {
       if (t->kind == AIR_TYPE_VECTOR) {
          nir_def *comps[NIR_MAX_VEC_COMPONENTS];
-         if (k->num_elems > NIR_MAX_VEC_COMPONENTS)
+         if (!air_nir_vec_valid(k->num_elems))
             return air_error(c, "instruction: a vector constant of %u elements", k->num_elems), NULL;
          for (unsigned i = 0; i < k->num_elems; i++)
             if (!(comps[i] = air_get_ssa(c, k->elems[i])))
@@ -798,7 +811,7 @@ air_constant_val(struct air_ctx *c, const struct air_constant *k)
          return air_error(c, "instruction: a data constant of a struct type"), NULL;
       if (t->kind == AIR_TYPE_VECTOR) {
          nir_def *comps[NIR_MAX_VEC_COMPONENTS];
-         if (k->num_elems > NIR_MAX_VEC_COMPONENTS)
+         if (!air_nir_vec_valid(k->num_elems))
             return air_error(c, "instruction: a vector constant of %u elements", k->num_elems), NULL;
          for (unsigned i = 0; i < k->num_elems; i++)
             comps[i] = reinterpret_float(c, et, scalar_constant(c, et, k->data[i]));
@@ -1538,8 +1551,12 @@ make_io_var(struct air_ctx *c, nir_variable_mode mode, const struct air_type *t,
    unsigned bits = air_nir_bit_size(c, t);
    if (air_type_is_float(air_type_scalar(t)))
       gt = bits == 16 ? glsl_f16vec_type(comps) : glsl_vec_type(comps);
+   else if (location == VARYING_SLOT_LAYER || location == VARYING_SLOT_VIEWPORT || bits == 1)
+      gt = glsl_vector_type(GLSL_TYPE_INT, comps);
    else
-      gt = glsl_vector_type(bits == 16 ? GLSL_TYPE_INT16 : GLSL_TYPE_INT, comps);
+      gt = glsl_vector_type(bits == 8  ? GLSL_TYPE_UINT8 :
+                            bits == 16 ? GLSL_TYPE_INT16 :
+                            bits == 64 ? GLSL_TYPE_UINT64 : GLSL_TYPE_INT, comps);
 
    nir_variable *var = nir_variable_create(c->nir, mode, gt, name ? name : "io");
    var->data.location = location;
@@ -2587,6 +2604,8 @@ translate_input(struct air_ctx *c, const struct air_md *node, unsigned *next_var
        */
       if (c->nir->info.stage == MESA_SHADER_VERTEX)
          return translate_vertex_attribute(c, node, param, t);
+      if (c->nir->info.stage == MESA_SHADER_COMPUTE)
+         return air_error(c, "interface: stage_in input in a compute shader");
       unsigned slot = VARYING_SLOT_VAR0 + (*next_varying)++;
       const char *name = md_key_str(node, "air.arg_name");
       nir_variable *var = make_io_var(c, nir_var_shader_in, t, slot, name);
@@ -3352,6 +3371,9 @@ translate_instruction(struct air_ctx *c, const struct air_inst *in)
       nir_def *i = air_get_ssa(c, in->operands[2]);
       if (!v || !x || !i)
          return false;
+      if (!air_nir_vec_valid(v->num_components))
+         return air_error(c, "instruction: an insertelement on a %u-component vector",
+                          v->num_components);
       /* AN INDEX DECIDED WHILE THE SHADER RUNS, which NIR has its own lowering
        * for: nir_vector_insert builds `bcsel(i == {0,1,2,3}, scalar, vec)`,
        * one comparison per component, and takes the constant path when the
@@ -3383,7 +3405,7 @@ translate_instruction(struct air_ctx *c, const struct air_inst *in)
          return false;
       unsigned n = air_nir_components(in->base.type);
       nir_def *comps[NIR_MAX_VEC_COMPONENTS];
-      if (n > NIR_MAX_VEC_COMPONENTS)
+      if (!air_nir_vec_valid(n))
          return air_error(c, "instruction: a shuffle of %u components", n);
       /* the mask is a constant vector, or zeroinitializer, or undef */
       const struct air_constant *mk = air_value_as_constant(in->operands[2]);
@@ -3789,8 +3811,11 @@ emit_return(struct air_ctx *c, const struct air_inst *in)
                continue;
          }
          nir_def *d = v->elems[i]->def;
-         if (io_is_boolean(rt->members[i]) && d->bit_size == 1)
-            d = nir_b2iN(&c->b, d, 32);   /* see io_is_boolean */
+         unsigned vbits = glsl_get_bit_size(glsl_without_array(c->outputs[i].var->type));
+         if (d->bit_size == 1 && vbits != 1)
+            d = nir_b2iN(&c->b, d, vbits);   /* see io_is_boolean */
+         else if (d->bit_size < vbits && glsl_type_is_integer(glsl_without_array(c->outputs[i].var->type)))
+            d = nir_u2uN(&c->b, d, vbits);
          nir_store_var(&c->b, c->outputs[i].var, d,
                        BITFIELD_MASK(d->num_components));
       }
@@ -3800,7 +3825,13 @@ emit_return(struct air_ctx *c, const struct air_inst *in)
       return air_error(c, "instruction: a returned value that is not a number");
    if (!c->num_outputs || !c->outputs[0].var)
       return air_error(c, "interface: a returned value with no output");
-   nir_store_var(&c->b, c->outputs[0].var, v->def, BITFIELD_MASK(v->def->num_components));
+   nir_def *d = v->def;
+   unsigned vbits = glsl_get_bit_size(glsl_without_array(c->outputs[0].var->type));
+   if (d->bit_size == 1 && vbits != 1)
+      d = nir_b2iN(&c->b, d, vbits);
+   else if (d->bit_size < vbits && glsl_type_is_integer(glsl_without_array(c->outputs[0].var->type)))
+      d = nir_u2uN(&c->b, d, vbits);
+   nir_store_var(&c->b, c->outputs[0].var, d, BITFIELD_MASK(d->num_components));
    return true;
 }
 
@@ -6887,6 +6918,14 @@ interface_read:
 
    nir_lower_goto_ifs(c.nir);
 
+   /* Every return this translator emits is a goto to the impl's end block,
+    * and nir_lower_goto_ifs turns the ones that are not the last into
+    * nir_jump_return -- which both nir_inline_functions and
+    * nir_divergence_analysis ASSERT on. nir_lower_returns removes them from
+    * both callees and the entry point itself.
+    */
+   NIR_PASS(_, c.nir, nir_lower_returns);
+
    /* Fold in any function of the module the shader called, and then drop the
     * callees. This has to come after nir_lower_goto_ifs and not before: this
     * translator emits an unstructured CFG, and nir_inline_functions walks the
@@ -6896,21 +6935,6 @@ interface_read:
     * point, which every consumer of this NIR assumes.
     */
    if (_mesa_hash_table_num_entries(c.fns)) {
-      /* A callee with more than one `ret` in it. Every return this translator
-       * emits is a goto to the impl's end block, and nir_lower_goto_ifs turns
-       * the ones that are not the last into nir_jump_return -- which
-       * nir_inline_functions ASSERTS on rather than refusing
-       * (nir_functions.c: "nir_instr_as_jump(instr)->type !=
-       * nir_jump_return"). nir_lower_returns is the pass that removes them,
-       * by making the body's own control flow carry the early exit, and it is
-       * what spirv_to_nir runs before inlining for the same reason.
-       *
-       * It is not hypothetical and it is not rare: RenderBox's blur returns
-       * early when the kernel is one tap wide, and before this the module
-       * aborted the whole air2nir process -- which a report counts as a crash
-       * and not as a refusal, so the measurement was lost as well.
-       */
-      NIR_PASS(_, c.nir, nir_lower_returns);
       NIR_PASS(_, c.nir, nir_inline_functions);
       NIR_PASS(_, c.nir, nir_opt_deref);
       nir_remove_non_entrypoints(c.nir);
