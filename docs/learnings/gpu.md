@@ -75,3 +75,7 @@ Evidence: GPU-18 live A620 ubo_probe compute test: slots 15..19 PASS exact canar
 ### L18 · 2026-12-08 03:10 · GPU-19/antigravity · rmed04d3 (66D6A8E3) · observed
 On live phone (HM_SCRATCH_FOLD=1 + hakios_metal_program_specialize KnownBuffer + compileStageFresh no-preamble retry), active fragment stages compile with pvtmem=0 (0 spilling variants across 13,931 cached .stage blobs / 499 stage names) despite unspecialized ir3sweep default-FC spills; the 25 cached vertex stages with pvtmem=512 all have max_freg<=32 vec4s (below A620's 48-vec4 budget) and emit stp/ldp strictly from dynamically-indexed AIR_OP_ALLOCA scratch structs.
 Evidence: $P/research/gpu19/ + task/GPU-19 (a961389b): 1,551 shaders re-swept with 0 aborts; 424/424 A635+A620 host tests; mosaic 16/16
+
+### L19 · 2026-12-08 04:06 · GPU-20/antigravity · rmed04d10 (3B75DBD1) · observed
+A620 supports 4/8-byte kElemUint and kElemInt render targets in GMEM when rbBlitInfo passes sample0 (non-float) and clearWords uses R2D_INT32/INT16/INT8; sparse integer fb-fetch passes (<=8 tiles or with linear color0 + memoryless attachments) fit 7 binned GMEM tiles with DontCare memoryless stores eliminating DRAM loads/stores on scratch targets (Spotify Rive 420x420 45.99->15.63 ms 2.94x, steady 28.5->61.9 fps).
+Evidence: task/GPU-20 (0dff22cd), 3x interleaved Spotify A/B in $P/research/gpu20_ab/, gpu20_fbb ok=1, mosaic 16/16, host 425/425 A635+A620
