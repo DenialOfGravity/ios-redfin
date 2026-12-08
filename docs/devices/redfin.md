@@ -16,7 +16,7 @@ Made by `tools/docs-gen.py redfin` from [devices/redfin/device.conf](../../devic
 
 ## Subsystems
 
-16 works, 9 partial, 1 missing (of 26).
+16 works, 8 partial, 2 missing (of 26).
 
 | Subsystem | State | Notes |
 |---|---|---|
@@ -37,7 +37,7 @@ Made by `tools/docs-gen.py redfin` from [devices/redfin/device.conf](../../devic
 | gps | works | GNSS in the kernel driven by locationd: 1 Hz 3D fixes, the Maps blue dot (LOC-01), XTRA auto-refresh (LOC-02) |
 | biometrics | works | Touch ID unlock and matching (fpc + sweetfpcd bridged to biometrickitd) |
 | power | partial | RPMh sleep/wake vote sets (PWR-02), OLED sleep blank, IRQ/idle backoff; no deep AP sleep yet; screen-off drain measured (PWR-03); screen-off GPU GMU slumber + GX/CX collapse (GPU-10/GPU-12: kern.sweet_gpu_off_level=1 + dcvs=1/floor=625/slumber=1: cx=0 gx=0 on sleep, 296 ms wake) |
-| camera | partial | back IMX363 (12 MP stills, 1080p60 video) and front IMX355 through RedwoodAudio.driver; Titan 175 ICP A5 back end boots in-kernel from wired XNU pages (zero carve-outs) with GIC SPI 463 IRQ, HFI SYS_INIT + PING + IPE_NON_RT handle, and refcounted Titan/PLL0/SMMU sharing with IFE (MED-04b, kern.sweet_icp=1 default on), plus in-kernel IPE M2 passes (1080p NV12 copy 9 ms, 2x downscale 10 ms, dual 1080p DISPLAY + 540p VIDEO single pass 9-10 ms, on-device striping, 0 faults, concurrent with 12 MP IFE streaming: MED-04c, kern.sweet_icp_m2); 4K30 records at ~14 fps (MED-01), Time-lapse crash loop (MED-02); needs fw/camera-<sensor>.tab from tools/redfin-camtab.py |
+| camera | partial | back IMX363 (12 MP stills, 1080p60 video) and front IMX355 through RedwoodAudio.driver; Titan 175 ICP A5 back end boots in-kernel from wired XNU pages (zero carve-outs) with GIC SPI 463 IRQ, HFI SYS_INIT + PING + IPE_NON_RT handle, and refcounted Titan/PLL0/SMMU sharing with IFE (MED-04b, kern.sweet_icp=1 default on), plus in-kernel IPE M2 passes (1080p NV12 copy 9 ms, 2x downscale 10 ms, dual 1080p DISPLAY + 540p VIDEO single pass 9-10 ms, on-device striping, 0 faults, concurrent with 12 MP IFE streaming: MED-04c, kern.sweet_icp_m2), and live IFE -> Titan 175 IPE M3 hardware IQ (CST12 8<->10-bit 1:1 rescale, ASF30 adaptive sharpening, ANR10 CYLPF spatial NR with byte-exact +/-6 px IQ striping margins, zero-copy physical SMMU input pool, auto-fallback to IFE-only on fault; 11 ms 1080p, 14 ms 2016x1512, 49 ms 12 MP, 0 faults; owner-approved balanced default sharp=35 nr=35, runtime-configurable kern.sweet_icp_pipe=1\|0\|2, kern.sweet_icp_iq=0x7, kern.sweet_icp_sharp, kern.sweet_icp_nr: MED-04d); 4K30 records at ~14 fps (MED-01), Time-lapse crash loop (MED-02); needs fw/camera-<sensor>.tab from tools/redfin-camtab.py |
 | bluetooth | partial | WCN3998 in the kernel; scan, pairing and A2DP headphone audio work; safe refusal + chip recovery during calls (TEL-06a); HFP call audio not yet (TEL-06b) |
 | cellular | partial | unmodified Apple CommCenter (CS_VALID=1, real ABM BHI/Sahara boot, TEL-12) + kernel QMI router and MPSS/IPA/QRTR: native SIM PIN, registration, signal bars + 4G status bar indicator (TEL-03/TEL-13), SMS, voice calls with two-way audio, LTE data, Visual Voicemail; the data activation retry storm (TEL-11); no MMS (TEL-07), 5G NR untested |
 | sensors | partial | accelerometer, barometer, proximity, ambient light, orientation and auto-rotate; gyroscope and compass waiting for the owner's rotation check (LOC-03); proximity during calls (TEL-05) |

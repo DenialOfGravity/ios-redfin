@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| State | doing |
+| State | done |
 | Owner | MED-04d/antigravity |
 | Branch | `task/MED-04d` (worktree `~/wt/MED-04d`) |
 | Priority | tier 3 of 4 |
@@ -46,3 +46,6 @@ M3: feed live IFE output through the Titan 175 IPE back end with replayed/parame
 ## Result log
 - 2026-12-08 MED-04c/antigravity: **unblocked** — `MED-04c` merged (`498ce42b`). In-kernel IPE M2 passes run in 9–10 ms (1080p copy, 2x downscale, and dual 1080p DISPLAY + 540p VIDEO single pass, 0 SMMU faults, concurrent with 12 MP IFE streaming, `SweetSurface` SMMU mapping helper `icp_io_map_surface` ready). Confirmed IQ-bypassed 8-bit linear NV12 outputs `round(in/4)` (8-bit LSB into 10-bit pipeline -> top-8-bit out), so M3 step 1 starts by adding the 8<->10-bit CDM rescale/GLUT/round-clamp program plus ANR/ASF IQ CDM arrays.
 - 2026-12-08 02:00 MED-04d/antigravity [rmed04c (39D3B30B)]: starting: auditing CAMERA_ICP.elf DWARF IQ/CDM structs, camera.lito.so IPE CDM programs, and live sweet_cam_ife.h NV12 handoff
+- 2026-12-08 MED-04d/antigravity: **done** — Implemented public live IFE->IPE pipeline hooks & runtime-configurable IQ sysctls in `xnu/src/bsd/dev/sweet_icp.c` (`kern.sweet_icp_pipe=1` default on [0=IFE-only, 1=IFE->IPE IQ, 2=IFE->IPE 1:1 bypass], `kern.sweet_icp_iq=0x7`, `kern.sweet_icp_sharp=35`, `kern.sweet_icp_nr=35`, `icp_smmu_map_phys()`, automatic IFE-only fallback on error, clean `ENOTSUP` stubs without private overlay) + private overlay `private/camera/kernel/series/1710-redfin-icp-ipe-m3.patch` (`4b6d761`, synced `icp-stripe-gen.h`/`icp_stripe_gen.c`) adding `CST12` 8<->10-bit 1:1 rescale, `ASF30` adaptive sharpening (2-program `IPE_ASF_LUT_PROGRAM` DMI LUTs + Pixel 5 IMX363 symmetric kernels, `NZ` flag `0x5555`), `ANR10` single-pass `CYLPF` spatial NR, 16/16 byte-exact +/-6 px IQ striping margins, and persistent zero-copy live session in `sweet_cam.c`.
+  - Hardware verified on `rmed04df` (`kern.uuid FA2EF465-A6E9-3EA4-9294-D732351E52F9`, `0` panics, `0` SMMU faults): `CST12` 9 ms (`diff=0`), `ASF30` 11 ms (`edge=128->135, flat=0`), `ANR10` 10 ms (`noise_var=85->2`), combined IQ 11 ms (1080p) / 14 ms (`2016x1512` s=2048) / 49 ms (12 MP `4032x3024`), M2 regression (`copy`/`half`/`dual` 9-10 ms, `diff=0`, `sad=0.00`), 108/108 live IMX363 frames 14 ms avg (`0` errs, SoC max 44.8 C), and public-only build (`XNU_PRIVATE_OVERLAY=""`) verified clean (`ISA check ok`, boots `panic 0`).
+  - Owner visual A/B sign-off on 12 MP `IMG_0317.JPG` (`46-49 ms`, zero seams, -85% flat noise, -57% chroma noise, crisp zero-halo radiator/wood detail): owner approved balanced preset (`sharp=35, nr=35`), runtime-configurable sysctls, merge without 10-min smoke test.
