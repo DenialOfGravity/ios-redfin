@@ -109,6 +109,10 @@
 #                             prints one line per layer (+ NAME-*.layers.txt); PA_SHOT_V1=1: VIG0 only (old)
 #   pa tap X Y | pa swipe X1 Y1 X2 Y2 [MS] | pa key N [MS]
 #                             injected touch / buttons (panel pixels 1080x2340; key 0 power, 1 vol+, 2 vol-, 3 home)
+#   pa ui [--wait-idle [MS]] [--find TEXT] [--json]
+#                             dump onscreen AX touch targets in panel pixels (1080x2340) + static/MOVING state
+#   pa tap-ui [--wait-idle MS] [--press] [--index N] QUERY
+#                             wait until matching UI target is static, resolve live center, and tap it
 #   pa fpsbench LABEL         the UI bench (redfin-fpsbench.sh v4, ~4-5 min, takes the phone): home pages, app open /
 #                             close by touch (cold and warm), the Settings scroll, Control Center. Per phase, the
 #                             interaction frames' consistency (bench-pace.py: on-time %, hitches, worst / p95 frame,
@@ -170,7 +174,7 @@ wifi_host() {
 }
 pick_host() {	# -> 192.168.7.2 (USB) or the Wi-Fi address
 	case ${PA_LINK:-auto} in usb) echo 192.168.7.2; return;; wifi) wifi_host; return;; esac
-	phone_up && { echo 192.168.7.2; return; }
+	ip -4 addr show 2>/dev/null | grep -q '192\.168\.7\.' && phone_up && { echo 192.168.7.2; return; }
 	local w; w=$(wifi_host); ping -c 1 -W 2 "$w" >/dev/null 2>&1 && { echo "$w"; echo "pa: USB down, using Wi-Fi $w" >&2; return; }
 	echo 192.168.7.2
 }
@@ -603,6 +607,54 @@ pa_sleep() {
 	echo "asleep (iOS display $(ios_state); pa disp: $(disp_state))"
 }
 
+pa_ui() {	# [--wait-idle [MS]] [--sample-ms N] [--find TEXT] [--index N] [--json] [--all]
+	local host cmd="/var/local/bin/uiprobe" a
+	host=$(pick_host)
+	for a in "$@"; do
+		cmd+=" $(printf '%q' "$a")"
+	done
+	PA_SSH_TIMEOUT=15 ssh_to "$host" "$cmd"
+}
+
+pa_tap_ui() {	# [--wait-idle MS] [--press] [--index N] [QUERY]
+	local host wait_ms=1500 press=0 idx="" query=""
+	while [ $# -gt 0 ]; do
+		case "$1" in
+		--wait-idle) wait_ms="${2:-1500}"; shift 2;;
+		--no-wait) wait_ms=0; shift;;
+		--press) press=1; shift;;
+		--index) idx="${2:?--index N}"; shift 2;;
+		-h|--help)
+			echo "pa tap-ui [--wait-idle MS|--no-wait] [--press] [--index N] [QUERY]"
+			echo "  Resolves live static UI target via uiprobe and taps its center (1080x2340)."
+			return 0;;
+		*) query="$1"; shift;;
+		esac
+	done
+	if [ -z "$query" ] && [ -z "$idx" ]; then
+		echo "pa tap-ui [--wait-idle MS] [--press] [--index N] QUERY"
+		return 2
+	fi
+	host=$(pick_host)
+	local cmd="/var/local/bin/uiprobe"
+	[ "$wait_ms" -gt 0 ] 2>/dev/null && cmd+=" --wait-idle $wait_ms"
+	[ -n "$idx" ] && cmd+=" --index $(printf '%q' "$idx")"
+	[ -n "$query" ] && cmd+=" --find $(printf '%q' "$query")"
+	if [ "$press" = 1 ]; then
+		PA_SSH_TIMEOUT=15 ssh_to "$host" "$cmd --press"
+		return $?
+	fi
+	local out x y state lbl
+	out=$(PA_SSH_TIMEOUT=15 ssh_to "$host" "$cmd --coords") || return $?
+	read -r x y state lbl <<< "$out"
+	if [ -z "$x" ] || [ -z "$y" ]; then
+		echo "tap-ui: failed to parse coords: $out" >&2
+		return 1
+	fi
+	python3 -c "import socket,sys; s=socket.socket(socket.AF_INET,socket.SOCK_DGRAM); s.sendto(f'tap {sys.argv[2]} {sys.argv[3]}'.encode(), (sys.argv[1], 5141))" "$host" "$x" "$y"
+	echo "tapped ($x,$y) [$state] \"$lbl\""
+}
+
 pa_shot() {	# [NAME] -> logs/shots/NAME-MMDD-HHMMSS.png + .thumb.jpg + .layers.txt: the frame the MDP composes
 	# (ws-int-tools-shot) every pipe CTL0/1 stages (tools/agent/mdp-layers.py: CTL/SSPP/LM registers via `pmem r`,
 	# read-only, the blocks `p mdp dump` reads), each surface read raw (VIG0's through pmemsnap as before), cropped by
@@ -856,7 +908,7 @@ pa_dispatch() {
 # and hold shared train/perf locks across live phone reads so reboots & perf benches drain cleanly.
 if [ "${PA_INNER_LOCKED:-0}" != 1 ]; then
 	case $act in
-	disp|wake|sleep|shot|tap|swipe|key)
+	disp|wake|sleep|shot|tap|tap-ui|swipe|key)
 		if [ "${PA_HAVE_SCREEN_LOCK:-0}" != 1 ]; then
 			PA_CAP_SKIP=1 PA_INNER_LOCKED=1 P="$P" python3 -I "$T/palock.py" exec --class screen -- "$T/pa" "$act" "$@"
 			return $?
@@ -866,7 +918,7 @@ if [ "${PA_INNER_LOCKED:-0}" != 1 ]; then
 			PA_CAP_SKIP=1 PA_INNER_LOCKED=1 P="$P" python3 -I "$T/palock.py" exec --class perf -- "$T/pa" "$act" "$@"
 			return $?
 		fi;;
-	sh|get|klog|oslog|snap)
+	sh|get|klog|oslog|snap|ui)
 		if [ -z "${PA_LOCK_HELD:-}" ]; then
 			PA_CAP_SKIP=1 PA_INNER_LOCKED=1 P="$P" python3 -I "$T/palock.py" exec --class shared -- "$T/pa" "$act" "$@"
 			return $?
@@ -904,7 +956,9 @@ case $act in
 	wake) pa_wake;;
 	sleep) pa_sleep;;
 	shot) pa_shot "$@";;
+	ui) pa_ui "$@";;
 	tap) [ $# -eq 2 ] || { echo "pa tap X Y   (panel pixels 1080x2340)"; exit 2; }; pk "tap $1 $2";;
+	tap-ui) pa_tap_ui "$@";;
 	swipe) [ $# -ge 4 ] || { echo "pa swipe X1 Y1 X2 Y2 [MS]"; exit 2; }; pk "swipe $1 $2 $3 $4 ${5:-250}";;
 	key) pk "key ${1:?pa key N (0 power, 1 vol+, 1 vol-, 3 home)} ${2:-100}";;
 	benchsum) [ $# -gt 0 ] || { echo "pa benchsum LABEL [LABEL ...]"; exit 2; }
