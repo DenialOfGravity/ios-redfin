@@ -46,3 +46,4 @@ Result table + fixes for what's fixable in the plug-in.
 
 ### Follow-up observation (not blocking MED-05)
 - During the owner's `Camera.app` session, pinching to zoom (`1.01× → 2.17× → 1.00×`) caused noticeable UI/preview slowdown while `mediaserverd` itself remained at `30.0 fps` (`154` frames / `5.14 s`) and scanout stayed at `90 Hz`; thermal was elevated (`71.7 °C` post-boot + `mobileassetd 95%`), `backboardd` GPU pool rose to `226 MB` (`552 MB` peak) for the zoom dial, and temporary `/private/var/local/camera-log` was logging `RegionOfInterestForCameraControls` / `AFWindowParams` / `AEWindowParams` ~60–90 lines/s (flag now removed). Worth profiling `Camera.app` zoom-dial UI/Metal perf separately if slowdown persists when cool without `camera-log`.
+- 2026-12-08 09:27 MED-05/rorya [rmed05b (AED3A088)]: merged: c45a2020 (task/MED-05 bd3fe292 -> main; rmed05b verified, 10/10 + 3/3 Camera.app flash, 50 Hz antiband pass, IMX481 D22AP limit documented)

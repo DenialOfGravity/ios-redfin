@@ -24,7 +24,7 @@ The task file is the truth. Live view with activity and STALE flags: `pa tasks` 
 | [MED-02](MED-02.md) | Camera: Time-lapse crash loop | unassigned | tier 3 of 4 | 2/5 / 3/5 | light | no | nothing |
 | [TEL-06b](TEL-06b.md) | Bluetooth HFP call audio | unassigned | tier 4 of 4 | 3/5 / 5/5 | heavy | Several calls with a BT headset. | TEL-06a |
 
-## todo (31)
+## todo (30)
 
 | Task | Title | Owner | Priority | Value / complexity | Phone | Owner needed | Depends on |
 |---|---|---|---|---|---|---|---|
@@ -33,7 +33,6 @@ The task file is the truth. Live view with activity and STALE flags: `pa tasks` 
 | [RES-02](RES-02.md) | Owner hands-on eyeball validation for DSP-07 + GPU-18 (Maps, Photos, NV12, Night Shift, Safari >360p policy) | unassigned | tier 1 of 4 | 4/5 (closes human visual sign-off on merged DSP-07 + GPU-18 changes and decides Safari >360p policy) / 1/5 | light (interactive eyeball only, ~2–3 minutes; no builds or reboots) | yes (owner hands-on visual check on the phone + policy call on Safari YouTube >360p) | DSP-07 (merged `e3fb5cec`, `rtr-0007` / `3B9F4BAA`), GPU-18 (merged `5b3c2dee`, `task_GPU-18-7492924496`) |
 | [SEN-03](SEN-03.md) | Night Shift: validate the hardware matrix path | unassigned | tier 1 of 4 | 3/5 / 2/5 | light | Owner eyeballs the colour change. | nothing |
 | [DSP-15](DSP-15.md) | Draw rotated framebuffers straight into the display surface (no turn copies) | unassigned | tier 2 of 4 | 4/5 (CC/NC and every landscape frame lose ~10 ms of GPU) / 4/5 | light (overlay deploy + one profiled landscape session) | yes (final visual check in landscape) | DSP-14 |
-| [MED-05](MED-05.md) | Camera: ultra-wide, flash and anti-banding validation | unassigned | tier 2 of 4 | 3/5 / 2/5 | heavy | Owner: one bright-light anti-banding check and a flash photo in a dim room. | nothing |
 | [PWR-04](PWR-04.md) | Charging: charger detection and fast-charge policy | unassigned | tier 2 of 4 | 3/5 / 3/5 | light | Owner plugs a wall charger (and USB-PD charger if available). | nothing |
 | [TEL-05](TEL-05.md) | Proximity: on during calls, off otherwise | unassigned | tier 2 of 4 | 3/5 / 3/5 | heavy (calls) | One test call. | nothing |
 | [KMV-02](KMV-02.md) | Move the fingerprint / QSEECOM path into the kernel | unassigned | tier 3 of 4 | 3/5 / 4/5 | heavy | Re-enrol a finger at the end if the template store has to move. | nothing |
@@ -60,7 +59,7 @@ The task file is the truth. Live view with activity and STALE flags: `pa tasks` 
 | [TEL-10](TEL-10.md) | VoLTE / Wi-Fi calling research | unassigned | tier 4 of 4 | 2/5 / 5/5 | none | no | nothing |
 | [TEL-11](TEL-11.md) | Mobile data activation retry storm (CommCenter ~290 % CPU, phone at 75-78 °C) | unassigned | - | 5 / 3 | light (read-only diagnosis first; one owner action) | yes: toggle Cellular Data off/on once (step 1); confirm the SIM's data plan still has allowance | nothing |
 
-## done (69)
+## done (70)
 
 | Task | Title | Owner | Priority | Value / complexity | Phone | Owner needed | Depends on |
 |---|---|---|---|---|---|---|---|
@@ -97,6 +96,7 @@ The task file is the truth. Live view with activity and STALE flags: `pa tasks` 
 | [MED-03](MED-03.md) | Video: decode plug-in update, zero-copy decode, HEVC/CBR properties | unassigned | tier 2 of 4 | 3/5 / 3/5 | light | no | nothing |
 | [MED-04a](MED-04a.md) | Camera back end M0: ICP/BPS/IPE desk work | MED-04a/gemini | tier 2 of 4 | 4/5 / 4/5 | none | no | nothing |
 | [MED-04c](MED-04c.md) | Camera back end M2: in-kernel IPE pass | MED-04c/antigravity | tier 2 of 4 | 4/5 / 4/5 | heavy | no | MED-04a (done), MED-04b (done) |
+| [MED-05](MED-05.md) | Camera: ultra-wide, flash and anti-banding validation | MED-05/rorya | tier 2 of 4 | 3/5 / 2/5 | heavy | Owner: one bright-light anti-banding check and a flash photo in a dim room. | nothing |
 | [NET-02](NET-02.md) | Wi-Fi robustness on the kernel driver (scan stall, firmware reset, 5 GHz) | unassigned | tier 2 of 4 | 4/5 / 3/5 | heavy | no | nothing |
 | [PWR-02](PWR-02.md) | RPMh sleep/wake vote sets | unassigned | tier 2 of 4 | 4/5 / 4/5 | heavy | no | nothing |
 | [PWR-03](PWR-03.md) | Screen-off battery drain measurement | unassigned | tier 2 of 4 | 3/5 / 2/5 | light (long idle) | Ideally one unplugged hour (phone on Wi-Fi link). | nothing |
