@@ -66,3 +66,22 @@ GMEM where measured faster, bit-exact, with A/B numbers recorded and merged per 
 
 ## Result log
 
+- 2026-12-08 GPU-20/antigravity: Integer framebuffer fetch (Rive PLS) in GMEM with binning & memoryless scratch, plus `Gpu::~Gpu()` `clearPoolGpu` UAF fix (`f7c7c6a5`, `d338e4ab`, bundle `builds/hmetal-mesa/task_GPU-20-d338e4ab45/bench/HakiosMetal.bundle`).
+  - **Step 1 (Gate PASSED):** Profiled live Spotify (`Spotify-3741.hmt` on `main`): the `420x420` Rive PLS pass (`13-15` draws/pass; `a0 BGRA8Unorm` linear + `a1 R32Uint` `MEMORYLESS` + `a2 BGRA8Unorm` `MEMORYLESS` + `a3 R32Uint` `MEMORYLESS`) took `45-48 ms` per pass and `79.8%-82.0%` of display-frame GPU time (~`25-29 fps`).
+  - **Steps 2–4 (Implementation):**
+    - `phone/hmetal/upstream/src/render.cpp`: extended `channelsOf`, `clearWords` (`R2D_INT32`/`INT16`/`INT8` via shared `intClearChannel` helper), `gmemClearWords`, and `gmemPlan` to accept single-sampled 4- and 8-byte `kElemUint` and `kElemInt` formats; passed `f.element != kElemFloat` as `sample0` to `rbBlitInfo` in `encodeGmem`; added sparse `intFbSmall` gate in `CommandBuffer::draw` so small/memoryless integer fb-fetch passes (`plan.tiles() <= 8 || memlessLift`, `last >= 2`) enter `preferGmem`, while keeping full-screen overlapping float fb-fetch in sysmem. Hardware binning (`HM_GMEM_BINNING`, on by default) + memoryless `DontCare` stores eliminate unused tile stores.
+    - `phone/hmetal/upstream/src/fake_gpu.cpp` & `tests/render_test.cpp`: updated 2D int fill assertions and `PixelFormat::kR32Uint` `gmemPlan` expectation; added `TEST(gpu20_int_fbfetch_gmem_with_memless_and_binning)` covering 7-tile binning, 0 memoryless stores (`a1..a3` `DontCare`), all ten 4/8-byte int/uint clears, and `gmemAuto` selection.
+    - `phone/hmetal/upstream/include/hakios-metal/gpu.hpp` & `src/gpu.cpp`: cleared `gPoolGpu` in `Gpu::~Gpu()` (`clearPoolGpu(this)`) to fix a pre-existing heap-use-after-free in `rt_cache_off_by_default_keeps_nothing` reading `perf13_bench`'s freed `Gpu`.
+  - **Verification (Host & Synthetic On-Device):**
+    - `pa build hmesa task/GPU-20` (`task_GPU-20-d338e4ab45`, `59/59` A635 fixtures identical) & `hmetal-mesa`: `425/425` A635, `425/425` A620, `17/17` transport (both), `219/219` e2e (`19 skipped`, both), `plugin.py`: `0 failures`.
+    - `make -j8 asan`: `420/420` on both A635 and A620.
+    - `mosaic.sh` (`360x640`, 16 cells vs `main` golden): `16/16` exact pixel match in `HM_GMEM=0`, `HM_GMEM=2`, and `HM_GMEM=auto`.
+    - `gpu20_fbb` (`HM_FETCH_ORDER=1`, `HM_MEMLESS=1`): `ok=1` bit-exact across all 8 cases in `HM_GMEM=0/auto/2`; `FB_FLOAT_FULL 1080x2340` stays sysmem under `auto` (`39.385 ms` vs `103.651 ms`), while sparse `FB_UINT_ML_SP8 1080x2340` (`135x292`) drops `5.431 -> 4.310 ms` (`-20.6%`).
+  - **Step 5 (Live Spotify 3x Interleaved A/B + Verdict = Default ON):**
+    - `HM_MEMLESS_LOG=1` confirmed `420x420` runs in 7 binned GMEM tiles with `a0` `L2 S1` (`706 KB` stored) and `a1..a3` `MEMORYLESS` (`0` loads, `0` stores); `232x96` runs in 1 tile.
+    - Paired 3x A/B (`A1..A3 HM_GMEM=0` vs `B1..B3 HM_GMEM=auto`, 16 s per trial, `HM_TRACE=2`, `HM_PROF=2`):
+      - `420x420` Rive pass (`prof-an.py` mean/pass): `46.06 / 46.25 / 45.65` (mean `45.99 ms`) -> `15.36 / 15.82 / 15.70` (mean `15.63 ms`, **-66.0%**, **2.94x faster**).
+      - `232x96` Rive pass: `1.22 / 1.36 / 1.37` (mean `1.32 ms`) -> `0.57 / 1.27 / 0.63` (mean `0.82 ms`).
+      - Display-frame GPU (`prof-an.py`): p50 `51.8 / 52.0 / 50.4 ms` -> `20.8 / 18.9 / 18.8 ms` (`-62.1%`), p90 `75.8 / 76.0 / 77.1 ms` -> `31.3 / 25.0 / 25.9 ms` (`-64.1%`).
+      - Steady `Spotify.log` final `2.0 s` `fps:`: `28.1 / 28.7 / 28.8 fps` (mean `28.5 fps`, commit->complete `57.0-59.9 ms`) -> `62.5 / 61.0 / 62.3 fps` (mean `61.9 fps`, **2.17x**, commit->complete `19.9-20.4 ms`).
+
