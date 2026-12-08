@@ -2,8 +2,8 @@
 
 | | |
 |---|---|
-| State | todo |
-| Owner | unassigned |
+| State | doing |
+| Owner | MED-04c/antigravity |
 | Branch | `task/MED-04c` (worktree `~/wt/MED-04c`) |
 | Priority | tier 2 of 4 |
 | Category | Not implemented |
@@ -50,3 +50,4 @@ M2: run a full hardware IPE pass (with IQ modules bypassed) entirely in-kernel f
 - Any risk of leaking vendor-derived structs into the public repo (verify `secret-scan.py` and keep all DWARF/striping headers strictly in `private/camera/`).
 
 ## Result log
+- 2026-12-08 01:41 MED-04c/antigravity [rmed04b (002FFAF1)]: starting: auditing private/camera M0 striping generator + M2 icp_ipe.c and designing public sweet_icp.c IO/HFI plumbing + private sweet_icp_ipe.h overlay

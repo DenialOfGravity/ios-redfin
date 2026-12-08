@@ -3,10 +3,11 @@
 Generated from the task files by `pa tasks` tooling (track.py index) on every state change: do not edit it.
 The task file is the truth. Live view with activity and STALE flags: `pa tasks` (`--all` for done ones).
 
-## doing (3)
+## doing (4)
 
 | Task | Title | Owner | Priority | Value / complexity | Phone | Owner needed | Depends on |
 |---|---|---|---|---|---|---|---|
+| [MED-04c](MED-04c.md) | Camera back end M2: in-kernel IPE pass | MED-04c/antigravity | tier 2 of 4 | 4/5 / 4/5 | heavy | no | MED-04a (done), MED-04b (done) |
 | [SYS-02](SYS-02.md) | Root-cause the spontaneous resets | mcp | tier 2 of 4 | 5/5 / 4/5 | light | no | SYS-01 (helps, not required) |
 | [STR-05](STR-05.md) | App Store Stage C — on-device encrypted IPA + SINF download | STR-05/claude | tier 4 of 4 | 3/5 / 3/5 | heavy | no (uses an owner-owned app under the already signed-in research Apple ID) | STR-04 |
 | [HK-03](HK-03.md) | Agent tooling: cut shell bypass and context use (redfin-mcp fixes, Claude ctx nudges) | HK-03/claude | - | 3/5 / 2/5 | none | restart of the running MCP server after merge | nothing |
@@ -26,7 +27,7 @@ The task file is the truth. Live view with activity and STALE flags: `pa tasks` 
 | [MED-02](MED-02.md) | Camera: Time-lapse crash loop | unassigned | tier 3 of 4 | 2/5 / 3/5 | light | no | nothing |
 | [TEL-06b](TEL-06b.md) | Bluetooth HFP call audio | unassigned | tier 4 of 4 | 3/5 / 5/5 | heavy | Several calls with a BT headset. | TEL-06a |
 
-## todo (35)
+## todo (34)
 
 | Task | Title | Owner | Priority | Value / complexity | Phone | Owner needed | Depends on |
 |---|---|---|---|---|---|---|---|
@@ -35,7 +36,6 @@ The task file is the truth. Live view with activity and STALE flags: `pa tasks` 
 | [RES-02](RES-02.md) | Owner hands-on eyeball validation for DSP-07 + GPU-18 (Maps, Photos, NV12, Night Shift, Safari >360p policy) | unassigned | tier 1 of 4 | 4/5 (closes human visual sign-off on merged DSP-07 + GPU-18 changes and decides Safari >360p policy) / 1/5 | light (interactive eyeball only, ~2–3 minutes; no builds or reboots) | yes (owner hands-on visual check on the phone + policy call on Safari YouTube >360p) | DSP-07 (merged `e3fb5cec`, `rtr-0007` / `3B9F4BAA`), GPU-18 (merged `5b3c2dee`, `task_GPU-18-7492924496`) |
 | [SEN-03](SEN-03.md) | Night Shift: validate the hardware matrix path | unassigned | tier 1 of 4 | 3/5 / 2/5 | light | Owner eyeballs the colour change. | nothing |
 | [DSP-15](DSP-15.md) | Draw rotated framebuffers straight into the display surface (no turn copies) | unassigned | tier 2 of 4 | 4/5 (CC/NC and every landscape frame lose ~10 ms of GPU) / 4/5 | light (overlay deploy + one profiled landscape session) | yes (final visual check in landscape) | DSP-14 |
-| [MED-04c](MED-04c.md) | Camera back end M2: in-kernel IPE pass | unassigned | tier 2 of 4 | 4/5 / 4/5 | heavy | no | MED-04a (done), MED-04b (done) |
 | [MED-05](MED-05.md) | Camera: ultra-wide, flash and anti-banding validation | unassigned | tier 2 of 4 | 3/5 / 2/5 | heavy | Owner: one bright-light anti-banding check and a flash photo in a dim room. | nothing |
 | [PWR-04](PWR-04.md) | Charging: charger detection and fast-charge policy | unassigned | tier 2 of 4 | 3/5 / 3/5 | light | Owner plugs a wall charger (and USB-PD charger if available). | nothing |
 | [TEL-05](TEL-05.md) | Proximity: on during calls, off otherwise | unassigned | tier 2 of 4 | 3/5 / 3/5 | heavy (calls) | One test call. | nothing |
