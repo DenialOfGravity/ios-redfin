@@ -14,6 +14,8 @@
 #include <IOKit/IOMemoryDescriptor.h>
 #include <IOKit/IOBufferMemoryDescriptor.h>
 #include <libkern/c++/OSObject.h>
+#include <libkern/c++/OSData.h>
+#include <libkern/c++/OSDictionary.h>
 #include <mach/mach_types.h>
 
 #define SWEET_SURFACE_MAX_PLANES        20
@@ -70,6 +72,10 @@ public:
 	volatile uint8_t          ycbcrMatrix;      /* 0=unset, 1=709, 5/6=601, 7=240M, 9=2020 */
 	volatile uint8_t          colorPrimaries;   /* 0=unset, 1=709, 9=2020, 12=P3_D65 */
 	volatile uint8_t          transferFunction; /* 0=unset, 1=709, 13=sRGB, 16=PQ, 18=HLG */
+	/* IOSurface values dictionary (sel 9 SetValue, sel 10 CopyValue/SyncValues, sel 11 RemoveValue) */
+	OSDictionary             *values;           /* key/value attachments (e.g. CVPixelBuffer ExtendedPixels) */
+	OSData                   *valuesBin;        /* cached OSSerializeBinary of values */
+	uint32_t                  valuesGen;        /* sharedState+0x20: odd counter bumped by (g + 2) | 1 */
 
 	bool init() APPLE_KEXT_OVERRIDE { return OSObject::init(); }
 	void free() APPLE_KEXT_OVERRIDE;

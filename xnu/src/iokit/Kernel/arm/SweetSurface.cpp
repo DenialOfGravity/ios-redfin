@@ -41,6 +41,8 @@
 #include <libkern/c++/OSDictionary.h>
 #include <libkern/c++/OSNumber.h>
 #include <libkern/c++/OSUnserialize.h>
+#include <libkern/c++/OSSerialize.h>
+#include <libkern/c++/OSString.h>
 #include <libkern/c++/OSCollectionIterator.h>
 #include <libkern/c++/OSSymbol.h>
 #include <sys/proc.h>
@@ -51,6 +53,9 @@
 enum {
 	kSweetSurfaceCreate             = 0,
 	kSweetSurfaceLookup             = 4,
+	kSweetSurfaceSetValue           = 9,    /* IOSurfaceClientSetValue / SetValues */
+	kSweetSurfaceCopyValue          = 10,   /* IOSurfaceClientCopyValue / SyncValues */
+	kSweetSurfaceRemoveValue        = 11,   /* IOSurfaceClientRemoveValue */
 	kSweetSurfaceLimits             = 13,
 	kSweetSurfaceSetBulkAttachments = 27,   /* 0x1b: IOSurfaceClientSetBulkAttachments (struct 0x88) */
 	kSweetSurfaceLookupFromPort     = 34,
@@ -77,6 +82,7 @@ enum {
 #define kIOSurfaceLockReadOnly          0x1
 
 static IOLock       *sweet_surface_lock;
+static IOLock       *sweet_values_lock;
 static uint32_t      sweet_surface_align_logged;	/* 0940: planes whose rows were rounded, first 16 logged */
 static SweetSurface *sweet_surface_table[SWEET_SURFACE_MAX_ID];
 static uint32_t      sweet_surface_users[SWEET_SURFACE_MAX_ID];
@@ -420,6 +426,8 @@ SweetSurface::free()
 	}
 	OSSafeReleaseNULL(kernelMap);
 	OSSafeReleaseNULL(memory);
+	OSSafeReleaseNULL(values);
+	OSSafeReleaseNULL(valuesBin);
 	OSSafeReleaseNULL(state);
 	OSObject::free();
 }
@@ -1338,7 +1346,12 @@ sweet_struct_out(IOExternalMethodArguments *args, const void *buf, uint32_t len)
 		if (len > args->structureOutputDescriptor->getLength()) {
 			return kIOReturnNoSpace;
 		}
+		IOReturn pr = args->structureOutputDescriptor->prepare(kIODirectionIn);
+		if (pr != kIOReturnSuccess) {
+			return pr;
+		}
 		args->structureOutputDescriptor->writeBytes(0, buf, len);
+		args->structureOutputDescriptor->complete(kIODirectionIn);
 		args->structureOutputDescriptorSize = len;
 		return kIOReturnSuccess;
 	}
@@ -1476,6 +1489,108 @@ IOSurfaceRootUserClient::create(IOExternalMethodArguments *args)
 	return ret;
 }
 
+
+static void
+sweet_values_ensure_lock(void)
+{
+	if (__atomic_load_n(&sweet_values_lock, __ATOMIC_ACQUIRE) == NULL) {
+		IOLock *l = IOLockAlloc();
+		if (l != NULL && !OSCompareAndSwapPtr(NULL, l, &sweet_values_lock)) {
+			IOLockFree(l);
+		}
+	}
+}
+
+static uint8_t *
+sweet_struct_in_copy(IOExternalMethodArguments *args, uint32_t *lenOut, uint32_t maxLen)
+{
+	uint64_t len = 0;
+	if (args->structureInput != NULL) {
+		len = args->structureInputSize;
+		if (len == 0 || len > maxLen) {
+			return NULL;
+		}
+		uint8_t *buf = (uint8_t *)IOMallocData((size_t)len + 1);
+		if (buf == NULL) {
+			return NULL;
+		}
+		memcpy(buf, args->structureInput, (size_t)len);
+		buf[len] = 0;
+		*lenOut = (uint32_t)len;
+		return buf;
+	}
+	if (args->structureInputDescriptor != NULL) {
+		len = args->structureInputDescriptor->getLength();
+		if (len == 0 || len > maxLen) {
+			return NULL;
+		}
+		uint8_t *buf = (uint8_t *)IOMallocData((size_t)len + 1);
+		if (buf == NULL) {
+			return NULL;
+		}
+		if (args->structureInputDescriptor->prepare(kIODirectionOut) != kIOReturnSuccess) {
+			IOFreeData(buf, (size_t)len + 1);
+			return NULL;
+		}
+		args->structureInputDescriptor->readBytes(0, buf, (IOByteCount)len);
+		args->structureInputDescriptor->complete(kIODirectionOut);
+		buf[len] = 0;
+		*lenOut = (uint32_t)len;
+		return buf;
+	}
+	return NULL;
+}
+
+static void
+sweet_values_publish_locked(SweetSurface *s)
+{
+	OSSafeReleaseNULL(s->valuesBin);
+	uint32_t binLen = 0;
+	if (s->values != NULL && s->values->getCount() > 0) {
+		OSSerialize *ser = OSSerialize::binaryWithCapacity(256);
+		if (ser != NULL) {
+			if (s->values->serialize(ser) && ser->getLength() > 0) {
+				s->valuesBin = OSData::withBytes(ser->text(), ser->getLength());
+				if (s->valuesBin != NULL) {
+					binLen = s->valuesBin->getLength();
+				}
+			}
+			ser->release();
+		}
+	}
+	s->valuesGen = (s->valuesGen + 2u) | 1u;
+	uint8_t *st = (s->state != NULL) ? (uint8_t *)s->state->getBytesNoCopy() : NULL;
+	if (st != NULL) {
+		uint32_t *att_sz = (uint32_t *)(st + 0x28);
+		uint32_t prev = __atomic_load_n(att_sz, __ATOMIC_RELAXED);
+		uint32_t newSz = (binLen > 0) ? binLen : (prev != 0 ? 1u : 0u);
+		__atomic_store_n(att_sz, newSz, __ATOMIC_RELEASE);
+		__atomic_store_n((uint32_t *)(st + 0x20), s->valuesGen, __ATOMIC_RELEASE);
+	}
+}
+
+static void
+sweet_values_merge_dict(OSDictionary *dst, OSDictionary *src)
+{
+	OSCollectionIterator *it = OSCollectionIterator::withCollection(src);
+	if (it == NULL) {
+		return;
+	}
+	while (OSObject *kobj = it->getNextObject()) {
+		const OSSymbol *sym = OSDynamicCast(OSSymbol, kobj);
+		const OSString *str = OSDynamicCast(OSString, kobj);
+		OSObject *val = sym != NULL ? src->getObject(sym) : (str != NULL ? src->getObject(str) : NULL);
+		if (val != NULL) {
+			if (sym != NULL) {
+				dst->setObject(sym, val);
+			} else if (str != NULL) {
+				dst->setObject(str, val);
+			}
+		}
+	}
+	it->release();
+}
+
 IOReturn
 IOSurfaceRootUserClient::externalMethod(uint32_t selector, IOExternalMethodArguments *args,
     __unused IOExternalMethodDispatch *dispatch, __unused OSObject *target,
@@ -1531,6 +1646,153 @@ IOSurfaceRootUserClient::externalMethod(uint32_t selector, IOExternalMethodArgum
 		args->scalarOutputCount = 1;
 		s->release();
 		sweet_surf_log_once("sel", selector);
+		return kIOReturnSuccess;
+	}
+	case kSweetSurfaceSetValue: {
+		uint32_t inLen = 0;
+		uint8_t *in = sweet_struct_in_copy(args, &inLen, SWEET_SURFACE_MAX_PROPS);
+		if (in == NULL || inLen <= 8) {
+			if (in != NULL) IOFreeData(in, (size_t)inLen + 1);
+			return kIOReturnBadArgument;
+		}
+		uint32_t sid = 0;
+		memcpy(&sid, in, sizeof(sid));
+		SweetSurface *s = sweet_surface_copy(sid);
+		if (s == NULL) {
+			IOFreeData(in, (size_t)inLen + 1);
+			return kIOReturnNotFound;
+		}
+		OSString *errStr = NULL;
+		OSObject *obj = OSUnserializeBinary((const char *)(in + 8), inLen - 8, &errStr);
+		OSSafeReleaseNULL(errStr);
+		IOFreeData(in, (size_t)inLen + 1);
+		uint32_t gen = 0;
+		if (obj != NULL) {
+			sweet_values_ensure_lock();
+			IOLockLock(sweet_values_lock);
+			if (s->values == NULL) {
+				s->values = OSDictionary::withCapacity(8);
+			}
+			if (s->values != NULL) {
+				OSArray *arr = OSDynamicCast(OSArray, obj);
+				OSDictionary *dict = OSDynamicCast(OSDictionary, obj);
+				if (arr != NULL && arr->getCount() == 2) {
+					/* IOSurfaceClientSetValue packs [value, key] */
+					OSObject *val = arr->getObject(0);
+					OSString *key = OSDynamicCast(OSString, arr->getObject(1));
+					if (key != NULL && val != NULL) {
+						s->values->setObject(key, val);
+					}
+				} else if (arr != NULL && arr->getCount() == 1) {
+					/* IOSurfaceClientSetValues packs [dict] */
+					OSDictionary *d = OSDynamicCast(OSDictionary, arr->getObject(0));
+					if (d != NULL) {
+						sweet_values_merge_dict(s->values, d);
+					}
+				} else if (dict != NULL) {
+					sweet_values_merge_dict(s->values, dict);
+				}
+				sweet_values_publish_locked(s);
+			}
+			gen = s->valuesGen;
+			IOLockUnlock(sweet_values_lock);
+			obj->release();
+		}
+		s->release();
+		sweet_surf_log_once("sel", selector);
+		if (args->structureOutput != NULL || args->structureOutputDescriptor != NULL) {
+			return sweet_struct_out(args, &gen, sizeof(gen));
+		}
+		return kIOReturnSuccess;
+	}
+	case kSweetSurfaceCopyValue: {
+		uint32_t inLen = 0;
+		uint8_t *in = sweet_struct_in_copy(args, &inLen, 4096);
+		if (in == NULL || inLen < 9) {
+			if (in != NULL) IOFreeData(in, (size_t)inLen + 1);
+			return kIOReturnBadArgument;
+		}
+		uint32_t sid = 0;
+		memcpy(&sid, in, sizeof(sid));
+		SweetSurface *s = sweet_surface_copy(sid);
+		if (s == NULL) {
+			IOFreeData(in, (size_t)inLen + 1);
+			return kIOReturnNotFound;
+		}
+		sweet_values_ensure_lock();
+		IOLockLock(sweet_values_lock);
+		uint32_t gen = s->valuesGen;
+		OSData *bin = NULL;
+		if (in[8] == 0) {
+			bin = s->valuesBin;
+			if (bin != NULL) {
+				bin->retain();
+			}
+		} else if (s->values != NULL) {
+			OSObject *val = s->values->getObject((const char *)(in + 8));
+			if (val != NULL) {
+				OSSerialize *ser = OSSerialize::binaryWithCapacity(128);
+				if (ser != NULL) {
+					if (val->serialize(ser) && ser->getLength() > 0) {
+						bin = OSData::withBytes(ser->text(), ser->getLength());
+					}
+					ser->release();
+				}
+			}
+		}
+		IOLockUnlock(sweet_values_lock);
+		IOFreeData(in, (size_t)inLen + 1);
+		s->release();
+
+		uint32_t blen = (bin != NULL) ? bin->getLength() : 0;
+		uint32_t outLen = 8u + blen;
+		uint8_t *out = (uint8_t *)IOMallocData(outLen);
+		IOReturn ret = kIOReturnNoMemory;
+		if (out != NULL) {
+			memset(out, 0, 8);
+			memcpy(out, &gen, sizeof(gen));
+			if (blen > 0) {
+				memcpy(out + 8, bin->getBytesNoCopy(), blen);
+			}
+			ret = sweet_struct_out(args, out, outLen);
+			IOFreeData(out, outLen);
+		}
+		OSSafeReleaseNULL(bin);
+		sweet_surf_log_once("sel", selector);
+		return ret;
+	}
+	case kSweetSurfaceRemoveValue: {
+		uint32_t inLen = 0;
+		uint8_t *in = sweet_struct_in_copy(args, &inLen, 4096);
+		if (in == NULL || inLen < 9) {
+			if (in != NULL) IOFreeData(in, (size_t)inLen + 1);
+			return kIOReturnBadArgument;
+		}
+		uint32_t sid = 0;
+		memcpy(&sid, in, sizeof(sid));
+		SweetSurface *s = sweet_surface_copy(sid);
+		if (s == NULL) {
+			IOFreeData(in, (size_t)inLen + 1);
+			return kIOReturnNotFound;
+		}
+		sweet_values_ensure_lock();
+		IOLockLock(sweet_values_lock);
+		if (s->values != NULL) {
+			if (in[8] == 0) {
+				s->values->flushCollection();
+			} else {
+				s->values->removeObject((const char *)(in + 8));
+			}
+			sweet_values_publish_locked(s);
+		}
+		uint32_t gen = s->valuesGen;
+		IOLockUnlock(sweet_values_lock);
+		IOFreeData(in, (size_t)inLen + 1);
+		s->release();
+		sweet_surf_log_once("sel", selector);
+		if (args->structureOutput != NULL || args->structureOutputDescriptor != NULL) {
+			return sweet_struct_out(args, &gen, sizeof(gen));
+		}
 		return kIOReturnSuccess;
 	}
 	case kSweetSurfaceSetBulkAttachments: {
