@@ -234,7 +234,7 @@ static int icp_wait_chan;
 static int icp_mode = 1;                /* kern.sweet_icp: 0=off, 1=probe+idle (default), 2=alive */
 static int icp_use_irq = 1;             /* kern.sweet_icp_irq: 1=SPI 463 wakeup, 0=poll */
 static int icp_dbg_mask = 0x1e;         /* kern.sweet_icp_dbg: MEDIUM|HIGH|ERROR|FATAL */
-static int icp_pipe_mode = 0;           /* MED-04d: 0=IFE-only, 1=IFE->IPE IQ, 2=IFE->IPE 1:1 bypass */
+static int icp_pipe_mode = 1;           /* MED-04d: 0=IFE-only, 1=IFE->IPE IQ (default on, runtime-configurable), 2=IFE->IPE 1:1 bypass */
 static int icp_iq_mask = 0x7;           /* MED-04d: bit0=CST12 1:1, bit1=ASF30, bit2=ANR10, bit3=CE12 (default CST12+ASF30+ANR10) */
 static int icp_sharp_strength = 35;     /* MED-04d: ASF30 sharpening strength 0..100 */
 static int icp_nr_strength = 35;        /* MED-04d: noise-coring / ANR strength 0..100 */
