@@ -5,3 +5,7 @@ Hints from working sessions, not verified documentation: each entry says what wa
 ### L1 · 2026-12-08 01:39 · MED-04b/antigravity · rmed04b (002FFAF1) · observed
 Titan 175 ICP A5 runs cleanly from on-demand XNU wired kernel pages (sweet_vmmu_alloc_kbuf) mapped into an Apps-SMMU translating bank with AP=00 privileged-only fw PTEs at IOVA 0 and 0 carve-outs, while sharing Titan top/PLL0/slow_ahb/camnoc_axi/cpas_ahb/GCC AXI and SMMU bank allocation concurrently with Camera IFE via sweet_cam_common_get/put + sweet_cam_smmu_lock.
 Evidence: MED-04b rmed04b (f9d11bd9a2, 2026-12-08): 35 ms boot probe + 17-18 ms repeat probes, GIC SPI 463 INTID 495 irqs=3-4, CB10/CB11 concurrent IFE+ICP, 0 SMMU faults, 0 B idle RAM.
+
+### L2 · 2026-12-08 01:59 · MED-04c/antigravity · rmed04c (39D3B30B) · observed
+Titan 175 IPE M2 runs in-kernel via sweet_icp.c multi-chunk 4 KB SMMU IO-region mapping + shbuf MEM_MAP (0xe) + ASYNC_INDIRECT + on-device C11 striping generator (1700-redfin-icp-ipe-m2.patch via __has_include): 9-10 ms per 1080p frame (single or dual DISPLAY+VIDEO), 0/3110400 diff against round(in/4) when IQ modules are bypassed (8-bit LSB-in -> 10-bit pipeline -> top-8-bit out; M3 CDM rescale/IQ program needed for 1:1 8-bit).
+Evidence: MED-04c rmed04c (854acbe792 + ec7126b1a5, 2026-12-08): copy 9-11 ms 0/3110400 diff, half 10 ms sad 0.00, dual 9-10 ms 0 diff/sad 0.00, concurrent with 76-frame 12 MP IFE capture, 0 SMMU faults.
