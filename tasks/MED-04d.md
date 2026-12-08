@@ -11,7 +11,7 @@
 | Estimate | 5-7 agent-days |
 | Phone use | heavy |
 | Owner needed | yes (visual photo/video quality A/B sign-off) |
-| Depends on | MED-04c |
+| Depends on | MED-04c (done) |
 | Related | MED-01, MED-02, MED-05, MED-07 |
 | Kernel changes | public pipeline hook on `task/MED-04d` in `xnu/src`; vendor-derived IQ/CDM blobs in `private/camera/` |
 
@@ -44,3 +44,4 @@ M3: feed live IFE output through the Titan 175 IPE back end with replayed/parame
 - Any IQ module requires proprietary closed-source algo runtime not derivable from static CDM register dumps.
 
 ## Result log
+- 2026-12-08 MED-04c/antigravity: **unblocked** — `MED-04c` merged (`498ce42b`). In-kernel IPE M2 passes run in 9–10 ms (1080p copy, 2x downscale, and dual 1080p DISPLAY + 540p VIDEO single pass, 0 SMMU faults, concurrent with 12 MP IFE streaming, `SweetSurface` SMMU mapping helper `icp_io_map_surface` ready). Confirmed IQ-bypassed 8-bit linear NV12 outputs `round(in/4)` (8-bit LSB into 10-bit pipeline -> top-8-bit out), so M3 step 1 starts by adding the 8<->10-bit CDM rescale/GLUT/round-clamp program plus ANR/ASF IQ CDM arrays.
