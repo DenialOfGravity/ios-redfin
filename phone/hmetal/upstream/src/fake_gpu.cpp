@@ -1276,6 +1276,7 @@ bool FakeGpu::execCopy(uint32_t fmt, uint32_t bpp, uint32_t ifmt, uint32_t x0, u
         return false;
     }
     const uint32_t dw = x1 - x0 + 1, dh = y1 - y0 + 1, srw = sx1 - sx0 + 1, srh = sy1 - sy0 + 1;
+    const uint32_t rot = reg(REG_A6XX_RB_2D_BLIT_CNTL) & A6XX_RB_2D_BLIT_CNTL_ROTATE__MASK;
     const bool filter = (info & A6XX_SP_PS_2D_SRC_INFO_FILTER) != 0;
     if (ns > 1 && (srw != dw || srh != dh || filter || (average && ifmt != R2D_UNORM8))) {
         fault("a resolve that scales, filters, or averages a format other than 8-bit unorm: not modelled");
@@ -1293,6 +1294,21 @@ bool FakeGpu::execCopy(uint32_t fmt, uint32_t bpp, uint32_t ifmt, uint32_t x0, u
     for (uint32_t y = 0; y < dh; y++) {
         for (uint32_t x = 0; x < dw; x++) {
             uint8_t* out = at(base + uint64_t(y0 + y) * pitch + uint64_t(x0 + x) * bpp, bpp);
+            if (rot == 1 && srw == dh && srh == dw) {
+                // a6xx_rotation ROTATE_90 (90 deg CW, measured by probe 2D rotation 1): dst(x, y) = src(y, srh - 1 - x)
+                memcpy(out, texel(int64_t(sx0) + int64_t(y), int64_t(sy0) + int64_t(srh) - 1 - int64_t(x)), bpp);
+                continue;
+            }
+            if (rot == 2 && srw == dw && srh == dh) {
+                // a6xx_rotation ROTATE_180: dst(x, y) = src(srw - 1 - x, srh - 1 - y)
+                memcpy(out, texel(int64_t(sx0) + int64_t(srw) - 1 - int64_t(x), int64_t(sy0) + int64_t(srh) - 1 - int64_t(y)), bpp);
+                continue;
+            }
+            if (rot == 3 && srw == dh && srh == dw) {
+                // a6xx_rotation ROTATE_270 (90 deg CCW, measured by probe 2D rotation 3): dst(x, y) = src(srw - 1 - y, x)
+                memcpy(out, texel(int64_t(sx0) + int64_t(srw) - 1 - int64_t(y), int64_t(sy0) + int64_t(x)), bpp);
+                continue;
+            }
             if (ns > 1 && average) {
                 // the mean of the pixel's samples, byte by byte (each a unorm channel), rounded to nearest
                 const uint8_t* px = texel(sx0 + x, sy0 + y);

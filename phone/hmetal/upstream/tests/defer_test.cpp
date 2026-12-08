@@ -305,3 +305,27 @@ TEST(defer_off_is_as_before) {
     hakios_metal_queue_free(q);
     hakios_metal_close(d);
 }
+
+// (DSP-15) hakios_metal_cb_defer_thread remains safe after its originating queue is freed (fixes HM_PROF>=2 hm_pf_done UAF)
+TEST(defer_cb_thread_safe_after_queue_free) {
+    hakios_metal_device* d = hakios_metal_open_fake();
+    hakios_metal_queue* q = hakios_metal_queue_new(d);
+    hakios_metal_queue_set_deferred2(q, 1, "hm.defer.test");
+    hakios_metal_cb* cb = hakios_metal_cb_new(q);
+    hakios_metal_cb_commit(cb, nullptr, nullptr);
+    hakios_metal_cb_wait(cb);
+    // Free the queue while the completing command buffer is still alive
+    hakios_metal_queue_free(q);
+    char name[64] = "";
+    int pol = -1, pri = -1, qos = -1, ap = -99;
+    CHECK_EQ(hakios_metal_cb_defer_thread(cb, name, sizeof(name), &pol, &pri, &qos, &ap), 0);
+    CHECK(std::string(name) == "hm.defer.test");
+    hakios_metal_cb_free(cb);
+    // Non-deferred CB returns -1
+    hakios_metal_queue* q2 = hakios_metal_queue_new(d);
+    hakios_metal_cb* cb2 = hakios_metal_cb_new(q2);
+    CHECK_EQ(hakios_metal_cb_defer_thread(cb2, name, sizeof(name), &pol, &pri, &qos, &ap), -1);
+    hakios_metal_cb_free(cb2);
+    hakios_metal_queue_free(q2);
+    hakios_metal_close(d);
+}

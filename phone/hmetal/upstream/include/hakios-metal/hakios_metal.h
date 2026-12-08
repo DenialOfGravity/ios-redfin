@@ -546,6 +546,8 @@ struct hakios_metal_render_pass {
 	unsigned depth_slice;                     /* a depth 2D array's layer drawn into (MTLRenderPassDepthAttachmentDescriptor.slice) */
 	/* (redfin hm-int5) -setDepthBias:slopeScale:clamp:, each draw reads them; 0 0 0 (a zeroed struct) is no bias */
 	float depth_bias, depth_slope_scale, depth_bias_clamp;
+	/* (DSP-15) direct rotated rasterization into an upright surface (0: none, 1..3: a6xx_rotation) */
+	unsigned rotation;
 };
 
 /* One draw: PROGRAM over VERTEX_COUNT vertices from VERTEX_START, PRIMITIVE an MTLPrimitiveType (Point 0, Line 1,
@@ -626,6 +628,9 @@ int hakios_metal_queue_deferred(hakios_metal_queue *queue);
  * when QUEUE does not record deferred. Any pointer may be NULL. */
 int hakios_metal_queue_defer_thread(hakios_metal_queue *queue, char *name, unsigned long size, int *policy, int *priority, int *qos,
 				    int *applied);
+/* (DSP-15) the same from a live command buffer (safe after its queue is freed; -1 when CB does not record deferred) */
+int hakios_metal_cb_defer_thread(hakios_metal_cb *cb, char *name, unsigned long size, int *policy, int *priority, int *qos,
+				 int *applied);
 /* 1 when CB records deferred (its queue did when it was made) */
 int hakios_metal_cb_deferred(hakios_metal_cb *cb);
 /* CB's jobs posted to the deferred thread and not yet done, without waiting (0 when not deferred) */

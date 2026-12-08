@@ -1906,3 +1906,50 @@ TEST(gpu19_vec9_const_cleanly_refused) {
     CHECK(k == nullptr);
     CHECK(why.find("front end refused") != std::string::npos);
 }
+
+// (DSP-15) Direct rotated rasterization: VS position epilogue, FS frag_coord (IR3_DP_FS frag_size) and ddx/ddy rotation,
+// and cache-key isolation (rotation 0 unchanged; rotations 1..3 distinct).
+TEST(dsp15_rotated_stage_compilation_and_cache_keys) {
+    if (!hasCompiler()) return;
+    std::vector<uint8_t> vsBc = bitcodeOf("tri_color_vs");
+    std::vector<uint8_t> msFsBc = bitcodeOf("tri_ms_fs");
+    std::vector<uint8_t> fwFsBc = bitcodeOf("tri_fw_fs");
+    CHECK(!vsBc.empty() && !msFsBc.empty() && !fwFsBc.empty());
+    if (vsBc.empty() || msFsBc.empty() || fwFsBc.empty()) return;
+
+    std::string why;
+    auto vs0 = compileStage(vsBc.data(), vsBc.size(), &why, {}, 0, nullptr, 0);
+    CHECK(vs0 != nullptr);
+    if (vs0 == nullptr) { std::printf("       vs0: %s\n", why.c_str()); return; }
+
+    for (uint8_t rot : {uint8_t(1), uint8_t(2), uint8_t(3)}) {
+        auto vsR = compileStage(vsBc.data(), vsBc.size(), &why, {}, 0, nullptr, rot);
+        CHECK(vsR != nullptr);
+        if (vsR == nullptr) { std::printf("       vs rot %u: %s\n", rot, why.c_str()); continue; }
+        CHECK(vsR->words != vs0->words);
+
+        // FS reading [[position]] (frag_coord): must allocate driver params for IR3_DP_FS(frag_size) at +2 vec4
+        auto msR = compileStage(msFsBc.data(), msFsBc.size(), &why, {}, 0, nullptr, rot);
+        CHECK(msR != nullptr);
+        if (msR == nullptr) { std::printf("       tri_ms_fs rot %u: %s\n", rot, why.c_str()); continue; }
+        CHECK(msR->stage.k.driverParamsOffsetVec4 >= 0);
+        CHECK(uint32_t(msR->stage.k.driverParamsOffsetVec4) + 3u <= msR->stage.k.constlen);
+
+        // FS using fwidth (ddx/ddy): must compile cleanly under all rotations
+        auto fwR = compileStage(fwFsBc.data(), fwFsBc.size(), &why, {}, 0, nullptr, rot);
+        CHECK(fwR != nullptr);
+        if (fwR == nullptr) { std::printf("       tri_fw_fs rot %u: %s\n", rot, why.c_str()); }
+    }
+
+    // Cache file name: rotation 0 matches default, rotations 1..3 are all distinct from 0 and each other
+    setenv("HAKIOS_METAL_CACHE", "/tmp", 1);
+    const std::string kDef = stageCacheFileName(vsBc.data(), vsBc.size());
+    const std::string k0 = stageCacheFileName(vsBc.data(), vsBc.size(), {}, 0, nullptr, 0);
+    const std::string k1 = stageCacheFileName(vsBc.data(), vsBc.size(), {}, 0, nullptr, 1);
+    const std::string k2 = stageCacheFileName(vsBc.data(), vsBc.size(), {}, 0, nullptr, 2);
+    const std::string k3 = stageCacheFileName(vsBc.data(), vsBc.size(), {}, 0, nullptr, 3);
+    unsetenv("HAKIOS_METAL_CACHE");
+    CHECK(k0 == kDef);
+    CHECK(k1 != k0 && k2 != k0 && k3 != k0);
+    CHECK(k1 != k2 && k1 != k3 && k2 != k3);
+}

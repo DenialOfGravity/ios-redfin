@@ -377,6 +377,8 @@ struct RenderPass {
     LoadAction stencilLoad = LoadAction::kDontCare;
     StoreAction stencilStore = StoreAction::kDontCare;
     uint32_t clearStencil = 0;
+    // (DSP-15) direct rotated rasterization into an upright surface (0: none, 1: 90 CCW, 2: 180, 3: 90 CW = a6xx_rotation)
+    uint8_t rotation = 0;
 };
 
 // MTLDepthStencilDescriptor's depth half, the encoder's state each draw reads: COMPARE an MTLCompareFunction (Never 0,

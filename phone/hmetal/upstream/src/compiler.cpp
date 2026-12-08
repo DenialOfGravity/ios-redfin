@@ -44,7 +44,7 @@ namespace hakios::metal {
 bool hasCompiler() { return false; }
 CompileStats compileStats() { return CompileStats{}; }
 void setCompileBackground(bool) {}
-std::string stageCacheFileName(const void*, size_t, const FunctionConstants&, uint32_t, const KnownBuffer*) { return {}; }
+std::string stageCacheFileName(const void*, size_t, const FunctionConstants&, uint32_t, const KnownBuffer*, uint8_t) { return {}; }
 const char* stageCacheKeyText() { return ""; }
 bool stageManifestRead(const std::string&, StageManifest*) { return false; }
 RewarmCounts stageCacheRewarm(int (*)(void*), void*) { return {}; }
@@ -58,7 +58,7 @@ std::unique_ptr<CompiledKernel> compileAir(const void*, size_t, std::string* why
     return nullptr;
 }
 
-std::unique_ptr<CompiledStage> compileStage(const void*, size_t, std::string* why, const FunctionConstants&, uint32_t, const KnownBuffer*) {
+std::unique_ptr<CompiledStage> compileStage(const void*, size_t, std::string* why, const FunctionConstants&, uint32_t, const KnownBuffer*, uint8_t) {
     *why = "no compiler in this build: it is linked in with MESA_BUILD= (tools/compiler.mk), and was not";
     return nullptr;
 }
@@ -1475,13 +1475,121 @@ void compactUbos(Translation& t) {
     nir->info.num_ubos = uint32_t(blocks.size());
 }
 
-bool compileVariant(Translation& t, PassOrder order, std::string* why, bool nonUniform = false) {
+// (DSP-15) Direct rotated rasterization NIR passes (measured a6xx_rotation: 1 = 90 CW, 2 = 180, 3 = 90 CCW).
+bool rotateVertexPosition(nir_builder* b, nir_intrinsic_instr* intr, void* data) {
+    if (intr->intrinsic != nir_intrinsic_store_output || b->shader->info.stage != MESA_SHADER_VERTEX) return false;
+    if (nir_intrinsic_io_semantics(intr).location != VARYING_SLOT_POS) return false;
+    nir_def* pos = intr->src[0].ssa;
+    if (pos->num_components < 2) return false;
+    const uint8_t rot = *static_cast<const uint8_t*>(data);
+    b->cursor = nir_before_instr(&intr->instr);
+    nir_def* x = nir_channel(b, pos, 0);
+    nir_def* y = nir_channel(b, pos, 1);
+    nir_def* comps[4] = {};
+    if (rot == 1) {
+        comps[0] = y;
+        comps[1] = nir_fneg(b, x);
+    } else if (rot == 2) {
+        comps[0] = nir_fneg(b, x);
+        comps[1] = nir_fneg(b, y);
+    } else if (rot == 3) {
+        comps[0] = nir_fneg(b, y);
+        comps[1] = x;
+    } else {
+        return false;
+    }
+    for (unsigned c = 2; c < pos->num_components && c < 4; c++) comps[c] = nir_channel(b, pos, c);
+    nir_src_rewrite(&intr->src[0], nir_vec(b, comps, pos->num_components));
+    return true;
+}
+
+bool rotateFragCoord(nir_builder* b, nir_intrinsic_instr* intr, void* data) {
+    if (intr->intrinsic != nir_intrinsic_load_frag_coord || b->shader->info.stage != MESA_SHADER_FRAGMENT) return false;
+    const uint8_t rot = *static_cast<const uint8_t*>(data);
+    if (rot < 1 || rot > 3) return false;
+    b->cursor = nir_after_instr(&intr->instr);
+    nir_def* fc = &intr->def;
+    nir_def* x = nir_channel(b, fc, 0);
+    nir_def* y = nir_channel(b, fc, 1);
+    nir_def* sz = nir_load_frag_size_ir3(b, nir_imm_int(b, 0), 0);
+    nir_def* ws = nir_channel(b, sz, 0);
+    nir_def* hs = nir_channel(b, sz, 1);
+    nir_def* comps[4] = {};
+    if (rot == 1) {
+        comps[0] = y;
+        comps[1] = nir_fsub(b, ws, x);
+    } else if (rot == 2) {
+        comps[0] = nir_fsub(b, ws, x);
+        comps[1] = nir_fsub(b, hs, y);
+    } else {
+        comps[0] = nir_fsub(b, hs, y);
+        comps[1] = x;
+    }
+    for (unsigned c = 2; c < fc->num_components && c < 4; c++) comps[c] = nir_channel(b, fc, c);
+    nir_def* out = nir_vec(b, comps, fc->num_components);
+    nir_def_rewrite_uses_after(&intr->def, out, out->parent_instr);
+    return true;
+}
+
+bool rotateDerivatives(nir_builder* b, nir_intrinsic_instr* intr, void* data) {
+    if (b->shader->info.stage != MESA_SHADER_FRAGMENT) return false;
+    const uint8_t rot = *static_cast<const uint8_t*>(data);
+    if (rot < 1 || rot > 3) return false;
+    nir_intrinsic_op swapped = intr->intrinsic;
+    bool neg = false;
+    switch (intr->intrinsic) {
+    case nir_intrinsic_ddx:
+        if (rot == 1) { swapped = nir_intrinsic_ddy; }
+        else if (rot == 2) { neg = true; }
+        else { swapped = nir_intrinsic_ddy; neg = true; }
+        break;
+    case nir_intrinsic_ddx_fine:
+        if (rot == 1) { swapped = nir_intrinsic_ddy_fine; }
+        else if (rot == 2) { neg = true; }
+        else { swapped = nir_intrinsic_ddy_fine; neg = true; }
+        break;
+    case nir_intrinsic_ddx_coarse:
+        if (rot == 1) { swapped = nir_intrinsic_ddy_coarse; }
+        else if (rot == 2) { neg = true; }
+        else { swapped = nir_intrinsic_ddy_coarse; neg = true; }
+        break;
+    case nir_intrinsic_ddy:
+        if (rot == 1) { swapped = nir_intrinsic_ddx; neg = true; }
+        else if (rot == 2) { neg = true; }
+        else { swapped = nir_intrinsic_ddx; }
+        break;
+    case nir_intrinsic_ddy_fine:
+        if (rot == 1) { swapped = nir_intrinsic_ddx_fine; neg = true; }
+        else if (rot == 2) { neg = true; }
+        else { swapped = nir_intrinsic_ddx_fine; }
+        break;
+    case nir_intrinsic_ddy_coarse:
+        if (rot == 1) { swapped = nir_intrinsic_ddx_coarse; neg = true; }
+        else if (rot == 2) { neg = true; }
+        else { swapped = nir_intrinsic_ddx_coarse; }
+        break;
+    default:
+        return false;
+    }
+    intr->intrinsic = swapped;
+    if (neg) {
+        b->cursor = nir_after_instr(&intr->instr);
+        nir_def* n = nir_fneg(b, &intr->def);
+        nir_def_rewrite_uses_after(&intr->def, n, n->parent_instr);
+    }
+    return true;
+}
+
+bool compileVariant(Translation& t, PassOrder order, std::string* why, bool nonUniform = false, uint8_t rotation = 0) {
     ir3_compiler* compiler = theCompiler();
     nir_shader* nir = t.nir;
     PhaseClock clock;
     clock.mark("(start)", nir);
     // what the consumer owes before ir3: the front end emits NIR's own system values, as the SPIR-V one does
     nir_lower_system_values(nir);
+    if (rotation != 0 && nir->info.stage == MESA_SHADER_FRAGMENT) {
+        nir_shader_intrinsics_pass(nir, rotateFragCoord, nir_metadata_control_flow, &rotation);
+    }
     if (order == PassOrder::kCompute && nonUniform) {
         nir_lower_compute_system_values_options csOpts{};
         csOpts.has_base_workgroup_id = false;
@@ -1504,6 +1612,9 @@ bool compileVariant(Translation& t, PassOrder order, std::string* why, bool nonU
     }
     ir3_shader_nir_options nirOptions{};
     nir_shader_intrinsics_pass(nir, lowerHalfDerivative, nir_metadata_control_flow, nullptr);
+    if (rotation != 0 && nir->info.stage == MESA_SHADER_FRAGMENT) {
+        nir_shader_intrinsics_pass(nir, rotateDerivatives, nir_metadata_control_flow, &rotation);
+    }
     nir_shader_instructions_pass(nir, lowerUclz, nir_metadata_control_flow, nullptr);
     ir3_nir_lower_io_to_temporaries(nir);
     clock.mark("lower_io_to_temporaries", nir);
@@ -1521,7 +1632,11 @@ bool compileVariant(Translation& t, PassOrder order, std::string* why, bool nonU
     clock.mark("ir3_nir_post_finalize", nir);
     // (and what the widening left -- f2f16 of an f2f32 -- folded as ir3's own passes leave nothing to fold: its variant
     // lowering asserts that the loop has no more to do)
-    if (nir_shader_intrinsics_pass(nir, widenHalfVarying, nir_metadata_control_flow, nullptr)) {
+    bool optMore = nir_shader_intrinsics_pass(nir, widenHalfVarying, nir_metadata_control_flow, nullptr);
+    if (rotation != 0 && nir->info.stage == MESA_SHADER_VERTEX) {
+        optMore = nir_shader_intrinsics_pass(nir, rotateVertexPosition, nir_metadata_control_flow, &rotation) || optMore;
+    }
+    if (optMore) {
         ir3_optimize_loop(compiler, &t.shader->options.nir_options, nir);
     }
     compactUbos(t);
@@ -1998,7 +2113,7 @@ std::unique_ptr<CompiledKernel> compileAirOnce(const void* bitcode, size_t size,
 
 namespace {
 std::unique_ptr<CompiledStage> compileStageOnce(const void* bitcode, size_t size, std::string* why, const FunctionConstants& constants, uint32_t iboBase,
-                                                const KnownBuffer* known);
+                                                const KnownBuffer* known, uint8_t rotation = 0);
 }  // namespace
 
 // A stage compiled as turnip compiles it, unless that spills: ir3's preamble pass hoists what is uniform into a
@@ -2097,7 +2212,7 @@ struct Hash128 {
 // The file name of a stage in the cache (no directory), "" when no cache is configured: the writable directory
 // HAKIOS_METAL_CACHE, and the read-only ones HAKIOS_METAL_CACHE_SEED (':' between them) -- stages compiled on an
 // earlier boot and put into the system image, looked in after the writable one and never written.
-std::string stageCacheName(const void* bitcode, size_t size, const FunctionConstants& constants, uint32_t iboBase, const KnownBuffer* known) {
+std::string stageCacheName(const void* bitcode, size_t size, const FunctionConstants& constants, uint32_t iboBase, const KnownBuffer* known, uint8_t rotation = 0) {
     const char* dir = getenv("HAKIOS_METAL_CACHE");
     const char* seed = getenv("HAKIOS_METAL_CACHE_SEED");
     if ((dir == nullptr || dir[0] == 0) && (seed == nullptr || seed[0] == 0)) return {};
@@ -2125,6 +2240,11 @@ std::string stageCacheName(const void* bitcode, size_t size, const FunctionConst
                 h.mix(&b, 1);
             }
         }
+    }
+    if (rotation != 0) {
+        static const char kRotTag[] = "rot2";
+        h.mix(kRotTag, sizeof(kRotTag));
+        h.mix(&rotation, 1);
     }
     return "/" + h.hex() + ".stage";
 }
@@ -2430,9 +2550,9 @@ void stageManifestSave(const std::string& name, const void* bitcode, size_t size
 }  // namespace
 
 // (redfin hm-cache) for bench/hm-seed: the name a stage is filed under, "" without a cache configured
-std::string stageCacheFileName(const void* bitcode, size_t size, const FunctionConstants& constants, uint32_t iboBase, const KnownBuffer* known) {
+std::string stageCacheFileName(const void* bitcode, size_t size, const FunctionConstants& constants, uint32_t iboBase, const KnownBuffer* known, uint8_t rotation) {
     cacheWritesDrain();   // (redfin hm-int5) HM_CACHE_WRITE_ASYNC
-    return stageCacheName(bitcode, size, constants, iboBase, known);
+    return stageCacheName(bitcode, size, constants, iboBase, known, rotation);
 }
 const char* stageCacheKeyText() { return cacheKeyText(); }
 
@@ -2533,9 +2653,9 @@ unsigned verifyEvery() {
 }
 std::atomic<unsigned> gVerifyHits{0}, gVerifyChecked{0}, gVerifyStale{0};
 std::unique_ptr<CompiledStage> compileStageFresh(const void* bitcode, size_t size, std::string* why, const FunctionConstants& constants,
-                                                 uint32_t iboBase, const KnownBuffer* known);
+                                                 uint32_t iboBase, const KnownBuffer* known, uint8_t rotation = 0);
 void verifyLater(const std::string& name, const std::string& where, const CompiledStage& cached, const void* bitcode, size_t size,
-                 const FunctionConstants& constants, uint32_t iboBase, const KnownBuffer* known) {
+                 const FunctionConstants& constants, uint32_t iboBase, const KnownBuffer* known, uint8_t rotation = 0) {
     const unsigned every = verifyEvery();
     if (every == 0 || gVerifyHits.fetch_add(1) % every != 0) return;
     auto bc = std::make_shared<std::string>(static_cast<const char*>(bitcode), size);
@@ -2546,7 +2666,7 @@ void verifyLater(const std::string& name, const std::string& where, const Compil
     runDetached([=] {
         tBackground = true;
         std::string why;
-        std::unique_ptr<CompiledStage> fresh = compileStageFresh(bc->data(), bc->size(), &why, constants, iboBase, kb.get());
+        std::unique_ptr<CompiledStage> fresh = compileStageFresh(bc->data(), bc->size(), &why, constants, iboBase, kb.get(), rotation);
         const unsigned checked = gVerifyChecked.fetch_add(1) + 1;
         if (fresh == nullptr) {
             render::notify("hm-cache: verify " + name.substr(1) + " (" + where + "): compiles no more: " + why);
@@ -2901,8 +3021,8 @@ int knownControlMask(const void* bitcode, size_t size, const FunctionConstants& 
 }
 
 std::unique_ptr<CompiledStage> compileStageImpl(const void* bitcode, size_t size, std::string* why, const FunctionConstants& constants, uint32_t iboBase,
-                                               const KnownBuffer* known) {   // (ws-hm-perf: compileStage below)
-    const std::string name = stageCacheName(bitcode, size, constants, iboBase, known);
+                                               const KnownBuffer* known, uint8_t rotation = 0) {   // (ws-hm-perf: compileStage below)
+    const std::string name = stageCacheName(bitcode, size, constants, iboBase, known, rotation);
     // the memo's key: the cache's name, or (no cache configured) the same hash made here
     std::string memoKey = name;
     if (memoKey.empty() && memoOn()) {
@@ -2929,13 +3049,18 @@ std::unique_ptr<CompiledStage> compileStageImpl(const void* bitcode, size_t size
                 }
             }
         }
+        if (rotation != 0) {
+            static const char kRotTag[] = "rot2";
+            h.mix(kRotTag, sizeof(kRotTag));
+            h.mix(&rotation, 1);
+        }
         memoKey = "/" + h.hex();
     }
     if (std::unique_ptr<CompiledStage> s = memoFind(memoKey)) {
         tStats.hits++;
         tStats.memoHits++;
         totalsAdd(6, 1);   // (redfin hm-trace)
-        verifyLater(name, "memo", *s, bitcode, size, constants, iboBase, known);
+        verifyLater(name, "memo", *s, bitcode, size, constants, iboBase, known, rotation);
         return s;
     }
     const std::string cached = stageCacheWritable(name);
@@ -2948,7 +3073,7 @@ std::unique_ptr<CompiledStage> compileStageImpl(const void* bitcode, size_t size
             totalsAdd(2, 1), totalsAdd(3, uint64_t(d));
             if (hakios::trace::on()) hakios::trace::event("stage-disk", s->name + " " + traceStageName(name), trT0, d, blob.size());
             memoKeep(memoKey, std::move(blob));
-            verifyLater(name, "cache", *s, bitcode, size, constants, iboBase, known);
+            verifyLater(name, "cache", *s, bitcode, size, constants, iboBase, known, rotation);
             return s;
         }
     }
@@ -2967,12 +3092,12 @@ std::unique_ptr<CompiledStage> compileStageImpl(const void* bitcode, size_t size
                 totalsAdd(4, 1), totalsAdd(5, uint64_t(d));
                 if (hakios::trace::on()) hakios::trace::event("stage-seed", s->name + " " + traceStageName(name), trT0, d, blob.size());
                 memoKeep(memoKey, std::move(blob));
-                verifyLater(name, "seed " + dir, *s, bitcode, size, constants, iboBase, known);
+                verifyLater(name, "seed " + dir, *s, bitcode, size, constants, iboBase, known, rotation);
                 return s;
             }
         }
     }
-    std::unique_ptr<CompiledStage> chosen = compileStageFresh(bitcode, size, why, constants, iboBase, known);
+    std::unique_ptr<CompiledStage> chosen = compileStageFresh(bitcode, size, why, constants, iboBase, known, rotation);
     {   // (redfin hm-trace)
         const int64_t d = hakios::trace::nowNs() - trT0;
         totalsAdd(0, 1), totalsAdd(1, uint64_t(d));
@@ -3315,7 +3440,7 @@ RewarmCounts stageCacheRewarm(int (*busy)(void*), void* ctx) {
 namespace {
 // a compile, no cache: the preamble's second try as compileStage has always made it
 std::unique_ptr<CompiledStage> compileStageFresh(const void* bitcode, size_t size, std::string* why, const FunctionConstants& constants,
-                                                 uint32_t iboBase, const KnownBuffer* known) {
+                                                 uint32_t iboBase, const KnownBuffer* known, uint8_t rotation) {
     CompileTurn turn;
     if (theCompiler() == nullptr) {
         refuse(why, noCompilerText());
@@ -3330,14 +3455,14 @@ std::unique_ptr<CompiledStage> compileStageFresh(const void* bitcode, size_t siz
             tStats.misses++;
         }
     } count{began, cpu0};
-    std::unique_ptr<CompiledStage> with = compileStageOnce(bitcode, size, why, constants, iboBase, known);
+    std::unique_ptr<CompiledStage> with = compileStageOnce(bitcode, size, why, constants, iboBase, known, rotation);
     std::unique_ptr<CompiledStage> chosen;
     if (with == nullptr || with->stage.k.pvtmemSize == 0 || !theCompiler()->has_preamble) {
         chosen = std::move(with);
     } else {
         theCompiler()->has_preamble = false;
         std::string whyNot;
-        std::unique_ptr<CompiledStage> without = compileStageOnce(bitcode, size, &whyNot, constants, iboBase, known);
+        std::unique_ptr<CompiledStage> without = compileStageOnce(bitcode, size, &whyNot, constants, iboBase, known, rotation);
         theCompiler()->has_preamble = true;
         chosen = without != nullptr && preferWithoutPreamble(with->stage.k, without->stage.k) ? std::move(without) : std::move(with);
     }
@@ -3350,7 +3475,7 @@ std::unique_ptr<CompiledStage> compileStageFresh(const void* bitcode, size_t siz
 
 namespace {
 std::unique_ptr<CompiledStage> compileStageOnce(const void* bitcode, size_t size, std::string* why, const FunctionConstants& constants, uint32_t iboBase,
-                                                const KnownBuffer* known) {
+                                                const KnownBuffer* known, uint8_t rotation) {
     Translation t;
     if (!translate(bitcode, size, t, why, constants, known)) return nullptr;
     // the stage is the module's named metadata (air.vertex / air.fragment / air.kernel: air_to_nir.c module_stage)
@@ -3396,7 +3521,7 @@ std::unique_ptr<CompiledStage> compileStageOnce(const void* bitcode, size_t size
         t.iboBase = iboBase;
         out->iboBase = iboBase;
     }
-    if (!compileVariant(t, PassOrder::kGraphics, why)) return nullptr;
+    if (!compileVariant(t, PassOrder::kGraphics, why, false, rotation)) return nullptr;
     KernelHome home{out->stage.k, out->words, out->immediates, out->resources, out->name, out->listing};
     if (!fillKernel(t, home, highestSampler, why)) return nullptr;
     if (out->stage.k.numIbos == 0) out->iboBase = 0;
@@ -3652,10 +3777,10 @@ void perfShader(const std::string& name, const Kernel& k, const Ir3Stats& s, uin
 }  // namespace
 
 std::unique_ptr<CompiledStage> compileStage(const void* bitcode, size_t size, std::string* why, const FunctionConstants& constants, uint32_t iboBase,
-                                           const KnownBuffer* known) {
-    if (!perf::on(perf::kShaders)) return compileStageImpl(bitcode, size, why, constants, iboBase, known);
+                                           const KnownBuffer* known, uint8_t rotation) {
+    if (!perf::on(perf::kShaders)) return compileStageImpl(bitcode, size, why, constants, iboBase, known, rotation);
     const int64_t t0 = hakios::trace::nowNs();
-    std::unique_ptr<CompiledStage> s = compileStageImpl(bitcode, size, why, constants, iboBase, known);
+    std::unique_ptr<CompiledStage> s = compileStageImpl(bitcode, size, why, constants, iboBase, known, rotation);
     if (s != nullptr) perfShader(s->name, s->stage.k, s->ir3, s->stage.kind == kStageFragment ? 1 : 0, hakios::trace::nowNs() - t0);
     return s;
 }

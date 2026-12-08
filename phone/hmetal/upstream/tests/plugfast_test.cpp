@@ -99,7 +99,7 @@ struct PfScene {
         uint16_t* idx = static_cast<uint16_t*>(hakios_metal_buffer_contents(ib));
         for (uint16_t i = 0; i < 6; i++) idx[i] = i;
         q = hakios_metal_queue_new(d);
-        pass = {rt, 1, 1, {0, 0, 0, 0}, {0, 0, 0, 0}, nullptr, 0, 0, 1.0, 0, 7, 0, {}, 0, nullptr, 0, 0, 0, 0, {}, {}, 0, 0, nullptr, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
+        pass = {rt, 1, 1, {0, 0, 0, 0}, {0, 0, 0, 0}, nullptr, 0, 0, 1.0, 0, 7, 0, {}, 0, nullptr, 0, 0, 0, 0, {}, {}, 0, 0, nullptr, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
         pass2 = pass;
         pass2.color0 = rt2;
         ok = true;
@@ -235,7 +235,7 @@ TEST(plugfast_keeps_what_the_gpu_reads) {
     for (int round = 0; round < 2; round++) {
         hakios_metal_texture* rt = hakios_metal_texture_new(d, 2, 70, 64, 64, HAKIOS_METAL_TEXTURE_USAGE_RENDER_TARGET | 1);
         hakios_metal_buffer* colour = hakios_metal_buffer_new(d, 16);
-        struct hakios_metal_render_pass pass = {rt, 1, 1, {0, 0, 0, 0}, {0, 0, 0, 0}, nullptr, 0, 0, 1.0, 0, 7, 0, {}, 0, nullptr, 0, 0, 0, 0, {}, {}, 0, 0, nullptr, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
+        struct hakios_metal_render_pass pass = {rt, 1, 1, {0, 0, 0, 0}, {0, 0, 0, 0}, nullptr, 0, 0, 1.0, 0, 7, 0, {}, 0, nullptr, 0, 0, 0, 0, {}, {}, 0, 0, nullptr, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
         hakios_metal_buffer* fsTable[1] = {colour};
         hakios_metal_cb* cb = hakios_metal_cb_new(q);
         hakios_metal_cb_set_gmem(cb, 0);

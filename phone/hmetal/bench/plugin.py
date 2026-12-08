@@ -86,6 +86,10 @@ phone (apple-ref/<version>/) to compare versions and to replay a log's pipeline 
     texture bound for sampling first turns any pending framebuffer drawn over the same IOSurface and is sampled
     upright (as AGX samples a rotated render target's surface). Core switches of the same task, all default on, 0
     rolls back: HM_LUT_TEX, HM_XR_RB, HM_YCBCR_P010_RB (bench/hm-env.default) (HM_DSP14_EDITS, HM_B3A8_ROT_EDITS)
+  - (DSP-15) HM_ROT_DIRECT=1 (default): rotated framebuffers over display IOSurfaces rasterize straight into the
+    upright surface via RenderPass::rotation (VS position epilogue, mapped viewport/scissor, FS frag_coord/dFdx/dFdy),
+    eliminating the separate landscape texture, commit turn copy, HM_ROTFIX reverse turn and pre-sampling flush.
+    HM_ROT_DIRECT=0 restores the DSP-14 turn-copy path for A/B and rollback (HM_DSP15_EDITS)
 """
 import sys
 
@@ -1154,6 +1158,21 @@ hm_xr10_descriptor(MTLTextureDescriptor *d)
  * a turn to portrait (passes straight into the surface) and back, or with another texture over the same surface, a pass
  * that loads (CoreAnimation redraws only what changed) put that old landscape frame back -- the stale landscape UI and
  * the Notes app flashing. Each IOSurface drawn into counts its writes here (hm_surface_gen). */
+/* (DSP-15) HM_ROT_DIRECT=1 (default): rasterize rotated framebuffers straight into the upright IOSurface via
+ * RenderPass::rotation (no separate landscape texture, commit turn copy, reverse turn, or pre-sampling flush).
+ * HM_ROT_DIRECT=0 restores the DSP-14 turn-copy path for A/B and rollback. */
+static int
+hm_rot_direct_on(void)
+{
+	static int on = -1;
+
+	if (on < 0) {
+		const char *e = getenv("HM_ROT_DIRECT");
+		on = e == NULL || e[0] == 0 || atoi(e) != 0;
+	}
+	return on;
+}
+
 static int
 hm_rotfix_on(void)
 {
@@ -4307,7 +4326,6 @@ hmd_cont_ns(void)   /* the core's transport clock (mach_continuous_time), as hm_
 }
 
 static int64_t hmd_caller_done_ns;                   /* the caller's hm time of buffers completed since the last frame (atomic) */
-static hakios_metal_queue *volatile hmd_queue_seen;  /* a deferred queue, for the pace line's thread */
 
 /* a deferred buffer's "sent" mark, on the thread after its commit (or here, not deferred): the held-commit semaphore, the
  * scheduled handlers, the reference -commit took for it */
@@ -4338,7 +4356,6 @@ HMD_DECIDE = r"""/* (ws-hm-defer) HM_DEFER, decided at the queue's first command
 		if (!hakios_metal_queue_deferred(_queue) && (mode == 2 || (mode == 1 && ca))) {
 			hakios_metal_queue_set_deferred2(_queue, 1, hm_defer_name());
 		}
-		if (hakios_metal_queue_deferred(_queue)) hmd_queue_seen = _queue;
 		if (mode != 0 && said++ < 12) {
 			hm_print("defer: queue %p %s (HM_DEFER=%d): first command buffer made on thread '%s' (policy %d priority %d)%s%s\n", (void *)self,
 				 hakios_metal_queue_deferred(_queue) ? "records deferred" : "records on the caller's thread", mode, name, policy,
@@ -4412,7 +4429,6 @@ HMD_PACE = r"""		{   /* (ws-hm-defer) the caller's hm time, the deferred thread'
 			unsigned long long dc[6];
 			const unsigned nd = hm_pf.nd;
 			float qdmax = 0;
-			hakios_metal_queue *dqueue = hmd_queue_seen;
 			char tn[64] = "-";
 			int pol = 0, pri = 0, qos = 0, ap = 0;
 
@@ -4422,14 +4438,14 @@ HMD_PACE = r"""		{   /* (ws-hm-defer) the caller's hm time, the deferred thread'
 			hm_pf_stat(hm_pf.dl, nd, &lm, &lq);
 			hm_pf_stat(hm_pf.qd, nd, &qm, &qq);
 			hakios_metal_defer_counts(dc);
-			if (dqueue != NULL) hakios_metal_queue_defer_thread(dqueue, tn, sizeof(tn), &pol, &pri, &qos, &ap);
+			const int hasDefer = cb != NULL && hakios_metal_cb_defer_thread(cb, tn, sizeof(tn), &pol, &pri, &qos, &ap) == 0;
 			hm_print("prof: pace %.1f s: defer (HM_DEFER=%d): mean/p95 ms a frame: hm on the caller's thread %.2f/%.2f | deferred "
 				 "thread on the frame's buffer %.2f/%.2f | commit -> core commit %.2f/%.2f | queue depth at commit %.1f/%.0f (max "
 				 "%.0f) | deferred threads busy %.2f a frame (%llu jobs) | callers waited for them %llu times, %.2f ms a frame | "
 				 "deepest queue %llu | thread '%s' policy %d priority %d qos %#x %s\n",
 				 secs, hm_defer_mode(), cm, cq, dm, dqq, lm, lq, qm, qq, qdmax, (dc[0] - hm_pf.dc[0]) / 1e6 / fr,
 				 dc[1] - hm_pf.dc[1], dc[2] - hm_pf.dc[2], (dc[3] - hm_pf.dc[3]) / 1e6 / fr, dc[5], tn, pol, pri, qos,
-				 dqueue == NULL ? "(no deferred queue)" : ap > 0 ? "(taken)" : ap < 0 ? "(REFUSED by the system)" : "(not yet)");
+				 !hasDefer ? "(no deferred queue)" : ap > 0 ? "(taken)" : ap < 0 ? "(REFUSED by the system)" : "(not yet)");
 			memcpy(hm_pf.dc, dc, sizeof(dc));
 		}
 """
@@ -6458,6 +6474,132 @@ HM_DSP14_EDITS = [
      '\thakios_metal_cb_set_threadgroup_length'),
 ]
 
+# (DSP-15) HM_ROT_DIRECT=1 (default): draw rotated framebuffers straight into the upright IOSurface using core
+# RenderPass::rotation (VS clip-space epilogue, mapped viewport/scissor, FS frag_coord/dFdx/dFdy). Eliminates the
+# separate landscape texture, commit turn blit, HM_ROTFIX reverse blit, and pre-sampling flush. HM_ROT_DIRECT=0
+# falls back to the DSP-14 turn-copy path for A/B testing and rollback.
+HM_DSP15_EDITS = [
+    ('\tBOOL _turnGenKnown;\n',
+     '\tBOOL _turnGenKnown;\n'
+     '\tunsigned _directRot;                 /* (DSP-15) direct rotated rasterization (0..3) into upright _texture */\n'
+     '\thakios_metal_texture *_transposedTex; /* (DSP-15) lazy (H x W) companion for quarter-turn direct passes */\n'),
+    ('\tif (_turnedSurface != NULL) {\n\t\thakios_metal_texture_free(_turnedSurface);\n\t}\n',
+     '\tif (_turnedSurface != NULL) {\n\t\thakios_metal_texture_free(_turnedSurface);\n\t}\n'
+     '\tif (_transposedTex != NULL) {\n\t\thakios_metal_texture_free(_transposedTex);\n\t}\n'),
+    ('- (uint32_t)hakiosSurfaceID;                         /* (DSP-14) */\n',
+     '- (uint32_t)hakiosSurfaceID;                         /* (DSP-14) */\n'
+     '- (void)hakiosSetDirectRotation:(unsigned)rotation;  /* (DSP-15) */\n'
+     '- (unsigned)hakiosDirectRotation;                    /* (DSP-15) */\n'
+     '- (hakios_metal_texture *)hakiosTransposedTexture;   /* (DSP-15) */\n'),
+    ('- (uint32_t)hakiosSurfaceID\n{\n'
+     '\tif (_iosurface != NULL) return IOSurfaceGetID(_iosurface);\n'
+     '\tif (_parent != nil) return [(HakiosMetalTexture *)_parent hakiosSurfaceID];\n'
+     '\treturn 0;\n}\n',
+     '- (uint32_t)hakiosSurfaceID\n{\n'
+     '\tif (_iosurface != NULL) return IOSurfaceGetID(_iosurface);\n'
+     '\tif (_parent != nil) return [(HakiosMetalTexture *)_parent hakiosSurfaceID];\n'
+     '\treturn 0;\n}\n\n'
+     '- (void)hakiosSetDirectRotation:(unsigned)rotation\n{\n'
+     '\t_directRot = rotation;\n}\n\n'
+     '- (unsigned)hakiosDirectRotation\n{\n'
+     '\tif (_directRot != 0) return _directRot;\n'
+     '\tif (_parent != nil) return [(HakiosMetalTexture *)_parent hakiosDirectRotation];\n'
+     '\treturn 0;\n}\n\n'
+     '- (hakios_metal_texture *)hakiosTransposedTexture\n{\n'
+     '\tif (_transposedTex != NULL) return _transposedTex;\n'
+     '\tif (_texture == NULL || _device == nil) return NULL;\n'
+     '\t@synchronized (self) {\n'
+     '\t\tif (_transposedTex != NULL) return _transposedTex;\n'
+     '\t\thakios_metal_device *dev = [_device hakiosDevice];\n'
+     '\t\tconst unsigned w = hakios_metal_texture_height(_texture);\n'
+     '\t\tconst unsigned h = hakios_metal_texture_width(_texture);\n'
+     '\t\tconst unsigned fmt = hakios_metal_texture_format(_texture);\n'
+     '\t\tconst unsigned type = hakios_metal_texture_type(_texture);\n'
+     '\t\tconst unsigned levels = hakios_metal_texture_levels(_texture);\n'
+     '\t\tconst unsigned samples = hakios_metal_texture_samples(_texture);\n'
+     '\t\tconst unsigned usage = hakios_metal_texture_usage(_texture);\n'
+     '\t\tif (hakios_metal_texture_memoryless(_texture)) {\n'
+     '\t\t\t_transposedTex = hakios_metal_texture_new_memoryless(dev, type, fmt, w, h, levels, samples, usage, 0);\n'
+     '\t\t} else if (samples > 1) {\n'
+     '\t\t\t_transposedTex = hakios_metal_texture_new_multisample(dev, fmt, w, h, samples, usage);\n'
+     '\t\t} else {\n'
+     '\t\t\t_transposedTex = hakios_metal_texture_new_levels(dev, type, fmt, w, h, levels, usage);\n'
+     '\t\t}\n'
+     '\t}\n'
+     '\treturn _transposedTex;\n'
+     '}\n'),
+    ('\t\t\t\thakios_metal_texture *upright = hm_new_iosurface_tex(_gpu, surface, 0, upDesc,\n'
+     '\t\t\t\t\t\t\t\t\t     MTLTextureUsageShaderRead | MTLTextureUsageRenderTarget);\n'
+     '\t\t\t\thakios_metal_texture *drawn = upright == NULL ? NULL :\n',
+     '\t\t\t\thakios_metal_texture *upright = hm_new_iosurface_tex(_gpu, surface, 0, upDesc,\n'
+     '\t\t\t\t\t\t\t\t\t     MTLTextureUsageShaderRead | MTLTextureUsageRenderTarget);\n'
+     '\t\t\t\tif (hm_rot_direct_on() && upright != NULL) {   /* (DSP-15) direct rotated rasterization */\n'
+     '\t\t\t\t\tHM_ONCE("DSP-15: rotated framebuffer over surface %u (%zux%zu -> %lux%lu, rot %lu) drawn directly (HM_ROT_DIRECT=0 restores turn copies)\\n",\n'
+     '\t\t\t\t\t\tIOSurfaceGetID(surface), sw, sh, (unsigned long)[descriptor width], (unsigned long)[descriptor height], (unsigned long)rotation);\n'
+     '\t\t\t\t\tHakiosMetalTexture *dt = [[HakiosMetalTexture alloc] initWithHakiosDevice:self texture:upright descriptor:descriptor\n'
+     '\t\t\t\t\t\t\t\t\t\tusage:(MTLTextureUsageShaderRead | MTLTextureUsageRenderTarget)];\n'
+     '\t\t\t\t\t[dt hakiosSetIOSurface:surface plane:0];\n'
+     '\t\t\t\t\t[dt hakiosSetDirectRotation:(unsigned)rotation];\n'
+     '\t\t\t\t\treturn dt;\n'
+     '\t\t\t\t}\n'
+     '\t\t\t\thakios_metal_texture *drawn = upright == NULL ? NULL :\n'),
+    ('\tif (hm_memless_log_on()) hm_memless_note(d);   /* (redfin memless) */\n'
+     '\t*texture = t0;\n\treturn YES;\n}',
+     '\tpass->rotation = t0 != nil ? [t0 hakiosDirectRotation] : 0;   /* (DSP-15) */\n'
+     '\tif ((pass->rotation == 1 || pass->rotation == 3) && pass->color0 != NULL) {\n'
+     '\t\tconst unsigned pw = hakios_metal_texture_width(pass->color0);\n'
+     '\t\tconst unsigned ph = hakios_metal_texture_height(pass->color0);\n'
+     '\t\tif (pw != ph) {\n'
+     '\t\t\tfor (NSUInteger i = 1; i < 8; i++) {\n'
+     '\t\t\t\tif (pass->more[i - 1].texture == NULL) continue;\n'
+     '\t\t\t\tHakiosMetalTexture *mt = (HakiosMetalTexture *)[[[d colorAttachments] objectAtIndexedSubscript:i] texture];\n'
+     '\t\t\t\tif (mt == nil || [mt hakiosDirectRotation] != 0) continue;\n'
+     '\t\t\t\tconst unsigned mw = hakios_metal_texture_width(pass->more[i - 1].texture);\n'
+     '\t\t\t\tconst unsigned mh = hakios_metal_texture_height(pass->more[i - 1].texture);\n'
+     '\t\t\t\tif (mw >= ph && mh >= pw && (mw < pw || mh < ph)) {\n'
+     '\t\t\t\t\thakios_metal_texture *tt = [mt hakiosTransposedTexture];\n'
+     '\t\t\t\t\tif (tt != NULL) {\n'
+     '\t\t\t\t\t\tpass->more[i - 1].texture = tt;\n'
+     '\t\t\t\t\t\tHM_ONCE("DSP-15: transposed color%lu attachment %ux%u -> %ux%u for direct rotation %u\\n",\n'
+     '\t\t\t\t\t\t\t(unsigned long)i, mw, mh, mh, mw, pass->rotation);\n'
+     '\t\t\t\t\t}\n'
+     '\t\t\t\t}\n'
+     '\t\t\t}\n'
+     '\t\t\tif (pass->depth != NULL && depth != nil && [(HakiosMetalTexture *)depth hakiosDirectRotation] == 0) {\n'
+     '\t\t\t\tconst unsigned dw = hakios_metal_texture_width(pass->depth);\n'
+     '\t\t\t\tconst unsigned dh = hakios_metal_texture_height(pass->depth);\n'
+     '\t\t\t\tif (dw >= ph && dh >= pw && (dw < pw || dh < ph)) {\n'
+     '\t\t\t\t\thakios_metal_texture *td = [(HakiosMetalTexture *)depth hakiosTransposedTexture];\n'
+     '\t\t\t\t\tif (td != NULL) {\n'
+     '\t\t\t\t\t\tpass->depth = td;\n'
+     '\t\t\t\t\t\tif (pass->stencil != NULL && stencil == depth) pass->stencil = td;\n'
+     '\t\t\t\t\t\tHM_ONCE("DSP-15: transposed depth%s attachment %ux%u -> %ux%u for direct rotation %u\\n",\n'
+     '\t\t\t\t\t\t\tpass->stencil != NULL ? "/stencil" : "", dw, dh, dh, dw, pass->rotation);\n'
+     '\t\t\t\t\t}\n'
+     '\t\t\t\t}\n'
+     '\t\t\t}\n'
+     '\t\t}\n'
+     '\t}\n'
+     '\tif (hm_memless_log_on()) hm_memless_note(d);   /* (redfin memless) */\n'
+     '\t*texture = t0;\n\treturn YES;\n}'),
+]
+
+def hm_dsp15_rot_direct(src):
+    import re
+    src, nw = re.subn(
+        r'(- \(NSUInteger\)width\s*\{\s*return )hakios_metal_texture_width\(_texture\)(;\s*\})',
+        r'\1([self hakiosDirectRotation] == 1 || [self hakiosDirectRotation] == 3) ? hakios_metal_texture_height(_texture) : hakios_metal_texture_width(_texture)\2',
+        src,
+    )
+    src, nh = re.subn(
+        r'(- \(NSUInteger\)height\s*\{\s*return )hakios_metal_texture_height\(_texture\)(;\s*\})',
+        r'\1([self hakiosDirectRotation] == 1 || [self hakiosDirectRotation] == 3) ? hakios_metal_texture_width(_texture) : hakios_metal_texture_height(_texture)\2',
+        src,
+    )
+    if nw != 1 or nh != 1:
+        raise RuntimeError('HM_DSP15: expected 1 width & 1 height getter, got %d, %d' % (nw, nh))
+    return src
+
 def main():
     src = apply(open(sys.argv[1]).read())
     src, scopes = hmt_scopes(src)   # (redfin hm-trace)
@@ -6481,6 +6623,8 @@ def main():
     src = apply(src, HM_GPU16_EDITS)   # (GPU-16) buffer-refusal rate-limit/backoff + background GPU pool purge
     src = apply(src, HM_DSP12_EDITS)   # (DSP-12) native edr_scale_lph/lpf + MTLPixelFormatRGB10_420_2P (543) P010 shadow
     src = apply(src, HM_DSP14_EDITS)   # (DSP-14) 'b3a8' view preservation + turned-surface coherency & sampling
+    src = apply(src, HM_DSP15_EDITS)   # (DSP-15) HM_ROT_DIRECT: direct rotated rasterization into upright IOSurface
+    src = hm_dsp15_rot_direct(src)     # (DSP-15) swap logical -width/-height for quarter-turn direct textures
     open(sys.argv[2], 'w').write(src)
     print('plugin.py: %d edits, %d hm-trace scopes, %d plug-fast edits, %d nouc edits, %d phase2 edits' % (
         len(EDITS), sum(scopes.values()), len(HM_PLUGCPU_EDITS), len(HM_NOUC_EDITS), len(PHASE2_EDITS)))
