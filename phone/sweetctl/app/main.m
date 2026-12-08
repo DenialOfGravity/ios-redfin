@@ -7,10 +7,13 @@
  * SweetFPS.dylib from SpringBoard once per boot). The FPS overlay's settings live in a notify state (SweetHUD.m).
  */
 #import <UIKit/UIKit.h>
+#include <IOKit/IOKitLib.h>
+#include <mach/mach.h>
 #include <notify.h>
 #include <spawn.h>
 #include <sys/stat.h>
 #include <sys/sysctl.h>
+#include <sys/time.h>
 #include <sys/wait.h>
 #include <math.h>
 #include <unistd.h>
@@ -18,6 +21,7 @@
 #define SWEETCTL	"/var/local/bin/sweetctl"
 #define USER_KNOBS	@"/var/local/sweetctl/knobs.json"
 #define BOOT_CONF	@"/var/local/sweetctl/boot.conf"
+#define CORNERS_MARK	@"/var/tmp/sweetctl.corners"
 #define HUD_NOTIFY	"org.iosonpixel.sweethud"
 
 extern char **environ;
@@ -187,6 +191,100 @@ fmtnum(double v)
 	return v == floor(v) ? [NSString stringWithFormat:@"%lld", (long long)v] : [NSString stringWithFormat:@"%g", v];
 }
 
+static BOOL
+reg_u32(io_registry_entry_t entry, CFStringRef key, uint32_t *out)
+{
+	CFTypeRef prop = IORegistryEntrySearchCFProperty(entry, kIOServicePlane, key, kCFAllocatorDefault,
+	    kIORegistryIterateRecursively | kIORegistryIterateParents);
+	if (prop == NULL) {
+		return NO;
+	}
+	BOOL ok = NO;
+	if (CFGetTypeID(prop) == CFDataGetTypeID() && CFDataGetLength((CFDataRef)prop) >= 4) {
+		uint32_t v = 0;
+		memcpy(&v, CFDataGetBytePtr((CFDataRef)prop), sizeof(v));
+		if (v > 0) {
+			*out = v;
+			ok = YES;
+		}
+	} else if (CFGetTypeID(prop) == CFNumberGetTypeID()) {
+		int32_t v = 0;
+		if (CFNumberGetValue((CFNumberRef)prop, kCFNumberSInt32Type, &v) && v > 0) {
+			*out = (uint32_t)v;
+			ok = YES;
+		}
+	}
+	CFRelease(prop);
+	return ok;
+}
+
+static BOOL
+canvas_read(uint32_t *w, uint32_t *h)
+{
+	io_service_t fb = IOServiceGetMatchingService(MACH_PORT_NULL, IOServiceMatching("IOMobileFramebuffer"));
+	if (!fb) {
+		return NO;
+	}
+	uint32_t sw = 0, sh = 0;
+	if (reg_u32(fb, CFSTR("canvas-width"), &sw) && reg_u32(fb, CFSTR("canvas-height"), &sh)) {
+		IOObjectRelease(fb);
+		*w = sw;
+		*h = sh;
+		return YES;
+	}
+	io_connect_t conn = 0;
+	kern_return_t kr = IOServiceOpen(fb, mach_task_self(), 0, &conn);
+	IOObjectRelease(fb);
+	if (kr != KERN_SUCCESS) {
+		return NO;
+	}
+	uint64_t out[2] = { 0, 0 };
+	uint32_t cnt = 2;
+	kr = IOConnectCallScalarMethod(conn, 8, NULL, 0, out, &cnt);
+	IOServiceClose(conn);
+	if (kr != KERN_SUCCESS || out[0] == 0 || out[1] == 0) {
+		return NO;
+	}
+	*w = (uint32_t)out[0];
+	*h = (uint32_t)out[1];
+	return YES;
+}
+
+static uint32_t
+canvas_pt(uint32_t w, uint32_t h)
+{
+	if (w == 960 && h == 2080) return 320;
+	if (w == 1080 && h == 2340) return 360;
+	if (w == 1125 && h == 2436) return 375;
+	if (w == 1170 && h == 2532) return 390;
+	return (w + 1) / 3;
+}
+
+static int
+corners_read(void)
+{
+	struct timeval bt = { 0, 0 };
+	size_t l = sizeof(bt);
+	sysctlbyname("kern.boottime", &bt, &l, NULL, 0);
+	NSString *m = [NSString stringWithContentsOfFile:CORNERS_MARK encoding:NSUTF8StringEncoding error:nil];
+	if (m.length) {
+		long mbt = 0;
+		int val = 0;
+		if (sscanf(m.UTF8String, "%ld %d", &mbt, &val) == 2 && mbt == (long)bt.tv_sec) {
+			return val ? 1 : 0;
+		}
+	}
+	id ba = sc_read(@"kern.bootargs");
+	if ([ba isKindOfClass:[NSString class]]) {
+		for (NSString *tok in [(NSString *)ba componentsSeparatedByCharactersInSet:[NSCharacterSet whitespaceCharacterSet]]) {
+			if ([tok hasPrefix:@"sweetcorners="]) {
+				return strtol([tok substringFromIndex:13].UTF8String, NULL, 0) != 0 ? 1 : 0;
+			}
+		}
+	}
+	return 0;
+}
+
 /* ---------- model ---------- */
 
 @interface Model : NSObject
@@ -198,6 +296,7 @@ fmtnum(double v)
 + (instancetype)shared;
 - (id)valueOf:(NSDictionary *)k;	/* NSNumber, NSString, or nil = unset / absent */
 - (BOOL)set:(NSDictionary *)k to:(id)v;	/* v nil = unset */
+- (BOOL)applyCanvas:(id)v render:(BOOL)render;
 - (NSString *)textOf:(NSDictionary *)k;
 - (BOOL)pinned:(NSDictionary *)k;
 - (BOOL)pin:(NSDictionary *)k on:(BOOL)on;
@@ -296,6 +395,13 @@ fmtnum(double v)
 	if ([kind isEqual:@"hud"]) {
 		int sh = [k[@"shift"] intValue], w = [k[@"width"] intValue];
 		return @(([self hudState] >> sh) & ((1ULL << w) - 1));
+	}
+	if ([kind isEqual:@"canvas"]) {
+		uint32_t w = 0, h = 0;
+		return canvas_read(&w, &h) ? @(canvas_pt(w, h)) : nil;
+	}
+	if ([kind isEqual:@"corners"]) {
+		return @(corners_read());
 	}
 	return nil;
 }
@@ -419,11 +525,24 @@ fmtnum(double v)
 		notify_post(HUD_NOTIFY);
 		[self helper:@[ @"write", @"/var/local/sweethud", [NSString stringWithFormat:@"state=0x%llx", st] ]];
 		ok = YES;	/* the overlay changed even if the boot copy could not be written */
+	} else if ([kind isEqual:@"canvas"]) {
+		ok = v && [self helper:@[ @"canvas", vs ]];
+	} else if ([kind isEqual:@"corners"]) {
+		ok = [self helper:@[ @"corners", num(v) != 0 ? @"1" : @"0" ]];
 	}
 	if (ok) {
 		[self note:k];
 	}
 	return ok;
+}
+
+- (BOOL)applyCanvas:(id)v render:(BOOL)render
+{
+	if (v == nil) {
+		return NO;
+	}
+	NSString *vs = fmtnum(num(v));
+	return [self helper:render ? @[ @"canvas", vs, @"--render" ] : @[ @"canvas", vs ]];
 }
 
 - (BOOL)pinned:(NSDictionary *)k
@@ -588,8 +707,17 @@ enum { KS_ABOUT, KS_EDIT, KS_EXTRA, KS_N };
 			c.textLabel.text = @"Current";
 			c.detailTextLabel.text = [self.m textOf:k];
 		} else {
-			c.textLabel.text = k[@"name"] ?: (k[@"key"] ? [NSString stringWithFormat:@"%@ in %@", k[@"key"], [k[@"file"] lastPathComponent]]
-					       : [k[@"file"] lastPathComponent] ?: k[@"kind"]);
+			if ([k[@"kind"] isEqual:@"canvas"]) {
+				uint32_t cw = 0, ch = 0;
+				c.textLabel.text = canvas_read(&cw, &ch)
+				    ? [NSString stringWithFormat:@"IOMobileFramebuffer · %ux%u", cw, ch]
+				    : @"IOMobileFramebuffer";
+			} else if ([k[@"kind"] isEqual:@"corners"]) {
+				c.textLabel.text = @"p scanout corners (DMA2)";
+			} else {
+				c.textLabel.text = k[@"name"] ?: (k[@"key"] ? [NSString stringWithFormat:@"%@ in %@", k[@"key"], [k[@"file"] lastPathComponent]]
+						       : [k[@"file"] lastPathComponent] ?: k[@"kind"]);
+			}
 			c.textLabel.font = [UIFont monospacedSystemFontOfSize:13 weight:UIFontWeightRegular];
 			c.textLabel.adjustsFontSizeToFitWidth = YES;
 		}
@@ -712,17 +840,51 @@ enum { KS_ABOUT, KS_EDIT, KS_EXTRA, KS_N };
 	[self.tableView reloadData];
 }
 
+- (void)confirmCanvas:(id)v
+{
+	id cur = [self.m valueOf:self.knob];
+	if (cur && num(cur) == num(v)) {
+		return;
+	}
+	NSString *label = fmtnum(num(v));
+	for (NSDictionary *o in self.knob[@"options"]) {
+		if ([o[@"v"] doubleValue] == num(v)) {
+			label = o[@"t"];
+			break;
+		}
+	}
+	UIAlertController *ac = [UIAlertController alertControllerWithTitle:@"Display Zoom"
+								    message:[NSString stringWithFormat:@"Switch to %@ and restart backboardd now?", label]
+							     preferredStyle:UIAlertControllerStyleAlert];
+	[ac addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
+	[ac addAction:[UIAlertAction actionWithTitle:@"Apply & Restart" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *x) {
+		[self.m applyCanvas:v render:YES];
+		[self.tableView reloadData];
+	}]];
+	[self presentViewController:ac animated:YES completion:nil];
+}
+
 - (void)tableView:(UITableView *)tv didSelectRowAtIndexPath:(NSIndexPath *)ip
 {
 	[tv deselectRowAtIndexPath:ip animated:YES];
+	BOOL isCanvas = [self.knob[@"kind"] isEqual:@"canvas"];
 	if (ip.section == KS_EDIT && [[self type] isEqual:@"enum"]) {
-		[self commit:self.knob[@"options"][ip.row][@"v"]];
+		id v = self.knob[@"options"][ip.row][@"v"];
+		if (isCanvas) {
+			[self confirmCanvas:v];
+		} else {
+			[self commit:v];
+		}
 	} else if (ip.section == KS_EXTRA) {
 		NSString *row = [self extraRows][ip.row];
 		if ([row isEqual:@"unset"]) {
 			[self commit:nil];
 		} else if ([row isEqual:@"default"]) {
-			[self commit:self.knob[@"default"]];
+			if (isCanvas) {
+				[self confirmCanvas:self.knob[@"default"]];
+			} else {
+				[self commit:self.knob[@"default"]];
+			}
 		}
 	}
 }

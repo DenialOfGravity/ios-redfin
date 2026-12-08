@@ -11,10 +11,11 @@ set -e
 cd "$(dirname "$0")"
 CC=../../work/userland/bin/ios-cc
 rm -rf out; mkdir -p out/SweetControl.app
-$CC -O2 -Wall -Wextra -Wno-unused-parameter -o out/sweetctl sweetctl.c
+$CC -O2 -Wall -Wextra -Wno-unused-parameter -o out/sweetctl sweetctl.c \
+	-framework IOKit -framework CoreFoundation
 codesign -f -s - out/sweetctl
 $CC -O2 -Wall -Wno-unused-parameter -fobjc-arc -o out/SweetControl.app/SweetControl app/main.m \
-	-framework Foundation -framework UIKit -framework QuartzCore
+	-framework Foundation -framework UIKit -framework QuartzCore -framework IOKit
 cp app/Info.plist app/Knobs.json app/AppIcon60x60@2x.png app/AppIcon60x60@3x.png out/SweetControl.app/
 # compile Info.plist to binary when a converter is there (both forms work)
 if command -v plutil >/dev/null 2>&1; then plutil -convert binary1 out/SweetControl.app/Info.plist || true; fi

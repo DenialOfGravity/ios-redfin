@@ -159,6 +159,86 @@
    ]
   },
   {
+   "title": "Display",
+   "footer": "DSP-09 / DSP-11: Display Zoom adjusts the logical canvas via SM7250 DS0/DS1 destination scalers (360 pt is 1:1 native bypass) and restarts backboardd on confirmation. Hardware Rounded Corners uses zero-CPU DMA2 SmartDMA corner mattes live.",
+   "knobs": [
+    {
+     "id": "disp.canvas",
+     "title": "Display Zoom",
+     "kind": "canvas",
+     "type": "enum",
+     "default": 375,
+     "effect": "render",
+     "desc": "Logical iOS canvas presented on the 1080x2340 panel: 320 pt (960x2080), 360 pt (1080x2340 1:1 bypass), 375 pt (1125x2436 standard), 390 pt (1170x2532 more space). Applies via IOMobileFramebufferSetCanvasSize (sel 53) and restarts backboardd.",
+     "options": [
+      {
+       "v": 320,
+       "t": "320 pt Larger Text"
+      },
+      {
+       "v": 360,
+       "t": "360 pt Native 1:1"
+      },
+      {
+       "v": 375,
+       "t": "375 pt Standard"
+      },
+      {
+       "v": 390,
+       "t": "390 pt More Space"
+      }
+     ]
+    },
+    {
+     "id": "disp.corners",
+     "title": "Hardware Rounded Corners (DMA2)",
+     "kind": "corners",
+     "type": "bool",
+     "default": 0,
+     "effect": "live",
+     "desc": "Zero-CPU SM7250 DPU DMA2 SmartDMA TIME_MX corner mattes on UBWC, linear, NV12, and 2-layer frames (p scanout corners 0|1)."
+    },
+    {
+     "id": "ubwcmdss",
+     "title": "MDSS UBWC_STATIC",
+     "kind": "sysctl",
+     "name": "kern.sweet_ubwc_mdss",
+     "type": "enum",
+     "default": 0,
+     "effect": "live",
+     "desc": "Used at the next switch to compressed scanout. 0 = auto.",
+     "options": [
+      {
+       "v": 0,
+       "t": "Default (auto)"
+      },
+      {
+       "v": 30,
+       "t": "0x1e"
+      },
+      {
+       "v": 4126,
+       "t": "0x101e"
+      },
+      {
+       "v": 46,
+       "t": "0x2e"
+      }
+     ]
+    },
+    {
+     "id": "cm",
+     "title": "Night Shift hardware (experimental)",
+     "kind": "sysctl",
+     "name": "kern.sweet_cm",
+     "type": "bool",
+     "default": 0,
+     "effect": "live",
+     "desc": "1116 PCC colour matrix on DSPP. Experimental: 0 = PCC bypass."
+    }
+   ]
+  },
+  {
    "title": "Display and frame pacing (kernel)",
    "footer": "Live sysctls. They reset at a full reboot unless pinned ('Apply at boot' on the knob's page).",
    "knobs": [
@@ -261,6 +341,58 @@
      "step": 5,
      "effect": "live",
      "desc": "% of each CPU domain's top frequency held for 300 ms after a SwapEnd. 0 = off."
+    }
+   ]
+  },
+  {
+   "title": "Display pacing",
+   "footer": "Kernel 1126 (ws-int-k12): the swap-ring pokes as sysctls. Live; they reset at a full reboot unless pinned (pin icon). n12 baseline: swap-done 1, pace 0, min 2000 us.",
+   "knobs": [
+    {
+     "id": "swapdone",
+     "title": "Swap-done mask (1126)",
+     "kind": "sysctl",
+     "name": "kern.sweet_swapdone",
+     "type": "bits",
+     "default": 0,
+     "effect": "live",
+     "desc": "= poke 'p swapdone N'. 0 = kernel default (off).",
+     "bits": [
+      {
+       "b": 1,
+       "t": "Tick at swap done"
+      },
+      {
+       "b": 2,
+       "t": "Trace"
+      }
+     ]
+    },
+    {
+     "id": "pace",
+     "title": "Swap pacing mode (1126)",
+     "kind": "sysctl",
+     "name": "kern.sweet_pace",
+     "type": "int",
+     "default": 0,
+     "effect": "live",
+     "desc": "= poke 'p pace N': bits 0-1 mode 0..3, +16 gate on queue. Writing drops a pending mode-3 timer and releases an owed tick.",
+     "min": 0,
+     "max": 23,
+     "step": 1
+    },
+    {
+     "id": "pacemin",
+     "title": "Pacing minimum, us (1126)",
+     "kind": "sysctl",
+     "name": "kern.sweet_pace_min",
+     "type": "int",
+     "min": 1000,
+     "max": 20000,
+     "step": 500,
+     "default": 8000,
+     "effect": "live",
+     "desc": "= poke 'p pace MODE MIN'. Values below 1000 are clamped to 1000; 0 is refused (EINVAL)."
     }
    ]
   },
@@ -1069,50 +1201,6 @@
        "t": "1: CA queues in backboardd"
       }
      ]
-    }
-   ]
-  },
-  {
-   "title": "Display",
-   "footer": "Kernel 1111/1120/1116.",
-   "knobs": [
-    {
-     "id": "ubwcmdss",
-     "title": "MDSS UBWC_STATIC",
-     "kind": "sysctl",
-     "name": "kern.sweet_ubwc_mdss",
-     "type": "enum",
-     "default": 0,
-     "effect": "live",
-     "desc": "Used at the next switch to compressed scanout. 0 = auto.",
-     "options": [
-      {
-       "v": 0,
-       "t": "Default (auto)"
-      },
-      {
-       "v": 30,
-       "t": "0x1e"
-      },
-      {
-       "v": 4126,
-       "t": "0x101e"
-      },
-      {
-       "v": 46,
-       "t": "0x2e"
-      }
-     ]
-    },
-    {
-     "id": "cm",
-     "title": "Night Shift hardware (experimental)",
-     "kind": "sysctl",
-     "name": "kern.sweet_cm",
-     "type": "bool",
-     "default": 0,
-     "effect": "live",
-     "desc": "1116 PCC colour matrix on DSPP. Experimental: 0 = PCC bypass."
     }
    ]
   },

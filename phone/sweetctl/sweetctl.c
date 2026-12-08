@@ -24,6 +24,10 @@
  *   sweetctl boot-del NAME | boot-list
  *   sweetctl boot-apply [--once]         set every boot.conf value now (--once: only once per kernel boot;
  *                                        SweetFPS.dylib runs it from SpringBoard at every SpringBoard start)
+ *   sweetctl canvas [320|360|375|390 | W H] [--render]
+ *                                        read or set logical canvas via IOMobileFramebufferSetCanvasSize (sel 53);
+ *                                        --render atomically restarts backboardd right after applying
+ *   sweetctl corners [0|1]               read or set DMA2 SmartDMA hardware rounded corners (p scanout corners 0|1)
  *
  * FILE must be under /var/local/ (no ".."). The first change to a file copies it to FILE.pre-sweetctl (or makes
  * FILE.pre-sweetctl-absent when it did not exist); every change is one line in /var/local/sweetctl/changes.log.
@@ -32,6 +36,12 @@
 #include <sys/stat.h>
 #include <sys/sysctl.h>
 #include <sys/time.h>
+#include <sys/socket.h>
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <CoreFoundation/CoreFoundation.h>
+#include <IOKit/IOKitLib.h>
+#include <mach/mach.h>
 #include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -48,6 +58,10 @@
 #define BOOT_CONF	DIR_CTL "/boot.conf"
 #define CHANGES_LOG	DIR_CTL "/changes.log"
 #define BOOT_MARK	"/var/tmp/sweetctl.boot"
+#define CORNERS_MARK	"/var/tmp/sweetctl.corners"
+#define POKE_PORT	5141
+#define IOMFB_GET_SIZE	8
+#define IOMFB_SET_CANVAS 53
 #define MAXF		(256 * 1024)
 
 static int
@@ -467,6 +481,232 @@ boot_apply(int once)
 	return bad ? 1 : 0;
 }
 
+/* ---- display canvas (DSP-09 C / DSP-11) and DMA2 hardware corners (DSP-09 A / DSP-11) ---- */
+
+static long
+boottime_sec(void)
+{
+	struct timeval bt = { 0, 0 };
+	size_t l = sizeof(bt);
+	sysctlbyname("kern.boottime", &bt, &l, NULL, 0);
+	return (long)bt.tv_sec;
+}
+
+static int
+reg_u32(io_registry_entry_t entry, CFStringRef key, uint32_t *out)
+{
+	CFTypeRef prop = IORegistryEntrySearchCFProperty(entry, kIOServicePlane, key, kCFAllocatorDefault,
+	    kIORegistryIterateRecursively | kIORegistryIterateParents);
+	if (prop == NULL) {
+		return 0;
+	}
+	int ok = 0;
+	if (CFGetTypeID(prop) == CFDataGetTypeID() && CFDataGetLength((CFDataRef)prop) >= 4) {
+		uint32_t v = 0;
+		memcpy(&v, CFDataGetBytePtr((CFDataRef)prop), sizeof(v));
+		if (v > 0) {
+			*out = v;
+			ok = 1;
+		}
+	} else if (CFGetTypeID(prop) == CFNumberGetTypeID()) {
+		int32_t v = 0;
+		if (CFNumberGetValue((CFNumberRef)prop, kCFNumberSInt32Type, &v) && v > 0) {
+			*out = (uint32_t)v;
+			ok = 1;
+		}
+	}
+	CFRelease(prop);
+	return ok;
+}
+
+static uint32_t
+canvas_to_pt(uint32_t w, uint32_t h)
+{
+	if (w == 960 && h == 2080) return 320;
+	if (w == 1080 && h == 2340) return 360;
+	if (w == 1125 && h == 2436) return 375;
+	if (w == 1170 && h == 2532) return 390;
+	return (w + 1) / 3;
+}
+
+static int
+pt_to_canvas(uint32_t pt, uint32_t *w, uint32_t *h)
+{
+	if (pt == 320) { *w = 960;  *h = 2080; return 0; }
+	if (pt == 360) { *w = 1080; *h = 2340; return 0; }
+	if (pt == 375) { *w = 1125; *h = 2436; return 0; }
+	if (pt == 390) { *w = 1170; *h = 2532; return 0; }
+	return -1;
+}
+
+static int
+canvas_query(uint32_t *w, uint32_t *h)
+{
+	io_service_t fb = IOServiceGetMatchingService(MACH_PORT_NULL, IOServiceMatching("IOMobileFramebuffer"));
+	if (!fb) {
+		return -1;
+	}
+	uint32_t sw = 0, sh = 0;
+	if (reg_u32(fb, CFSTR("canvas-width"), &sw) && reg_u32(fb, CFSTR("canvas-height"), &sh)) {
+		IOObjectRelease(fb);
+		*w = sw;
+		*h = sh;
+		return 0;
+	}
+	io_connect_t conn = 0;
+	kern_return_t kr = IOServiceOpen(fb, mach_task_self(), 0, &conn);
+	IOObjectRelease(fb);
+	if (kr != KERN_SUCCESS) {
+		return -1;
+	}
+	uint64_t out[2] = { 0, 0 };
+	uint32_t cnt = 2;
+	kr = IOConnectCallScalarMethod(conn, IOMFB_GET_SIZE, NULL, 0, out, &cnt);
+	IOServiceClose(conn);
+	if (kr != KERN_SUCCESS || out[0] == 0 || out[1] == 0) {
+		return -1;
+	}
+	*w = (uint32_t)out[0];
+	*h = (uint32_t)out[1];
+	return 0;
+}
+
+static int
+cmd_canvas_get(void)
+{
+	uint32_t w = 0, h = 0;
+	if (canvas_query(&w, &h) != 0) {
+		return die("cannot query IOMobileFramebuffer canvas size%s", "");
+	}
+	printf("%u %ux%u\n", canvas_to_pt(w, h), w, h);
+	return 0;
+}
+
+static int
+cmd_canvas_set(int argc, char **argv)
+{
+	int do_render = 0, nums = 0;
+	uint32_t n[2] = { 0, 0 };
+	for (int i = 2; i < argc; i++) {
+		if (!strcmp(argv[i], "--render")) {
+			do_render = 1;
+		} else if (nums < 2) {
+			char *end = NULL;
+			unsigned long v = strtoul(argv[i], &end, 10);
+			if (end == argv[i] || *end != '\0' || v == 0 || v > 10000) {
+				return die("bad canvas size: %s", argv[i]);
+			}
+			n[nums++] = (uint32_t)v;
+		} else {
+			return die("unexpected argument: %s", argv[i]);
+		}
+	}
+	if (nums == 0) {
+		return die("canvas: expected 320|360|375|390 or W H%s", "");
+	}
+	uint32_t w = n[0], h = n[1];
+	if (nums == 1 && pt_to_canvas(n[0], &w, &h) != 0) {
+		return die("unknown canvas preset (use 320|360|375|390 or W H): %s", argv[2]);
+	}
+	io_service_t fb = IOServiceGetMatchingService(MACH_PORT_NULL, IOServiceMatching("IOMobileFramebuffer"));
+	if (!fb) {
+		return die("IOMobileFramebuffer service not found%s", "");
+	}
+	io_connect_t conn = 0;
+	kern_return_t kr = IOServiceOpen(fb, mach_task_self(), 0, &conn);
+	IOObjectRelease(fb);
+	if (kr != KERN_SUCCESS) {
+		return die("IOServiceOpen(IOMobileFramebuffer) failed%s", "");
+	}
+	uint64_t in[2] = { w, h };
+	kr = IOConnectCallScalarMethod(conn, IOMFB_SET_CANVAS, in, 2, NULL, NULL);
+	IOServiceClose(conn);
+	if (kr != KERN_SUCCESS) {
+		return die("IOMobileFramebufferSetCanvasSize refused dimensions%s", "");
+	}
+	printf("canvas %ux%u (%u pt)\n", w, h, canvas_to_pt(w, h));
+	fflush(stdout);
+	if (do_render) {
+		signal(SIGHUP, SIG_IGN);
+		signal(SIGTERM, SIG_IGN);
+		return kill_name("backboardd", SIGKILL);
+	}
+	return 0;
+}
+
+static int
+corners_boot_default(void)
+{
+	char ba[2048];
+	size_t l = sizeof(ba) - 1;
+	if (sysctlbyname("kern.bootargs", ba, &l, NULL, 0) != 0) {
+		return 0;
+	}
+	ba[l] = 0;
+	for (char *p = ba; *p;) {
+		while (*p == ' ' || *p == '\t') {
+			p++;
+		}
+		if (strncmp(p, "sweetcorners=", 13) == 0) {
+			return strtol(p + 13, NULL, 0) != 0 ? 1 : 0;
+		}
+		while (*p && *p != ' ' && *p != '\t') {
+			p++;
+		}
+	}
+	return 0;
+}
+
+static int
+corners_get(void)
+{
+	long bt = boottime_sec(), mbt = 0;
+	int val = 0;
+	size_t n = 0;
+	char *b = slurp(CORNERS_MARK, &n);
+	if (b != NULL) {
+		int ok = (sscanf(b, "%ld %d", &mbt, &val) == 2 && mbt == bt);
+		free(b);
+		if (ok) {
+			return val ? 1 : 0;
+		}
+	}
+	return corners_boot_default();
+}
+
+static int
+cmd_corners_set(const char *arg)
+{
+	if (strcmp(arg, "0") != 0 && strcmp(arg, "1") != 0) {
+		return die("corners: expected 0 or 1 (%s)", arg);
+	}
+	int on = arg[0] == '1' ? 1 : 0;
+	int s = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+	if (s < 0) {
+		return die("socket: %s", strerror(errno));
+	}
+	struct sockaddr_in to;
+	memset(&to, 0, sizeof(to));
+	to.sin_len = sizeof(to);
+	to.sin_family = AF_INET;
+	to.sin_port = htons(POKE_PORT);
+	to.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+	char cmd[32];
+	int len = snprintf(cmd, sizeof(cmd), "p scanout corners %d\n", on);
+	ssize_t sent = sendto(s, cmd, (size_t)len, 0, (struct sockaddr *)&to, sizeof(to));
+	close(s);
+	if (sent != len) {
+		return die("UDP poke 127.0.0.1:5141 failed: %s", strerror(errno));
+	}
+	char mark[64];
+	int mlen = snprintf(mark, sizeof(mark), "%ld %d\n", boottime_sec(), on);
+	if (write_atomic(CORNERS_MARK, mark, (size_t)mlen) != 0) {
+		return 1;
+	}
+	printf("corners %d\n", on);
+	return 0;
+}
+
 int
 main(int argc, char **argv)
 {
@@ -512,8 +752,21 @@ main(int argc, char **argv)
 		free(b);
 		return 0;
 	}
+	if (!strcmp(c, "canvas") && argc == 2) {
+		return cmd_canvas_get();
+	}
+	if (!strcmp(c, "corners") && argc == 2) {
+		printf("%d\n", corners_get());
+		return 0;
+	}
 	/* everything below changes something */
 	logchange(argc, argv);
+	if (!strcmp(c, "canvas") && argc >= 3) {
+		return cmd_canvas_set(argc, argv);
+	}
+	if (!strcmp(c, "corners") && argc == 3) {
+		return cmd_corners_set(argv[2]);
+	}
 	if (!strcmp(c, "set") && argc == 4) {
 		return sysctl_set(argv[2], argv[3]);
 	}
