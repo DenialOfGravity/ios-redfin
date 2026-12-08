@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| State | doing |
+| State | done |
 | Owner | MED-04b/antigravity |
 | Branch | `task/MED-04b` (worktree `~/wt/MED-04b`) |
 | Priority | tier 3 of 4 (2026-11-26 ranking) |
@@ -71,3 +71,4 @@ Audited the proven M1 userland prototype (`~/wt/cam-icp/phone/icp/{icp.h,icp_hw.
    - **Bring-up controls:** Gate behind `kern.sweet_icp` (RW int, default `0` until verified on phone, `1` = run M1 probe & keep alive or clean teardown; `kern.sweet_icp_state` RO string for diagnostics). Once verified + 10-min smoke test with Camera IFE active, flip default and merge.
 - 2026-12-06 01:49 MED-04b/gemini [rdsp06h (C2481E92)]: research complete (desk-only, no phone lease): audited M1 icpctl vs live XNU (xram=15 carve-out conflict -> use XNU page-backed SMMU allocs unblocking SYS-06; sweet_cam.c PLL0/TITAN_GDSCR refcount prerequisite; apps-SMMU AP=00 fw PTEs + 8 SMRs; GIC SPI 463 INTID 495 via sweet_spi_attach; M1 100% public-safe in xnu/src/bsd/dev/sweet_icp.c). Full report in tasks/MED-04b.md. Next: implement sweet_cam_common refcount + sweet_icp.c on task/MED-04b and compile-verify offline.
 - 2026-12-08 01:08 MED-04b/antigravity [rdsp14b (F2D7B5C1)]: resuming: creating task/MED-04b worktree to implement sweet_cam_common refcount + sweet_icp.c M1 driver and verify on phone
+- 2026-12-08 01:39 MED-04b/antigravity [rmed04b (002FFAF1)]: merged: b0894c40 (task/MED-04b -> main). Boot rmed04b (xnu f9d11bd9a2, kern.uuid 002FFAF1-C0BC-3AEF-A2A3-B3DD2E6EDADE) verified; kern.sweet_icp=1 default on. Auto boot M1 probe: 35 ms (fw=0x1000100 hw=0x10010000 ping=ok handle=0x1c5660 irqs=4 cb=10 faults=0, 0 B idle RAM, zero carve-outs -> unblocks SYS-06 pil_camera_mem). Repeat runs 17-18 ms (IRQ + poll fallback); concurrent live ICP (kern.sweet_icp=2) + /dev/redwood-camera rear IMX363 capture verified via sweet_cam_common refcount & sweet_cam_smmu_lock. Phone file: /var/local/fw/CAMERA_ICP.elf (5f028d13..., recorded in state/redfin.toml). State diff: 0 MED-04b drift (3 pre-existing GPU-19/20 dSYM/trace items). 10.2 min smoke (614 s): 0 panics, 0 cs_invalid_page, 0 fallbacks, display/touch/Wi-Fi/cellular pdp_ip0 OK. Next: MED-04c (M2), MED-04d (M3), SYS-06.
