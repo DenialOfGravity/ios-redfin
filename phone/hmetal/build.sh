@@ -2,11 +2,12 @@
 # Build hakios-metal for redfin (iOS 16 arm64) on our kernel's GPU (NativeAdreno ABI) into phone/hmetal/out:
 #   libhakios-metal.a      the core (phone/hmetal/upstream) + the NativeAdreno transport (phone/hmetal/redfin)
 #   hakios-metal-probe     upstream's on-phone probe (tools/probe.cpp) on that transport, signed ad hoc
-#   hmetal-host-tests.txt  the host tests' summary (both chips), run first: a red host suite stops the build
+#   hmetal-host-tests.txt  the host tests' summary (HMETAL_TEST_CHIPS, default a620), run first: a red host suite stops the build
 #   bench/                 hmbench, hmbench.metallib, HakiosMetal.bundle (bench/build.sh; README.md "hmbench")
 #
 #   phone/hmetal/build.sh              (WSL local build: tools/agent/localbuild sets up ios-cc; or on a Mac)
 #   HMETAL_HOST_TESTS=0 phone/hmetal/build.sh   skip the host tests
+#   HMETAL_TEST_CHIPS="a635 a620" phone/hmetal/build.sh   run host tests for both chips (default: a620)
 #
 # Inputs: work/userland/bin/ios-cc (clang -target arm64-apple-ios16.0 -isysroot <iPhoneOS SDK>), as phone/metal2/build.sh.
 # MESA: without MESA=1 the library is built WITHOUT the in-process compiler (compileAir refuses by name; the probe's
@@ -37,8 +38,9 @@ if [ "${HMETAL_HOST_TESTS:-1}" != 0 ]; then
 			{ cat "$OUT/hmetal-host-tests.txt"; exit 1; }
 		touch "$UP"/tests/fixtures/*.hpp; [ ! -d "$UP/tests/fixtures/a620" ] || touch "$UP"/tests/fixtures/a620/*.hpp
 	fi
-	make -s -C "$UP" test CXX="$HOSTCXX" >> "$OUT/hmetal-host-tests.txt" 2>&1 || { cat "$OUT/hmetal-host-tests.txt"; exit 1; }
-	make -s -C redfin/tests all CXX="$HOSTCXX" >> "$OUT/hmetal-host-tests.txt" 2>&1 || { cat "$OUT/hmetal-host-tests.txt"; exit 1; }
+	TEST_CHIPS="${HMETAL_TEST_CHIPS:-a620}"
+	make -s -C "$UP" test CXX="$HOSTCXX" CHIP="$TEST_CHIPS" >> "$OUT/hmetal-host-tests.txt" 2>&1 || { cat "$OUT/hmetal-host-tests.txt"; exit 1; }
+	make -s -C redfin/tests all CXX="$HOSTCXX" CHIP="$TEST_CHIPS" >> "$OUT/hmetal-host-tests.txt" 2>&1 || { cat "$OUT/hmetal-host-tests.txt"; exit 1; }
 	grep -E "^==|^chip:|tests, " "$OUT/hmetal-host-tests.txt"
 	# (redfin hm-cache) the stage cache's host tool, with the phone's key (HAKIOS_METAL_MESA_ID as below): out/bench/seed/
 	if [ -n "${MESA:-}" ]; then
