@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| State | doing |
+| State | done |
 | Owner | mcp |
 | Branch | `task/SYS-02` (worktree `~/wt/SYS-02`) |
 | Priority | tier 2 of 4 (2026-11-26 ranking) |
@@ -74,3 +74,4 @@ Don't run long soak tests (owner decision). Don't compare against old kernels (r
 - **No soak tests run** (per brief). With `1327` panic netlog + `1400` WARM_RESET LASTLOG + `1410` breadcrumbs, any future spontaneous reset will leave both a live netlog and a surviving `alt_ramoops` record.
 - 2026-12-01 00:48 mcp [rint01 (11CF56F3)]: Root-caused both open panics: (1) 2026-11-29 pmap_assert_free on 0xb8784000 (UUID 89361010) was sweet_pmem.c:pm_io() caching a 2 MB VM_WIMG_IO window (0xb8600000..0xb8800000) across the non-2MB-aligned alt_ramoops/xram edge at 0xb8654000, leaving kernel_pmap PTEs in pv_head_table for VM-managed low-bank xram pages; (2) 2026-11-27 waitq.c:1350 panic (UUID D125F92F) symbolized to _link_thread -> _sweet_ipcc_drain -> _lck_mtx_lock_contended, already fixed in main by 7a475085 (1328). Fixed on task/SYS-02 (7dea260e, ~/wt/SYS-02): clip pm_io() windows at managed RAM boundaries (pmap_has_managed_page/pmap_valid_address) and drop v1 fMaps before md->complete() in SweetAccelerator.cpp. Built builds/xnu/task_SYS-02-7dea260ea1 (ISA check ok, sha256 e88b5d1c1208dfac, 11 s). Next: RAM-boot, verify lastlog.sh /dev/pmem read + 10 min smoke test, then merge task/SYS-02 into main.
 - 2026-12-01 01:04 mcp [rsys02 (E44DB69C)]: Smoke test passed on rsys02 (builds/xnu/task_SYS-02-7dea260ea1, kern.uuid E44DB69C-5270-39E1-9038-88BAA2C1D64B, verified): uptime 622.9 s (>10 min), panic 0, 0 new CRASH lines (only baseline driverkitd[76] sig 9 at 47.420 s), temp max 43.8 C, cpu 2.5%, thermal 0. Verified /dev/pmem boundary reads across alt_ramoops/xram (lastlog.sh --current 902378 B + 4 KB reads at 0xb863f000, 0xb8650000, 0xb8654000), display/touch (pa wake ok, frames 226 -> 431 -> 1974), Wi-Fi (nettest dns 41 ms, tcp :80 31 ms, https HTTP 200 300 ms), BT ready 1, sensors 6/6, loc kernel 1, modem up 2, no new Metal fallbacks. Phone lease released (pa end). Merge of task/SYS-02 (7dea260e) into main deferred because ~/ios-redfin has unrelated staged deletions (tools/agent/phone-agent.sh.mon, tools/agent/state-agent-patch.py, tools/state.py) and local edits; ready to merge once ~/ios-redfin is clean.
+- 2026-12-08 17:16 SYS-02/mcp [rsv05c (68A93C14)]: Cherry-picked 7dea260e onto main as 430db0f1 (clean apply on sweet_pmem.c + SweetAccelerator.cpp). Verified all 117 December netlogs (2026-12-01..08) and netlog-stall.txt: zero unexplained spontaneous resets or WDT barks/bites, 29 multi-hour runs (up to 17.5 h) ending cleanly. Closing per owner.
