@@ -2,8 +2,8 @@
 
 | | |
 |---|---|
-| State | todo |
-| Owner | unassigned |
+| State | doing |
+| Owner | MED-04d/antigravity |
 | Branch | `task/MED-04d` (worktree `~/wt/MED-04d`) |
 | Priority | tier 3 of 4 |
 | Category | Not implemented |
@@ -45,3 +45,4 @@ M3: feed live IFE output through the Titan 175 IPE back end with replayed/parame
 
 ## Result log
 - 2026-12-08 MED-04c/antigravity: **unblocked** — `MED-04c` merged (`498ce42b`). In-kernel IPE M2 passes run in 9–10 ms (1080p copy, 2x downscale, and dual 1080p DISPLAY + 540p VIDEO single pass, 0 SMMU faults, concurrent with 12 MP IFE streaming, `SweetSurface` SMMU mapping helper `icp_io_map_surface` ready). Confirmed IQ-bypassed 8-bit linear NV12 outputs `round(in/4)` (8-bit LSB into 10-bit pipeline -> top-8-bit out), so M3 step 1 starts by adding the 8<->10-bit CDM rescale/GLUT/round-clamp program plus ANR/ASF IQ CDM arrays.
+- 2026-12-08 02:00 MED-04d/antigravity [rmed04c (39D3B30B)]: starting: auditing CAMERA_ICP.elf DWARF IQ/CDM structs, camera.lito.so IPE CDM programs, and live sweet_cam_ife.h NV12 handoff
