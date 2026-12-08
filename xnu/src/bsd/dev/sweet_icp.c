@@ -215,7 +215,7 @@ static LCK_GRP_DECLARE(sweet_icp_grp, "sweet_icp");
 static LCK_MTX_DECLARE(sweet_icp_lock, &sweet_icp_grp);
 static int icp_wait_chan;
 
-static int icp_mode = 0;                /* kern.sweet_icp: 0=off, 1=probe, 2=alive (flipped to 1 once verified) */
+static int icp_mode = 1;                /* kern.sweet_icp: 0=off, 1=probe+idle (default), 2=alive */
 static int icp_use_irq = 1;             /* kern.sweet_icp_irq: 1=SPI 463 wakeup, 0=poll */
 static int icp_dbg_mask = 0x1e;         /* kern.sweet_icp_dbg: MEDIUM|HIGH|ERROR|FATAL */
 

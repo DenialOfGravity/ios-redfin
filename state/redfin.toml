@@ -30,6 +30,8 @@ note_dsp10 = "2026-12-06 (DSP-10): SweetVenus + vtvenus.dylib (ExampleIPB.videod
 note_dsp12 = "2026-12-07 (DSP-12): End-to-end iOS HDR10 10-bit HEVC playback in Files/QuickLook on Pixel 5: (1) SweetSurface.cpp copies all 15 SetBulkAttachments fields (bits 0..14 incl. MasteringDisplayColorVolume + ContentLightLevelInfo) and sets sharedState+0x28=1 so IOSurfaceClientCopyAllValues is non-NULL in CA::HDRProcessorInternal::tonemap_surface_internal; (2) HakiosMetal 3D IBO storage-image support (412/412+17/17+216/216 A635/A620); (3) HakiosMetal plugin uses iOS 16.7 native edr_scale_lph/edr_scale_lpf (no inplace_copy_lph stand-in) and serves MTLPixelFormatRGB10_420_2P (543) over P010 ('x420'/'xf20') IOSurfaces via RGBA16Unorm (110) shadow copy with raw MSB-aligned (R=Cr, G=Y, B=Cb, A=1) matching HDRProcessing hdr10_packed420_cif10; (4) vtvenus.c atomic hw_slot_busy returns ERR_NO_DECODER for concurrent thumbnail/scrubber sessions so VideoToolbox falls back cleanly to SW Main10 without tripping mediaserverd's 9 s SIGKILL watchdog."
 note_dsp13 = "2026-12-07 (DSP-13): Fixed physical display freeze and frame drops during HDR10 playback: (1) SweetFramebuffer.cpp adds direct SM7250 VIG0 hardware scanout for Apple 'w30r' (0x77333072 BGR10_XR output of CA::HDRProcessorInternal) using SSPP_FMT_XRGB2101010 (0x000276ff) + SSPP_UNPACK_W30R (0x03020001) + VIG_CSC_10BIT RGB->RGB affine ([384..894]->[0..1023], diag 0x0403, pre-bias -384) + auto PP_DITHER, plus 'w30r' fallback in stageYuvLayer/presentGPULayers/presentGPU/presentCPU (not-fitted 143->0, 286/286 1L + 100/100 2L mix latched direct); (2) HakiosMetal GPU p010_decode.ll compute kernel + CommandBuffer::dispatchAny ycbcrDecoded substitution moves format 543 P010->RGBA16Unorm decode off backboardd CPU onto Adreno 620 GPU (600 GPU decodes / 10.0 s = 60 fps, pool steady at 104 MB, FIQCA displayed 71/377 -> 342/359, swap->latch 62->15.8 ms)."
 
+note_med04b = "2026-12-08 (MED-04b): In-kernel Titan 175 ICP A5 M1 driver (xnu/src/bsd/dev/sweet_icp.c, kern.sweet_icp=1 default on) boots /var/local/fw/CAMERA_ICP.elf from on-demand wired XNU pages (0 carve-outs, 0 B idle RAM, unblocking SYS-06), translating Apps-SMMU bank (AP=00 fw PTEs, 8 SMRs, 0 faults), GIC SPI 463 (INTID 495) IRQ, HFI SYS_INIT + PING + IPE_NON_RT handle; refcounted sweet_cam_common Titan/PLL0/bus + SMMU lock in sweet_cam.c allows concurrent IFE capture and ICP."
+
 # What runs: image/kernel/cmdline. Never applied by state.py (no reboots): `cycle` / `boot` do that; diff checks kern.uuid and kern.bootargs.
 [boot]
 image = "rdsp14b"
@@ -185,6 +187,7 @@ scratch = "/var/local/scratch"
 "kern.sweet_cam_noml" = 1
 "kern.sweet_cam_tsfix" = 1
 "kern.sweet_cam_vid_binned" = 1
+"kern.sweet_icp" = 1
 "kern.sweet_venus_hevc" = 1
 "kern.sweet_venus_hevc10" = 1
 "kern.sweet_venus_hwrc" = 1
