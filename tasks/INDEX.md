@@ -25,7 +25,7 @@ The task file is the truth. Live view with activity and STALE flags: `pa tasks` 
 | [MED-02](MED-02.md) | Camera: Time-lapse crash loop | unassigned | tier 3 of 4 | 2/5 / 3/5 | light | no | nothing |
 | [TEL-06b](TEL-06b.md) | Bluetooth HFP call audio | unassigned | tier 4 of 4 | 3/5 / 5/5 | heavy | Several calls with a BT headset. | TEL-06a |
 
-## todo (32)
+## todo (31)
 
 | Task | Title | Owner | Priority | Value / complexity | Phone | Owner needed | Depends on |
 |---|---|---|---|---|---|---|---|
@@ -51,7 +51,6 @@ The task file is the truth. Live view with activity and STALE flags: `pa tasks` 
 | [TEL-07](TEL-07.md) | MMS send and receive | unassigned | tier 3 of 4 | 3/5 / 3/5 | heavy | Owner sends an MMS to the port and receives one (SFR data cap: tiny images). | nothing |
 | [TEL-08](TEL-08.md) | Personal Hotspot | unassigned | tier 3 of 4 | 3/5 / 4/5 | heavy | Owner connects a second device to the hotspot. | NET-02 (helps) |
 | [DSP-11](DSP-11.md) | SweetControl UI toggles for Display Zoom canvas presets and DMA2 hardware rounded corners | unassigned | tier 4 of 4 | 3/5 (on-device UI in SweetControl.app for DSP-09 Display Zoom 320/360/375/390 pt presets and DMA2 HW rounded corners) / 2/5 | light (deploy updated `SweetControl.app` + live toggle verification) | optional (eyeball check of SweetControl UI & switching presets on-device) | DSP-09 (merged `0ddcacd4`, `rdsp09a`) |
-| [GPU-20](GPU-20.md) | Integer framebuffer fetch (Rive PLS) in GMEM with binning and memoryless scratch, gated on profiling | unassigned | tier 4 of 4 | 2/5 (only if Rive passes cost real frame time) / 3/5 | medium (Spotify/Rive profiling, then A/B runs of the GMEM path) | no | GPU-17 (step 4 measurements), GPU-14 (integer framebuffer fetch) |
 | [MED-07](MED-07.md) | Research & design: AppleJPEGDriver hardware JPEG codec backed by SM7250 cam_jpeg | unassigned | tier 4 of 4 | 2/5 (hardware JPEG offload for 12 MP Camera bursts & Photos; Kryo 475 NEON CPU JPEG is already fast) / 4/5 | none for Phase 1 (research & benchmark planning); heavy for Phase 2 (SM7250 cam_jpeg bring-up + tests) | no | nothing |
 | [NET-05](NET-05.md) | AirDrop / AWDL research | unassigned | tier 4 of 4 | 2/5 / 5/5 | none | no | nothing |
 | [NET-06](NET-06.md) | Research & design: native Bluetooth host transport (Skywalk and stock BlueTool) | unassigned | tier 4 of 4 | 2/5 (eliminates the last 2 Bluetooth userland plist overrides: custom bluetool stub and BT_HCI_TRANSPORT env var) / 4/5 | none for Phase 1 (desk research); light for Phase 2 if Go | no | NET-04 (validate current kernel BT bridge first) |
@@ -62,7 +61,7 @@ The task file is the truth. Live view with activity and STALE flags: `pa tasks` 
 | [TEL-10](TEL-10.md) | VoLTE / Wi-Fi calling research | unassigned | tier 4 of 4 | 2/5 / 5/5 | none | no | nothing |
 | [TEL-11](TEL-11.md) | Mobile data activation retry storm (CommCenter ~290 % CPU, phone at 75-78 °C) | unassigned | - | 5 / 3 | light (read-only diagnosis first; one owner action) | yes: toggle Cellular Data off/on once (step 1); confirm the SIM's data plan still has allowance | nothing |
 
-## done (67)
+## done (68)
 
 | Task | Title | Owner | Priority | Value / complexity | Phone | Owner needed | Depends on |
 |---|---|---|---|---|---|---|---|
@@ -121,6 +120,7 @@ The task file is the truth. Live view with activity and STALE flags: `pa tasks` 
 | [SEN-02](SEN-02.md) | True Tone feasibility | unassigned | tier 3 of 4 | 2/5 / 3/5 | light | no | SEN-01 |
 | [SYS-05](SYS-05.md) | Design: booting the kernel without the PC | unassigned | tier 3 of 4 | 4/5 / 4/5 | none | Owner decision required before ANY implementation (safety rule: boot images RAM-only). | nothing |
 | [GPU-15](GPU-15.md) | Owner decision on `GPU-03` `HM_PREFIX_CACHE` policy & residual `Measure` depth-clear store action | unassigned | tier 4 of 4 | 2/5 / 2/5 | light | yes (decision on `GPU-03` `HM_PREFIX_CACHE` stale-pixel / parallax policy) | GPU-14 |
+| [GPU-20](GPU-20.md) | Integer framebuffer fetch (Rive PLS) in GMEM with binning and memoryless scratch, gated on profiling | unassigned | tier 4 of 4 | 2/5 (only if Rive passes cost real frame time) / 3/5 | medium (Spotify/Rive profiling, then A/B runs of the GMEM path) | no | GPU-17 (step 4 measurements), GPU-14 (integer framebuffer fetch) |
 | [DSP-03](DSP-03.md) | Center Control Center portrait grid at native 1080x2340 (360 pt) | unassigned | - | 1/5 (superseded at 375 pt) / 1/5 | none | no | DSP-02 |
 | [DSP-05](DSP-05.md) | DSP-04 follow-ups: scaler features, DMA2, M2Scaler, tooling, status bar | DSP-05/gemini | - | 4/5 / 4/5 (per item below; take them one at a time) | heavy (RAM boots, fpsbench, poke reads/writes of MDP registers) | yes: eyeball checks for items 2, 3, 4 and 7; item 5 needs a video/JPEG test pass | DSP-04 (merged 4d1b9652, baseline rdsp04b, kern.uuid C2A1817F) |
 | [DSP-06](DSP-06.md) | AppleM2ScalerCSCDriver on SM7250 VIG1 + WB2 + CDM0 | DSP-06/gemini | - | 4/5 / 4/5 | heavy (RAM boots, VideoToolbox / AppleJPEG / Photos / Camera test passes) | yes: video/JPEG/Camera eyeball test pass | DSP-05 (M2Scaler WB2+CDM0 hardware proof GO on `rdsp05d`, `b768c290`) |

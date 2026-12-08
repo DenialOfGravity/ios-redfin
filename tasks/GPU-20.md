@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| State | todo |
+| State | done |
 | Owner | unassigned |
 | Branch | `task/GPU-20` (worktree `~/wt/GPU-20`) |
 | Priority | tier 4 of 4 (gated on step 1) |
@@ -84,4 +84,4 @@ GMEM where measured faster, bit-exact, with A/B numbers recorded and merged per 
       - `232x96` Rive pass: `1.22 / 1.36 / 1.37` (mean `1.32 ms`) -> `0.57 / 1.27 / 0.63` (mean `0.82 ms`).
       - Display-frame GPU (`prof-an.py`): p50 `51.8 / 52.0 / 50.4 ms` -> `20.8 / 18.9 / 18.8 ms` (`-62.1%`), p90 `75.8 / 76.0 / 77.1 ms` -> `31.3 / 25.0 / 25.9 ms` (`-64.1%`).
       - Steady `Spotify.log` final `2.0 s` `fps:`: `28.1 / 28.7 / 28.8 fps` (mean `28.5 fps`, commit->complete `57.0-59.9 ms`) -> `62.5 / 61.0 / 62.3 fps` (mean `61.9 fps`, **2.17x**, commit->complete `19.9-20.4 ms`).
-
+- 2026-12-08 04:06 GPU-20/antigravity [rmed04d10 (3B75DBD1)]: merged: a7b2ffe0 (task/GPU-20 0dff22cd -> main; 425/425 A635+A620, ASAN 420/420, mosaic 16/16, Spotify 3x A/B 45.99->15.63 ms / 28.5->61.9 fps; HakiosMetal.bundle promoted)
