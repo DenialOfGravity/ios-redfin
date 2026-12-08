@@ -166,6 +166,7 @@ DOCS_MAP: dict[str, Path] = {
     "tools": REPO_ROOT / "docs" / "tools.md",
     "boot": REPO_ROOT / "docs" / "boot.md",
     "build": REPO_ROOT / "docs" / "build-and-test.md",
+    "state": REPO_ROOT / "state" / "README.md",
     "status": REPO_ROOT / "docs" / "devices" / "redfin.md",
 }
 

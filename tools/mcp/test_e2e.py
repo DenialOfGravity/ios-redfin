@@ -243,17 +243,23 @@ async def run_tests() -> None:
                         res = await session.call_tool("redfin_guide", {})
                         assert not res.is_error and res.structured_content is None
                         gtxt = tool_text(res)
-                        assert len(gtxt) < 2000 and "git worktree" in gtxt and "pre-push" in gtxt, f"Guide too big: {len(gtxt)}"
+                        assert len(gtxt) < 2200 and "git worktree" in gtxt and "pre-push" in gtxt, f"Guide too big: {len(gtxt)}"
+                        for kw in ("overlay", "train", "test", "locks", "task='TASK'"):
+                            assert kw in gtxt, f"Missing HK-05 keyword {kw!r} in redfin_guide()"
 
-                        # Compact vs full redfin_doc('pa') + resource
+                        # Compact vs full redfin_doc('pa') + new 'state' doc + resource
                         res_pa_short = await session.call_tool("redfin_doc", {"doc": "pa"})
                         res_pa_full = await session.call_tool("redfin_doc", {"doc": "pa", "full": True})
                         assert not res_pa_short.is_error and not res_pa_full.is_error
                         assert len(tool_text(res_pa_short)) < len(tool_text(res_pa_full))
+                        res_state_doc = await session.call_tool("redfin_doc", {"doc": "state"})
+                        assert not res_state_doc.is_error and "overlay" in tool_text(res_state_doc).lower()
 
                         rres = await session.read_resource("redfin://docs/ctx")
                         assert any("ctx running" in getattr(c, "text", "") for c in rres.contents)
-                        print("[PASS] 6b. Compact redfin_guide (<2KB), compact redfin_doc('pa'), and resource")
+                        rres_st = await session.read_resource("redfin://docs/state")
+                        assert any("overlay" in getattr(c, "text", "").lower() for c in rres_st.contents)
+                        print("[PASS] 6b. Compact redfin_guide, redfin_doc('pa'/'state'), and resources")
 
                         # ctx_run & pa_run plain-text output (no duplicate structured_content)
                         res = await session.call_tool("ctx_run", {"args": ["running"]})
@@ -270,6 +276,22 @@ async def run_tests() -> None:
                         t = tool_text(res)
                         assert not res.is_error and "TARGET:" in t, repr(t) + " LOG=" + repr(open(t.split("log=")[1].split()[0]).read() if "log=" in t else "")
                         print("[PASS] 6d. pa_run(['build']) runs as a job and returns its output when it finishes")
+
+                        # HK-05/HK-06: locks, overlay status, train status, test list, and per-task PA_ACTOR attribution
+                        for subargs in (["locks"], ["overlay", "status"], ["train", "status"], ["test", "list"]):
+                            r_sub = await session.call_tool("pa_run", {"args": subargs, "task": "HK06E2E"})
+                            assert not r_sub.is_error, f"{subargs}: {tool_text(r_sub)}"
+                        # Verify PA_ACTOR is stamped via task= inside pa run --class shared
+                        r_env = await session.call_tool(
+                            "pa_run",
+                            {"args": ["run", "--class", "shared", "--", "echo ACTOR=$PA_ACTOR"], "task": "HK06E2E"},
+                        )
+                        assert not r_env.is_error and "ACTOR=HK06E2E/mcp" in tool_text(r_env), tool_text(r_env)
+                        # Bounded pa test wait <= 90s runs inline (no job_manager wrapper); missing job returns exit 1 inline
+                        r_tw = await session.call_tool("pa_run", {"args": ["test", "wait", "NO-SUCH-JOB", "5"], "task": "HK06E2E"})
+                        tw_txt = tool_text(r_tw)
+                        assert not r_tw.is_error and "job-" not in tw_txt and "unknown job" in tw_txt, tw_txt
+                        print("[PASS] 6d2. HK-05 pa_run (locks/overlay/train/test/run + PA_ACTOR + inline bounded test wait)")
 
                         # fs_write -> fs_edit -> fs_manage(move) -> fs_read -> fs_list(glob) -> fs_search -> fs_manage(delete)
                         res = await session.call_tool(
@@ -438,6 +460,7 @@ async def run_tests() -> None:
             ]
             assert any(e["tool"] == "ctx_run" and e["client_id"] == client_id and e["ok"] for e in audit_lines)
             assert any(e["tool"] == "pa_run" and e["ok"] for e in audit_lines)
+            assert any(e["tool"] == "pa_run" and e.get("task") == "HK06E2E" and e.get("actor") == "HK06E2E/mcp" for e in audit_lines)
             assert any(e["tool"] == "run_shell" and not e["ok"] for e in audit_lines)  # the refused fastboot flash (6h)
             assert any(e["tool"] == "run_shell" and e.get("exit") == 0 and "out_chars" in e for e in audit_lines)
             assert any(e.get("hint") == "read" for e in audit_lines)

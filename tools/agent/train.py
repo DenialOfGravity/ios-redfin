@@ -4,7 +4,7 @@
 CLI:
   pa train enqueue TASK [--ref REF] [--camera-ref REF] [--subsystems a,b] [--allow-coexist]
                         [--isolated] [--cmdline-add K=V] [--skip-prebuild]
-  pa train boot [--now] [--max-patches 4]
+  pa train boot [--now] [--max-patches 4] [--no-carry]
   pa train drop TASK | --all
   pa train status [--json]
   pa train classify [--ref REF | --paths P1 P2...]
@@ -345,7 +345,14 @@ def build_and_boot_subset(
         'base_main_sha': base_sha,
         'created_at': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()),
         'constituents': [
-            {'task': it['task'], 'ref': it['ref'], 'sha': it['sha'], 'subsystems': it.get('subsystems', [])}
+            {
+                'task': it['task'],
+                'ref': it['ref'],
+                'sha': it['sha'],
+                'subsystems': it.get('subsystems', []),
+                **({'camera_ref': it['camera_ref']} if it.get('camera_ref') else {}),
+                **({'cmdline_kv': it['cmdline_kv']} if it.get('cmdline_kv') else {}),
+            }
             for it in subset
         ],
     }
@@ -679,6 +686,77 @@ def cmd_status(a) -> int:
     return 0
 
 
+def _active_tasks_in_pf(pf: str) -> set[str]:
+    """Return task IDs that currently have an active session (within SESSION_TTL) or mounted overlay."""
+    active: set[str] = set()
+    now_t = time.time()
+    sess = palock.atomic_load_json(os.path.join(pf, 'state', 'sessions.json'), dict)
+    ttl = getattr(phonelog, 'SESSION_TTL', 7200)
+    for k, v in sess.items():
+        if isinstance(v, dict) and now_t - float(v.get('touched', v.get('since', 0))) < ttl:
+            active.add(v.get('task') or k)
+    ov_dir = os.path.join(pf, 'state', 'overlays')
+    if os.path.isdir(ov_dir):
+        for fn in os.listdir(ov_dir):
+            if fn.endswith('.json') and not fn.startswith('_'):
+                active.add(fn[:-5])
+    return active
+
+
+def carry_forward_candidates(
+    repo: str,
+    pf: str,
+    queued_tasks: set[str],
+    *,
+    base_ref: str = 'main',
+) -> list[dict]:
+    """Build carry-forward candidates for currently booted train constituents whose tasks are still active
+    (active session or mounted overlay) and not yet merged into `base_ref`, so booting a new task's kernel
+    doesn't silently evict a co-resident agent's kernel underneath its live overlay."""
+    booted = palock.atomic_load_json(os.path.join(pf, 'state', 'booted.json'), dict)
+    if booted.get('state') not in ('verified', 'verified-rebooted'):
+        return []
+    cons = booted.get('constituents') or []
+    if not cons:
+        return []
+    active = _active_tasks_in_pf(pf)
+    carried: list[dict] = []
+    for c in cons:
+        t = (c.get('task') or '').strip()
+        sha = (c.get('sha') or '').strip()
+        if not t or not sha or t in queued_tasks or t not in active:
+            continue
+        # Verify commit exists and is not already merged into main
+        chk = subprocess.run(['git', '-C', repo, 'rev-parse', '--verify', f'{sha}^{{commit}}'],
+                             capture_output=True, text=True)
+        if chk.returncode != 0:
+            continue
+        anc = subprocess.run(['git', '-C', repo, 'merge-base', '--is-ancestor', sha, base_ref],
+                             capture_output=True, text=True)
+        if anc.returncode == 0:
+            continue
+        files = changed_files_vs_main(repo, sha, base_ref=base_ref)
+        if not files:
+            continue
+        subs = list(c.get('subsystems') or []) or classify_paths(files)
+        carried.append({
+            'task': t,
+            'ref': c.get('ref') or sha,
+            'sha': sha,
+            'camera_ref': c.get('camera_ref') or '',
+            'files': files,
+            'subsystems': subs,
+            'isolated': False,
+            'cmdline_kv': dict(c.get('cmdline_kv') or {}),
+            'base_image': '',
+            'status': 'queued',
+            'enqueued_at': time.time(),
+            'actor': f'{t}/carry-forward',
+            'carried_from_boot': True,
+        })
+    return carried
+
+
 def cmd_boot(a) -> int:
     wait_coalesce_window(now_flag=a.now)
     with palock.broker_lock():
@@ -694,10 +772,20 @@ def cmd_boot(a) -> int:
             q['items'][c['task']]['status'] = 'packing'
         save_queue(q)
 
+    # Carry forward active booted constituents so booting a new task doesn't drop a co-resident agent's kernel
+    if not getattr(a, 'no_carry', False) and not candidates[0].get('isolated'):
+        carried = carry_forward_candidates(REPO, PF, {c['task'] for c in candidates})
+        if carried:
+            print(f"train boot: carrying forward active booted constituent(s): {[c['task'] + '@' + c['sha'][:8] for c in carried]}")
+            candidates.extend(carried)
+
     base_sha, _, pre_sel, pre_def = pack_candidates(REPO, candidates, WORK_ROOT, max_patches=a.max_patches)
     with palock.broker_lock():
         q = load_queue()
         for d_item, reason in pre_def:
+            if d_item.get('carried_from_boot'):
+                print(f"train boot: note: could not carry forward {d_item['task']} ({reason})", file=sys.stderr)
+                continue
             if d_item['task'] in q['items']:
                 q['items'][d_item['task']]['status'] = 'queued'
                 q['items'][d_item['task']]['note'] = f'deferred: {reason}'
@@ -762,6 +850,7 @@ def main(argv: list[str] | None = None) -> int:
     p_bt = sp.add_parser('boot')
     p_bt.add_argument('--now', action='store_true')
     p_bt.add_argument('--max-patches', type=int, default=TRAIN_MAX_PATCHES)
+    p_bt.add_argument('--no-carry', action='store_true')
     p_bt.set_defaults(f=cmd_boot)
 
     p_dr = sp.add_parser('drop')

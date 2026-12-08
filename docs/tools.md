@@ -97,11 +97,11 @@ Output over CTX_MAX (60) lines is cut; the full text goes to logs/ctx-out/ (path
 |---|---|
 | `read_redfin_doc_resource` |  |
 | `redfin_guide` | Return compact project orientation, roots, hints, and safety rules. |
-| `redfin_doc` | Read core project docs ('list', 'agents', 'common', 'tools', 'boot', 'build', 'status', 'pa', 'ctx'). |
+| `redfin_doc` | Read core project docs ('list', 'agents', 'common', 'tools', 'boot', 'build', 'state', 'status', 'pa', 'ctx'). |
 | `ctx_run` | Run ~/bin/ctx (running, map, outline, find, refs, grep, show, sysctl, patches, notes). |
-| `pa_run` | Run ~/bin/pa and return its output. Long actions (build, cycle, session, trace, fpsbench) wait up to 90 s and, if still running, return a job id to poll with job('status', job_id, wait_s=90). |
-| `pa_start_job` | Start ~/bin/pa in background for long tasks (build, cycle, trace, session, fpsbench). |
-| `pa_shot` | Capture a phone screenshot via 'pa shot' and return viewable MCP ImageContent. |
+| `pa_run` | Run ~/bin/pa and return its output (supports concurrent sessions, overlay, train, test, run --class, locks). Pass task='TASK' (or actor='TASK/agent') so concurrent MCP agents get distinct PA_ACTOR attribution. Long actions (build, cycle, session, trace, fpsbench, train enqueue/boot, test submit --wait, test wait >90s, run --class perf/reboot) wait up to 90 s via job_manager then return a job_id for job('status', job_id, wait_s=90). Bounded `pa test wait JOB_ID SECS` (SECS <= 90) runs inline without double job-id indirection. Lock-taking commands default to 180 s timeout so they queue cleanly behind an in-progress train reboot. |
+| `pa_start_job` | Start ~/bin/pa in background for long tasks (build, cycle, trace, session, fpsbench, train enqueue/boot, test wait, run --class perf/reboot). |
+| `pa_shot` | Capture a phone screenshot via 'pa shot' and return viewable MCP ImageContent. Pass wake=True to run wake + shot atomically under a single screen.lock; pass task='TASK' for multi-agent attribution. Default timeout is 180 s so screenshots queue cleanly behind an in-progress kernel train reboot. |
 | `fs_list` | List directory entries under a root ('pf', 'repo', or worktree dirname), with optional glob filter. |
 | `fs_read` | Read a bounded line range from a text file under a configured root. ref='main' (or any branch/sha) reads the file as committed on that git ref instead of the checkout (roots 'repo' and worktrees). |
 | `fs_read_image` | Read a .png/.jpg/.webp image file under a configured root as viewable ImageContent. |
@@ -154,6 +154,8 @@ Output over CTX_MAX (60) lines is cut; the full text goes to logs/ctx-out/ (path
 | `pa-tidy.py` | pa-tidy.py: find what can be archived in the project folder and WSL, and (only with --apply) move it to an attic. |
 | `pace-k5.py` | pace-k5.py KLOG [RUN]: xnu 1114 pacing ring (SWEET PACE: f lines from kern.sweet_pace_dump=1) per fpsbench phase. |
 | `palock.py` | palock.py: deadlock-free resource-scoped POSIX locks, crash-safe barriers, and short TTL leases for WSL `pa`. |
+| `pf-env.sh` | Source optional local workspace config (~/.config/ios-redfin/env) without overriding env vars. |
+| `pf_env.py` | Load local workspace settings (PF, WIFI_HOST) from env or ~/.config/ios-redfin/env. |
 | `phone-agent.sh` | phone-agent: lets Claude drive the phone from this WSL session through the shared project folder. |
 | `phonelog.py` | phonelog: what was done to the phone, by whom, and which kernel is really running. |
 | `prof/` | files: abshots-ctl.sh, abshots-diff.py, abshots.sh, drawcost.py, frame.py, ir3sweep-diff.py, ir3sweep.cpp, ir3sweep.sh, ... |
@@ -162,7 +164,7 @@ Output over CTX_MAX (60) lines is cut; the full text goes to logs/ctx-out/ (path
 | `quickwins-launchd.py` | Optional boot-time tweaks for the iOS root: launchd.plist jobs and one SpringBoard default. |
 | `rd-summary.py` | rd-summary.py: one submission's command stream (an hm HM_RD_DUMP or Turnip FD_RD_DUMP .rd / .rd.gz), summarised per |
 | `redfin-fpsbench.sh` | redfin-fpsbench.sh LABEL [KLOG_PA]: fixed touch script over the kernel command server, then one row in |
-| `secret-scan.py` | secret-scan.py: scan repo text, staged changes, or checkpoint/learning text for accidental PII and secrets. |
+| `secret-scan.py` | secret-scan.py: scan repo text, staged changes, or a commit range for accidental PII, secrets, and private files. |
 | `session-analyse.py` | session-analyse.py DIR [options]: slow-moment finder for a free-form UI session (pa session) or any sweettrace. |
 | `spindump-sym.py` | spindump-sym.py REPORT [-o OUT] [--kernel KDIR] [--top N]: symbolicate an on-phone spindump report. |
 | `state.py` | state.py: the redfin phone's desired state (state/redfin.toml, in git) against what is on the phone. |
@@ -220,7 +222,6 @@ Output over CTX_MAX (60) lines is cut; the full text goes to logs/ctx-out/ (path
 | `redfin-camsensor.py` | Read a Pixel 5 camera sensor module file (Qualcomm CamX "QTI Chromatix Header", Parameter Parser V2.0.0): |
 | `redfin-camtab.py` | Make a camera sensor's register tables for the kernel (bsd/dev/sweet_cam.c, "poke c 21 N [MODE]") out of |
 | `redfin-camtune.py` | Make a camera's colour tuning for the phone's camera plug-in (phone/audio/camera_isp.c, isp_load_tuning(): the |
-| `redfin-extract-fairplay.py` | Extract com.apple.driver.FairPlayIOKit from the owner's own iOS 16.7.16 kernelcache |
 | `redfin-install-audio.sh` | Install RedwoodAudio.driver (phone/audio, the CoreAudio HAL plug-in for the speaker and the haptics) |
 | `redfin-install-hexagon-wsl.sh` | Install fastrpcd and the files the ADSP's sensors PD reads (WS-D) -- in WSL, like redfin-install-wifi-wsl.sh. |
 | `redfin-install-root-wsl.sh` | Write the iOS root image to the Pixel 5's userdata partition, from WSL, through TWRP. |
