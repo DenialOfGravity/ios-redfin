@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| State | todo |
+| State | done |
 | Owner | unassigned |
 | Branch | `task/RES-02` (worktree `~/wt/RES-02`, or close directly on `main` once validated) |
 | Priority | tier 1 of 4 |
@@ -53,3 +53,4 @@ Any item shows visual corruption, color inversion, dropped video frames, or a di
 
 ## Result log
 - 2026-12-06 15:46 coordinator/antigravity [rtr-0007 (3B9F4BAA)]: Created on owner request when accepting the DSP-07 + GPU-18 merge away from the phone.
+- 2026-12-08 16:43 RES-02/antigravity [rsv05c (68A93C14)]: Owner hands-on eyeball validation complete; DSP-07 (e3fb5cec) and GPU-18 (5b3c2dee) merges approved. Verdicts: (1) Google Maps: FAIL — map tiles still not displayed -> split out to GPU-21; (2) Photos grid scrolling & thumbnail flicker: PASS (gone); (3) Video playback: PASS (1080p60 plays fine in YouTube app); (4) Night Shift & True Tone: PASS (working fine); (5) Safari YouTube >360p policy: Decision (A) — accept stock iOS 16.7 360p browser behavior (ignore).
