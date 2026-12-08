@@ -56,6 +56,7 @@ EXPECTED_TOOLS = {
     "fs_search",
     "run_shell",
     "job",
+    "batch",
 }
 
 
@@ -237,7 +238,13 @@ async def run_tests() -> None:
                         tools_resp = await session.list_tools()
                         tool_names = {t.name for t in tools_resp.tools}
                         assert tool_names == EXPECTED_TOOLS, f"Got {tool_names}, expected {EXPECTED_TOOLS}"
-                        print(f"[PASS] 6a. MCP list_tools ({len(tool_names)} tools)")
+                        tools_by_name = {t.name: t for t in tools_resp.tools}
+                        for tname, tdef in tools_by_name.items():
+                            assert tdef.annotations is not None, f"Missing annotations on {tname}"
+                            assert tdef.annotations.open_world_hint is False, f"open_world_hint should be False on {tname}"
+                        for ro in ("redfin_guide", "redfin_doc", "ctx_run", "fs_list", "fs_read", "fs_read_image", "fs_search", "pa_shot"):
+                            assert tools_by_name[ro].annotations.read_only_hint is True, f"{ro} should be read_only_hint=True"
+                        print(f"[PASS] 6a. MCP list_tools ({len(tool_names)} tools + ToolAnnotations)")
 
                         # Compact redfin_guide & no structured_content duplication
                         res = await session.call_tool("redfin_guide", {})
@@ -425,7 +432,26 @@ async def run_tests() -> None:
                         assert "[hint] fs_read(" in tool_text(res), tool_text(res)
                         res = await session.call_tool("run_shell", {"command": "head -n 1 AGENTS.md | wc -l; true", "root": "repo"})
                         assert "[hint]" not in tool_text(res), tool_text(res)
-                        print("[PASS] 6h2. ref= reads, root/not-found hints, shell hints")
+                        res = await session.call_tool("run_shell", {"command": "head -n 1 /etc/hostname", "root": "repo"})
+                        assert "[hint]" not in tool_text(res), tool_text(res)
+                        print("[PASS] 6h2. ref= reads, root/not-found hints, shell hints (incl. out-of-root suppression)")
+
+                        # Read-only redfin-build root + ctx_run(root=...)
+                        rb_dir = Path.home() / "redfin-build"
+                        if rb_dir.is_dir():
+                            res = await session.call_tool("fs_list", {"root": "redfin-build", "path": "."})
+                            assert not res.is_error, tool_text(res)
+                            res = await session.call_tool(
+                                "fs_write",
+                                {"root": "redfin-build", "path": "_mcp_ro_test.txt", "content": "nope"},
+                            )
+                            assert res.is_error and "read-only" in tool_text(res), tool_text(res)
+                            res = await session.call_tool(
+                                "ctx_run",
+                                {"args": ["map", ".", "--depth", "1"], "root": "redfin-build"},
+                            )
+                            assert not res.is_error, tool_text(res)
+                            print("[PASS] 6h3. redfin-build read-only root + ctx_run(root=...)")
 
                         # Background job + job('status', wait_s=5) single-call wait
                         res = await session.call_tool(
@@ -450,7 +476,59 @@ async def run_tests() -> None:
                         assert "[completed rc=0" in st_txt and "bg_done" in st_txt, st_txt
                         jobs_json = json.loads((jobs_dir / "jobs.json").read_text(encoding="utf-8"))
                         assert job_id in jobs_json and jobs_json[job_id]["returncode"] == 0
-                        print("[PASS] 6i. Background job + job('status', wait_s=5) + jobs.json")
+
+                        # Delta-aware job('status') skips unchanged log tails while running
+                        res_d = await session.call_tool(
+                            "run_shell",
+                            {
+                                "command": "echo first_line; sleep 2; echo second_line",
+                                "root": "repo",
+                                "background": True,
+                                "label": "e2e-delta",
+                            },
+                        )
+                        assert not res_d.is_error
+                        djid = re.search(r"job_id=(\S+)", tool_text(res_d)).group(1)
+                        await asyncio.sleep(0.3)
+                        st1 = tool_text(await session.call_tool("job", {"action": "status", "job_id": djid, "wait_s": 0}))
+                        assert "first_line" in st1 and "[running" in st1, st1
+                        st2 = tool_text(await session.call_tool("job", {"action": "status", "job_id": djid, "wait_s": 0}))
+                        assert "(no new log output since last check)" in st2, st2
+                        st3 = tool_text(await session.call_tool("job", {"action": "status", "job_id": djid, "wait_s": 5}))
+                        assert "[completed rc=0" in st3 and "second_line" in st3, st3
+                        print("[PASS] 6i. Background job + delta-aware job('status') + jobs.json")
+
+                        # batch() multi-call round-trip + stop_on_error + max cap
+                        b_res = await session.call_tool(
+                            "batch",
+                            {
+                                "calls": [
+                                    {"tool": "fs_read", "args": {"root": "repo", "path": "AGENTS.md", "end_line": 2, "ref": "main"}},
+                                    {"tool": "pa_run", "args": {"args": ["locks"], "task": "HK06E2E"}},
+                                    {"tool": "ctx_run", "args": {"args": ["running"]}},
+                                ]
+                            },
+                        )
+                        b_txt = tool_text(b_res)
+                        assert not b_res.is_error and "=== [1/3] fs_read ===" in b_txt and "=== [2/3] pa_run ===" in b_txt and "=== [3/3] ctx_run ===" in b_txt, b_txt
+                        b_stop = await session.call_tool(
+                            "batch",
+                            {
+                                "calls": [
+                                    {"tool": "fs_read", "args": {"root": "pf", "path": "no-such-file-xyz.txt"}},
+                                    {"tool": "fs_read", "args": {"root": "repo", "path": "AGENTS.md", "end_line": 1}},
+                                ],
+                                "stop_on_error": True,
+                            },
+                        )
+                        bs_txt = tool_text(b_stop)
+                        assert not b_stop.is_error and "[batch stopped on error at 1/2]" in bs_txt and "[2/2]" not in bs_txt, bs_txt
+                        b_over = await session.call_tool(
+                            "batch",
+                            {"calls": [{"tool": "fs_list", "args": {"root": "repo", "path": "."}}] * 11},
+                        )
+                        assert b_over.is_error, tool_text(b_over)
+                        print("[PASS] 6j. batch() multi-call, stop_on_error, and max-calls cap")
 
             # 7. Audit log verification
             audit_lines = [
@@ -507,6 +585,34 @@ async def run_tests() -> None:
         if SCRATCH_ABS.exists():
             shutil.rmtree(SCRATCH_ABS, ignore_errors=True)
         shutil.rmtree(tmp_dir, ignore_errors=True)
+
+    # 9. Unit check: JobManager.attach() tracks a detached process + log until it finishes
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from jobs import JobManager
+
+    attach_dir = Path(tempfile.mkdtemp(prefix="redfin-mcp-attach-"))
+    try:
+        jm = JobManager(attach_dir)
+        dlog = attach_dir / "detached.log"
+        dlog.write_text("build started\n", encoding="utf-8")
+        dproc = subprocess.Popen(
+            ["bash", "-c", f"sleep 0.8; echo build_done >> {dlog}"],
+            start_new_session=True,
+        )
+        ainfo = jm.attach(
+            pid=dproc.pid,
+            log_path=dlog,
+            cwd=str(attach_dir),
+            cmd_display="pa build hmetal-mesa task/TEST",
+            label="e2e-attach",
+        )
+        assert ainfo["status"] == "running" and ainfo["pid"] == dproc.pid, ainfo
+        dproc.wait(timeout=5)
+        afin = jm.status(ainfo["job_id"], tail_lines=10)
+        assert afin["status"] == "finished" and "build_done" in afin["log_tail"], afin
+        print("[PASS] 9. JobManager.attach() tracks detached build PID -> finished + log tail")
+    finally:
+        shutil.rmtree(attach_dir, ignore_errors=True)
 
     print("ALL E2E TESTS PASSED")
 

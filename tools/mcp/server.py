@@ -39,7 +39,7 @@ from mcp.server.auth.settings import (
 from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.server.transport_security import TransportSecuritySettings
-from mcp.types import ImageContent, TextContent
+from mcp.types import ImageContent, TextContent, ToolAnnotations
 
 import config
 from jobs import JobManager
@@ -80,6 +80,7 @@ PF_SEARCH_EXCLUDE_DIRS = (
     "logs", "builds", "Stock", "apple-ref", "attic", "Bundles", "phone", "backup-*", "*.tmp", "twrp*",
     "outbox*", "lock-released", "stage", "tmp", "hm-cache-pull", "snapshots", "r[0-9]*-*", "r5*",
 )
+BUILD_SEARCH_EXCLUDE_DIRS = ("ccache", "toolchain")
 SEARCH_EXCLUDE_FILES = (
     "*.zip", "*.img", "*.tgz", "*.tar", "*.tar.*", "*.xz", "*.zst", "*.gz", "*.png", "*.jpg", "*.raw", "*.ipsw",
     "*.db", "*.bundle", "*.bin", "*.dmg", "*.adt", "*.ips", "*.gputrace", "*.trace", "*.o", "*.a", "*.dylib",
@@ -136,9 +137,10 @@ mcp = MCPServer(
         "sandboxed files, and background builds."
     ),
     instructions=(
-        "Call redfin_guide() first if unfamiliar. Prefer ctx_run over whole-file reads, "
-        "pa_run/pa_start_job (passing task='TASK' for concurrent multi-agent attribution, overlay/train/test/run) "
-        "for phone & builds, and pa_shot(wake=True, task='TASK')/fs_read_image for visuals."
+        "Call redfin_guide() first if unfamiliar. Conserve per-turn tool calls: use batch(calls=[...]) to combine "
+        "multiple reads, searches, ctx_run, or pa_run calls into one round-trip. Prefer ctx_run(args, root='repo'|'TASK'|'redfin-build') "
+        "over chunked fs_read, and fs_search before fs_read. Pass task='TASK' on pa_run/pa_start_job/pa_shot for "
+        "multi-agent attribution, and use job('status', job_id, wait_s=90) to wait on builds/jobs (never short polls or shell sleep loops)."
     ),
     auth_server_provider=provider,
     auth=AuthSettings(
@@ -161,6 +163,16 @@ def _summarize_args(kwargs: dict[str, Any]) -> dict[str, Any]:
     for k, v in kwargs.items():
         if k in ("content", "replacement", "target") and isinstance(v, str) and len(v) > 120:
             out[k] = f"<{len(v)} chars>"
+        elif k == "calls" and isinstance(v, list):
+            out[k] = [
+                {
+                    "tool": c.get("tool"),
+                    "args": _summarize_args(c.get("args") or {}) if isinstance(c.get("args"), dict) else c.get("args"),
+                }
+                if isinstance(c, dict)
+                else c
+                for c in v
+            ]
         else:
             out[k] = v
     return out
@@ -296,7 +308,8 @@ def _cap_output(
     if len(text) <= limit and not long_line:
         return text
 
-    ref = _spill_output(text, label)
+    spill_needed = len(text) > limit or len(text) > 4_000
+    ref = _spill_output(text, label) if spill_needed else ""
     if long_line:
         wrapped = []
         for ln in lines:
@@ -309,7 +322,8 @@ def _cap_output(
         text = "".join(wrapped)
 
     if len(text) <= limit:
-        return f"{text.rstrip()}\n[long lines trimmed; full -> {ref}]"
+        suffix = f"[long lines trimmed; full -> {ref}]" if ref else "[long lines trimmed]"
+        return f"{text.rstrip()}\n{suffix}"
 
     head = limit // 2
     tail = limit - head
@@ -417,6 +431,13 @@ def _resolve_safe_path(root: str, rel_path: str) -> Path:
     if target != base and not target.is_relative_to(base):
         raise ValueError(f"Path '{rel_path}' escapes root '{root}'.")
     return target
+
+
+def _check_writable_root(root: str) -> tuple[str, Path]:
+    root_name, base = _resolve_root(root)
+    if root_name in config.READONLY_ROOTS:
+        raise PermissionError(f"Root '{root_name}' is read-only.")
+    return root_name, base
 
 
 _TASK_ID_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_-]{1,31}$")
@@ -810,7 +831,14 @@ def _load_image_contents(image_path: Path, meta: dict[str, Any]) -> list[TextCon
     ]
 
 
-@mcp.tool(structured_output=False)
+_RO_ANNOT = ToolAnnotations(read_only_hint=True, destructive_hint=False, idempotent_hint=True, open_world_hint=False)
+_RO_SHOT_ANNOT = ToolAnnotations(read_only_hint=True, destructive_hint=False, idempotent_hint=False, open_world_hint=False)
+_WRITE_ANNOT = ToolAnnotations(read_only_hint=False, destructive_hint=False, idempotent_hint=False, open_world_hint=False)
+_WRITE_IDEM_ANNOT = ToolAnnotations(read_only_hint=False, destructive_hint=False, idempotent_hint=True, open_world_hint=False)
+_DESTR_ANNOT = ToolAnnotations(read_only_hint=False, destructive_hint=True, idempotent_hint=False, open_world_hint=False)
+
+
+@mcp.tool(structured_output=False, annotations=_RO_ANNOT)
 @audited
 def redfin_guide() -> str:
     """Return compact project orientation, roots, hints, and safety rules."""
@@ -818,35 +846,37 @@ def redfin_guide() -> str:
     wt_count = sum(1 for k in all_roots if k not in config.ROOTS)
     lines = ["Roots:"]
     for name, path in config.ROOTS.items():
-        lines.append(f"  {name}: {path}")
-    lines.append(f"  + {wt_count} git worktrees, by directory name or branch (root='TEL-11' or 'task/TEL-11')")
+        ro = " (ro)" if name in config.READONLY_ROOTS else ""
+        lines.append(f"  {name}: {path}{ro}")
+    lines.append(f"  + {wt_count} git worktrees, by dir or branch (root='TEL-11' or 'task/TEL-11')")
     lines.extend(
         [
-            f"Docs: {', '.join(config.DOCS_MAP)} (via redfin_doc or redfin://docs/{{doc}})",
+            f"Docs: {', '.join(config.DOCS_MAP)} (redfin_doc or redfin://docs/{{doc}})",
             "Tools:",
-            "  ctx_run(['running'|'find'|'show'|'outline'|'sysctl'|'patches'|'notes'...])",
-            "  pa_run(args, task='TASK'): concurrent phone ops (pass task= so PA_ACTOR does not collide on 'mcp').",
+            "  ctx_run(['running'|'find'|'show'|'outline'|'sysctl'|'patches'|'notes'...], root='repo'|'TASK'|'redfin-build')",
+            "  batch(calls=[{'tool':...,'args':{...}}], stop_on_error=False): up to 10 tool calls in 1 turn.",
+            "  pa_run(args, task='TASK'): phone ops (pass task= so PA_ACTOR does not collide on 'mcp').",
             "    Read/log: ['snap','--short'] | ['klog',...] | ['digest',...] | ['oslog',...] | ['sh',...] | ['locks']",
-            "    Userspace (preferred): ['overlay','add|put|set|drop|status','TASK',...] (state doc: redfin_doc('state'))",
-            "    Kernel trains: ['train','enqueue','TASK','--ref','task/TASK'] + ['train','boot'] (or ['cycle',...] single-branch)",
-            "    Partitioned tests: ['test','submit','--task','TASK',...] -> ['test','wait',JOB,'60'] / ['test','result',JOB]",
-            "    Scoped locks: ['run','--class','screen|perf','--task','TASK','--','CMD'] (never hold locks across turns)",
+            "    Overlay: ['overlay','put','[--no-restart]','TASK','LOCAL','REMOTE','[MODE]'] | status/drop (redfin_doc('state'))",
+            "    Kernel trains: ['train','enqueue','TASK','--ref','task/TASK'] + ['train','boot'] (or ['cycle',...])",
+            "    Tests: ['test','submit','--task','TASK',...] -> ['test','wait',JOB,'60'] / ['test','result',JOB]",
+            "    Locks: ['run','--class','screen|perf','--task','TASK','--','CMD'] (never hold across turns)",
             "    Long actions (build, cycle, trace, session, fpsbench, train enqueue/boot, test submit --wait, run --class perf|reboot) wait up to 90 s then return job_id: job('status', job_id, wait_s=90)",
-            "  pa_shot(name, wake=True, task='TASK') | fs_list / fs_read / fs_read_image / fs_write / fs_edit / fs_manage / fs_search | run_shell",
-            "  fs_read / fs_search with ref='main' (any branch or sha) read committed files: state/redfin.toml, tasks/, docs/",
+            "  pa_shot(name, wake=True, task='TASK') | fs_list/read/read_image/write/edit/manage/search | run_shell",
+            "  fs_read / fs_search with ref='main' (any branch/sha) read committed files: state/redfin.toml, tasks/, docs/",
             "Hints:",
             "  Userland build env: source ~/ios-redfin/tools/agent/localbuild/env.sh && export PATH=\"$LBIN:$PATH\"",
-            "  Log queries: avoid recursive grep over logs/; use pa_run(['klog','--grep',...]), pa_run(['digest','klog',...]), or fs_search on one file.",
+            "  Log queries: avoid recursive grep over logs/; use pa_run(['klog','--grep',...]), ['digest','klog',...], or fs_search on one file.",
             "Safety:",
-            "  Concurrent session: pa_run(['start','TASK','--agent','gemini'], task='TASK') + pa_run(['snap','--short'], task='TASK'); finish with pa_run(['overlay','drop','TASK']) + pa_run(['end','TASK'], task='TASK').",
-            "  Never flash ABL/XBL/TZ/modem/firmware, never relock bootloader. Pushes are checked by tools/hooks/pre-push (keeps private/camera off GitHub).",
+            "  Session: pa_run(['start','TASK','--agent','gemini'], task='TASK') + ['snap','--short']; finish: ['overlay','drop','TASK'] + ['end','TASK'].",
+            "  Never flash ABL/XBL/TZ/modem/firmware or relock bootloader. Pushes checked by tools/hooks/pre-push.",
             "  Flash only via pa_run(['flash-boot',NAME]) after owner runs `pa approve flash-boot NAME`; never fastboot flash.",
         ]
     )
     return "\n".join(lines)
 
 
-@mcp.tool(structured_output=False)
+@mcp.tool(structured_output=False, annotations=_RO_ANNOT)
 @audited
 def redfin_doc(doc: str = "list", full: bool = False) -> str:
     """Read core project docs ('list', 'agents', 'common', 'tools', 'boot', 'build', 'state', 'status', 'pa', 'ctx')."""
@@ -872,24 +902,100 @@ def redfin_doc(doc: str = "list", full: bool = False) -> str:
     return _cap_output(text, label=f"doc-{doc}", limit=MAX_READ_BYTES, full=full)
 
 
-@mcp.tool(structured_output=False)
+@mcp.tool(structured_output=False, annotations=_RO_ANNOT)
 @audited
-def ctx_run(args: list[str], full: bool = False) -> str:
-    """Run ~/bin/ctx (running, map, outline, find, refs, grep, show, sysctl, patches, notes)."""
+def ctx_run(args: list[str], root: str = "repo", full: bool = False) -> str:
+    """Run ~/bin/ctx (running, map, outline, find, refs, grep, show, sysctl, patches, notes).
+    Pass root='<worktree>' (e.g. 'DSP-15') or 'redfin-build' to inspect that directory via --dir."""
     if not args:
         raise ValueError("args must not be empty")
+    root_name, root_path = _resolve_root(root)
+    eff_args = list(args)
+    if (
+        root_name != "repo"
+        and "--dir" not in eff_args
+        and "--ref" not in eff_args
+        and not any(a.startswith(("--dir=", "--ref=")) for a in eff_args)
+        and eff_args[0] not in ("running", "fetch", "help", "-h", "--help")
+    ):
+        eff_args.extend(["--dir", str(root_path)])
     env_extra = {"CTX_FULL": "1"} if full else None
     return _run_subprocess(
-        [config.CTX_BIN, *args],
-        cwd=str(config.REPO_ROOT),
+        [config.CTX_BIN, *eff_args],
+        cwd=str(root_path if root_name != "pf" else config.REPO_ROOT),
         timeout_s=60,
         env_extra=env_extra,
-        label=f"ctx-{args[0]}",
+        label=f"ctx-{eff_args[0]}",
         full=full,
     )
 
 
-@mcp.tool(structured_output=False)
+_DETACHED_BUILD_RE = re.compile(r"started\s+pid\s+(\d+)\s*->\s*(\S+)")
+
+
+def _start_pa_job(
+    eff_args: list[str],
+    *,
+    env_extra: dict[str, str] | None = None,
+    label: str = "",
+) -> tuple[dict[str, Any] | None, str | None]:
+    """Start a long `pa` command as a managed job.
+    For `pa build TARGET [REF]`, `pa` spawns a detached lb.sh daemon and exits immediately;
+    capture its PID and build log path and attach it directly to job_manager so `job('status', wait_s=90)`
+    actually waits for the build."""
+    cmd_label = label or f"pa {' '.join(eff_args)}"
+    if (
+        eff_args
+        and eff_args[0] == "build"
+        and len(eff_args) >= 2
+        and "-h" not in eff_args
+        and "--help" not in eff_args
+    ):
+        proc_env = os.environ.copy()
+        if env_extra:
+            proc_env.update(env_extra)
+        res = subprocess.run(
+            [config.PA_BIN, *eff_args],
+            cwd=str(config.PF_ROOT),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=30,
+            env=proc_env,
+        )
+        combined = ((res.stdout or "") + ("\n" + res.stderr if res.stderr else "")).strip()
+        m = _DETACHED_BUILD_RE.search(combined)
+        if res.returncode == 0 and m:
+            pid = int(m.group(1))
+            rel_log = m.group(2).strip()
+            log_path = Path(rel_log)
+            if not log_path.is_absolute():
+                log_path = (config.PF_ROOT / rel_log).resolve()
+            info = job_manager.attach(
+                pid=pid,
+                log_path=log_path,
+                cwd=str(config.PF_ROOT),
+                cmd_display=f"pa {' '.join(eff_args)}",
+                label=cmd_label,
+            )
+            return info, None
+        meta = _CALL_META.get()
+        if meta is not None:
+            meta["exit"] = res.returncode
+        return None, (f"[exit {res.returncode}]\n{combined}" if res.returncode != 0 else combined) or "(ok, exit 0)"
+
+    info = job_manager.start(
+        [config.PA_BIN, *eff_args],
+        cwd=str(config.PF_ROOT),
+        shell=False,
+        label=cmd_label,
+        env=env_extra or None,
+    )
+    return info, None
+
+
+@mcp.tool(structured_output=False, annotations=_WRITE_ANNOT)
 @audited
 def pa_run(
     args: list[str],
@@ -909,14 +1015,10 @@ def pa_run(
         env_extra["PA_FULL"] = "1"
     if eff_args and _is_long_pa(eff_args):
         _check_safe_pa_args(eff_args, allow_long=True)
-        info = job_manager.start(
-            [config.PA_BIN, *eff_args],
-            cwd=str(config.PF_ROOT),
-            shell=False,
-            label=f"pa {' '.join(eff_args)}",
-            env=env_extra or None,
-        )
-        return _job_report(info["job_id"], LONG_PA_WAIT_S, 80)
+        info, direct_out = _start_pa_job(eff_args, env_extra=env_extra or None)
+        if info is None:
+            return _cap_output(direct_out or "", label=f"pa-{eff_args[0]}", full=full)
+        return _job_report(info["job_id"], LONG_PA_WAIT_S, 0)
     _check_safe_pa_args(eff_args, allow_long=False)
     raw_timeout = timeout_s if timeout_s > 0 else _default_pa_timeout(eff_args)
     clamped_timeout = max(5, min(raw_timeout, 300))
@@ -930,23 +1032,20 @@ def pa_run(
     )
 
 
-@mcp.tool(structured_output=False)
+@mcp.tool(structured_output=False, annotations=_WRITE_ANNOT)
 @audited
 def pa_start_job(args: list[str], label: str = "", task: str = "", actor: str = "") -> str:
-    """Start ~/bin/pa in background for long tasks (build, cycle, trace, session, fpsbench, train enqueue/boot, test wait, run --class perf|reboot)."""
+    """Start ~/bin/pa in background for long tasks (build, cycle, trace, session, fpsbench, train enqueue/boot, test wait, run --class perf|reboot).
+    For `pa build TARGET [REF]`, attaches directly to the detached lb.sh build PID and log so job('status', job_id, wait_s=90) tracks it."""
     eff_args, env_extra = _prepare_pa_call(args, task=task, actor=actor)
     _check_safe_pa_args(eff_args, allow_long=True)
-    info = job_manager.start(
-        [config.PA_BIN, *eff_args],
-        cwd=str(config.PF_ROOT),
-        shell=False,
-        label=label or f"pa {' '.join(eff_args)}",
-        env=env_extra or None,
-    )
+    info, direct_out = _start_pa_job(eff_args, env_extra=env_extra or None, label=label)
+    if info is None:
+        return _cap_output(direct_out or "", label=f"pa-{eff_args[0]}")
     return f"job_id={info['job_id']} pid={info['pid']} status={info['status']}\nlog={info['log_path']}"
 
 
-@mcp.tool(structured_output=False)
+@mcp.tool(structured_output=False, annotations=_RO_SHOT_ANNOT)
 @audited
 def pa_shot(
     name: str = "mcp",
@@ -1022,7 +1121,7 @@ def pa_shot(
     )
 
 
-@mcp.tool(structured_output=False)
+@mcp.tool(structured_output=False, annotations=_RO_ANNOT)
 @audited
 def fs_list(
     root: str = "pf",
@@ -1063,7 +1162,7 @@ def fs_list(
     return "\n".join(lines)
 
 
-@mcp.tool(structured_output=False)
+@mcp.tool(structured_output=False, annotations=_RO_ANNOT)
 @audited
 def fs_read(
     root: str = "pf",
@@ -1118,7 +1217,7 @@ def fs_read(
     return f"{header}\n{body}"
 
 
-@mcp.tool(structured_output=False)
+@mcp.tool(structured_output=False, annotations=_RO_ANNOT)
 @audited
 def fs_read_image(
     root: str = "pf",
@@ -1131,7 +1230,7 @@ def fs_read_image(
     return _load_image_contents(target, {"path": f"{root}:{path}"})
 
 
-@mcp.tool(structured_output=False)
+@mcp.tool(structured_output=False, annotations=_WRITE_IDEM_ANNOT)
 @audited
 def fs_write(
     root: str = "pf",
@@ -1142,6 +1241,7 @@ def fs_write(
     """Create or overwrite a file under a configured root."""
     if not path:
         raise ValueError("path is required")
+    _check_writable_root(root)
     target = _resolve_safe_path(root, path)
     if target.exists() and not overwrite:
         raise FileExistsError(f"File already exists and overwrite=False: {path}")
@@ -1150,7 +1250,7 @@ def fs_write(
     return f"wrote {root}:{path} ({len(content.encode('utf-8'))} bytes)"
 
 
-@mcp.tool(structured_output=False)
+@mcp.tool(structured_output=False, annotations=_WRITE_ANNOT)
 @audited
 def fs_edit(
     root: str = "pf",
@@ -1164,6 +1264,7 @@ def fs_edit(
         raise ValueError("path is required")
     if not target:
         raise ValueError("target text must not be empty")
+    _check_writable_root(root)
     file_path = _resolve_safe_path(root, path)
     if not file_path.is_file():
         raise FileNotFoundError(f"File not found: {path}")
@@ -1187,7 +1288,7 @@ def fs_edit(
     return f"edited {root}:{path} ({n} replacement{'s' if n != 1 else ''})"
 
 
-@mcp.tool(structured_output=False)
+@mcp.tool(structured_output=False, annotations=_DESTR_ANNOT)
 @audited
 def fs_manage(
     action: Literal["move", "delete"],
@@ -1200,8 +1301,8 @@ def fs_manage(
     """Move or delete a file or directory within a configured root."""
     if not path:
         raise ValueError("path is required")
+    _, base = _check_writable_root(root)
     target = _resolve_safe_path(root, path)
-    base = config.get_roots()[root]
     if target == base:
         raise ValueError(f"Cannot {action} the root directory itself.")
 
@@ -1234,7 +1335,7 @@ def fs_manage(
     return f"deleted file {root}:{path}"
 
 
-@mcp.tool(structured_output=False)
+@mcp.tool(structured_output=False, annotations=_RO_ANNOT)
 @audited
 def fs_search(
     root: str = "pf",
@@ -1265,7 +1366,13 @@ def fs_search(
             cwd = str(target.parent)
         else:
             cmd = ["grep", f"-r{flags[1:]}", "-m", str(limit)]
-            excl = SEARCH_EXCLUDE_DIRS + (PF_SEARCH_EXCLUDE_DIRS if _resolve_root(root)[0] == "pf" else ())
+            root_name = _resolve_root(root)[0]
+            extra_excl = (
+                PF_SEARCH_EXCLUDE_DIRS if root_name == "pf"
+                else BUILD_SEARCH_EXCLUDE_DIRS if root_name == "redfin-build"
+                else ()
+            )
+            excl = SEARCH_EXCLUDE_DIRS + extra_excl
             cmd += [f"--exclude-dir={d}" for d in excl]
             cmd += [f"--exclude={g}" for g in SEARCH_EXCLUDE_FILES]
             cmd += ["--", pattern, "."]
@@ -1308,7 +1415,7 @@ def fs_search(
     return _cap_output(header + "\n" + "\n".join(hits), label="fs_search")
 
 
-@mcp.tool(structured_output=False)
+@mcp.tool(structured_output=False, annotations=_DESTR_ANNOT)
 @audited
 def run_shell(
     command: str,
@@ -1368,6 +1475,22 @@ _SHELL_HINTS: tuple[tuple[str, re.Pattern[str], str], ...] = (
 )
 
 
+_ABS_PATH_RE = re.compile(r"(?:^|[\s'\"=])(/(?:home|mnt|tmp|var|etc|usr|opt|proc|sys|dev)/\S+)")
+
+
+def _has_out_of_root_path(cmd: str) -> bool:
+    """True if cmd references an absolute filesystem path outside all configured roots."""
+    roots = list(config.get_roots().values())
+    for m in _ABS_PATH_RE.finditer(cmd):
+        raw = m.group(1).rstrip("'\"`,;)")
+        if raw.startswith("/dev/"):
+            continue
+        p = Path(raw)
+        if not any(p == r or p.is_relative_to(r) for r in roots):
+            return True
+    return False
+
+
 def _shell_hint(command: str) -> tuple[str, str] | None:
     """(kind, hint) when the whole command is one plain read/search/list/pa/sleep step."""
     cmd = command.strip()
@@ -1378,20 +1501,24 @@ def _shell_hint(command: str) -> tuple[str, str] | None:
         if pattern.search(cmd):
             if kind == "pa" and re.search(r"[;&|]", cmd):
                 return None  # pa chained with other steps: one shell call is the cheaper way
+            if kind in ("read", "search", "list") and _has_out_of_root_path(cmd):
+                return None  # path outside configured MCP roots: fs_* cannot reach it
             return kind, hint
     return None
 
 
-@mcp.tool(structured_output=False)
+@mcp.tool(structured_output=False, annotations=_WRITE_IDEM_ANNOT)
 @audited
 def job(
     action: Literal["status", "list", "kill"] = "list",
     job_id: str = "",
-    tail_lines: int = 40,
+    tail_lines: int = 0,
     wait_s: int = 0,
     limit: int = 20,
+    delta: bool = True,
 ) -> str:
-    """Manage background jobs: action='list' | 'status' (supports wait_s up to 90s) | 'kill'."""
+    """Manage background jobs: action='list' | 'status' (prefer wait_s=90 instead of short polls; delta=True skips
+    unchanged log tails while running; tail_lines=0 uses 15 while running / 40 when finished) | 'kill'."""
     if action == "list":
         jobs = job_manager.list_jobs(limit=limit)
         if not jobs:
@@ -1408,10 +1535,10 @@ def job(
         j = job_manager.kill(job_id)
         return f"{j['job_id']} [{j['status']} rc={j['returncode']} {j['elapsed_s']}s] log={j['log_path']}"
 
-    return _job_report(job_id, wait_s, tail_lines)
+    return _job_report(job_id, wait_s, tail_lines, delta=delta)
 
 
-def _job_report(job_id: str, wait_s: int, tail_lines: int) -> str:
+def _job_report(job_id: str, wait_s: int, tail_lines: int, *, delta: bool = True) -> str:
     wait_clamped = max(0, min(wait_s, JOB_WAIT_MAX_S))
     deadline = time.monotonic() + wait_clamped
     info = job_manager.status(job_id, tail_lines=0)
@@ -1419,20 +1546,107 @@ def _job_report(job_id: str, wait_s: int, tail_lines: int) -> str:
         time.sleep(min(0.5, max(0.05, deadline - time.monotonic())))
         info = job_manager.status(job_id, tail_lines=0)
 
-    info = job_manager.status(job_id, tail_lines=tail_lines)
-    if tail_lines and not info.get("log_tail"):
+    eff_tail = tail_lines if tail_lines > 0 else (15 if info["status"] == "running" else 40)
+    info = job_manager.status(job_id, tail_lines=eff_tail, delta=delta)
+    if eff_tail and not info.get("log_tail") and not info.get("log_unchanged"):
         time.sleep(0.3)  # a job that ended within a second: let its log land
-        info = job_manager.status(job_id, tail_lines=tail_lines)
+        info = job_manager.status(job_id, tail_lines=eff_tail, delta=delta)
     header = (
         f"{info['job_id']} [{info['status']} rc={info['returncode']} {info['elapsed_s']}s] "
         f"log={info['log_path']}"
     )
     if info["status"] == "running":
         header += f"\nstill running: job('status', '{info['job_id']}', wait_s=90)"
+    if info.get("log_unchanged"):
+        return f"{header}\n(no new log output since last check)"
     tail = (info.get("log_tail") or "").rstrip("\n")
     if not tail:
         return header
     return _cap_output(f"{header}\n{tail}", label=f"job-{job_id}")
+
+
+MAX_BATCH_CALLS = 10
+_BATCH_ALLOWED_TOOLS: dict[str, Any] = {
+    "redfin_guide": redfin_guide,
+    "redfin_doc": redfin_doc,
+    "ctx_run": ctx_run,
+    "pa_run": pa_run,
+    "pa_start_job": pa_start_job,
+    "fs_list": fs_list,
+    "fs_read": fs_read,
+    "fs_write": fs_write,
+    "fs_edit": fs_edit,
+    "fs_manage": fs_manage,
+    "fs_search": fs_search,
+    "run_shell": run_shell,
+    "job": job,
+}
+
+
+@mcp.tool(structured_output=False, annotations=_WRITE_ANNOT)
+@audited
+def batch(
+    calls: list[dict[str, Any]],
+    stop_on_error: bool = False,
+) -> str:
+    """Run up to 10 MCP tool calls in one round-trip to conserve per-turn tool-call limits.
+    Each item is {"tool": "<name>", "args": {...}} (supports redfin_guide, redfin_doc, ctx_run, pa_run,
+    pa_start_job, fs_list, fs_read, fs_write, fs_edit, fs_manage, fs_search, run_shell, job).
+    Set stop_on_error=True for dependent sequences (e.g. multiple overlay puts or edits)."""
+    if not isinstance(calls, list) or not calls:
+        raise ValueError("calls must be a non-empty list of {'tool': ..., 'args': {...}} objects.")
+    if len(calls) > MAX_BATCH_CALLS:
+        raise ValueError(f"batch supports at most {MAX_BATCH_CALLS} calls per request (got {len(calls)}).")
+
+    meta = _CALL_META.get()
+    if meta is not None:
+        meta["batch_n"] = len(calls)
+        meta["batch_tools"] = [c.get("tool") if isinstance(c, dict) else "?" for c in calls]
+
+    sections: list[str] = []
+    n = len(calls)
+    for idx, item in enumerate(calls, start=1):
+        if not isinstance(item, dict):
+            msg = f"=== [{idx}/{n}] ERROR: call entry must be a dict ==="
+            sections.append(msg)
+            if stop_on_error:
+                sections.append(f"[batch stopped on error at {idx}/{n}]")
+                break
+            continue
+        tool_name = str(item.get("tool", "")).strip()
+        call_args = item.get("args")
+        if call_args is None:
+            call_args = {}
+        if not isinstance(call_args, dict):
+            sections.append(f"=== [{idx}/{n}] {tool_name} ERROR ===\nargs must be a dict")
+            if stop_on_error:
+                sections.append(f"[batch stopped on error at {idx}/{n}]")
+                break
+            continue
+        fn = _BATCH_ALLOWED_TOOLS.get(tool_name)
+        if fn is None:
+            allowed = ", ".join(sorted(_BATCH_ALLOWED_TOOLS))
+            sections.append(f"=== [{idx}/{n}] {tool_name} ERROR ===\nUnsupported batch tool '{tool_name}'. Allowed: {allowed}")
+            if stop_on_error:
+                sections.append(f"[batch stopped on error at {idx}/{n}]")
+                break
+            continue
+
+        raw_fn = getattr(fn, "__wrapped__", fn)
+        try:
+            res = raw_fn(**call_args)
+            res_str = str(res) if not isinstance(res, str) else res
+            sections.append(f"=== [{idx}/{n}] {tool_name} ===\n{res_str}")
+            if stop_on_error and (res_str.startswith("[exit ") or res_str.startswith("[timed out ")):
+                sections.append(f"[batch stopped on non-zero exit at {idx}/{n}]")
+                break
+        except Exception as exc:
+            sections.append(f"=== [{idx}/{n}] {tool_name} ERROR ===\n{exc}")
+            if stop_on_error:
+                sections.append(f"[batch stopped on error at {idx}/{n}]")
+                break
+
+    return _cap_output("\n\n".join(sections), label="batch", limit=MAX_OUTPUT_CHARS * 2)
 
 
 def main() -> None:

@@ -40,6 +40,8 @@ class ManagedJob:
     finished_at: float | None = None
     returncode: int | None = None
     exited_after_restart: bool = False
+    attached: bool = False
+    last_read_offset: int = 0
 
     def poll_update(self) -> bool:
         """Refresh state from subprocess or PID probe. Returns True if state transitioned."""
@@ -71,7 +73,7 @@ class ManagedJob:
     def status_str(self) -> str:
         self.poll_update()
         if self.exited_after_restart:
-            return "exited_after_restart"
+            return "finished" if self.attached else "exited_after_restart"
         if self.returncode is None:
             return "running"
         return "completed" if self.returncode == 0 else "failed"
@@ -88,6 +90,7 @@ class ManagedJob:
             "finished_at": self.finished_at,
             "returncode": self.returncode,
             "exited_after_restart": self.exited_after_restart,
+            "attached": self.attached,
         }
 
     def summary(self) -> dict[str, Any]:
@@ -138,6 +141,7 @@ class JobManager:
                     finished_at=rec.get("finished_at"),
                     returncode=rec.get("returncode"),
                     exited_after_restart=bool(rec.get("exited_after_restart", False)),
+                    attached=bool(rec.get("attached", False)),
                 )
                 job.poll_update()
                 self.jobs[jid] = job
@@ -201,7 +205,34 @@ class JobManager:
         self._save_state()
         return job.summary()
 
-    def status(self, job_id: str, tail_lines: int = 60) -> dict[str, Any]:
+    def attach(
+        self,
+        pid: int,
+        log_path: Path,
+        *,
+        cwd: str,
+        cmd_display: str,
+        label: str = "",
+    ) -> dict[str, Any]:
+        """Track an already-running detached process (e.g. `pa build` -> lb.sh) as a managed job."""
+        stamp = time.strftime("%Y%m%d-%H%M%S")
+        job_id = f"job-{stamp}-{secrets.token_hex(3)}"
+        job = ManagedJob(
+            job_id=job_id,
+            label=label or cmd_display[:60],
+            cmd_display=cmd_display,
+            cwd=cwd,
+            pid=pid,
+            log_path=log_path,
+            started_at=time.time(),
+            attached=True,
+        )
+        job.poll_update()
+        self.jobs[job_id] = job
+        self._save_state()
+        return job.summary()
+
+    def status(self, job_id: str, tail_lines: int = 60, *, delta: bool = False) -> dict[str, Any]:
         job = self.jobs.get(job_id)
         if job is None:
             raise KeyError(f"Unknown job_id: {job_id}")
@@ -209,9 +240,27 @@ class JobManager:
             self._save_state()
         info = job.summary()
         tail_lines = max(0, min(tail_lines, 500))
+        info["log_unchanged"] = False
         if tail_lines > 0 and job.log_path.exists():
+            try:
+                file_size = job.log_path.stat().st_size
+            except OSError:
+                file_size = 0
+            if delta and info["status"] == "running" and job.last_read_offset > 0:
+                if file_size <= job.last_read_offset:
+                    info["log_tail"] = ""
+                    info["log_unchanged"] = True
+                    return info
+                with open(job.log_path, "rb") as fb:
+                    fb.seek(job.last_read_offset)
+                    chunk = fb.read().decode("utf-8", errors="replace")
+                job.last_read_offset = file_size
+                lines = chunk.splitlines(keepends=True)
+                info["log_tail"] = "".join(lines[-tail_lines:])
+                return info
             with open(job.log_path, "r", encoding="utf-8", errors="replace") as f:
                 lines = list(deque(f, maxlen=tail_lines))
+            job.last_read_offset = file_size
             info["log_tail"] = "".join(lines)
         else:
             info["log_tail"] = ""

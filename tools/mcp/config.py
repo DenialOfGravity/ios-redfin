@@ -73,6 +73,9 @@ _sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "agent"))
 from pf_env import get_pf as _get_pf
 PF_ROOT: Path = Path(_get_pf()).resolve()
 REPO_ROOT: Path = Path(os.environ.get("REDFIN_REPO_ROOT", str(Path.home() / "ios-redfin"))).resolve()
+REDFIN_BUILD_ROOT: Path = Path(
+    os.environ.get("REDFIN_BUILD_ROOT", str(Path.home() / "redfin-build"))
+).expanduser().resolve()
 
 
 def _parse_extra_roots() -> dict[str, Path]:
@@ -95,8 +98,11 @@ def _parse_extra_roots() -> dict[str, Path]:
 ROOTS: dict[str, Path] = {
     "pf": PF_ROOT,
     "repo": REPO_ROOT,
+    **({"redfin-build": REDFIN_BUILD_ROOT} if REDFIN_BUILD_ROOT.is_dir() else {}),
     **_parse_extra_roots(),
 }
+
+READONLY_ROOTS: frozenset[str] = frozenset({"redfin-build"})
 
 
 def get_roots() -> dict[str, Path]:
