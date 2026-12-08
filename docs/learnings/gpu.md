@@ -71,3 +71,7 @@ Evidence: GPU-17 Step 5 air2nir --report + --ll audit across 132 iOS 16.7 metall
 ### L17 · 2026-12-06 14:08 · GPU-18/antigravity · rtr-0007 (3B9F4BAA) · observed
 Adreno A620 bindful ST6_UBO hardware descriptor table holds exactly 20 slots (0..19); ldc with UBO index >= 20 silently clamps to slot 19 on A620 (so sparse Metal [[buffer(25..30)]] or flattened argument-buffer UBO indices >= 20 read slot 19 unless compacted into 0..19 in NIR before ir3).
 Evidence: GPU-18 live A620 ubo_probe compute test: slots 15..19 PASS exact canary, slots 20..34/47/63 all returned slot 19's buffer (0x20130000); Google Maps Filament shaders use argbuf members at UBO 26..34
+
+### L18 · 2026-12-08 03:10 · GPU-19/antigravity · rmed04d3 (66D6A8E3) · observed
+On live phone (HM_SCRATCH_FOLD=1 + hakios_metal_program_specialize KnownBuffer + compileStageFresh no-preamble retry), active fragment stages compile with pvtmem=0 (0 spilling variants across 13,931 cached .stage blobs / 499 stage names) despite unspecialized ir3sweep default-FC spills; the 25 cached vertex stages with pvtmem=512 all have max_freg<=32 vec4s (below A620's 48-vec4 budget) and emit stp/ldp strictly from dynamically-indexed AIR_OP_ALLOCA scratch structs.
+Evidence: $P/research/gpu19/ + task/GPU-19 (a961389b): 1,551 shaders re-swept with 0 aborts; 424/424 A635+A620 host tests; mosaic 16/16
