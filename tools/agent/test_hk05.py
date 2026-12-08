@@ -524,20 +524,94 @@ class Phase3TrainAndTestRunnerTests(unittest.TestCase, SandboxMixin):
         self.assertEqual(res_json['boot']['co_resident_kernel'], ['NET-04@44445555'])
         self.assertIsNotNone(res_json['isolated_recheck_cmd'])
 
-    def test_mcp_long_pa_classification(self):
+    def test_train_sticky_carry_forward(self):
+        sha_dsp = self._make_branch('task/DSP-CARRY', {'xnu/src/iokit/Kernel/arm/SweetFramebuffer.cpp': 'int fb = 42;\n'})
+        sha_net = self._make_branch('task/NET-CARRY', {'xnu/src/iokit/Kernel/arm/SweetBTNub.cpp': 'int bt = 42;\n'})
+
+        # Record verified booted train containing DSP-CARRY and NET-CARRY
+        json.dump({
+            'state': 'verified',
+            'image': 'rtr-0050',
+            'uuid': 'CAFE1234',
+            'constituents': [
+                {'task': 'DSP-CARRY', 'ref': 'task/DSP-CARRY', 'sha': sha_dsp, 'subsystems': ['mdp']},
+                {'task': 'NET-CARRY', 'ref': 'task/NET-CARRY', 'sha': sha_net, 'subsystems': ['bt']},
+            ],
+        }, open(os.path.join(self.pf, 'state', 'booted.json'), 'w'))
+
+        # Only DSP-CARRY has an active overlay (NET-CARRY has neither active session nor overlay)
+        os.makedirs(os.path.join(self.pf, 'state', 'overlays'), exist_ok=True)
+        json.dump({'task': 'DSP-CARRY', 'files': {}}, open(os.path.join(self.pf, 'state', 'overlays', 'DSP-CARRY.json'), 'w'))
+        json.dump({}, open(os.path.join(self.pf, 'state', 'sessions.json'), 'w'))
+
+        carried = self.train_mod.carry_forward_candidates(self.repo, self.pf, queued_tasks={'NEW-TASK'})
+        self.assertEqual([c['task'] for c in carried], ['DSP-CARRY'])
+        self.assertTrue(carried[0]['carried_from_boot'])
+
+        # If DSP-CARRY is already in queued_tasks, don't duplicate it
+        carried2 = self.train_mod.carry_forward_candidates(self.repo, self.pf, queued_tasks={'DSP-CARRY'})
+        self.assertEqual(carried2, [])
+
+        # If NET-CARRY has an active session, both get carried forward
+        json.dump({'NET-CARRY': {'task': 'NET-CARRY', 'agent': 'mcp', 'since': time.time(), 'touched': time.time()}},
+                  open(os.path.join(self.pf, 'state', 'sessions.json'), 'w'))
+        carried3 = self.train_mod.carry_forward_candidates(self.repo, self.pf, queued_tasks={'NEW-TASK'})
+        self.assertEqual({c['task'] for c in carried3}, {'DSP-CARRY', 'NET-CARRY'})
+
+    def test_mcp_hk05_helpers(self):
         mcp_py = Path(HERE).parent / 'mcp' / 'server.py'
         src = mcp_py.read_text()
-        self.assertIn('def _is_long_pa(', src)
-        ns = {'LONG_PA_ACTIONS': {'build', 'cycle', 'session', 'trace', 'fpsbench'}}
-        # Extract and exec _is_long_pa directly without requiring mcp venv packages
-        block = src.split('def _is_long_pa(', 1)[1].split('\ndef ', 1)[0]
-        exec('def _is_long_pa(' + block, ns)
-        fn = ns['_is_long_pa']
-        self.assertTrue(fn(['train', 'boot']))
-        self.assertFalse(fn(['train', 'status']))
-        self.assertTrue(fn(['test', 'submit', '--task', 'X', '--wait']))
-        self.assertTrue(fn(['test', 'wait', 'JOB1']))
-        self.assertFalse(fn(['test', 'status', 'JOB1']))
+        import contextvars
+        ns = {
+            're': __import__('re'),
+            'LONG_PA_ACTIONS': {'build', 'cycle', 'session', 'trace', 'fpsbench'},
+            'LOCK_WAIT_PA_ACTIONS': {'overlay', 'run', 'state', 'put', 'wake', 'shot'},
+            'LONG_PA_WAIT_S': 90,
+            'LOCK_WAIT_DEFAULT_TIMEOUT_S': 180,
+            '_CALL_META': contextvars.ContextVar('_CALL_META', default=None),
+        }
+        start_idx = src.index('_TASK_ID_RE = ')
+        end_idx = src.index('\ndef _check_safe_pa_args(')
+        exec(src[start_idx:end_idx], ns)
+
+        is_long = ns['_is_long_pa']
+        def_to = ns['_default_pa_timeout']
+        prep = ns['_prepare_pa_call']
+
+        # Long-action classification
+        self.assertTrue(is_long(['train', 'boot']))
+        self.assertTrue(is_long(['train', 'enqueue', 'DSP-15', '--ref', 'task/DSP-15']))
+        self.assertFalse(is_long(['train', 'enqueue', 'DSP-15', '--skip-prebuild']))
+        self.assertFalse(is_long(['train', 'status']))
+        self.assertTrue(is_long(['test', 'submit', '--task', 'X', '--wait']))
+        self.assertFalse(is_long(['test', 'submit', '--task', 'X', '--layer', 'none', '--', 'true']))
+        self.assertTrue(is_long(['test', 'wait', 'JOB1']))
+        self.assertTrue(is_long(['test', 'wait', 'JOB1', '120']))
+        self.assertFalse(is_long(['test', 'wait', 'JOB1', '60']))
+        self.assertFalse(is_long(['test', 'status', 'JOB1']))
+        self.assertTrue(is_long(['run', '--class', 'perf', '--', 'true']))
+        self.assertTrue(is_long(['run', '--class=reboot', '--', 'true']))
+        self.assertFalse(is_long(['run', '--class', 'screen', '--', 'pa wake']))
+
+        # Lock-aware default timeouts
+        self.assertEqual(def_to(['overlay', 'add', 'DSP-15']), 180)
+        self.assertEqual(def_to(['run', '--class', 'screen', '--', 'pa wake']), 180)
+        self.assertEqual(def_to(['test', 'wait', 'JOB1', '60']), 75)
+        self.assertEqual(def_to(['snap', '--short']), 60)
+
+        # Multi-agent PA_ACTOR inference & forwarding
+        a1, e1 = prep(['start', 'DSP-15', '--agent', 'gemini'])
+        self.assertEqual(e1.get('PA_ACTOR'), 'DSP-15/gemini')
+        a2, e2 = prep(['overlay', 'add', 'GPU-20', '--manifest', 'm.toml'])
+        self.assertEqual(e2.get('PA_ACTOR'), 'GPU-20/mcp')
+        a3, e3 = prep(['end'], task='DSP-15')
+        self.assertEqual(a3, ['end', 'DSP-15'])
+        self.assertEqual(e3.get('PA_ACTOR'), 'DSP-15/mcp')
+        a4, e4 = prep(['run', '--class', 'screen', '--', 'pa wake'], task='DSP-15')
+        self.assertEqual(a4, ['run', '--class', 'screen', '--task', 'DSP-15', '--', 'pa wake'])
+        self.assertEqual(e4.get('PA_ACTOR'), 'DSP-15/mcp')
+        a5, e5 = prep(['snap', '--short'], actor='MED-05/claude')
+        self.assertEqual(e5.get('PA_ACTOR'), 'MED-05/claude')
 
 
 if __name__ == '__main__':

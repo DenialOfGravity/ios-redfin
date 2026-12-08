@@ -17,6 +17,7 @@ import logging
 import os
 import re
 import secrets
+import shlex
 import shutil
 import subprocess
 import threading
@@ -59,8 +60,15 @@ MAX_READ_BYTES = 80_000
 MAX_IMAGE_BYTES = 10 * 1024 * 1024
 
 LONG_PA_ACTIONS = {"build", "cycle", "session", "trace", "fpsbench"}   # fpsbench v4: ~4-5 min
+LOCK_WAIT_PA_ACTIONS = {
+    "overlay", "run", "state", "put", "revert", "keep",
+    "wake", "sleep", "disp", "shot", "tap", "swipe", "key",
+    "boot", "boot-twrp", "to-fastboot", "adb-to-fastboot", "fb-reboot-bootloader",
+    "lease", "perf", "fallback", "crashdump", "crash", "flash-boot", "install-audio",
+}
 LONG_PA_WAIT_S = 90  # pa_run waits this long for a long action, then hands back a job id
 JOB_WAIT_MAX_S = 90
+LOCK_WAIT_DEFAULT_TIMEOUT_S = 180  # survives queueing behind an in-progress ~120 s kernel train boot
 
 # fs_search over a whole root: skip the bulky data folders of the workspace (zips, images, firmware, builds).
 # Before 2026-12-01 a search of pf:'.' read all of them and timed out after 30 s (15 timeouts in 3 days),
@@ -129,7 +137,8 @@ mcp = MCPServer(
     ),
     instructions=(
         "Call redfin_guide() first if unfamiliar. Prefer ctx_run over whole-file reads, "
-        "pa_run/pa_start_job for phone & builds, and pa_shot/fs_read_image for visuals."
+        "pa_run/pa_start_job (passing task='TASK' for concurrent multi-agent attribution, overlay/train/test/run) "
+        "for phone & builds, and pa_shot(wake=True, task='TASK')/fs_read_image for visuals."
     ),
     auth_server_provider=provider,
     auth=AuthSettings(
@@ -410,16 +419,136 @@ def _resolve_safe_path(root: str, rel_path: str) -> Path:
     return target
 
 
+_TASK_ID_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_-]{1,31}$")
+_NO_TASK_TOKENS = {"all", "status", "list", "help", "clear", "test", "on", "off", "klog", "default", "latest"}
+
+
+def _clean_task_token(val: str) -> str:
+    v = (val or "").strip()
+    if not v or v.startswith("-") or v.lower() in _NO_TASK_TOKENS:
+        return ""
+    return v if _TASK_ID_RE.match(v) else ""
+
+
+def _infer_task_and_agent(args: list[str]) -> tuple[str, str]:
+    """Extract (task, agent) from pa CLI args so concurrent MCP callers don't collide on PA_ACTOR='mcp'."""
+    if not args:
+        return "", ""
+    act = args[0]
+    agent = ""
+    task = ""
+    for i, tok in enumerate(args):
+        if tok == "--agent" and i + 1 < len(args):
+            agent = args[i + 1].strip()
+        elif tok.startswith("--agent="):
+            agent = tok.split("=", 1)[1].strip()
+        elif tok == "--task" and i + 1 < len(args):
+            task = _clean_task_token(args[i + 1])
+        elif tok.startswith("--task="):
+            task = _clean_task_token(tok.split("=", 1)[1])
+
+    if not task:
+        if act in ("start", "end", "checkpoint", "newtask") and len(args) >= 2:
+            task = _clean_task_token(args[1])
+        elif act == "overlay" and len(args) >= 3 and args[1] in ("add", "put", "set", "drop", "suspend", "resume", "promote"):
+            task = _clean_task_token(args[2])
+        elif act == "train" and len(args) >= 3 and args[1] in ("enqueue", "drop"):
+            task = _clean_task_token(args[2])
+        elif act == "lease" and len(args) >= 3 and args[1] in ("acquire", "renew", "release"):
+            task = _clean_task_token(args[2])
+    return task, agent
+
+
+def _prepare_pa_call(
+    args: list[str],
+    *,
+    task: str = "",
+    actor: str = "",
+) -> tuple[list[str], dict[str, str]]:
+    """Compute effective pa args and env_extra (PA_ACTOR) for multi-agent MCP safety."""
+    eff_args = list(args)
+    inferred_task, inferred_agent = _infer_task_and_agent(eff_args)
+    eff_task = _clean_task_token(task) or inferred_task
+    if not eff_task and "/" in actor:
+        eff_task = _clean_task_token(actor.split("/", 1)[0])
+
+    # Forward explicit task= into bare `pa end` and into `pa run` without --task.
+    if eff_args == ["end"] and eff_task:
+        eff_args = ["end", eff_task]
+    elif (
+        eff_args
+        and eff_args[0] == "run"
+        and eff_task
+        and "--task" not in eff_args
+        and not any(a.startswith("--task=") for a in eff_args)
+    ):
+        ins = eff_args.index("--") if "--" in eff_args else 1
+        eff_args = eff_args[:ins] + ["--task", eff_task] + eff_args[ins:]
+
+    eff_actor = (actor or "").strip()
+    if not eff_actor:
+        if eff_task:
+            eff_actor = f"{eff_task}/{inferred_agent or 'mcp'}"
+        elif inferred_agent:
+            eff_actor = inferred_agent
+
+    env_extra: dict[str, str] = {}
+    if eff_actor:
+        env_extra["PA_ACTOR"] = eff_actor
+    meta = _CALL_META.get()
+    if meta is not None:
+        if eff_task:
+            meta["task"] = eff_task
+        if eff_actor:
+            meta["actor"] = eff_actor
+    return eff_args, env_extra
+
+
+def _parse_flag_value(args: list[str], flag: str) -> str:
+    for i, tok in enumerate(args):
+        if tok == "--":
+            break
+        if tok == flag and i + 1 < len(args):
+            return args[i + 1]
+        if tok.startswith(flag + "="):
+            return tok.split("=", 1)[1]
+    return ""
+
+
 def _is_long_pa(args: list[str]) -> bool:
     if not args:
         return False
-    if args[0] in LONG_PA_ACTIONS:
+    act = args[0]
+    if act in LONG_PA_ACTIONS:
         return True
-    if args[0] == "train" and len(args) > 1 and args[1] == "boot":
-        return True
-    if args[0] == "test" and ("--wait" in args or (len(args) > 1 and args[1] == "wait")):
-        return True
+    if act == "train" and len(args) > 1:
+        if args[1] == "boot" and "-h" not in args and "--help" not in args:
+            return True
+        if args[1] == "enqueue" and "--skip-prebuild" not in args and "-h" not in args and "--help" not in args:
+            return True
+    if act == "test" and len(args) > 1:
+        if args[1] == "submit" and "--wait" in args:
+            return True
+        if args[1] == "wait" and "-h" not in args and "--help" not in args:
+            # Bounded waits (<= LONG_PA_WAIT_S) run inline to avoid double job-id indirection.
+            if len(args) >= 4 and args[3].isdigit() and int(args[3]) <= LONG_PA_WAIT_S:
+                return False
+            return True
+    if act == "run":
+        cls = _parse_flag_value(args, "--class").strip().lower()
+        if cls in ("perf", "reboot", "train"):
+            return True
     return False
+
+
+def _default_pa_timeout(args: list[str]) -> int:
+    if not args:
+        return 60
+    if args[0] == "test" and len(args) >= 4 and args[1] == "wait" and args[3].isdigit():
+        return min(300, max(15, int(args[3]) + 15))
+    if args[0] in LOCK_WAIT_PA_ACTIONS:
+        return LOCK_WAIT_DEFAULT_TIMEOUT_S
+    return 60
 
 
 def _check_safe_pa_args(args: list[str], *, allow_long: bool) -> None:
@@ -600,7 +729,7 @@ async def oauth_login(request: Request) -> Response:
 @mcp.resource(
     "redfin://docs/{doc}",
     name="redfin-docs",
-    description="Project documentation: 'agents', 'common', 'tools', 'boot', 'build', 'status', 'pa' or 'ctx'.",
+    description="Project documentation: 'agents', 'common', 'tools', 'boot', 'build', 'state', 'status', 'pa' or 'ctx'.",
     mime_type="text/markdown",
 )
 def read_redfin_doc_resource(doc: str) -> str:
@@ -696,18 +825,22 @@ def redfin_guide() -> str:
             f"Docs: {', '.join(config.DOCS_MAP)} (via redfin_doc or redfin://docs/{{doc}})",
             "Tools:",
             "  ctx_run(['running'|'find'|'show'|'outline'|'sysctl'|'patches'|'notes'...])",
-            "  pa_run(['snap','--short']|['klog',...]|['digest',...]|['oslog',...]|['sh',...]|['put',...])",
-            "  pa_run(['build'|'cycle'|'trace'|'session'|'fpsbench',...]) waits up to 90 s, then gives a job id: job('status', job_id, wait_s=90)",
-            "  pa_shot() | fs_list / fs_read / fs_read_image / fs_write / fs_edit / fs_manage / fs_search | run_shell",
+            "  pa_run(args, task='TASK'): concurrent phone ops (pass task= so PA_ACTOR does not collide on 'mcp').",
+            "    Read/log: ['snap','--short'] | ['klog',...] | ['digest',...] | ['oslog',...] | ['sh',...] | ['locks']",
+            "    Userspace (preferred): ['overlay','add|put|set|drop|status','TASK',...] (state doc: redfin_doc('state'))",
+            "    Kernel trains: ['train','enqueue','TASK','--ref','task/TASK'] + ['train','boot'] (or ['cycle',...] single-branch)",
+            "    Partitioned tests: ['test','submit','--task','TASK',...] -> ['test','wait',JOB,'60'] / ['test','result',JOB]",
+            "    Scoped locks: ['run','--class','screen|perf','--task','TASK','--','CMD'] (never hold locks across turns)",
+            "    Long actions (build, cycle, trace, session, fpsbench, train enqueue/boot, test submit --wait, run --class perf|reboot) wait up to 90 s then return job_id: job('status', job_id, wait_s=90)",
+            "  pa_shot(name, wake=True, task='TASK') | fs_list / fs_read / fs_read_image / fs_write / fs_edit / fs_manage / fs_search | run_shell",
             "  fs_read / fs_search with ref='main' (any branch or sha) read committed files: state/redfin.toml, tasks/, docs/",
             "Hints:",
             "  Userland build env: source ~/ios-redfin/tools/agent/localbuild/env.sh && export PATH=\"$LBIN:$PATH\"",
             "  Log queries: avoid recursive grep over logs/; use pa_run(['klog','--grep',...]), pa_run(['digest','klog',...]), or fs_search on one file.",
             "Safety:",
-            "  Before phone work: pa_run(['start','TASK','--agent','gemini']) and pa_run(['snap','--short']); after: pa_run(['end']). pa_run(['log']) shows what happened before you.",
-            "  Never flash ABL/XBL/TZ/modem/firmware, never relock bootloader. Pushes are checked by tools/hooks/pre-push",
-            "  (keeps private/camera content off GitHub).",
-            "  Flash only via pa_run(['flash-boot',NAME]) after the owner ran `pa approve flash-boot NAME`; never fastboot flash.",
+            "  Concurrent session: pa_run(['start','TASK','--agent','gemini'], task='TASK') + pa_run(['snap','--short'], task='TASK'); finish with pa_run(['overlay','drop','TASK']) + pa_run(['end','TASK'], task='TASK').",
+            "  Never flash ABL/XBL/TZ/modem/firmware, never relock bootloader. Pushes are checked by tools/hooks/pre-push (keeps private/camera off GitHub).",
+            "  Flash only via pa_run(['flash-boot',NAME]) after owner runs `pa approve flash-boot NAME`; never fastboot flash.",
         ]
     )
     return "\n".join(lines)
@@ -716,7 +849,7 @@ def redfin_guide() -> str:
 @mcp.tool(structured_output=False)
 @audited
 def redfin_doc(doc: str = "list", full: bool = False) -> str:
-    """Read core project docs ('list', 'agents', 'common', 'tools', 'boot', 'build', 'status', 'pa', 'ctx')."""
+    """Read core project docs ('list', 'agents', 'common', 'tools', 'boot', 'build', 'state', 'status', 'pa', 'ctx')."""
     if doc == "list":
         rows = [
             f"{name}: redfin://docs/{name} ({path})"
@@ -758,54 +891,99 @@ def ctx_run(args: list[str], full: bool = False) -> str:
 
 @mcp.tool(structured_output=False)
 @audited
-def pa_run(args: list[str], timeout_s: int = 60, full: bool = False) -> str:
-    """Run ~/bin/pa and return its output. Long actions (build, cycle, session, trace, fpsbench) wait up to 90 s and, if still
-    running, return a job id to poll with job('status', job_id, wait_s=90)."""
-    if args and _is_long_pa(args):
-        _check_safe_pa_args(args, allow_long=True)
-        info = job_manager.start([config.PA_BIN, *args], cwd=str(config.PF_ROOT), shell=False, label=f"pa {' '.join(args)}")
+def pa_run(
+    args: list[str],
+    timeout_s: int = 0,
+    full: bool = False,
+    task: str = "",
+    actor: str = "",
+) -> str:
+    """Run ~/bin/pa and return its output (supports concurrent sessions, overlay, train, test, run --class, locks).
+    Pass task='TASK' (or actor='TASK/agent') so concurrent MCP agents get distinct PA_ACTOR attribution.
+    Long actions (build, cycle, session, trace, fpsbench, train enqueue/boot, test submit --wait, test wait >90s,
+    run --class perf|reboot) wait up to 90 s via job_manager then return a job_id for job('status', job_id, wait_s=90).
+    Bounded `pa test wait JOB_ID SECS` (SECS <= 90) runs inline without double job-id indirection.
+    Lock-taking commands default to 180 s timeout so they queue cleanly behind an in-progress train reboot."""
+    eff_args, env_extra = _prepare_pa_call(args, task=task, actor=actor)
+    if full:
+        env_extra["PA_FULL"] = "1"
+    if eff_args and _is_long_pa(eff_args):
+        _check_safe_pa_args(eff_args, allow_long=True)
+        info = job_manager.start(
+            [config.PA_BIN, *eff_args],
+            cwd=str(config.PF_ROOT),
+            shell=False,
+            label=f"pa {' '.join(eff_args)}",
+            env=env_extra or None,
+        )
         return _job_report(info["job_id"], LONG_PA_WAIT_S, 80)
-    _check_safe_pa_args(args, allow_long=False)
-    clamped_timeout = max(5, min(timeout_s, 300))
-    env_extra = {"PA_FULL": "1"} if full else None
+    _check_safe_pa_args(eff_args, allow_long=False)
+    raw_timeout = timeout_s if timeout_s > 0 else _default_pa_timeout(eff_args)
+    clamped_timeout = max(5, min(raw_timeout, 300))
     return _run_subprocess(
-        [config.PA_BIN, *args],
+        [config.PA_BIN, *eff_args],
         cwd=str(config.PF_ROOT),
         timeout_s=clamped_timeout,
-        env_extra=env_extra,
-        label=f"pa-{args[0]}",
+        env_extra=env_extra or None,
+        label=f"pa-{eff_args[0]}",
         full=full,
     )
 
 
 @mcp.tool(structured_output=False)
 @audited
-def pa_start_job(args: list[str], label: str = "") -> str:
-    """Start ~/bin/pa in background for long tasks (build, cycle, trace, session, fpsbench)."""
-    _check_safe_pa_args(args, allow_long=True)
+def pa_start_job(args: list[str], label: str = "", task: str = "", actor: str = "") -> str:
+    """Start ~/bin/pa in background for long tasks (build, cycle, trace, session, fpsbench, train enqueue/boot, test wait, run --class perf|reboot)."""
+    eff_args, env_extra = _prepare_pa_call(args, task=task, actor=actor)
+    _check_safe_pa_args(eff_args, allow_long=True)
     info = job_manager.start(
-        [config.PA_BIN, *args],
+        [config.PA_BIN, *eff_args],
         cwd=str(config.PF_ROOT),
         shell=False,
-        label=label or f"pa {' '.join(args)}",
+        label=label or f"pa {' '.join(eff_args)}",
+        env=env_extra or None,
     )
     return f"job_id={info['job_id']} pid={info['pid']} status={info['status']}\nlog={info['log_path']}"
 
 
 @mcp.tool(structured_output=False)
 @audited
-def pa_shot(name: str = "mcp", full_res: bool = False) -> list[TextContent | ImageContent]:
-    """Capture a phone screenshot via 'pa shot' and return viewable MCP ImageContent."""
+def pa_shot(
+    name: str = "mcp",
+    full_res: bool = False,
+    task: str = "",
+    actor: str = "",
+    wake: bool = False,
+    timeout_s: int = LOCK_WAIT_DEFAULT_TIMEOUT_S,
+) -> list[TextContent | ImageContent]:
+    """Capture a phone screenshot via 'pa shot' and return viewable MCP ImageContent.
+    Pass wake=True to run wake + shot atomically under a single screen.lock; pass task='TASK' for multi-agent attribution.
+    Default timeout is 180 s so screenshots queue cleanly behind an in-progress kernel train reboot."""
+    if not re.fullmatch(r"[A-Za-z0-9._-]{1,64}", name):
+        raise ValueError("name must match [A-Za-z0-9._-]{1,64}")
     shots_dir = config.PF_ROOT / "logs" / "shots"
     before = set(shots_dir.iterdir()) if shots_dir.exists() else set()
+    _, env_extra = _prepare_pa_call(["shot", name], task=task, actor=actor)
+    proc_env = os.environ.copy()
+    proc_env.update(env_extra)
+    clamped_timeout = max(15, min(timeout_s, 300))
+    if wake:
+        eff_task = _clean_task_token(task) or (_clean_task_token(actor.split("/", 1)[0]) if "/" in actor else "")
+        cmd = [config.PA_BIN, "run", "--class", "screen"]
+        if eff_task:
+            cmd += ["--task", eff_task]
+        cmd += ["--", f"{shlex.quote(config.PA_BIN)} wake >/dev/null && {shlex.quote(config.PA_BIN)} shot {shlex.quote(name)}"]
+    else:
+        cmd = [config.PA_BIN, "shot", name]
     res = subprocess.run(
-        [config.PA_BIN, "shot", name],
+        cmd,
         cwd=str(config.PF_ROOT),
         capture_output=True,
         text=True,
         encoding="utf-8",
         errors="replace",
-        timeout=45,
+        timeout=clamped_timeout,
+        env=proc_env,
     )
     if res.returncode != 0:
         raise RuntimeError(f"pa shot failed (exit {res.returncode}): {res.stderr or res.stdout}")
