@@ -3,11 +3,10 @@
 Generated from the task files by `pa tasks` tooling (track.py index) on every state change: do not edit it.
 The task file is the truth. Live view with activity and STALE flags: `pa tasks` (`--all` for done ones).
 
-## doing (4)
+## doing (3)
 
 | Task | Title | Owner | Priority | Value / complexity | Phone | Owner needed | Depends on |
 |---|---|---|---|---|---|---|---|
-| [MED-04c](MED-04c.md) | Camera back end M2: in-kernel IPE pass | MED-04c/antigravity | tier 2 of 4 | 4/5 / 4/5 | heavy | no | MED-04a (done), MED-04b (done) |
 | [SYS-02](SYS-02.md) | Root-cause the spontaneous resets | mcp | tier 2 of 4 | 5/5 / 4/5 | light | no | SYS-01 (helps, not required) |
 | [STR-05](STR-05.md) | App Store Stage C — on-device encrypted IPA + SINF download | STR-05/claude | tier 4 of 4 | 3/5 / 3/5 | heavy | no (uses an owner-owned app under the already signed-in research Apple ID) | STR-04 |
 | [HK-03](HK-03.md) | Agent tooling: cut shell bypass and context use (redfin-mcp fixes, Claude ctx nudges) | HK-03/claude | - | 3/5 / 2/5 | none | restart of the running MCP server after merge | nothing |
@@ -66,7 +65,7 @@ The task file is the truth. Live view with activity and STALE flags: `pa tasks` 
 | [TEL-10](TEL-10.md) | VoLTE / Wi-Fi calling research | unassigned | tier 4 of 4 | 2/5 / 5/5 | none | no | nothing |
 | [TEL-11](TEL-11.md) | Mobile data activation retry storm (CommCenter ~290 % CPU, phone at 75-78 °C) | unassigned | - | 5 / 3 | light (read-only diagnosis first; one owner action) | yes: toggle Cellular Data off/on once (step 1); confirm the SIM's data plan still has allowance | nothing |
 
-## done (75)
+## done (76)
 
 | Task | Title | Owner | Priority | Value / complexity | Phone | Owner needed | Depends on |
 |---|---|---|---|---|---|---|---|
@@ -102,6 +101,7 @@ The task file is the truth. Live view with activity and STALE flags: `pa tasks` 
 | [LOC-01](LOC-01.md) | GNSS: first fix and the Maps blue dot | unassigned | tier 2 of 4 | 4/5 / 4/5 | light | One unplugged run at the window (~10 min) and possibly an outdoor run. | TEL-01 (for airplane A/B; optional) |
 | [MED-03](MED-03.md) | Video: decode plug-in update, zero-copy decode, HEVC/CBR properties | unassigned | tier 2 of 4 | 3/5 / 3/5 | light | no | nothing |
 | [MED-04a](MED-04a.md) | Camera back end M0: ICP/BPS/IPE desk work | MED-04a/gemini | tier 2 of 4 | 4/5 / 4/5 | none | no | nothing |
+| [MED-04c](MED-04c.md) | Camera back end M2: in-kernel IPE pass | MED-04c/antigravity | tier 2 of 4 | 4/5 / 4/5 | heavy | no | MED-04a (done), MED-04b (done) |
 | [NET-02](NET-02.md) | Wi-Fi robustness on the kernel driver (scan stall, firmware reset, 5 GHz) | unassigned | tier 2 of 4 | 4/5 / 3/5 | heavy | no | nothing |
 | [PWR-02](PWR-02.md) | RPMh sleep/wake vote sets | unassigned | tier 2 of 4 | 4/5 / 4/5 | heavy | no | nothing |
 | [PWR-03](PWR-03.md) | Screen-off battery drain measurement | unassigned | tier 2 of 4 | 3/5 / 2/5 | light (long idle) | Ideally one unplugged hour (phone on Wi-Fi link). | nothing |

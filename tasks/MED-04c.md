@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| State | doing |
+| State | done |
 | Owner | MED-04c/antigravity |
 | Branch | `task/MED-04c` (worktree `~/wt/MED-04c`) |
 | Priority | tier 2 of 4 |
@@ -51,3 +51,4 @@ M2: run a full hardware IPE pass (with IQ modules bypassed) entirely in-kernel f
 
 ## Result log
 - 2026-12-08 01:41 MED-04c/antigravity [rmed04b (002FFAF1)]: starting: auditing private/camera M0 striping generator + M2 icp_ipe.c and designing public sweet_icp.c IO/HFI plumbing + private sweet_icp_ipe.h overlay
+- 2026-12-08 01:59 MED-04c/antigravity [rmed04c (39D3B30B)]: merged: 498ce42b (task/MED-04c -> main; private overlay private/camera@ec7126b1a5 1700-redfin-icp-ipe-m2.patch). Boot rmed04c (xnu 854acbe792, kern.uuid 39D3B30B-AF10-3F58-B1B3-CAC21BCA80FD) verified; public-only build (XNU_PRIVATE_OVERLAY="") also clean. On-device MED-04a striping generator + hardware IPE M2 verified (0 carve-outs, 0 SMMU faults): 1080p copy 9-11 ms (18 stripes, 0/3110400 diff vs round(in/4), maxd=0, ab=0), 1080p->960x540 2x downscale 10 ms (18 stripes, sad=0.00, maxd=0, ab=0), dual 1080p DISPLAY + 540p VIDEO single pass 9-10 ms (0/3110400 diff, vid sad=0.00, ab=0/0); concurrent with live 12 MP /dev/redwood-camera IFE streaming (76 frames CB11 + IPE CB12, 0 faults). State diff: 0 MED-04c drift (3 pre-existing GPU-19/20 dSYM/trace items). 10.9 min smoke (655.8 s): 0 panics, 0 cs_invalid_page, 0 fallbacks, display/touch/Wi-Fi/cellular pdp_ip0 OK. Unblocks MED-04d (M3 hardware IQ & live camera pipeline).
