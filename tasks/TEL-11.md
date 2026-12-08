@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| State | todo |
+| State | done |
 | Owner | unassigned |
 | Priority | - |
 | Branch | `task/TEL-11` (worktree `~/wt/TEL-11`) |
@@ -78,3 +78,4 @@ Not part of this task but seen in the same snapshot: mediaserverd and Maps fell 
 ## Result log
 
 (append dated entries below: what was run, exact results, kernel/image, open questions)
+- 2026-12-08 17:26 TEL-11/mcp [rsv05c (68A93C14)]: Resolved alongside TEL-12 (aa8a5ffd: real ABM boot, patch-free CommCenter, pdp_ip0 + IPA stage 2 + cellular_connect_ok=1, 10-min smoke 1.3% CPU / 49.8 C max) and TEL-13 (82121633: native baseband DT name + MobileGestalt rebuild, cellularRadioCapabilityEnabled=YES, IPA rx 202 / tx 335 pkts). Verified across all 117 December netlogs (2026-12-01..08): zero WDS 0x0027/0x0020 errors, clean pdp_ip0 activation (2 call-up events per boot) with no retry storm across multi-hour runs (up to 17.5 h). Closing per owner.
