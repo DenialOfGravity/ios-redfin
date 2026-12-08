@@ -2,8 +2,8 @@
 
 | | |
 |---|---|
-| State | todo |
-| Owner | unassigned |
+| State | doing |
+| Owner | DSP-11/mcp |
 | Branch | `task/DSP-11` (worktree `~/wt/DSP-11`) |
 | Priority | tier 4 of 4 |
 | Category | Display / UI / App |
@@ -46,3 +46,4 @@ Add a Display section (or controls under the existing Display section) in `Sweet
 - `SweetControl.app` lacks entitlement/permission to invoke `IOMobileFramebufferSetCanvasSize` or `sweetctl` without adding an unexpected privilege escalation.
 
 ## Result log
+- 2026-12-08 21:58 DSP-11/mcp [rsv05c (68A93C14)]: starting: inspecting SweetControl.app, sweetctl, and AppleCLCD canvas/corners hooks
