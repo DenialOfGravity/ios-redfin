@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| State | todo |
+| State | done |
 | Owner | unassigned |
 | Branch | `task/TEL-09` (worktree `~/wt/TEL-09`) |
 | Priority | tier 4 of 4 (2026-11-26 ranking) |
@@ -32,3 +32,4 @@ Know whether vmd runs cleanly now (re-enable it) or still loops and why; on non-
 Decision + evidence.
 
 ## Result log
+- 2026-12-08 17:35 TEL-09/mcp [rsv05c (68A93C14)]: Already resolved on 2026-11-24 (raud14): com.apple.voicemail.vmd was restored into /System/Library/xpc/launchd.plist (sha256 9a22e4d834), connects cleanly to CommCenter (0.19s CPU, 9 MB RSS / 2 MB footprint, 0 Code=4099 errors, idle after init), and is listed as working in devices/redfin/device.conf. Closing per owner.
