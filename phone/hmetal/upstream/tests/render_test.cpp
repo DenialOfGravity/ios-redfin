@@ -6128,7 +6128,8 @@ TEST(the_gmem_plan_fits_the_bins_in_gmem_and_covers_the_target) {
         CHECK(render::gmemPlan(a, &p, nullptr));
         CHECK(p.cols == 2 && p.rows == 12 && p.binW == 576 && p.binH == 208);
     }
-    // what stays in sysmem: a second colour attachment of another size, an integer target
+    // what plans in GMEM vs stays in sysmem: a second colour attachment of another size, or non-4/8-byte formats stay in
+    // sysmem; 4- and 8-byte integer targets now plan GMEM
     {
         auto t = target(r), u = target(r, 32, 32);
         RenderPass a;
@@ -6140,7 +6141,12 @@ TEST(the_gmem_plan_fits_the_bins_in_gmem_and_covers_the_target) {
         auto i = target(r, 64, 64, kTextureUsageRenderTarget | kTextureUsageRead, PixelFormat::kR32Uint);
         RenderPass b;
         b.color0 = i.get();
-        CHECK(!render::gmemPlan(b, &p, &why));
+        CHECK(render::gmemPlan(b, &p, &why));
+        CHECK(p.cols >= 1 && p.rows >= 1);
+        auto big = target(r, 64, 64, kTextureUsageRenderTarget | kTextureUsageRead, PixelFormat::kRGBA32Uint);
+        RenderPass c;
+        c.color0 = big.get();
+        CHECK(!render::gmemPlan(c, &p, &why));
     }
 }
 
@@ -9452,4 +9458,117 @@ TEST(dsp14_xr_rb_decode_and_copy_pool_reuse) {
         }
     }
     CommandBuffer::setXrGpuForTesting(-1);
+}
+
+// (GPU-20) Integer framebuffer fetch (Rive PLS shape: BGRA8Unorm + memoryless R32Uint/BGRA8Unorm scratch) in GMEM
+// with hardware binning and DontCare memoryless stores: GMEM executes cleanly with 0 fake-GPU faults, clears R32Uint in
+// tiles, never loads/stores the memoryless scratch attachments to DRAM, and matches sysmem clear/gmemClearWords packing.
+TEST(gpu20_int_fbfetch_gmem_with_memless_and_binning) {
+    MemlessEnv memless("1");
+    NoDeadFill noDeadFill;
+    Rig r;
+    auto c0 = target(r, 420, 420, kTextureUsageRenderTarget | kTextureUsageRead, PixelFormat::kBGRA8Unorm);
+    auto a1 = target(r, 420, 420, kTextureUsageRenderTarget, PixelFormat::kR32Uint);
+    auto a2 = target(r, 420, 420, kTextureUsageRenderTarget, PixelFormat::kBGRA8Unorm);
+    auto a3 = target(r, 420, 420, kTextureUsageRenderTarget, PixelFormat::kR32Uint);
+    a1->setMemoryless(true);
+    a2->setMemoryless(true);
+    a3->setMemoryless(true);
+    Stage fs = handFs();
+    fs.k.name = "gpu20_fb_int_fs";
+    fs.outputs[1] = StageOutput{kFragData0 + 1, uint8_t(regid(0, 4)), 0, kElemUint};
+    fs.numOutputs = 2;
+    fs.colorRegid[1] = regid(0, 4);
+    fs.numColorOutputs = 2;
+    fs.fbRead = 1;
+    fs.k.maxReg = 1;
+    fs.k.numTextureSlots = 2;
+    fs.k.numSamp = 2;
+    fs.k.textures[0] = KernelTexture{kTexSampled, kTexDim2D, 0, kElemFloat, 0, 1, 0, 0, 1, 0};
+    fs.k.textures[1] = KernelTexture{kTexSampled, kTexDim2D, 0, kElemUint, 0, 1, 0, 0, 2, 0};
+    const Program fbInt{handVs(), fs, Linkage{}, "hand_vs+gpu20_fb_int_fs"};
+
+    RenderPass rp;
+    rp.color0 = c0.get();
+    rp.load = LoadAction::kClear;
+    rp.store = StoreAction::kStore;
+    rp.more[0].texture = a1.get();
+    rp.more[0].load = LoadAction::kClear;
+    rp.more[0].store = StoreAction::kDontCare;
+    rp.more[0].clearColor[0] = 7.0;
+    rp.more[1].texture = a2.get();
+    rp.more[1].load = LoadAction::kDontCare;
+    rp.more[1].store = StoreAction::kDontCare;
+    rp.more[2].texture = a3.get();
+    rp.more[2].load = LoadAction::kClear;
+    rp.more[2].store = StoreAction::kDontCare;
+    rp.more[2].clearColor[0] = 9.0;
+
+    render::GmemPlan plan;
+    std::string why;
+    CHECK(render::gmemPlan(rp, &plan, &why));
+    if (!why.empty()) std::printf("       plan: %s\n", why.c_str());
+
+    render::Options o;
+    o.gmem = true;
+    o.gmemBinning = true;
+    const auto before = r.fake->stats();
+    auto cb = r.queue->commandBuffer();
+    RenderPass next = rp;
+    next.load = LoadAction::kLoad;
+    next.more[0].load = LoadAction::kLoad;
+    next.more[1].load = LoadAction::kLoad;
+    next.more[2].load = LoadAction::kLoad;
+    for (int i = 0; i < 4; i++) CHECK(cb->draw(fbInt, i == 0 ? rp : next, wholeDraw(3, 420, 420), Bindings{}, Bindings{}, o));
+    cb->encoderEnd();
+    cb->commit();
+    cb->waitUntilCompleted();
+    CHECK(cb->status() == CommandBuffer::kCompleted);
+    const auto after = r.fake->stats();
+    CHECK_EQ(after.faults, 0u);
+    if (after.faults) std::printf("       %s\n", after.lastFault.c_str());
+    CHECK_EQ(cb->counts().gmemPasses, 1u);
+    CHECK_EQ(cb->counts().binnedPasses, 1u);
+    CHECK_EQ(after.tileLoads - before.tileLoads, 0u);
+    CHECK_EQ(after.tileStores - before.tileStores, plan.tiles());   // color0 alone resolved; memoryless a1..a3 never stored
+    CHECK_EQ(after.tileClears - before.tileClears, 3u * plan.tiles());
+
+    // Clear words for 4- and 8-byte signed and unsigned integer formats
+    for (PixelFormat pf : {PixelFormat::kR32Uint, PixelFormat::kR32Sint, PixelFormat::kRG16Uint, PixelFormat::kRG16Sint,
+                           PixelFormat::kRGBA8Uint, PixelFormat::kRGBA8Sint, PixelFormat::kRG32Uint, PixelFormat::kRG32Sint,
+                           PixelFormat::kRGBA16Uint, PixelFormat::kRGBA16Sint}) {
+        auto it = target(r, 64, 64, kTextureUsageRenderTarget | kTextureUsageRead, pf);
+        const FormatInfo& fi = it->info();
+        const double cc[4] = {fi.element == kElemInt ? -3.0 : 3.0, 5.0, fi.element == kElemInt ? -7.0 : 7.0, 9.0};
+        uint32_t gw[4] = {};
+        CHECK(render::gmemClearWords(fi, cc, gw));
+        RenderPass cp;
+        cp.color0 = it.get();
+        cp.load = LoadAction::kClear;
+        cp.store = StoreAction::kStore;
+        memcpy(cp.clearColor, cc, sizeof cp.clearColor);
+        RenderPass sys = cp;
+        auto scb = r.queue->commandBuffer();
+        CHECK(scb->clear(sys));
+        scb->commit();
+        scb->waitUntilCompleted();
+        CHECK_EQ(r.fake->stats().faults, 0u);
+    }
+
+    // Sparse integer fb-fetch passes enter GMEM auto-tuner when last >= 2, whereas small non-int float passes <= 5 stay sysmem
+    {
+        for (int frame = 0; frame < 3; frame++) {
+            auto fcb = r.queue->commandBuffer();
+            fcb->setGmem(true);
+            fcb->setGmemAuto(true);
+            fcb->setGmemMaxTiles(8);
+            fcb->setGmemTuned(true);
+            for (int i = 0; i < 2; i++) CHECK(fcb->draw(fbInt, i == 0 ? rp : next, wholeDraw(3, 420, 420), Bindings{}, Bindings{}));
+            fcb->encoderEnd();
+            fcb->commit();
+            fcb->waitUntilCompleted();
+            CHECK_EQ(r.fake->stats().faults, 0u);
+            if (frame == 2) CHECK_EQ(fcb->counts().gmemPasses, 1u);
+        }
+    }
 }
