@@ -1295,8 +1295,8 @@ bool FakeGpu::execCopy(uint32_t fmt, uint32_t bpp, uint32_t ifmt, uint32_t x0, u
         for (uint32_t x = 0; x < dw; x++) {
             uint8_t* out = at(base + uint64_t(y0 + y) * pitch + uint64_t(x0 + x) * bpp, bpp);
             if (rot == 1 && srw == dh && srh == dw) {
-                // a6xx_rotation ROTATE_90 (90 deg CCW): dst(x, y) = src(srw - 1 - y, x)
-                memcpy(out, texel(int64_t(sx0) + int64_t(srw) - 1 - int64_t(y), int64_t(sy0) + int64_t(x)), bpp);
+                // a6xx_rotation ROTATE_90 (90 deg CW, measured by probe 2D rotation 1): dst(x, y) = src(y, srh - 1 - x)
+                memcpy(out, texel(int64_t(sx0) + int64_t(y), int64_t(sy0) + int64_t(srh) - 1 - int64_t(x)), bpp);
                 continue;
             }
             if (rot == 2 && srw == dw && srh == dh) {
@@ -1305,8 +1305,8 @@ bool FakeGpu::execCopy(uint32_t fmt, uint32_t bpp, uint32_t ifmt, uint32_t x0, u
                 continue;
             }
             if (rot == 3 && srw == dh && srh == dw) {
-                // a6xx_rotation ROTATE_270 (90 deg CW): dst(x, y) = src(y, srh - 1 - x)
-                memcpy(out, texel(int64_t(sx0) + int64_t(y), int64_t(sy0) + int64_t(srh) - 1 - int64_t(x)), bpp);
+                // a6xx_rotation ROTATE_270 (90 deg CCW, measured by probe 2D rotation 3): dst(x, y) = src(srw - 1 - y, x)
+                memcpy(out, texel(int64_t(sx0) + int64_t(srw) - 1 - int64_t(y), int64_t(sy0) + int64_t(x)), bpp);
                 continue;
             }
             if (ns > 1 && average) {

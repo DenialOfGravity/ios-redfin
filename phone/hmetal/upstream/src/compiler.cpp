@@ -1475,7 +1475,7 @@ void compactUbos(Translation& t) {
     nir->info.num_ubos = uint32_t(blocks.size());
 }
 
-// (DSP-15) Direct rotated rasterization NIR passes (rotation 1: 90 CCW, 2: 180, 3: 90 CW = a6xx_rotation).
+// (DSP-15) Direct rotated rasterization NIR passes (measured a6xx_rotation: 1 = 90 CW, 2 = 180, 3 = 90 CCW).
 bool rotateVertexPosition(nir_builder* b, nir_intrinsic_instr* intr, void* data) {
     if (intr->intrinsic != nir_intrinsic_store_output || b->shader->info.stage != MESA_SHADER_VERTEX) return false;
     if (nir_intrinsic_io_semantics(intr).location != VARYING_SLOT_POS) return false;
@@ -1487,14 +1487,14 @@ bool rotateVertexPosition(nir_builder* b, nir_intrinsic_instr* intr, void* data)
     nir_def* y = nir_channel(b, pos, 1);
     nir_def* comps[4] = {};
     if (rot == 1) {
-        comps[0] = nir_fneg(b, y);
-        comps[1] = x;
+        comps[0] = y;
+        comps[1] = nir_fneg(b, x);
     } else if (rot == 2) {
         comps[0] = nir_fneg(b, x);
         comps[1] = nir_fneg(b, y);
     } else if (rot == 3) {
-        comps[0] = y;
-        comps[1] = nir_fneg(b, x);
+        comps[0] = nir_fneg(b, y);
+        comps[1] = x;
     } else {
         return false;
     }
@@ -1516,14 +1516,14 @@ bool rotateFragCoord(nir_builder* b, nir_intrinsic_instr* intr, void* data) {
     nir_def* hs = nir_channel(b, sz, 1);
     nir_def* comps[4] = {};
     if (rot == 1) {
-        comps[0] = nir_fsub(b, hs, y);
-        comps[1] = x;
+        comps[0] = y;
+        comps[1] = nir_fsub(b, ws, x);
     } else if (rot == 2) {
         comps[0] = nir_fsub(b, ws, x);
         comps[1] = nir_fsub(b, hs, y);
     } else {
-        comps[0] = y;
-        comps[1] = nir_fsub(b, ws, x);
+        comps[0] = nir_fsub(b, hs, y);
+        comps[1] = x;
     }
     for (unsigned c = 2; c < fc->num_components && c < 4; c++) comps[c] = nir_channel(b, fc, c);
     nir_def* out = nir_vec(b, comps, fc->num_components);
@@ -1539,34 +1539,34 @@ bool rotateDerivatives(nir_builder* b, nir_intrinsic_instr* intr, void* data) {
     bool neg = false;
     switch (intr->intrinsic) {
     case nir_intrinsic_ddx:
-        if (rot == 1) { swapped = nir_intrinsic_ddy; neg = true; }
+        if (rot == 1) { swapped = nir_intrinsic_ddy; }
         else if (rot == 2) { neg = true; }
-        else { swapped = nir_intrinsic_ddy; }
+        else { swapped = nir_intrinsic_ddy; neg = true; }
         break;
     case nir_intrinsic_ddx_fine:
-        if (rot == 1) { swapped = nir_intrinsic_ddy_fine; neg = true; }
+        if (rot == 1) { swapped = nir_intrinsic_ddy_fine; }
         else if (rot == 2) { neg = true; }
-        else { swapped = nir_intrinsic_ddy_fine; }
+        else { swapped = nir_intrinsic_ddy_fine; neg = true; }
         break;
     case nir_intrinsic_ddx_coarse:
-        if (rot == 1) { swapped = nir_intrinsic_ddy_coarse; neg = true; }
+        if (rot == 1) { swapped = nir_intrinsic_ddy_coarse; }
         else if (rot == 2) { neg = true; }
-        else { swapped = nir_intrinsic_ddy_coarse; }
+        else { swapped = nir_intrinsic_ddy_coarse; neg = true; }
         break;
     case nir_intrinsic_ddy:
-        if (rot == 1) { swapped = nir_intrinsic_ddx; }
+        if (rot == 1) { swapped = nir_intrinsic_ddx; neg = true; }
         else if (rot == 2) { neg = true; }
-        else { swapped = nir_intrinsic_ddx; neg = true; }
+        else { swapped = nir_intrinsic_ddx; }
         break;
     case nir_intrinsic_ddy_fine:
-        if (rot == 1) { swapped = nir_intrinsic_ddx_fine; }
+        if (rot == 1) { swapped = nir_intrinsic_ddx_fine; neg = true; }
         else if (rot == 2) { neg = true; }
-        else { swapped = nir_intrinsic_ddx_fine; neg = true; }
+        else { swapped = nir_intrinsic_ddx_fine; }
         break;
     case nir_intrinsic_ddy_coarse:
-        if (rot == 1) { swapped = nir_intrinsic_ddx_coarse; }
+        if (rot == 1) { swapped = nir_intrinsic_ddx_coarse; neg = true; }
         else if (rot == 2) { neg = true; }
-        else { swapped = nir_intrinsic_ddx_coarse; neg = true; }
+        else { swapped = nir_intrinsic_ddx_coarse; }
         break;
     default:
         return false;
@@ -2242,7 +2242,7 @@ std::string stageCacheName(const void* bitcode, size_t size, const FunctionConst
         }
     }
     if (rotation != 0) {
-        static const char kRotTag[] = "rot";
+        static const char kRotTag[] = "rot2";
         h.mix(kRotTag, sizeof(kRotTag));
         h.mix(&rotation, 1);
     }
@@ -3050,7 +3050,7 @@ std::unique_ptr<CompiledStage> compileStageImpl(const void* bitcode, size_t size
             }
         }
         if (rotation != 0) {
-            static const char kRotTag[] = "rot";
+            static const char kRotTag[] = "rot2";
             h.mix(kRotTag, sizeof(kRotTag));
             h.mix(&rotation, 1);
         }

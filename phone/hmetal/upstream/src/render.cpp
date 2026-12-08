@@ -1955,13 +1955,14 @@ bool encodeDraw(pm4::Stream& stream, const Program& program, const RenderPass& p
         return refuse(why, "scissor (" + n(lsc.x) + ", " + n(lsc.y) + ", " + n(lsc.width) + ", " + n(lsc.height) + ") lies outside the " + n(LW) + " x " + n(LH) + " target");
     }
     // (DSP-15) Map logical viewport and scissor into upright surface space (W x H).
-    const Viewport vp = rot == 1   ? Viewport{lvp.y, double(H) - (lvp.x + lvp.width), lvp.height, lvp.width, lvp.znear, lvp.zfar}
+    // Hardware a6xx_rotation (probe 2D rotation): 1 = 90 CW (x_s=W-y_l, y_s=x_l), 2 = 180, 3 = 90 CCW (x_s=y_l, y_s=H-x_l).
+    const Viewport vp = rot == 1   ? Viewport{double(W) - (lvp.y + lvp.height), lvp.x, lvp.height, lvp.width, lvp.znear, lvp.zfar}
                         : rot == 2 ? Viewport{double(W) - (lvp.x + lvp.width), double(H) - (lvp.y + lvp.height), lvp.width, lvp.height, lvp.znear, lvp.zfar}
-                        : rot == 3 ? Viewport{double(W) - (lvp.y + lvp.height), lvp.x, lvp.height, lvp.width, lvp.znear, lvp.zfar}
+                        : rot == 3 ? Viewport{lvp.y, double(H) - (lvp.x + lvp.width), lvp.height, lvp.width, lvp.znear, lvp.zfar}
                                    : lvp;
-    const Scissor sc = rot == 1   ? Scissor{lsc.y, H - lsc.x - lsc.width, lsc.height, lsc.width}
+    const Scissor sc = rot == 1   ? Scissor{W - lsc.y - lsc.height, lsc.x, lsc.height, lsc.width}
                        : rot == 2 ? Scissor{W - lsc.x - lsc.width, H - lsc.y - lsc.height, lsc.width, lsc.height}
-                       : rot == 3 ? Scissor{W - lsc.y - lsc.height, lsc.x, lsc.height, lsc.width}
+                       : rot == 3 ? Scissor{lsc.y, H - lsc.x - lsc.width, lsc.height, lsc.width}
                                   : lsc;
     // --- the link: ir3_link_shaders over the two stages' tables (src/link.cpp), recomputed here so that a hand-built
     // Program needs none and the one linkProgram stored cannot disagree with the registers
@@ -3221,18 +3222,18 @@ bool drawArea(const RenderPass& pass, const Draw& draw, uint32_t area[4]) {
         lvp.y >= double(LH) || lvp.x + lvp.width <= 0.0 || lvp.y + lvp.height <= 0.0) {
         return false;
     }
-    const Viewport vp = rot == 1   ? Viewport{lvp.y, double(H) - (lvp.x + lvp.width), lvp.height, lvp.width, lvp.znear, lvp.zfar}
+    const Viewport vp = rot == 1   ? Viewport{double(W) - (lvp.y + lvp.height), lvp.x, lvp.height, lvp.width, lvp.znear, lvp.zfar}
                         : rot == 2 ? Viewport{double(W) - (lvp.x + lvp.width), double(H) - (lvp.y + lvp.height), lvp.width, lvp.height, lvp.znear, lvp.zfar}
-                        : rot == 3 ? Viewport{double(W) - (lvp.y + lvp.height), lvp.x, lvp.height, lvp.width, lvp.znear, lvp.zfar}
+                        : rot == 3 ? Viewport{lvp.y, double(H) - (lvp.x + lvp.width), lvp.height, lvp.width, lvp.znear, lvp.zfar}
                                    : lvp;
     uint32_t x0 = uint32_t(std::max(0.0, std::floor(vp.x))), y0 = uint32_t(std::max(0.0, std::floor(vp.y)));
     uint32_t x1 = std::min(W, uint32_t(std::ceil(vp.x + vp.width))) - 1, y1 = std::min(H, uint32_t(std::ceil(vp.y + vp.height))) - 1;
     const Scissor& lsc = draw.scissor;
     if (lsc.width != 0) {
         if (lsc.height == 0 || uint64_t(lsc.x) + lsc.width > LW || uint64_t(lsc.y) + lsc.height > LH) return false;
-        const Scissor sc = rot == 1   ? Scissor{lsc.y, H - lsc.x - lsc.width, lsc.height, lsc.width}
+        const Scissor sc = rot == 1   ? Scissor{W - lsc.y - lsc.height, lsc.x, lsc.height, lsc.width}
                            : rot == 2 ? Scissor{W - lsc.x - lsc.width, H - lsc.y - lsc.height, lsc.width, lsc.height}
-                           : rot == 3 ? Scissor{W - lsc.y - lsc.height, lsc.x, lsc.height, lsc.width}
+                           : rot == 3 ? Scissor{lsc.y, H - lsc.x - lsc.width, lsc.height, lsc.width}
                                       : lsc;
         x0 = std::max(x0, sc.x);
         y0 = std::max(y0, sc.y);

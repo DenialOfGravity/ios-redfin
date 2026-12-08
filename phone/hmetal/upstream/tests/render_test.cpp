@@ -9605,9 +9605,9 @@ TEST(dsp15_rotated_pass_viewport_scissor_and_fs_driver_params) {
             uint32_t bad = 0;
             for (uint32_t y = 0; y < dh; y++) {
                 for (uint32_t x = 0; x < dw; x++) {
-                    const uint32_t want = rot == 1 ? px[x * W + (W - 1 - y)]
+                    const uint32_t want = rot == 1 ? px[(H - 1 - x) * W + y]
                                         : rot == 2 ? px[(H - 1 - y) * W + (W - 1 - x)]
-                                                   : px[(H - 1 - x) * W + y];
+                                                   : px[x * W + (W - 1 - y)];
                     if (got[y * dw + x] != want) bad++;
                 }
             }
@@ -9643,13 +9643,13 @@ TEST(dsp15_rotated_pass_viewport_scissor_and_fs_driver_params) {
         d.viewport = Viewport{4.0, 6.0, 20.0, 10.0, 0.0, 1.0};
         d.scissor = Scissor{8, 8, 12, 6};
 
-        // Expected surface-space viewport & scissor
-        const double svx = rot == 1 ? 6.0 : rot == 2 ? 32.0 - 24.0 : 32.0 - 16.0;
-        const double svy = rot == 1 ? 64.0 - 24.0 : rot == 2 ? 64.0 - 16.0 : 4.0;
+        // Expected surface-space viewport & scissor (a6xx_rotation: 1 = 90 CW, 2 = 180, 3 = 90 CCW)
+        const double svx = rot == 1 ? 32.0 - 16.0 : rot == 2 ? 32.0 - 24.0 : 6.0;
+        const double svy = rot == 1 ? 4.0 : rot == 2 ? 64.0 - 16.0 : 64.0 - 24.0;
         const double svw = q ? 10.0 : 20.0;
         const double svh = q ? 20.0 : 10.0;
-        const uint32_t scx = rot == 1 ? 8u : rot == 2 ? 32u - 20u : 32u - 14u;
-        const uint32_t scy = rot == 1 ? 64u - 20u : rot == 2 ? 64u - 14u : 8u;
+        const uint32_t scx = rot == 1 ? 32u - 14u : rot == 2 ? 32u - 20u : 8u;
+        const uint32_t scy = rot == 1 ? 8u : rot == 2 ? 64u - 14u : 64u - 20u;
         const uint32_t scw = q ? 6u : 12u;
         const uint32_t sch = q ? 12u : 6u;
 
