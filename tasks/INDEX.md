@@ -3,12 +3,6 @@
 Generated from the task files by `pa tasks` tooling (track.py index) on every state change: do not edit it.
 The task file is the truth. Live view with activity and STALE flags: `pa tasks` (`--all` for done ones).
 
-## doing (1)
-
-| Task | Title | Owner | Priority | Value / complexity | Phone | Owner needed | Depends on |
-|---|---|---|---|---|---|---|---|
-| [DSP-15](DSP-15.md) | Draw rotated framebuffers straight into the display surface (no turn copies) | DSP-15/mcp | tier 2 of 4 | 4/5 (CC/NC and every landscape frame lose ~10 ms of GPU) / 4/5 | light (overlay deploy + one profiled landscape session) | yes (final visual check in landscape) | DSP-14 |
-
 ## blocked (1)
 
 | Task | Title | Owner | Priority | Value / complexity | Phone | Owner needed | Depends on |
@@ -55,7 +49,7 @@ The task file is the truth. Live view with activity and STALE flags: `pa tasks` 
 | [SYS-07](SYS-07.md) | Research & design: Hardware-backed AppleKeyStore (SEP replacement) via QSEE / Titan M | unassigned | tier 4 of 4 | 3/5 (real hardware-sealed Keychain / Data Protection keys instead of stub keystore) / 5/5 | none for Phase 1 (research & security design); heavy for Phase 2 (QSEE/Titan M integration + boot/lock tests) | yes (sign-off on any key-wrapping / data-protection migration before touching persisted keychain data) | KMV-02 (kernel QSEECOM path makes QSEE Keymaster/Gatekeeper access much cleaner; helpful, not required for Phase 1) |
 | [TEL-10](TEL-10.md) | VoLTE / Wi-Fi calling research | unassigned | tier 4 of 4 | 2/5 / 5/5 | none | no | nothing |
 
-## done (77)
+## done (78)
 
 | Task | Title | Owner | Priority | Value / complexity | Phone | Owner needed | Depends on |
 |---|---|---|---|---|---|---|---|
@@ -82,6 +76,7 @@ The task file is the truth. Live view with activity and STALE flags: `pa tasks` 
 | [DSP-02](DSP-02.md) | Native 1080×2340 (iPhone mini) display resolution — 1:1 DMA scanout & freeing VIG scaler pipes | unassigned | tier 2 of 4 | 4/5 (frees VIG0/VIG1 scaler pipes via 1:1 DMA scanout, -7.8% GPU pixels/frame, sharper native 1:1 text) / 3/5 | medium–heavy (RAM boot with `sweetfb_native=1`, UIKit/SpringBoard/MDP DMA verification, v4 fpsbench A/B) | optional (eyeball check of status bar, notch/corner layout, and app UI scaling at 360×780 pt) | DSP-01 (done: Source Split + MDP SMMU bank-2 stage-1) |
 | [DSP-04](DSP-04.md) | Destination scalers (DS0/DS1) for a 375 pt canvas with both VIG pipes free | DSP-04/claude | tier 2 of 4 | 5/5 (375 pt iPhone X canvas with 1:1 DMA scanout & both VIG pipes free) / 3/5 | heavy (pmem DS0/DS1 probe, live write test, RAM boots, fpsbench) | yes (eyeball check of centre seam & scaling artefacts) | DSP-02 (DMA0/DMA1 Source Split) |
 | [DSP-07](DSP-07.md) | DSP-02/04/05 audit fixes: VIG1 isolation, VIG0 NV12, DS0/1 edge cases, and DMA screenshot tooling | DSP-07/antigravity | tier 2 of 4 | 4/5 (fixes live VIG0 NV12 bug, protects DSP-06 VIG1 ownership on sleep/fallback, restores tear-free DMA shots) / 2/5 | medium (RAM boot to verify live VIG0 NV12 video + sleep/wake VIG1 isolation + Night Shift/True Tone + pmemsnap) | light (quick eyeball of live NV12 video colour + Night Shift/True Tone under DS0/DS1) | DSP-05 (merged `9a88fa10`, `rdsp05d`); coordinates with active DSP-06 |
+| [DSP-15](DSP-15.md) | Draw rotated framebuffers straight into the display surface (no turn copies) | DSP-15/mcp | tier 2 of 4 | 4/5 (CC/NC and every landscape frame lose ~10 ms of GPU) / 4/5 | light (overlay deploy + one profiled landscape session) | yes (final visual check in landscape) | DSP-14 |
 | [GPU-05](GPU-05.md) | Why CoreAnimation's full-screen image layers cost 2-3 ms: texture size/format and the UBWC target (hmbench) | GPU-05/claude | tier 2 of 4 | 4/5 (image layers are the heaviest draws left after GPU-03's cull fix) / 2/5 (a microbenchmark first) | light (hmbench runs in `/var/local/scratch`, GPU counters) | no | GPU-04 merged (hmbench W8-W12, `tools/agent/prof/perfrun.sh`, `stagedis.cpp`) |
 | [GPU-06](GPU-06.md) | Fix graphical artefacts on app launch and app switcher preview edges | GPU-06/gemini | tier 2 of 4 | 4/5 (eliminates two long-standing visible UI artefacts + removes ~40 ms app-close GPU stall) / 2/5 | light (snapshot inspection, repro tools, v4 bench, smoke test) | no | GPU-05 merged (`HakiosMetal` `f7f37f0357`, `HM_UBWC_MEMLESS=1`) |
 | [GPU-18](GPU-18.md) | Photos media playback & thumbnail glitch, >360p Safari video, and Google Maps blank vector canvas | GPU-18/antigravity | tier 2 of 4 | 4/5 (fixes remaining everyday media/app rendering regressions in Photos, Safari & Google Maps after GPU-16) / 3/5 | medium (oslog + sweettrace + RAM boot / HakiosMetal hot-reload + Photos/Safari/Google Maps eyeball) | light (eyeball Google Maps vector map, Photos grid scrolling, Photos video playback, and Safari YouTube >360p) | GPU-16 (merged `a37e3c35`, `rgpu16c`), DSP-06 (merged `5301f322`) |

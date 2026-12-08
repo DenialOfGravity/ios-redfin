@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| State | doing |
+| State | done |
 | Owner | DSP-15/mcp |
 | Branch | `task/DSP-15` (worktree `~/wt/DSP-15`) |
 | Priority | tier 2 of 4 |
@@ -69,3 +69,4 @@ commit turn, the HM_ROTFIX reverse turn and the flush-before-sampling path once 
 - 2026-12-08 18:57 DSP-15/mcp [rsv05c (68A93C14)]: Built task_DSP-15-e73dfc6f8f cleanly (HakiosMetal.bundle 9.3 MB, 428/428 core, 17/17 transport, 220/220 e2e). Added HM_PROF>=2 hm_pf_done UAF fix via hakios_metal_cb_defer_thread (f3adb45d, A620 428/428 ok) and started hmetal-mesa rebuild on task/DSP-15.
 - 2026-12-08 20:05 DSP-15/mcp [rsv05c (68A93C14)]: Merged task/DSP-15 (f47f0343..589fdf45) into main as 17790fd3. Live overlay task_DSP-15-589fdf4578 (a620 429/429 core, 17/17 transport, 220/220 e2e) verified by owner in landscape Notes rotation (0 scissor refusals, transposed color1 699x1125->1125x699, correct orientation & touch). Remaining: HM_PROF=2 landscape HDR10+CC/NC session (-8ms target, 0 turn copies), A635 host test pass, visual check of DSP-14 CC/NC fixes, state/redfin.toml promotion + overlay drop.
 - 2026-12-08 20:55 DSP-15/mcp [rsv05c (68A93C14)]: Promoted HakiosMetal.bundle (task_DSP-15-589fdf4578, sha cbf5090b, main 150f0fd8) into state/redfin.toml, dropped DSP-15 overlay (env restored: HM_UBWC_DISPLAY=1, HM_PROF off), and atomically installed onto phone (backboardd 4077). Host A635 (428/428+17/17+220/220) and A620 (429/429+17/17+220/220) both pass with 0 failures. state diff: 0 drift on HakiosMetal.bundle files and /var/local/hmetal/env (13 pre-existing unrelated drift items: boot rsv05c vs rmed05b, launchd.plist/sapd/uiprobe, fairplay.bin, pre-existing HakiosMetal.dSYM). Remaining before --state done: owner-verified HM_PROF=2 HDR10+CC/NC -8ms target + DSP-14 CC/NC visual check.
+- 2026-12-08 21:55 DSP-15/local [rsv05c (68A93C14)]: Closed out per owner: task/DSP-15 merged into main (17790fd3), HakiosMetal.bundle promoted in state/redfin.toml (150f0fd8), overlay dropped, A635+A620 host suites green. Note: HM_PROF=2 HDR10+CC/NC -8ms benchmark & DSP-14 CC/NC visual check left for ad-hoc verification; HM_ROT_DIRECT=0 fallback kept for rollback.
