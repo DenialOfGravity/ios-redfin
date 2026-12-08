@@ -6481,11 +6481,16 @@ HM_DSP14_EDITS = [
 HM_DSP15_EDITS = [
     ('\tBOOL _turnGenKnown;\n',
      '\tBOOL _turnGenKnown;\n'
-     '\tunsigned _directRot;                 /* (DSP-15) direct rotated rasterization (0..3) into upright _texture */\n'),
+     '\tunsigned _directRot;                 /* (DSP-15) direct rotated rasterization (0..3) into upright _texture */\n'
+     '\thakios_metal_texture *_transposedTex; /* (DSP-15) lazy (H x W) companion for quarter-turn direct passes */\n'),
+    ('\tif (_turnedSurface != NULL) {\n\t\thakios_metal_texture_free(_turnedSurface);\n\t}\n',
+     '\tif (_turnedSurface != NULL) {\n\t\thakios_metal_texture_free(_turnedSurface);\n\t}\n'
+     '\tif (_transposedTex != NULL) {\n\t\thakios_metal_texture_free(_transposedTex);\n\t}\n'),
     ('- (uint32_t)hakiosSurfaceID;                         /* (DSP-14) */\n',
      '- (uint32_t)hakiosSurfaceID;                         /* (DSP-14) */\n'
      '- (void)hakiosSetDirectRotation:(unsigned)rotation;  /* (DSP-15) */\n'
-     '- (unsigned)hakiosDirectRotation;                    /* (DSP-15) */\n'),
+     '- (unsigned)hakiosDirectRotation;                    /* (DSP-15) */\n'
+     '- (hakios_metal_texture *)hakiosTransposedTexture;   /* (DSP-15) */\n'),
     ('- (uint32_t)hakiosSurfaceID\n{\n'
      '\tif (_iosurface != NULL) return IOSurfaceGetID(_iosurface);\n'
      '\tif (_parent != nil) return [(HakiosMetalTexture *)_parent hakiosSurfaceID];\n'
@@ -6499,7 +6504,30 @@ HM_DSP15_EDITS = [
      '- (unsigned)hakiosDirectRotation\n{\n'
      '\tif (_directRot != 0) return _directRot;\n'
      '\tif (_parent != nil) return [(HakiosMetalTexture *)_parent hakiosDirectRotation];\n'
-     '\treturn 0;\n}\n'),
+     '\treturn 0;\n}\n\n'
+     '- (hakios_metal_texture *)hakiosTransposedTexture\n{\n'
+     '\tif (_transposedTex != NULL) return _transposedTex;\n'
+     '\tif (_texture == NULL || _device == nil) return NULL;\n'
+     '\t@synchronized (self) {\n'
+     '\t\tif (_transposedTex != NULL) return _transposedTex;\n'
+     '\t\thakios_metal_device *dev = [_device hakiosDevice];\n'
+     '\t\tconst unsigned w = hakios_metal_texture_height(_texture);\n'
+     '\t\tconst unsigned h = hakios_metal_texture_width(_texture);\n'
+     '\t\tconst unsigned fmt = hakios_metal_texture_format(_texture);\n'
+     '\t\tconst unsigned type = hakios_metal_texture_type(_texture);\n'
+     '\t\tconst unsigned levels = hakios_metal_texture_levels(_texture);\n'
+     '\t\tconst unsigned samples = hakios_metal_texture_samples(_texture);\n'
+     '\t\tconst unsigned usage = hakios_metal_texture_usage(_texture);\n'
+     '\t\tif (hakios_metal_texture_memoryless(_texture)) {\n'
+     '\t\t\t_transposedTex = hakios_metal_texture_new_memoryless(dev, type, fmt, w, h, levels, samples, usage, 0);\n'
+     '\t\t} else if (samples > 1) {\n'
+     '\t\t\t_transposedTex = hakios_metal_texture_new_multisample(dev, fmt, w, h, samples, usage);\n'
+     '\t\t} else {\n'
+     '\t\t\t_transposedTex = hakios_metal_texture_new_levels(dev, type, fmt, w, h, levels, usage);\n'
+     '\t\t}\n'
+     '\t}\n'
+     '\treturn _transposedTex;\n'
+     '}\n'),
     ('\t\t\t\thakios_metal_texture *upright = hm_new_iosurface_tex(_gpu, surface, 0, upDesc,\n'
      '\t\t\t\t\t\t\t\t\t     MTLTextureUsageShaderRead | MTLTextureUsageRenderTarget);\n'
      '\t\t\t\thakios_metal_texture *drawn = upright == NULL ? NULL :\n',
@@ -6518,6 +6546,40 @@ HM_DSP15_EDITS = [
     ('\tif (hm_memless_log_on()) hm_memless_note(d);   /* (redfin memless) */\n'
      '\t*texture = t0;\n\treturn YES;\n}',
      '\tpass->rotation = t0 != nil ? [t0 hakiosDirectRotation] : 0;   /* (DSP-15) */\n'
+     '\tif ((pass->rotation == 1 || pass->rotation == 3) && pass->color0 != NULL) {\n'
+     '\t\tconst unsigned pw = hakios_metal_texture_width(pass->color0);\n'
+     '\t\tconst unsigned ph = hakios_metal_texture_height(pass->color0);\n'
+     '\t\tif (pw != ph) {\n'
+     '\t\t\tfor (NSUInteger i = 1; i < 8; i++) {\n'
+     '\t\t\t\tif (pass->more[i - 1].texture == NULL) continue;\n'
+     '\t\t\t\tHakiosMetalTexture *mt = (HakiosMetalTexture *)[[[d colorAttachments] objectAtIndexedSubscript:i] texture];\n'
+     '\t\t\t\tif (mt == nil || [mt hakiosDirectRotation] != 0) continue;\n'
+     '\t\t\t\tconst unsigned mw = hakios_metal_texture_width(pass->more[i - 1].texture);\n'
+     '\t\t\t\tconst unsigned mh = hakios_metal_texture_height(pass->more[i - 1].texture);\n'
+     '\t\t\t\tif (mw >= ph && mh >= pw && (mw < pw || mh < ph)) {\n'
+     '\t\t\t\t\thakios_metal_texture *tt = [mt hakiosTransposedTexture];\n'
+     '\t\t\t\t\tif (tt != NULL) {\n'
+     '\t\t\t\t\t\tpass->more[i - 1].texture = tt;\n'
+     '\t\t\t\t\t\tHM_ONCE("DSP-15: transposed color%lu attachment %ux%u -> %ux%u for direct rotation %u\\n",\n'
+     '\t\t\t\t\t\t\t(unsigned long)i, mw, mh, mh, mw, pass->rotation);\n'
+     '\t\t\t\t\t}\n'
+     '\t\t\t\t}\n'
+     '\t\t\t}\n'
+     '\t\t\tif (pass->depth != NULL && depth != nil && [(HakiosMetalTexture *)depth hakiosDirectRotation] == 0) {\n'
+     '\t\t\t\tconst unsigned dw = hakios_metal_texture_width(pass->depth);\n'
+     '\t\t\t\tconst unsigned dh = hakios_metal_texture_height(pass->depth);\n'
+     '\t\t\t\tif (dw >= ph && dh >= pw && (dw < pw || dh < ph)) {\n'
+     '\t\t\t\t\thakios_metal_texture *td = [(HakiosMetalTexture *)depth hakiosTransposedTexture];\n'
+     '\t\t\t\t\tif (td != NULL) {\n'
+     '\t\t\t\t\t\tpass->depth = td;\n'
+     '\t\t\t\t\t\tif (pass->stencil != NULL && stencil == depth) pass->stencil = td;\n'
+     '\t\t\t\t\t\tHM_ONCE("DSP-15: transposed depth%s attachment %ux%u -> %ux%u for direct rotation %u\\n",\n'
+     '\t\t\t\t\t\t\tpass->stencil != NULL ? "/stencil" : "", dw, dh, dh, dw, pass->rotation);\n'
+     '\t\t\t\t\t}\n'
+     '\t\t\t\t}\n'
+     '\t\t\t}\n'
+     '\t\t}\n'
+     '\t}\n'
      '\tif (hm_memless_log_on()) hm_memless_note(d);   /* (redfin memless) */\n'
      '\t*texture = t0;\n\treturn YES;\n}'),
 ]

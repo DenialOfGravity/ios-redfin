@@ -9709,4 +9709,34 @@ TEST(dsp15_rotated_pass_viewport_scissor_and_fs_driver_params) {
         CHECK_EQ(cb->counts().passes, 2u);
         CHECK_EQ(r.fake->stats().faults, 0u);
     }
+
+    // 4. Quarter-turn direct pass with transposed companion color1 (more[0]) and depth/stencil attachments:
+    //    windowOf(pass) stays (W x H) = (32 x 64) so logical (64 x 32) full-screen scissor/viewport succeeds.
+    {
+        auto c1 = target(r, 32, 64, kTextureUsageRenderTarget, PixelFormat::kRGBA8Unorm);
+        auto ds = target(r, 32, 64, kTextureUsageRenderTarget, PixelFormat::kDepth32FloatStencil8);
+        RenderPass rp;
+        rp.color0 = surf.get();
+        rp.load = LoadAction::kClear;
+        rp.store = StoreAction::kStore;
+        rp.more[0].texture = c1.get();
+        rp.more[0].load = LoadAction::kClear;
+        rp.more[0].store = StoreAction::kDontCare;
+        rp.depth = ds.get();
+        rp.depthLoad = LoadAction::kClear;
+        rp.depthStore = StoreAction::kDontCare;
+        rp.stencil = ds.get();
+        rp.stencilLoad = LoadAction::kClear;
+        rp.stencilStore = StoreAction::kDontCare;
+        rp.rotation = 3;
+
+        Draw d = wholeDraw(3, 64, 32);
+        d.scissor = Scissor{0, 0, 64, 32};
+        auto cb = r.queue->commandBuffer();
+        CHECK(cb->draw(flatProgram(), rp, d, Bindings{}, Bindings{}));
+        cb->commit();
+        cb->waitUntilCompleted();
+        CHECK(cb->status() == CommandBuffer::kCompleted);
+        CHECK_EQ(r.fake->stats().faults, 0u);
+    }
 }
