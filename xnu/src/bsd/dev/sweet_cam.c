@@ -3500,6 +3500,34 @@ ios_session(void)
 					next = c;
 				}
 			}
+			/*
+			 * MED-05: preserve an unread FLASH_LIT frame while an unlit ring slot is available,
+			 * so slow full-res reads (e.g. 12 MP IFE+IPE) do not overwrite the single strobe frame.
+			 */
+			if (next >= 0 && place[next].state == PLACE_READY &&
+			    (place[next].flags & REDWOOD_CAMERA_FLAG_FLASH_LIT) != 0 &&
+			    place[next].sequence > ios_given &&
+			    ios_frames_done >= place[next].sequence &&
+			    ios_frames_done - place[next].sequence < 8) {
+				int alt = -1;
+				for (int i = 0; i < RING; i++) {
+					int c = (writing + 1 + i) % RING;
+					if (c == writing || c == next || place[c].state == PLACE_READING) {
+						continue;
+					}
+					bool clit = place[c].state == PLACE_READY &&
+					    (place[c].flags & REDWOOD_CAMERA_FLAG_FLASH_LIT) != 0 &&
+					    place[c].sequence > ios_given &&
+					    ios_frames_done >= place[c].sequence &&
+					    ios_frames_done - place[c].sequence < 8;
+					if (!clit && (alt < 0 || place[c].sequence < place[alt].sequence)) {
+						alt = c;
+					}
+				}
+				/* If no unlit slot is free (3rd slot is PLACE_READING), leave next = -1 so IFE rewrites
+				 * the current unlit writing slot instead of clobbering the unread FLASH_LIT frame. */
+				next = alt;
+			}
 			if (next >= 0) {
 				/*
 				 * 0934: the place the write master gets next is no longer READY: a read starting now would take a place
@@ -3703,7 +3731,13 @@ camdev_read(__unused dev_t dev, struct uio *uio, __unused int ioflag)
 		}
 		b = -1;
 		for (int i = 0; i < RING; i++) {
-			if (place[i].state == PLACE_READY && place[i].sequence > ios_given && (b < 0 || place[i].sequence > place[b].sequence)) {
+			if (place[i].state != PLACE_READY || place[i].sequence <= ios_given) {
+				continue;
+			}
+			/* MED-05: prefer an unread FLASH_LIT slot over a newer unlit frame */
+			bool ilit = (place[i].flags & REDWOOD_CAMERA_FLAG_FLASH_LIT) != 0;
+			bool blit = b >= 0 && (place[b].flags & REDWOOD_CAMERA_FLAG_FLASH_LIT) != 0;
+			if (b < 0 || (ilit && !blit) || (ilit == blit && place[i].sequence > place[b].sequence)) {
 				b = i;
 			}
 		}
