@@ -65,3 +65,4 @@ commit turn, the HM_ROTFIX reverse turn and the flush-before-sampling path once 
 
 ## Result log
 - 2026-12-08 17:39 DSP-15/mcp [rsv05c (68A93C14)]: Starting DSP-15: created worktree ~/wt/DSP-15 on task/DSP-15; auditing turned-texture path (plugin.py, render.cpp, compiler.cpp) and designing direct rotated rasterization.
+- 2026-12-08 18:26 DSP-15/mcp [rsv05c (68A93C14)]: Implemented direct rotated rasterization in core + plugin (HM_ROT_DIRECT=1 default, 0 falls back to turn copies) and committed f47f0343 on task/DSP-15. Host MESA=1 suite passed: 428/428 A635 + 428/428 A620, 0 failures. Building hmetal-mesa task/DSP-15 next.
