@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Persistent root LaunchDaemon for loopback sapd-ios (wrapped by sapd-wrap for 256 MB jetsam limit). -->
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>org.iosonpixel.sapd</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>/var/local/sapd/sapd-ios</string>
+		<string>serve</string>
+	</array>
+	<key>EnvironmentVariables</key>
+	<dict>
+		<key>SAPD_HOME</key>
+		<string>/var/local/sapd/sapd-home</string>
+	</dict>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>KeepAlive</key>
+	<true/>
+	<key>UserName</key>
+	<string>root</string>
+	<key>JetsamProperties</key>
+	<dict>
+		<key>JetsamMemoryLimit</key>
+		<integer>256</integer>
+	</dict>
+	<key>StandardOutPath</key>
+	<string>/var/local/scratch/sapd.log</string>
+	<key>StandardErrorPath</key>
+	<string>/var/local/scratch/sapd.log</string>
+</dict>
+</plist>
