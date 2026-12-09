@@ -109,6 +109,7 @@ struct SweetV2BO {
 	IOAddressRange *sg_ranges;      /* GPU-16: non-NULL when allocated via SG (sg_count chunks) */
 	uint32_t sg_count;              /* GPU-16: 0 = contiguous pool_pa, >0 = sg_ranges[sg_count] */
 	bool imported;                  /* the client's own pages (no CPU-map token) */
+	bool evicted;                   /* GPU-23: imported volatile IOSurface emptied while handle live */
 	bool surfChecked;               /* 1258: looked up among the IOSurfaces (kern.sweet_surf_inuse != 0) */
 	uint32_t surfId;                /* 1258: the IOSurface whose byte 0 the import starts at (0: none) ... */
 	uint64_t surfPA;                /* ... and that byte's physical address (ids are reused: checked at each hold) */
@@ -231,6 +232,7 @@ class SweetAcceleratorUserClient : public IOUserClient {
 	bool v2PoolAllowed(uint64_t len);
 	friend void sweet_mtl_clients_log(void);
 	friend uint64_t sweet_mtl_reuse_drain_all(void);
+	friend uint32_t sweet_mtl_evict_surface(uint32_t surf_id, uint64_t surf_pa);
 
 	int addMemory(IOMemoryDescriptor *md, uint64_t *handle, uint64_t *va);
 	IOReturn v2Method(uint32_t method, const void *in, uint32_t inSize, void *out, uint32_t *outSize);
@@ -359,6 +361,48 @@ sweet_mtl_reuse_drain_all(void)
 	}
 	IOLockUnlock(sweet_mtl_reg_lock);
 	return got;
+}
+
+/* GPU-23: unmap and unwire any GPU BO imports backed by an IOSurface whose volatile backing is being emptied. */
+uint32_t
+sweet_mtl_evict_surface(uint32_t surf_id, uint64_t surf_pa)
+{
+	if (surf_id == 0 || sweet_mtl_reg_lock == NULL) {
+		return 0;
+	}
+	uint32_t evicted = 0;
+	IOLockLock(sweet_mtl_reg_lock);
+	for (unsigned i = 0; i < SWEET_MTL_REG_MAX; i++) {
+		SweetAcceleratorUserClient *c = sweet_mtl_reg[i];
+		if (c == NULL || c->fLock == NULL) {
+			continue;
+		}
+		IOLockLock(c->fLock);
+		for (uint32_t j = 0; j < c->fBOCap; j++) {
+			SweetV2BO *bo = &c->fBO[j];
+			if (bo->md == NULL || !bo->imported) {
+				continue;
+			}
+			if (!bo->surfChecked && surf_pa != 0) {
+				IOByteCount seg = 0;
+				uint64_t pa = bo->md->getPhysicalSegment(0, &seg, kIOMemoryMapperNone);
+				if (pa == surf_pa) {
+					bo->surfPA = pa;
+					bo->surfId = surf_id;
+					bo->surfChecked = true;
+				}
+			}
+			if ((bo->surfId == surf_id && (surf_pa == 0 || bo->surfPA == surf_pa)) ||
+			    (surf_pa != 0 && bo->surfPA == surf_pa)) {
+				c->v2Release(bo);
+				bo->evicted = true;
+				evicted++;
+			}
+		}
+		IOLockUnlock(c->fLock);
+	}
+	IOLockUnlock(sweet_mtl_reg_lock);
+	return evicted;
 }
 
 bool
@@ -742,7 +786,7 @@ IOReturn
 SweetAcceleratorUserClient::v2NewSlot(IOMemoryDescriptor *md, uint64_t bytes, bool imported, uint64_t *handle)
 {
 	uint32_t i = 0;
-	while (i < fBOCap && fBO[i].md != NULL) {
+	while (i < fBOCap && (fBO[i].md != NULL || fBO[i].evicted)) {
 		i++;
 	}
 	if (i == fBOCap) {
@@ -1309,11 +1353,15 @@ SweetAcceleratorUserClient::v2Method(uint32_t method, const void *in, uint32_t i
 		V2_IN(NativeAdrenoAbiBoFree);
 		IOLockLock(fLock);
 		SweetV2BO *bo = v2Find(rq->handle);
+		bool wasEvicted = false;
 		if (bo != NULL) {
 			v2Release(bo);
+		} else if (rq->handle >= 1 && rq->handle <= fBOCap && fBO[rq->handle - 1].evicted) {
+			fBO[rq->handle - 1].evicted = false;
+			wasEvicted = true;
 		}
 		IOLockUnlock(fLock);
-		return bo != NULL ? kIOReturnSuccess : kIOReturnBadArgument;
+		return (bo != NULL || wasEvicted) ? kIOReturnSuccess : kIOReturnBadArgument;
 	}
 	case NativeAdrenoMethodBoCpuMap: {
 		V2_IN(NativeAdrenoAbiBoCpuMap);

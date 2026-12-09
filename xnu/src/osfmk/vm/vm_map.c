@@ -3063,9 +3063,10 @@ vm_map_enter(
 
 			assert(!new_entry->iokit_acct);
 			if (!is_submap &&
-			    object != VM_OBJECT_NULL &&
+			    ((object != VM_OBJECT_NULL &&
 			    (object->purgable != VM_PURGABLE_DENY ||
-			    object->vo_ledger_tag)) {
+			    object->vo_ledger_tag)) ||
+			    vmk_flags.vmkf_no_pmap_acct)) {
 				assert(new_entry->use_pmap);
 				assert(!new_entry->iokit_acct);
 				/*

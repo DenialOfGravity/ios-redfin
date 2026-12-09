@@ -506,7 +506,8 @@ typedef union {
 		    vmkf_last_free:1,           /* find space from the end */
 		    vmkf_range_id:KMEM_RANGE_BITS,      /* kmem range to allocate in */
 
-		    __vmkf_unused:2;
+		    vmkf_no_pmap_acct:1,        /* SweetSurface: owner-billed mapping, no pmap footprint */
+		    __vmkf_unused:1;
 	};
 
 	/*

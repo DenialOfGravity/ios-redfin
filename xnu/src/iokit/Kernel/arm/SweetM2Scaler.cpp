@@ -140,11 +140,12 @@ void proc_selfname(char *buf, int size);
 #define M2_FMT_RGBA8            0x000237ffu     /* 8888 4bpp */
 #define M2_FMT_RGBA8_ALPHAX     (0x000237ffu | (1u << 14)) /* WB2 DST_ALPHA_X fill */
 #define M2_FMT_NV12             0x0192923fu     /* 2-plane 4:2:0 Y + interleaved CbCr */
+#define M2_FMT_P010             0x0194d23fu     /* 10-bit 2-plane 4:2:0 MSB-aligned P010 */
 #define M2_UNPACK_BGRA          0x03020001u     /* mem B,G,R,A -> C1=B,C0=G,C2=R,C3=A */
 #define M2_UNPACK_RGBA          0x03010002u     /* mem R,G,B,A -> C2=R,C0=G,C1=B,C3=A */
 #define M2_UNPACK_ARGB          0x02000103u     /* mem A,R,G,B */
 #define M2_UNPACK_ABGR          0x01000203u     /* mem A,B,G,R */
-#define M2_UNPACK_NV12          0x00000201u     /* Cb, Cr interleaved (NV12) */
+#define M2_UNPACK_NV12          0x00000201u     /* Cb, Cr interleaved (NV12 / P010) */
 
 /* Apple FourCC pixel formats */
 #define FOURCC_BGRA             0x42475241u     /* 'BGRA' */
@@ -154,6 +155,8 @@ void proc_selfname(char *buf, int size);
 #define FOURCC_ABGR             0x41424752u     /* 'ABGR' */
 #define FOURCC_420V             0x34323076u     /* '420v' */
 #define FOURCC_420F             0x34323066u     /* '420f' */
+#define FOURCC_X420             0x78343230u     /* 'x420' (10-bit P010 video-range) */
+#define FOURCC_XF20             0x78663230u     /* 'xf20' (10-bit P010 full-range) */
 #define FOURCC_2VUY             0x32767579u     /* '2vuy' (UYVY) */
 #define FOURCC_YUVS             0x79757673u     /* 'yuvs' (YUY2) */
 #define FOURCC_L008             0x4c303038u     /* 'L008' */
@@ -233,32 +236,48 @@ enum m2_csc_kind {
 	CSC_601_FULL = 1,
 	CSC_709_LIM = 2,
 	CSC_709_FULL = 3,
+	CSC_2020_LIM = 4,
+	CSC_2020_FULL = 5,
 };
 
-static const uint32_t m2_vig_csc_mat[4][5] = {
-	[CSC_601_LIM]  = { 0x00000254u, 0x02540331u, 0x1e601f37u, 0x04090254u, 0x00000000u },
-	[CSC_601_FULL] = { 0x00000200u, 0x020002ceu, 0x1e921f50u, 0x038b0200u, 0x00000000u },
-	[CSC_709_LIM]  = { 0x00000254u, 0x02540395u, 0x1eef1f92u, 0x04390254u, 0x00000000u },
-	[CSC_709_FULL] = { 0x00000200u, 0x02000326u, 0x1f101fa0u, 0x03b60200u, 0x00000000u },
+static const uint32_t m2_vig_csc_mat[6][5] = {
+	[CSC_601_LIM]   = { 0x00000254u, 0x02540331u, 0x1e601f37u, 0x04090254u, 0x00000000u },
+	[CSC_601_FULL]  = { 0x00000200u, 0x020002ceu, 0x1e921f50u, 0x038b0200u, 0x00000000u },
+	[CSC_709_LIM]   = { 0x00000254u, 0x02540395u, 0x1eef1f92u, 0x04390254u, 0x00000000u },
+	[CSC_709_FULL]  = { 0x00000200u, 0x02000326u, 0x1f101fa0u, 0x03b60200u, 0x00000000u },
+	[CSC_2020_LIM]  = { 0x00000254u, 0x0254035bu, 0x1eb31fa0u, 0x04490254u, 0x00000000u },
+	[CSC_2020_FULL] = { 0x00000200u, 0x020002f3u, 0x1edb1facu, 0x03c30200u, 0x00000000u },
 };
 
-static const uint32_t m2_cdm_csc_mat[4][5] = {
-	[CSC_601_LIM]  = { 0x01020083u, 0x1fb50032u, 0x00e11f6cu, 0x1f4500e1u, 0x00001fdcu },
-	[CSC_601_FULL] = { 0x012d0099u, 0x1faa003au, 0x01001f56u, 0x1f2a0100u, 0x00001fd6u },
-	[CSC_709_LIM]  = { 0x013a005du, 0x1fcc0020u, 0x00e11f53u, 0x1f3400e1u, 0x00001febu },
-	[CSC_709_FULL] = { 0x016e006du, 0x1fc50025u, 0x01001f3bu, 0x1f170100u, 0x00001fe9u },
+static const uint32_t m2_cdm_csc_mat[6][5] = {
+	[CSC_601_LIM]   = { 0x01020083u, 0x1fb50032u, 0x00e11f6cu, 0x1f4500e1u, 0x00001fdcu },
+	[CSC_601_FULL]  = { 0x012d0099u, 0x1faa003au, 0x01001f56u, 0x1f2a0100u, 0x00001fd6u },
+	[CSC_709_LIM]   = { 0x013a005du, 0x1fcc0020u, 0x00e11f53u, 0x1f3400e1u, 0x00001febu },
+	[CSC_709_FULL]  = { 0x016e006du, 0x1fc50025u, 0x01001f3bu, 0x1f170100u, 0x00001fe9u },
+	[CSC_2020_LIM]  = { 0x013a005du, 0x1fcc0020u, 0x00e11f53u, 0x1f3400e1u, 0x00001febu },
+	[CSC_2020_FULL] = { 0x016e006du, 0x1fc50025u, 0x01001f3bu, 0x1f170100u, 0x00001fe9u },
 };
 
 static inline bool
 m2_fmt_is_full_yuv(uint32_t fmt)
 {
-	return fmt == FOURCC_420F || fmt == FOURCC_422F;
+	return fmt == FOURCC_420F || fmt == FOURCC_422F || fmt == FOURCC_XF20;
 }
 
 static inline enum m2_csc_kind
-m2_pick_csc(uint32_t yuvFmt, uint32_t w, uint32_t h)
+m2_pick_csc(uint32_t yuvFmt, uint32_t w, uint32_t h, const SweetSurface *s = NULL)
 {
 	bool full = m2_fmt_is_full_yuv(yuvFmt);
+	uint8_t ym = s != NULL ? __atomic_load_n(&s->ycbcrMatrix, __ATOMIC_ACQUIRE) : 0u;
+	if (ym == 9u || (ym == 0u && (yuvFmt == FOURCC_X420 || yuvFmt == FOURCC_XF20))) {
+		return full ? CSC_2020_FULL : CSC_2020_LIM;
+	}
+	if (ym == 1u) {
+		return full ? CSC_709_FULL : CSC_709_LIM;
+	}
+	if (ym == 5u || ym == 6u) {
+		return full ? CSC_601_FULL : CSC_601_LIM;
+	}
 	/* AppleJPEG/Camera '420f' is BT.601 full; HD '420v' (>=720p) is BT.709 limited; SD '420v' is BT.601 limited */
 	if (full) {
 		return CSC_601_FULL;
@@ -274,7 +293,7 @@ m2_write_vig_csc(bool enable, enum m2_csc_kind kind)
 		sweet_mdp_wr(c, 0u);
 		return;
 	}
-	bool full = (kind == CSC_601_FULL || kind == CSC_709_FULL);
+	bool full = (kind == CSC_601_FULL || kind == CSC_709_FULL || kind == CSC_2020_FULL);
 	const uint32_t *m = m2_vig_csc_mat[kind];
 	for (uint32_t i = 0; i < 5; i++) {
 		sweet_mdp_wr(c + 0x04u + 4u * i, m[i]);
@@ -403,6 +422,7 @@ struct m2_surf_geom {
 	uint64_t memLen;
 	bool     isRgb32;
 	bool     isNv12;
+	bool     isP010;
 	uint32_t unpackPattern; /* for VIG1 / WB2 */
 };
 
@@ -438,16 +458,19 @@ m2_get_geom(SweetSurface *s, struct m2_surf_geom *g)
 		}
 		return ((uint64_t)g->off0 + (uint64_t)g->stride0 * g->h0) <= g->memLen;
 	}
-	if (g->fmt == FOURCC_420V || g->fmt == FOURCC_420F) {
+	if (g->fmt == FOURCC_420V || g->fmt == FOURCC_420F || g->fmt == FOURCC_X420 || g->fmt == FOURCC_XF20) {
 		if (s->planeCount < 2) {
 			return false;
 		}
+		bool p010 = (g->fmt == FOURCC_X420 || g->fmt == FOURCC_XF20);
+		uint32_t defBpr = p010 ? (g->w * 2u) : g->w;
 		g->isNv12 = true;
+		g->isP010 = p010;
 		g->off0 = s->planes[0].offset;
-		g->stride0 = s->planes[0].bytesPerRow ? s->planes[0].bytesPerRow : g->w;
+		g->stride0 = s->planes[0].bytesPerRow ? s->planes[0].bytesPerRow : defBpr;
 		g->h0 = s->planes[0].height ? s->planes[0].height : g->h;
 		g->off1 = s->planes[1].offset;
-		g->stride1 = s->planes[1].bytesPerRow ? s->planes[1].bytesPerRow : g->w;
+		g->stride1 = s->planes[1].bytesPerRow ? s->planes[1].bytesPerRow : defBpr;
 		g->h1 = s->planes[1].height ? s->planes[1].height : ((g->h + 1u) >> 1);
 		g->unpackPattern = M2_UNPACK_NV12;
 		return ((uint64_t)g->off0 + (uint64_t)g->stride0 * g->h0 <= g->memLen) &&
@@ -517,7 +540,7 @@ m2_hw_run_stripe(uint32_t srcIova, const struct m2_surf_geom *sg,
 	sweet_mdp_wr(v + M2_SSPP_SRC2, 0u);
 	sweet_mdp_wr(v + M2_SSPP_YSTRIDE0, srcYuv ? ((sg->stride1 << 16) | sg->stride0) : sg->stride0);
 	sweet_mdp_wr(v + M2_SSPP_YSTRIDE1, 0u);
-	sweet_mdp_wr(v + M2_SSPP_FORMAT, srcYuv ? M2_FMT_NV12 : M2_FMT_RGBA8);
+	sweet_mdp_wr(v + M2_SSPP_FORMAT, sg->isP010 ? M2_FMT_P010 : (srcYuv ? M2_FMT_NV12 : M2_FMT_RGBA8));
 	sweet_mdp_wr(v + M2_SSPP_UNPACK, sg->unpackPattern);
 	sweet_mdp_wr(v + M2_SSPP_OP_MODE, 0u);
 	for (uint32_t k = 0; k < 3; k++) {
@@ -781,7 +804,7 @@ m2_try_hw(SweetSurface *src, const struct m2_surf_geom *sg,
 		__atomic_fetch_add(&m2_st.fb_opts, 1, __ATOMIC_RELAXED);
 		return false;
 	}
-	if ((!sg->isRgb32 && !sg->isNv12) || (!dg->isRgb32 && !dg->isNv12)) {
+	if ((!sg->isRgb32 && !sg->isNv12) || (!dg->isRgb32 && (!dg->isNv12 || dg->isP010))) {
 		__atomic_fetch_add(&m2_st.fb_fmt, 1, __ATOMIC_RELAXED);
 		return false;
 	}
@@ -854,8 +877,8 @@ m2_try_hw(SweetSurface *src, const struct m2_surf_geom *sg,
 		return false;
 	}
 
-	enum m2_csc_kind srcCsc = sg->isNv12 ? m2_pick_csc(sg->fmt, sg->w, sg->h) : CSC_709_LIM;
-	enum m2_csc_kind dstCsc = dg->isNv12 ? m2_pick_csc(dg->fmt, dg->w, dg->h) : CSC_601_LIM;
+	enum m2_csc_kind srcCsc = sg->isNv12 ? m2_pick_csc(sg->fmt, sg->w, sg->h, src) : CSC_709_LIM;
+	enum m2_csc_kind dstCsc = dg->isNv12 ? m2_pick_csc(dg->fmt, dg->w, dg->h, dst) : CSC_601_LIM;
 	uint8_t alphaVal = (req->options & M2_OPT_ALPHA_OVERRIDE) ? (uint8_t)(req->alphaOverride & 0xffu) : 0xffu;
 	bool nearest = (req->options & M2_OPT_NEAREST) != 0;
 
@@ -983,7 +1006,7 @@ m2_clamp8(int32_t v)
 static inline void
 m2_yuv_to_rgb(int32_t Y, int32_t Cb, int32_t Cr, enum m2_csc_kind kind, uint8_t *r, uint8_t *g, uint8_t *b)
 {
-	int32_t c = (kind == CSC_601_FULL || kind == CSC_709_FULL) ? Y : (Y - 16);
+	int32_t c = (kind == CSC_601_FULL || kind == CSC_709_FULL || kind == CSC_2020_FULL) ? Y : (Y - 16);
 	int32_t d = Cb - 128;
 	int32_t e = Cr - 128;
 	int32_t rr, gg, bb;
@@ -997,6 +1020,16 @@ m2_yuv_to_rgb(int32_t Y, int32_t Cb, int32_t Cr, enum m2_csc_kind kind, uint8_t 
 		rr = (256 * c + 403 * e + 128) >> 8;
 		gg = (256 * c - 48 * d - 120 * e + 128) >> 8;
 		bb = (256 * c + 475 * d + 128) >> 8;
+		break;
+	case CSC_2020_FULL:
+		rr = (256 * c + 377 * e + 128) >> 8;
+		gg = (256 * c - 42 * d - 146 * e + 128) >> 8;
+		bb = (256 * c + 482 * d + 128) >> 8;
+		break;
+	case CSC_2020_LIM:
+		rr = (298 * c + 430 * e + 128) >> 8;
+		gg = (298 * c - 48 * d - 167 * e + 128) >> 8;
+		bb = (298 * c + 548 * d + 128) >> 8;
 		break;
 	case CSC_709_LIM:
 		rr = (298 * c + 459 * e + 128) >> 8;
@@ -1081,7 +1114,11 @@ m2_sample_src(const uint8_t *base, const struct m2_surf_geom *sg, uint32_t sx, u
 		return;
 	}
 	*a = 0xffu;
-	if (sg->isNv12) {
+	if (sg->isP010) {
+		uint16_t y16 = *(const uint16_t *)(base + sg->off0 + sy * sg->stride0 + sx * 2u);
+		const uint16_t *uv16 = (const uint16_t *)(base + sg->off1 + (sy >> 1) * sg->stride1 + (sx & ~1u) * 2u);
+		m2_yuv_to_rgb((int32_t)(y16 >> 8), (int32_t)(uv16[0] >> 8), (int32_t)(uv16[1] >> 8), csc, r, g, b);
+	} else if (sg->isNv12) {
 		uint8_t Y = base[sg->off0 + sy * sg->stride0 + sx];
 		uint32_t uvOff = sg->off1 + (sy >> 1) * sg->stride1 + (sx & ~1u);
 		m2_yuv_to_rgb(Y, base[uvOff], base[uvOff + 1], csc, r, g, b);
@@ -1143,8 +1180,8 @@ m2_cpu_fallback(SweetSurface *src, const struct m2_surf_geom *sg,
 		m2_flush_surface_poc(src);
 	}
 
-	enum m2_csc_kind srcCsc = m2_pick_csc(sg->fmt, sg->w, sg->h);
-	enum m2_csc_kind dstCsc = m2_pick_csc(dg->fmt, dg->w, dg->h);
+	enum m2_csc_kind srcCsc = m2_pick_csc(sg->fmt, sg->w, sg->h, src);
+	enum m2_csc_kind dstCsc = m2_pick_csc(dg->fmt, dg->w, dg->h, dst);
 	bool alphaOvr = (req->options & M2_OPT_ALPHA_OVERRIDE) != 0;
 	uint8_t alphaVal = (uint8_t)(req->alphaOverride & 0xffu);
 	bool flipV = (req->options & M2_OPT_FLIP_V) != 0;
@@ -1154,7 +1191,7 @@ m2_cpu_fallback(SweetSurface *src, const struct m2_surf_geom *sg,
 	/* Fast cache-tiled direct plane transpose for 1:1 NV12->NV12 rotation/flip (e.g. Camera 30fps preview!) */
 	uint32_t sxi = (uint32_t)(srcX16 >> 16), syi = (uint32_t)(srcY16 >> 16);
 	uint32_t swi = (uint32_t)(srcW16 >> 16), shi = (uint32_t)(srcH16 >> 16);
-	if (sg->isNv12 && dg->isNv12 && sg->fmt == dg->fmt &&
+	if (sg->isNv12 && !sg->isP010 && dg->isNv12 && !dg->isP010 && sg->fmt == dg->fmt &&
 	    (srcX16 & 0xffffULL) == 0 && (srcY16 & 0xffffULL) == 0 &&
 	    (srcW16 & 0xffffULL) == 0 && (srcH16 & 0xffffULL) == 0 &&
 	    ((rot90 && swi == dstH && shi == dstW) || (!rot90 && swi == dstW && shi == dstH)) &&
@@ -1238,16 +1275,26 @@ m2_cpu_fallback(SweetSurface *src, const struct m2_surf_geom *sg,
 		return kIOReturnSuccess;
 	}
 
-	/* Fast row-hoisted NV12 -> BGRA/RGBA without rotation (e.g. VideoToolbox fallback) */
+	/* Fast row-hoisted NV12/P010 -> BGRA/RGBA without rotation (e.g. VideoToolbox fallback) */
 	if (!rot90 && sg->isNv12 && (dg->fmt == FOURCC_BGRA || dg->fmt == FOURCC_RGBA)) {
-		int32_t cY = (srcCsc == CSC_601_FULL || srcCsc == CSC_709_FULL) ? 256 : 298;
-		int32_t yOffC = (srcCsc == CSC_601_FULL || srcCsc == CSC_709_FULL) ? 0 : 16;
-		int32_t cRV = (srcCsc == CSC_601_FULL) ? 359 : (srcCsc == CSC_709_FULL) ? 403 : (srcCsc == CSC_709_LIM) ? 459 : 409;
-		int32_t cGU = (srcCsc == CSC_601_FULL) ? -88 : (srcCsc == CSC_709_FULL) ? -48 : (srcCsc == CSC_709_LIM) ? -55 : -100;
-		int32_t cGV = (srcCsc == CSC_601_FULL) ? -183 : (srcCsc == CSC_709_FULL) ? -120 : (srcCsc == CSC_709_LIM) ? -136 : -208;
-		int32_t cBU = (srcCsc == CSC_601_FULL) ? 454 : (srcCsc == CSC_709_FULL) ? 475 : (srcCsc == CSC_709_LIM) ? 541 : 516;
+		bool isFull = (srcCsc == CSC_601_FULL || srcCsc == CSC_709_FULL || srcCsc == CSC_2020_FULL);
+		int32_t cY = isFull ? 256 : 298;
+		int32_t yOffC = isFull ? 0 : 16;
+		int32_t cRV = (srcCsc == CSC_601_FULL) ? 359 : (srcCsc == CSC_709_FULL) ? 403 :
+		    (srcCsc == CSC_2020_FULL) ? 377 : (srcCsc == CSC_2020_LIM) ? 430 :
+		    (srcCsc == CSC_709_LIM) ? 459 : 409;
+		int32_t cGU = (srcCsc == CSC_601_FULL) ? -88 : (srcCsc == CSC_709_FULL) ? -48 :
+		    (srcCsc == CSC_2020_FULL) ? -42 : (srcCsc == CSC_2020_LIM) ? -48 :
+		    (srcCsc == CSC_709_LIM) ? -55 : -100;
+		int32_t cGV = (srcCsc == CSC_601_FULL) ? -183 : (srcCsc == CSC_709_FULL) ? -120 :
+		    (srcCsc == CSC_2020_FULL) ? -146 : (srcCsc == CSC_2020_LIM) ? -167 :
+		    (srcCsc == CSC_709_LIM) ? -136 : -208;
+		int32_t cBU = (srcCsc == CSC_601_FULL) ? 454 : (srcCsc == CSC_709_FULL) ? 475 :
+		    (srcCsc == CSC_2020_FULL) ? 482 : (srcCsc == CSC_2020_LIM) ? 548 :
+		    (srcCsc == CSC_709_LIM) ? 541 : 516;
 		uint32_t aShift = ((uint32_t)(alphaOvr ? alphaVal : 0xffu)) << 24;
 		bool isBgra = (dg->fmt == FOURCC_BGRA);
+		bool p010 = sg->isP010;
 		uint64_t stepX = srcW16 / dstW;
 		uint64_t stepY = srcH16 / dstH;
 		const uint8_t *syBase = srcBase + sg->off0;
@@ -1265,10 +1312,13 @@ m2_cpu_fallback(SweetSurface *src, const struct m2_surf_geom *sg,
 			for (uint32_t dx = 0; dx < dstW; dx++, fx += dxStep) {
 				uint32_t sx = (uint32_t)((uint64_t)fx >> 16);
 				if (sx > maxSx) sx = maxSx;
-				int32_t c = cY * ((int32_t)yRow[sx] - yOffC) + 128;
 				uint32_t uvx = sx & ~1u;
-				int32_t d = (int32_t)uvRow[uvx] - 128;
-				int32_t e = (int32_t)uvRow[uvx + 1u] - 128;
+				int32_t yv = p010 ? (int32_t)(((const uint16_t *)yRow)[sx] >> 8) : (int32_t)yRow[sx];
+				int32_t uvv = p010 ? (int32_t)(((const uint16_t *)uvRow)[uvx] >> 8) : (int32_t)uvRow[uvx];
+				int32_t vvv = p010 ? (int32_t)(((const uint16_t *)uvRow)[uvx + 1u] >> 8) : (int32_t)uvRow[uvx + 1u];
+				int32_t c = cY * (yv - yOffC) + 128;
+				int32_t d = uvv - 128;
+				int32_t e = vvv - 128;
 				uint8_t r = m2_clamp8((c + cRV * e) >> 8);
 				uint8_t g = m2_clamp8((c + cGU * d + cGV * e) >> 8);
 				uint8_t b = m2_clamp8((c + cBU * d) >> 8);

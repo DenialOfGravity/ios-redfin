@@ -79,25 +79,39 @@ extern "C" void *
 sweet_vmmu_pin_surface(uint32_t id, uint64_t *len, uint32_t info[4], int *err)
 {
 	SweetSurface *s = sweet_surface_copy(id);
-	if (s == NULL || s->memory == NULL) {
-		OSSafeReleaseNULL(s);
+	if (s == NULL) {
+		*err = 2;       /* ENOENT */
+		return NULL;
+	}
+	OSIncrementAtomic(&s->pinCount);
+	IOMemoryDescriptor *md = s->memory;
+	if (md != NULL) {
+		md->retain();
+	}
+	if (md == NULL) {
+		OSDecrementAtomic(&s->pinCount);
+		s->release();
 		*err = 2;       /* ENOENT */
 		return NULL;
 	}
 	SweetVmmuPin *p = IONew(SweetVmmuPin, 1);
 	if (p == NULL) {
+		md->release();
+		OSDecrementAtomic(&s->pinCount);
 		s->release();
 		*err = 12;
 		return NULL;
 	}
-	if (s->memory->prepare() != kIOReturnSuccess) {
+	if (md->prepare() != kIOReturnSuccess) {
+		md->release();
+		OSDecrementAtomic(&s->pinCount);
 		s->release();
 		IODelete(p, SweetVmmuPin, 1);
 		*err = 14;      /* EFAULT */
 		return NULL;
 	}
-	p->md = s->memory;
-	p->surface = s;         /* the retain keeps md alive */
+	p->md = md;
+	p->surface = s;
 	p->offset = 0;
 	p->prepared = true;
 	*len = p->md->getLength();
@@ -127,10 +141,10 @@ sweet_vmmu_unpin(void *pin)
 	if (p->prepared) {
 		p->md->complete();
 	}
+	p->md->release();
 	if (p->surface != NULL) {
+		OSDecrementAtomic(&p->surface->pinCount);
 		p->surface->release();
-	} else {
-		p->md->release();
 	}
 	IODelete(p, SweetVmmuPin, 1);
 }

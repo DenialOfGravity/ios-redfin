@@ -1086,9 +1086,18 @@ consider_vm_pressure_events(void)
 	vm_dispatch_memory_pressure();
 }
 
+#if defined(ARM64_BOARD_CONFIG_SWEET)
+extern uint64_t sweet_surface_purge_pressure(int pressure_level);
+#endif
+
 static void
 vm_dispatch_memory_pressure(void)
 {
+#if defined(ARM64_BOARD_CONFIG_SWEET)
+	if (memorystatus_vm_pressure_level != kVMPressureNormal) {
+		(void)sweet_surface_purge_pressure((int)memorystatus_vm_pressure_level);
+	}
+#endif
 	memorystatus_update_vm_pressure(FALSE);
 }
 
@@ -1849,6 +1858,11 @@ sysctl_memorypressure_manual_trigger SYSCTL_HANDLER_ARGS
 	memorystatus_vm_pressure_level = memorystatus_manual_testing_level;
 
 	/* purge according to the new pressure level */
+#if defined(ARM64_BOARD_CONFIG_SWEET)
+	if (force_purge != 0 || pressure_level != NOTE_MEMORYSTATUS_PRESSURE_NORMAL) {
+		(void)sweet_surface_purge_pressure(force_purge ? force_purge : (int)pressure_level);
+	}
+#endif
 	switch (trigger_request) {
 	case TEST_PURGEABLE_TRIGGER_ONE:
 	case TEST_LOW_MEMORY_PURGEABLE_TRIGGER_ONE:

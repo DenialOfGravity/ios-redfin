@@ -74,3 +74,37 @@ sysctl_sweet_surf_coh_stats SYSCTL_HANDLER_ARGS
 }
 SYSCTL_PROC(_kern, OID_AUTO, sweet_surf_coh_stats, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, 0, 0,
     sysctl_sweet_surf_coh_stats, "A", "redfin 1314: kernel IOSurface coherency counters");
+
+extern int sweet_surf_stats(char *buf, size_t len);
+extern uint64_t sweet_surface_purge_pressure(int pressure_level);
+extern uint64_t sweet_surf_purged_count(void);
+
+static int
+sysctl_sweet_surf_stats SYSCTL_HANDLER_ARGS
+{
+#pragma unused(oidp, arg1, arg2)
+	char buf[1024];
+	sweet_surf_stats(buf, sizeof(buf));
+	return SYSCTL_OUT(req, buf, strlen(buf) + 1);
+}
+SYSCTL_PROC(_kern, OID_AUTO, sweet_surf_stats, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, 0, 0,
+    sysctl_sweet_surf_stats, "A", "GPU-23: IOSurface purgeable, ownership, and shared-event counters");
+
+static int
+sysctl_sweet_surf_purge_now SYSCTL_HANDLER_ARGS
+{
+#pragma unused(oidp, arg1, arg2)
+	int value = (int)sweet_surf_purged_count(), changed = 0;
+	int error = sysctl_io_number(req, value, sizeof(value), &value, &changed);
+	if (error || !changed) {
+		return error;
+	}
+	if (value <= 0) {
+		return EINVAL;
+	}
+	uint64_t bytes = sweet_surface_purge_pressure(value);
+	printf("SWEET MEM: surf_purge_now(%d) reclaimed %llu KB\n", value, (unsigned long long)(bytes >> 10));
+	return 0;
+}
+SYSCTL_PROC(_kern, OID_AUTO, sweet_surf_purge_now, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, 0, 0,
+    sysctl_sweet_surf_purge_now, "I", "GPU-23: volatile IOSurfaces purged (write >0 to trigger pressure purge)");

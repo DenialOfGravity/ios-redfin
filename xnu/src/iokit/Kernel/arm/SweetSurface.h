@@ -76,6 +76,17 @@ public:
 	OSDictionary             *values;           /* key/value attachments (e.g. CVPixelBuffer ExtendedPixels) */
 	OSData                   *valuesBin;        /* cached OSSerializeBinary of values */
 	uint32_t                  valuesGen;        /* sharedState+0x20: odd counter bumped by (g + 2) | 1 */
+	/* GPU-23: purgeable state, SMMU/CPU lock pins, and per-task ledger ownership */
+	volatile SInt32           pinCount;         /* active sweet_vmmu_pin_surface holds (Venus/ICP/M2Scaler) */
+	volatile SInt32           lockCount;        /* active trapLock holds */
+	uint32_t                  purgeableState;   /* kIOSurfacePurgeableNonVolatile(0) / Volatile(1) / Empty(2) */
+	task_t                    ownerTask;        /* task charged in task_ledgers (NULL if unbilled/disowned) */
+	SweetSurface             *ownerPrev;        /* doubly-linked list under sweet_owner_lock */
+	SweetSurface             *ownerNext;
+	int                       ownerLedgerTag;   /* VM_LEDGER_TAG_DEFAULT..NEURAL (1..5) */
+	uint8_t                   ownerNoFootprint; /* 1 if VM_LEDGER_FLAG_NO_FOOTPRINT */
+	uint8_t                   ownerCharged;     /* 1 while allocSize is credited to ownerTask->ledger */
+	uint8_t                   isBuffer;         /* 1 for buffer-backed ordinary surfaces */
 
 	bool init() APPLE_KEXT_OVERRIDE { return OSObject::init(); }
 	void free() APPLE_KEXT_OVERRIDE;
@@ -161,6 +172,13 @@ SweetSurface *sweet_surface_create_physical(uint64_t phys, uint32_t width,
 
 /* Send right for the surface in task (IOSurfaceLookupFromMachPort). */
 mach_port_name_t sweet_surface_port_in_task(SweetSurface *surface, task_t task);
+
+/* GPU-23: purgeable eviction, task exit disown, and stats hooks */
+uint32_t sweet_mtl_evict_surface(uint32_t surf_id, uint64_t surf_pa);
+extern "C" uint64_t sweet_surface_purge_pressure(int pressure_level);
+extern "C" void sweet_surface_task_disown(task_t task);
+extern "C" int sweet_surf_stats(char *buf, size_t len);
+extern "C" uint64_t sweet_surf_purged_count(void);
 
 #endif /* SWEET */
 #endif /* _SWEET_SURFACE_H */

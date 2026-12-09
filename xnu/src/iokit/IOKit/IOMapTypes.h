@@ -72,6 +72,7 @@ enum {
 	kIOMapReference               = 0x02000000,
 	kIOMapUnique                  = 0x04000000,
 #ifdef XNU_KERNEL_PRIVATE
+	kIOMapNoFootprint             = 0x00800000,
 	kIOMap64Bit                   = 0x08000000,
 #endif
 	kIOMapPrefault                = 0x10000000,
