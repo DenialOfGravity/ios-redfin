@@ -383,6 +383,8 @@ static struct {
 	uint32_t    events;
 	bool        configured;
 	uint8_t     data_alt;       /* data interface alternate setting */
+	uint32_t    speed;          /* DSTS.CONNECTSPD: 0=HS, 1=FS, 4=SS, 5=SSP */
+	bool        is_ss;          /* true when negotiated at SuperSpeed (4 or 5) */
 	/* network */
 	ifnet_t     ifp;
 	lck_mtx_t  *lock;           /* TX ring and TX endpoint */
@@ -569,9 +571,29 @@ SYSCTL_QUAD(_kern, OID_AUTO, sweet_usb_stuck, CTLFLAG_RD | CTLFLAG_LOCKED, &ud_s
  */
 static volatile int ud_reattach_req;
 static int ud_reattach_wait_chan;
+static int ud_superspeed = 1;           /* SYS-09: 1 = negotiate USB 3.x SuperSpeed (HW fallback to HS), 0 = force HS */
 static uint64_t ud_reattach_count, ud_suspends, ud_resumes;
 static uint32_t ud_last_disc_dsts;
 static const char *ud_last_disc_reason = "none";
+
+static int
+sysctl_sweet_usb_ss SYSCTL_HANDLER_ARGS
+{
+#pragma unused(oidp, arg1, arg2)
+	int value = 0, changed = 0;
+	int error = sysctl_io_number(req, ud_superspeed, sizeof(value), &value, &changed);
+	if (error || !changed) {
+		return error;
+	}
+	if (value != 0 && value != 1) {
+		return EINVAL;
+	}
+	ud_superspeed = value;
+	printf("SWEET USB: superspeed %d (apply with kern.sweet_usb_reattach=1)\n", value);
+	return 0;
+}
+SYSCTL_PROC(_kern, OID_AUTO, sweet_usb_ss, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED,
+    0, 0, sysctl_sweet_usb_ss, "I", "SYS-09: 1 = USB 3.x SuperSpeed (with HS fallback), 0 = force HS");
 
 static void ud_hsphy_init(void);
 static void ud_qscratch_vbus_override(void);
@@ -795,8 +817,17 @@ ud_stall(void)
  * pid.codes test ID, not a product.
  */
 static const uint8_t ud_dev_desc[18] = {
-	18, 1, 0x00, 0x02, 0x02, 0x00, 0x00, 64,
+	18, 1, 0x10, 0x02, 0x02, 0x00, 0x00, 64,        /* USB 2.10 (BOS capable), EP0 MPS 64 */
 	0x09, 0x12, 0x01, 0x00, 0x00, 0x01, 1, 2, 3, 1,
+};
+static const uint8_t ud_dev_desc_ss[18] = {
+	18, 1, 0x00, 0x03, 0x02, 0x00, 0x00, 9,         /* USB 3.00, EP0 MPS 2^9 = 512 */
+	0x09, 0x12, 0x01, 0x00, 0x00, 0x01, 1, 2, 3, 1,
+};
+static const uint8_t ud_bos_desc[22] = {
+	5, 0x0f, 22, 0, 2,                              /* BOS: total 22 bytes, 2 capabilities */
+	7, 0x10, 0x02, 0x02, 0x00, 0x00, 0x00,          /* USB 2.0 Extension: LPM */
+	10, 0x10, 0x03, 0x00, 0x0e, 0x00, 0x01, 0x0a, 0x20, 0x00, /* SuperSpeed Cap: FS/HS/SS, U1=10us, U2=32us */
 };
 static const uint8_t ud_cfg_desc[80] = {
 	9, 2, 80, 0, 2, 1, 0, 0x80, 250,                /* config: 2 interfaces, 500 mA */
@@ -809,6 +840,21 @@ static const uint8_t ud_cfg_desc[80] = {
 	9, 4, 1, 1, 2, 0x0a, 0x00, 0x00, 0,             /* data interface 1 alt 1: two bulk endpoints */
 	7, 5, 0x81, 0x02, 0x00, 0x02, 0,                /* ep 0x81 bulk IN, 512 */
 	7, 5, 0x01, 0x02, 0x00, 0x02, 0,                /* ep 0x01 bulk OUT, 512 */
+};
+static const uint8_t ud_cfg_desc_ss[98] = {
+	9, 2, 98, 0, 2, 1, 0, 0x80, 112,                /* config: 2 interfaces, 896 mA (112 * 8 mA) */
+	9, 4, 0, 0, 1, 0x02, 0x06, 0x00, 0,             /* comm interface 0: CDC ECM, 1 endpoint */
+	5, 0x24, 0x00, 0x10, 0x01,                      /* header, CDC 1.10 */
+	5, 0x24, 0x06, 0, 1,                            /* union: control 0, data 1 */
+	13, 0x24, 0x0f, 4, 0, 0, 0, 0, 0xea, 0x05, 0, 0, 0, /* ethernet: MAC string 4, max segment 1514 */
+	7, 5, 0x82, 0x03, 16, 0, 9,                     /* ep 0x82 interrupt IN, 16 bytes */
+	6, 0x30, 0, 0, 16, 0,                           /* SS ep companion: maxBurst 0, bytesPerInterval 16 */
+	9, 4, 1, 0, 0, 0x0a, 0x00, 0x00, 0,             /* data interface 1 alt 0: no endpoints */
+	9, 4, 1, 1, 2, 0x0a, 0x00, 0x00, 0,             /* data interface 1 alt 1: two bulk endpoints */
+	7, 5, 0x81, 0x02, 0x00, 0x04, 0,                /* ep 0x81 bulk IN, 1024 */
+	6, 0x30, 3, 0, 0, 0,                            /* SS ep companion: maxBurst 3 (4 packets = 4 KiB) */
+	7, 5, 0x01, 0x02, 0x00, 0x04, 0,                /* ep 0x01 bulk OUT, 1024 */
+	6, 0x30, 3, 0, 0, 0,                            /* SS ep companion: maxBurst 3 (4 packets = 4 KiB) */
 };
 /* The host side's MAC (ECM iMACAddress); the phone's own is ..:02 */
 static const char *const ud_strings[] = {
@@ -860,10 +906,12 @@ ud_configure(void)
 	if (ud.configured) {
 		return;
 	}
+	uint32_t bulk_mps = ud.is_ss ? 1024u : 512u;
+	uint32_t bulk_burst = ud.is_ss ? (3u << 22) : 0u;
 	if (ud_epcmd(0, DEPCMD_DEPSTARTCFG | (2u << 16), 0, 0, 0) ||
-	    ud_epcmd(EP_RX, DEPCMD_SETEPCONFIG, (2u << 1) | (512u << 3), (1u << 8) | ((uint32_t)EP_RX << 25), 0) ||
+	    ud_epcmd(EP_RX, DEPCMD_SETEPCONFIG, (2u << 1) | (bulk_mps << 3) | bulk_burst, (1u << 8) | ((uint32_t)EP_RX << 25), 0) ||
 	    ud_epcmd(EP_RX, DEPCMD_SETTRANSFRESOURCE, 1, 0, 0) ||
-	    ud_epcmd(EP_TX, DEPCMD_SETEPCONFIG, (2u << 1) | (512u << 3) | (1u << 17), (1u << 8) | ((uint32_t)EP_TX << 25), 0) ||
+	    ud_epcmd(EP_TX, DEPCMD_SETEPCONFIG, (2u << 1) | (bulk_mps << 3) | (1u << 17) | bulk_burst, (1u << 8) | ((uint32_t)EP_TX << 25), 0) ||
 	    ud_epcmd(EP_TX, DEPCMD_SETTRANSFRESOURCE, 1, 0, 0) ||
 	    ud_epcmd(EP_INT, DEPCMD_SETEPCONFIG, (3u << 1) | (16u << 3) | (2u << 17),
 	    (1u << 8) | (8u << 16) | ((uint32_t)EP_INT << 25), 0) ||
@@ -969,9 +1017,26 @@ ud_setup(void)
 		ok = false;
 	} else if (req == 6) {          /* GET_DESCRIPTOR */
 		switch (value >> 8) {
-		case 1: memcpy(data, ud_dev_desc, sizeof(ud_dev_desc)); n = sizeof(ud_dev_desc); break;
-		case 2: memcpy(data, ud_cfg_desc, sizeof(ud_cfg_desc)); n = sizeof(ud_cfg_desc); break;
+		case 1:
+			if (ud.is_ss) {
+				memcpy(data, ud_dev_desc_ss, sizeof(ud_dev_desc_ss));
+				n = sizeof(ud_dev_desc_ss);
+			} else {
+				memcpy(data, ud_dev_desc, sizeof(ud_dev_desc));
+				n = sizeof(ud_dev_desc);
+			}
+			break;
+		case 2:
+			if (ud.is_ss) {
+				memcpy(data, ud_cfg_desc_ss, sizeof(ud_cfg_desc_ss));
+				n = sizeof(ud_cfg_desc_ss);
+			} else {
+				memcpy(data, ud_cfg_desc, sizeof(ud_cfg_desc));
+				n = sizeof(ud_cfg_desc);
+			}
+			break;
 		case 3: n = ud_string(value & 0xff, data); ok = n != 0; break;
+		case 15: memcpy(data, ud_bos_desc, sizeof(ud_bos_desc)); n = sizeof(ud_bos_desc); break;
 		default: ok = false; break;
 		}
 	} else if (req == 5) {          /* SET_ADDRESS: takes effect now (DWC3 handles the timing) */
@@ -1008,7 +1073,8 @@ ud_setup(void)
 		}
 	} else if (req == 10) {         /* GET_INTERFACE */
 		data[0] = index == 1 ? ud.data_alt : 0; n = 1;
-	} else if (req == 1 || req == 3) { /* CLEAR/SET_FEATURE (halt, remote wakeup) */
+	} else if (req == 1 || req == 3) { /* CLEAR/SET_FEATURE (halt, remote wakeup, U1/U2) */
+	} else if (req == 48 || req == 49) { /* USB 3.0 SET_SEL (0x30) / SET_ISOCH_DELAY (0x31) */
 	} else {
 		ok = false;
 	}
@@ -1027,7 +1093,8 @@ ud_setup(void)
 		}
 		ud_start(1, UD_DATA, n, TRBCTL_DATA);
 	} else {
-		ud_start(0, UD_DATA, 64, TRBCTL_DATA);  /* OUT data is not used here */
+		/* DWC3 requires EP0 OUT TRB length to be a multiple of EP0 MPS (512 at SS, 64 at HS). */
+		ud_start(0, UD_DATA, ud.is_ss ? 512u : 64u, TRBCTL_DATA);
 	}
 }
 
@@ -1709,12 +1776,15 @@ ud_event(uint32_t ev)
 			}
 		} else if (type == 2) { /* connect done */
 			uint32_t speed = dwc_rd(DSTS) & 7;
-			/* ep0 max packet: 64 at high/full speed (modify action) */
-			ud_epcmd(0, DEPCMD_SETEPCONFIG, (0u << 1) | (64u << 3) | (2u << 30),
+			ud.speed = speed;
+			ud.is_ss = (speed == 4 || speed == 5);
+			uint32_t ep0_mps = ud.is_ss ? 512u : 64u;
+			/* ep0 max packet: 512 at SuperSpeed, 64 at high/full speed (modify action) */
+			ud_epcmd(0, DEPCMD_SETEPCONFIG, (0u << 1) | (ep0_mps << 3) | (2u << 30),
 			    (1u << 8) | (1u << 10) | (0u << 25), 0);
-			ud_epcmd(1, DEPCMD_SETEPCONFIG, (0u << 1) | (64u << 3) | (2u << 30),
+			ud_epcmd(1, DEPCMD_SETEPCONFIG, (0u << 1) | (ep0_mps << 3) | (2u << 30),
 			    (1u << 8) | (1u << 10) | (1u << 25), 0);
-			printf("SWEET USB: connected, speed %u\n", speed);
+			printf("SWEET USB: connected, speed %u (%s, ep0 mps %u)\n", speed, ud_speed_str(speed), ep0_mps);
 		} else if (type == 0) {
 			uint32_t dsts = dwc_rd(DSTS);
 			ud_last_disc_dsts = dsts;
@@ -1864,7 +1934,8 @@ ud_soft_reattach(int mode)
 	ud.evt_pos = 0;
 
 	uint32_t dcfg = dwc_rd(DCFG) & ~(7u | (0x7fu << 3));
-	dwc_wr(DCFG, dcfg | 0);
+	uint32_t devspd = (!ud_cold_boot && ud_superspeed) ? 4u : 0u;
+	dwc_wr(DCFG, dcfg | devspd);
 	dwc_wr(DEVTEN, UD_DEVTEN_MASK);
 
 	if (ud_epcmd(0, DEPCMD_DEPSTARTCFG, 0, 0, 0) ||
@@ -2677,9 +2748,10 @@ sweet_usb_gadget_start(vm_offset_t dwc, bool cold_boot)
 	ud.evt_pos = 0;
 
 	printf("SWEET USB: step dcfg\n");
-	/* High speed, address 0 */
+	/* SuperSpeed (4, with HW fallback to HS) when SS PHY is active and ud_superspeed=1; else HS (0). */
 	uint32_t dcfg = dwc_rd(DCFG) & ~(7u | (0x7fu << 3));
-	dwc_wr(DCFG, dcfg | 0);
+	uint32_t devspd = (!cold_boot && ud_superspeed) ? 4u : 0u;
+	dwc_wr(DCFG, dcfg | devspd);
 	/* Events: disconnect, USB reset, connect done, wakeup, suspend, erratic error */
 	dwc_wr(DEVTEN, UD_DEVTEN_MASK);
 
