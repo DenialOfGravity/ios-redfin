@@ -5,27 +5,185 @@
 | State | todo |
 | Owner | unassigned |
 | Branch | `task/GPU-23` (worktree `~/wt/GPU-23`) |
-| Priority | - |
-| Value / complexity | ?/5 / ?/5 |
-| Phone use | none / light / heavy |
-| Owner needed | no |
+| Priority | tier 2 of 4 |
+| Value / complexity | 4/5 (no decode copy for every video frame and its 96 MB cache; reclaimable surface memory; surfaces behaving as iOS expects) / 4/5 |
+| Phone use | heavy (A/B benches, video playback, memory checks) |
+| Owner needed | One glance at video colours (Photos, Safari, Camera) after part 2. |
 | Depends on | nothing |
-| Related | - |
-| Kernel changes | commits on `task/GPU-23` in `xnu/src` |
+| Related | GPU-22 (folded in here as part 1a), GPU-16, GPU-18, DSP-12, DSP-13, DSP-14, MED-03, RES-01, SYS-06, `docs/learnings/iosurface.md` |
+| Kernel changes | commits on `task/GPU-23` in `xnu/src` (`iokit/Kernel/arm/SweetSurface.cpp`, `SweetSurfaceCoh.cpp`), plus `phone/hmetal/` |
 
 ## Problem
 
-(what is wrong or missing, with the evidence)
+The 2026-12-09 scan compared our `SweetSurface` driver and HakiosMetal with how iOS 16.7's `IOSurface.framework` calls
+the kernel. The selector and trap numbers below were read from the framework's binary (16.7 shared cache).
+
+### What already matches an iPhone (keep it)
+
+- **Lock and unlock.** Lock waits for GPU writes and honours `kIOSurfaceLockAvoidSync`. The seed moves at unlock after
+  a write and on GPU writes.
+- **Cache coherency.** `SweetSurfaceCoh` does it lazily: the whole surface is cleaned before the first GPU job after a
+  CPU write, and invalidated on the next lock after a GPU write.
+  - Apple's GPU is cache-coherent with the CPU; the A620 is not.
+  - The stock Pixel 5 device tree marks only the fastrpc compute contexts `dma-coherent`, not `kgsl-smmu`, so this is
+    the best available.
+  - Known cost: about 1-2 ms to clean an 11 MB screen surface after a CPU write.
+- **Display.** Direct scanout of surfaces, with UBWC on the screen surfaces.
+
+### Where we differ
+
+1. **Release traps (was GPU-22).** `_IOSurfaceClientRelease` calls trap 4 (detach) while holding its cache mutex and
+   trap 5 (release) after unlocking. `SweetSurface.cpp:2582-2583` treats both as release, so a lookup from another
+   thread between the two loses its fresh mapping. See `tasks/GPU-22.md` for the full analysis.
+2. **YCbCr surfaces are decoded into a copy.** HakiosMetal (`phone/hmetal/upstream/src/texture.cpp`,
+   `wrapSurfaceYcbcr` / `ycbcr_decode`; switches `HM_YCBCR*`) converts every `420v`/`420f`/P010 (`x420`/`xf20`)
+   surface into an RGBA texture with a compute pass. Draws sample that copy, and a 96 MB LRU keeps the copies.
+   - An iPhone's GPU samples two-plane 4:2:0 directly.
+   - Adreno 620 can read 8-bit NV12 as one two-plane texture in the texture unit: `FMT6_R8_G8B8_2PLANE_420_UNORM`
+     (0x8e, Mesa `a6xx_enums.xml`; Turnip uses it for `VK_FORMAT_G8_B8R8_2PLANE_420_UNORM`). The YCbCr-to-RGB matrix
+     then runs in the shader.
+   - A6xx has no 10-bit two-plane format. P010 can be read as two plane views (R16 for luma, RG16 for chroma) and
+     converted in the shader the same way.
+3. **Purgeable surfaces (selector 20, `IOSurfaceClientSetPurgeable`).** Accepted and ignored by the `default:` case,
+   and every surface stays wired (`sweet_surface_wired`). Callers seen in recent klogs: `WeatherPoster`,
+   `CollectionsPoster`. iOS discards volatile surfaces under memory pressure. We never do, and with no jetsam in this
+   kernel (RES-01) nothing else frees that memory.
+4. **Ownership (selector 21 `SetOwnership`, 44 `SetOwnershipIdentity`).** Ignored (caller seen: `GeneralMapsWidget`).
+   On iOS this charges surface memory to the owning task's footprint, which memory limits count.
+5. **Shared-event listeners (selectors 40/41, `IOSurfaceSharedEventAdd/RemoveListener`).** Ignored, though SpringBoard
+   registers listeners at every boot. Selector 39 (notify) and 42 (`SignalEvent`) are not implemented either, so a
+   listener is never woken.
+6. **`SetYCbCrMatrix` (selector 5).** Ignored, though backboardd calls it at every boot. The matrix probably still
+   arrives through the bulk attachments (selector 27, which we store). Unverified.
+7. **Others accepted and ignored**, called at boot, impact unknown:
+   - selector 32 `IOSurfaceGetGraphicsCommPageAddress` (SpringBoard, mediaserverd)
+   - selector 43 detach mode (backboardd; see learnings L2: the limits byte at +0x14)
+   - selectors 46/47 (mediaserverd, outlined callers)
+
+### Selector map (IOSurface.framework 16.7)
+
+| Selectors | Functions |
+|---|---|
+| 0 | create |
+| 4 | lookup |
+| 5 | SetYCbCrMatrix |
+| 6 / 7 | WrapClientImage / WrapClientMemory |
+| 9 / 10 / 11 | Set / Copy / Remove value |
+| 12 | BindAccel |
+| 13 | limits |
+| 17 / 18 | Set / Remove surface notify |
+| 19 | log |
+| 20 | SetPurgeable |
+| 21 | SetOwnership |
+| 22 | SetTiled |
+| 24 | SetTimestamp |
+| 25 | GetTileFormat |
+| 26 | CopyDataValueBytes |
+| 27 | SetBulkAttachments |
+| 31 | SetCompressedTileDataRegionMemoryUsedOfPlane |
+| 32 | GetGraphicsCommPageAddress |
+| 33 | SetIndexedTimestamp |
+| 34 / 35 | LookupFromMachPort / CreateMachPort |
+| 36-38, 45 | Accelerator custom filter |
+| 39 | SharedEvent notify listener |
+| 40 / 41 | SharedEvent add / remove listener |
+| 42 | SignalEvent |
+| 43 | detach mode |
+| 44 | SetOwnershipIdentity |
+| 50-52 | Set / Get / Clear data property |
+
+| Traps | Functions |
+|---|---|
+| 0 / 1 | use count increment / decrement |
+| 2 / 3 | lock / unlock |
+| 4 | release (detach) |
+| 5 | release, and undo of a failed create or lookup |
 
 ## Goal
 
+IOSurface behaves as iOS expects:
+- the release traps follow the detach/release protocol;
+- video surfaces are sampled in place instead of decoded into copies;
+- volatile surfaces can be discarded under memory pressure, and surface memory is charged to its owner;
+- shared-event listeners are woken;
+- every selector that iOS calls at boot is handled on purpose, not silently ignored.
+
 ## Steps
 
-1. 
+### Part 1: kernel (`SweetSurface.cpp`)
+
+a. **Release traps (GPU-22).** Trap 4 marks the client's reference detached. Trap 5 drops the detached reference
+   (else the live one). Lookups skip detached references.
+
+b. **Purgeable (selector 20).** Implement non-volatile / volatile / empty / keep-current, returning the old state.
+   - A volatile surface may be emptied under memory pressure only when no GPU job uses it (`gpuPending == 0`), it is not
+     locked, and it is not on a scanout slot. The GPU and CPU mappings must go with it.
+   - A later non-volatile request answers "empty" so the caller redraws.
+   - Hook the pressure path the kernel has (memorystatus / `VM_PRESSURE_EVENTS`; there is no jetsam).
+   - Count it in a `kern.sweet_surf_*` stat.
+
+c. **Ownership (selectors 21 and 44).** Charge the surface's memory to the given task's footprint
+   (`IOMemoryDescriptor::setOwnership` or the ledger tag XNU 8796 supports), and move it back when ownership changes
+   or the owner exits.
+
+d. **Shared events (selectors 39-42).**
+   - First find out from SpringBoard's oslog what its listener waits for.
+   - Implement the event object (value, listeners notified through their mach port), the CPU signal (42), and GPU
+     completion signalling if HakiosMetal's `MTLSharedEvent` goes through it.
+   - Reference: hakios-xnu-kernel `MiniIOSurface.cpp` (`MiniSharedEvent`, `methodEventAddListener` / `Notify`). That
+     is iOS 27's protocol; check the 16.7 argument layouts against the framework.
+
+e. **Selector 5 (`SetYCbCrMatrix`).** Store it in `s->ycbcrMatrix` like the bulk attachment, and check that video
+   colours match.
+
+f. **Selectors 32, 43, 46, 47.** Read what the framework expects from each answer. Implement it, or document why
+   zero is right, and record the result in `docs/learnings/iosurface.md`.
+
+### Part 2: HakiosMetal (`phone/hmetal/`)
+
+g. **NV12 (`420v`/`420f`).** Wrap the surface as one `FMT6_R8_G8B8_2PLANE_420_UNORM` texture (UBWC when the producer
+   wrote it compressed).
+   - At every sample site of such a texture, emit the YCbCr-to-RGB conversion in the shader: the matrix from the
+     surface's attachments, video or full range, chroma siting. Mesa's `nir_lower_tex` external-YUV options
+     (`lower_y_uv_external` and friends) are the model.
+   - The lowering becomes part of the pipeline's specialization key.
+
+h. **P010 (`x420`/`xf20`).** Two plane views (R16 luma, RG16 chroma), sampled and converted in the shader.
+
+i. **Keep the decode path as a fallback switch** (`HM_YCBCR=decode`). Drop the 96 MB decoded-copy LRU once the native
+   path is the default.
+
+j. **Tests.**
+   - Host tests in `upstream/tests` (sample a known NV12 and P010 pattern, compare with the decode path, max error 1-2 LSB).
+   - Mosaic gate.
+   - `ir3sweep` over CoreAnimation's video shaders.
+
+### Part 3: phone checks
+
+k. Photos video and 4K playback, Safari video, Camera viewfinder, HDR10 in QuickLook (DSP-12/13/14 paths):
+   - GPU ms per frame and dropped frames against main;
+   - pool memory (`SWEET MTL ... holds N MB`);
+   - owner glance at colours.
+l. Memory: open the poster gallery and widgets, then apply pressure (RES-01 step 4). Volatile surfaces get emptied, the
+   wired surface total drops, nothing redraws wrong.
+m. 10-minute smoke test, no new CRASH lines; `kern.sweet_surf_coh` stats unchanged or better.
 
 ## Done when
 
+- Release traps fixed.
+- NV12 and P010 surfaces sampled in place by default: no decode pass, no LRU; same or better fps; colours confirmed.
+- Purgeable and ownership work and are visible in stats and footprints.
+- SpringBoard's shared-event listeners are woken.
+- Every boot-time selector is either implemented or documented as answered on purpose.
+- Merged with switches defaulted on.
+
 ## Stop and report if
+
+- Colour or chroma-siting differences against the decode path that the owner can see.
+- Any surface emptied while the GPU, the display or a lock still uses it.
+- New backboardd, SpringBoard or mediaserverd crashes in `IOSurfaceClient*` or CoreAnimation.
+- The NV12 texture format refuses UBWC-compressed producers (Venus output) where the decode path handled them; keep
+  decode for those and report.
 
 ## Result log
 
