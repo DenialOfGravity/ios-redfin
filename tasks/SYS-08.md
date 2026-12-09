@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| State | todo |
+| State | done |
 | Owner | unassigned |
 | Branch | `task/SYS-08` (worktree `~/wt/SYS-08`) |
 | Priority | tier 2 of 4 |
@@ -51,3 +51,4 @@
 ## Result log
 
 - **2026-12-08:** Task filed after USB (`192.168.7.2`) dropped silently at 16:33 (`resets=0`, `rearms=0`, `stuck=0`, absent from Windows `usbipd list` even after hub restarts) while phone remained healthy on Wi-Fi.
+- 2026-12-09 09:24 SYS-08/gemini [rsys08b (8CA1BDE7)]: merged to main: Phase 1 cold-boot DWC3/GCC/femto-PHY power-on (PM8150 L5A/L12A/L2A via sweet_rpmh, USB30_PRIM GDSC, master/mock-utmi/phy-aux RCGs + 8 CBCRs, GCC_QUSB2PHY_PRIM_BCR 0x12000, QSCRATCH UTMI clock select, core+PHY reset, GCTL/GUSB2PHYCFG device-mode init; verified via rsys08b-cold sweetusb=3 GDSC 0x5022f001->0xf822f000 in 10 us, cold=1 cfg=1 alt=1 up=1 spd=HS lnk=U0/L0); Phase 2 remote soft-reattach kern.sweet_usb_reattach (1=RunStop+CSFTRST+EP0, 2=+hsphy, 3=+BCR) and diagnostics kern.sweet_usb_state + DEVTEN suspend/resume/erratic tracking (verified modes 1 & 2 over Wi-Fi 192.168.0.238 with clean re-enumeration on 192.168.7.2, reatt=2 rearm=2 stuck=0); normal rsys08b (sweetusb=2) verified (metal all on hm, panic 0, Wi-Fi 0% loss, display awake, batt 4427mV +74mA). Phase 3 audit: HS suspend/resume/erratic events now tracked; remaining large features scoped for future tasks: (a) USB 3.x SuperSpeed (needs QMP SS PHY + Type-C lane orientation from PM7250B), (b) composite/usbmuxd/Lockdown/AFC gadget (needs multi-interface descriptors + userspace usbmuxd bridge), (c) USB-C DRD/OTG host mode for audio/HID/storage (needs xHCI host controller + PM7250B VBUS source control coordinated with PWR-04).
