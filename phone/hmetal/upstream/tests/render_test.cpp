@@ -35,6 +35,7 @@
 #include "fixtures/tri_tex_fs_air.hpp"
 #include "fixtures/tri_lut_fs_bc.hpp"
 #include "fixtures/p010_rb_vs_bc.hpp"
+#include "fixtures/tri_color_vs_bc.hpp"
 #include "fixtures/xr_rb_fs_bc.hpp"
 #include "fixtures/tri_null_fs_air.hpp"
 #include "fixtures/tri_mrt_fs_air.hpp"
@@ -9383,7 +9384,7 @@ TEST(dsp14_gamma_lut_draw_binds_buffer_as_256x256_r16uint_texture) {
     if (!hasCompiler()) return;
     Rig r;
     std::string why;
-    std::shared_ptr<CompiledStage> vs = compileStage(kernels::p010_rb_vs_bc, sizeof kernels::p010_rb_vs_bc, &why);
+    std::shared_ptr<CompiledStage> vs = compileStage(kernels::tri_color_vs_bc, sizeof kernels::tri_color_vs_bc, &why);
     std::shared_ptr<CompiledStage> fs = compileStage(kernels::tri_lut_fs_bc, sizeof kernels::tri_lut_fs_bc, &why, {}, 2u);
     CHECK(vs != nullptr && fs != nullptr);
     if (vs == nullptr || fs == nullptr) return;

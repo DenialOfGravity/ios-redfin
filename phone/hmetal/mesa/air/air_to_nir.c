@@ -2618,8 +2618,13 @@ translate_input(struct air_ctx *c, const struct air_md *node, unsigned *next_var
          var->data.interpolation = INTERP_MODE_SMOOTH;
       var->data.centroid = md_key(node, "air.centroid") >= 0;
       var->data.sample = md_key(node, "air.sample") >= 0;
-      if (c->nir->info.stage == MESA_SHADER_FRAGMENT)
-         add_varying(c, name, slot, air_nir_components(t), node);
+      if (c->nir->info.stage == MESA_SHADER_FRAGMENT) {
+         int fi = md_key(node, "air.fragment_input");
+         const char *vname = fi >= 0 ? md_str(node, fi + 1) : NULL;
+         if (vname && !strncmp(vname, "air.", 4))
+            vname = NULL;
+         add_varying(c, vname ? vname : name, slot, air_nir_components(t), node);
+      }
       nir_def *loaded = nir_load_var(&c->b, var);
       if (io_is_boolean(t))
          loaded = nir_ine_imm(&c->b, loaded, 0);   /* see io_is_boolean */
@@ -2913,6 +2918,27 @@ translate_binop(struct air_ctx *c, const struct air_inst *in)
    return true;
 }
 
+static struct air_val *
+bitcast_ptr(struct air_ctx *c, struct air_val *v, const struct air_type *elem)
+{
+   if (!v)
+      return NULL;
+   if (v->kind == AIR_VAL_PTR) {
+      struct air_ptr p = v->ptr;
+      p.pointee = elem;
+      return air_val_ptr(c, p);
+   }
+   if (v->kind == AIR_VAL_PTR_SELECT) {
+      struct air_val *a = bitcast_ptr(c, v->elems[0], elem);
+      struct air_val *b = bitcast_ptr(c, v->elems[1], elem);
+      if (!a || !b)
+         return NULL;
+      return air_val_ptr_select(c, v->def, a, b);
+   }
+   air_error(c, "instruction: a bitcast of something that is not a pointer");
+   return NULL;
+}
+
 static bool
 translate_cast(struct air_ctx *c, const struct air_inst *in)
 {
@@ -2920,12 +2946,10 @@ translate_cast(struct air_ctx *c, const struct air_inst *in)
    const struct air_type *st = in->operands[0]->type;
 
    if (in->sub == AIR_CAST_BITCAST && dt->kind == AIR_TYPE_POINTER) {
-      struct air_val *v = air_get(c, in->operands[0]);
-      if (!v || v->kind != AIR_VAL_PTR)
-         return air_error(c, "instruction: a bitcast of something that is not a pointer");
-      struct air_ptr p = v->ptr;
-      p.pointee = dt->elem;
-      air_set(c, &in->base, air_val_ptr(c, p));
+      struct air_val *v = bitcast_ptr(c, air_get(c, in->operands[0]), dt->elem);
+      if (!v)
+         return false;
+      air_set(c, &in->base, v);
       return true;
    }
 
@@ -5478,6 +5502,66 @@ resolve_pointer_phi(struct air_ctx *c, const struct air_inst *in, const bool *li
 }
 
 static bool
+phi_type_leaves(struct air_ctx *c, const struct air_type *t,
+                const struct air_type **out, unsigned *n)
+{
+   if (!t)
+      return air_error(c, "instruction: a phi of no type");
+   if (t->kind == AIR_TYPE_STRUCT || t->kind == AIR_TYPE_ARRAY) {
+      unsigned count = t->kind == AIR_TYPE_STRUCT ? t->num_members
+                                                  : (unsigned)MIN2(t->count, UINT_MAX);
+      for (unsigned i = 0; i < count; i++) {
+         const struct air_type *et = t->kind == AIR_TYPE_STRUCT ? t->members[i] : t->elem;
+         if (!phi_type_leaves(c, et, out, n))
+            return false;
+      }
+      return true;
+   }
+   if (t->kind != AIR_TYPE_VECTOR && t->kind != AIR_TYPE_INT && !air_type_is_float(t))
+      return air_error(c, "instruction: a phi of %s inside an aggregate, which NIR has no register for",
+                       t->kind == AIR_TYPE_POINTER ? "a pointer" : "a type of no size");
+   if (!air_nir_vec_valid(air_nir_components(t)))
+      return air_error(c, "instruction: a phi of a %u-component vector inside an aggregate",
+                       air_nir_components(t));
+   if (*n >= AIR_MAX_ARG_LEAVES)
+      return air_error(c, "instruction: a phi of an aggregate of more than %u numbers",
+                       AIR_MAX_ARG_LEAVES);
+   if (out)
+      out[*n] = t;
+   (*n)++;
+   return true;
+}
+
+static bool
+phi_val_leaves(struct air_ctx *c, const struct air_type *t, struct air_val *v,
+               nir_def **out, unsigned *n)
+{
+   if (t->kind == AIR_TYPE_STRUCT || t->kind == AIR_TYPE_ARRAY) {
+      if (v && v->kind != AIR_VAL_AGG)
+         return air_error(c, "instruction: a phi operand that is not an aggregate");
+      unsigned count = t->kind == AIR_TYPE_STRUCT ? t->num_members
+                                                  : (unsigned)MIN2(t->count, UINT_MAX);
+      for (unsigned i = 0; i < count; i++) {
+         const struct air_type *et = t->kind == AIR_TYPE_STRUCT ? t->members[i] : t->elem;
+         if (!phi_val_leaves(c, et, v && i < v->num_elems ? v->elems[i] : NULL, out, n))
+            return false;
+      }
+      return true;
+   }
+   if (*n >= AIR_MAX_ARG_LEAVES)
+      return air_error(c, "instruction: a phi of an aggregate of more than %u numbers",
+                       AIR_MAX_ARG_LEAVES);
+   if (!v) {
+      out[(*n)++] = nir_undef(&c->b, air_nir_components(t), air_narrow_bits(c, t));
+      return !c->error[0];
+   }
+   if (v->kind != AIR_VAL_SSA || !v->def)
+      return air_error(c, "instruction: a phi operand leaf that is not a number");
+   out[(*n)++] = v->def;
+   return true;
+}
+
+static bool
 translate_body(struct air_ctx *c)
 {
    const struct air_function *f = c->fn;
@@ -5505,11 +5589,29 @@ translate_body(struct air_ctx *c)
           * "a returned struct that was never built" -- true of the module, and
           * not what is wrong with it.
           */
+         /* A phi of a value-only AGGREGATE (e.g. `{ <4 x half>, i8 }` returned
+          * by two conditional `air.sample_texture_*` branches in Google Maps'
+          * `breadcrumbFragmentShader`): decompose into one NIR register per
+          * scalar/vector leaf and rebuild the aggregate tree at the phi header.
+          * Aggregates holding pointers or >AIR_MAX_ARG_LEAVES leaves are still
+          * cleanly refused by phi_type_leaves.
+          */
          if (in->base.type->kind == AIR_TYPE_STRUCT ||
-             in->base.type->kind == AIR_TYPE_ARRAY)
-            return air_error(c, "instruction: a phi of %s, which NIR has no register for",
-                             in->base.type->kind == AIR_TYPE_STRUCT ? "a struct"
-                                                                    : "an array");
+             in->base.type->kind == AIR_TYPE_ARRAY) {
+            const struct air_type *leaves[AIR_MAX_ARG_LEAVES];
+            unsigned nleaves = 0;
+            if (!phi_type_leaves(c, in->base.type, leaves, &nleaves))
+               return false;
+            nir_def **regs = rzalloc_array(c->mem_ctx, nir_def *, MAX2(nleaves, 1));
+            for (unsigned li = 0; li < nleaves; li++) {
+               regs[li] = nir_decl_reg(&entry, air_nir_components(leaves[li]),
+                                       air_narrow_bits(c, leaves[li]), 0);
+               if (c->error[0])
+                  return false;
+            }
+            _mesa_hash_table_insert(c->phi_regs, in, regs);
+            continue;
+         }
          /* A phi of a width NIR has no register for is exact: the register
           * is the next width up and a phi only COPIES, so a canonical value
           * in is a canonical value out (narrow_int_bits). What may be done
@@ -5589,6 +5691,22 @@ translate_body(struct air_ctx *c)
             continue;
          }
          struct hash_entry *e = _mesa_hash_table_search(c->phi_regs, in);
+         if (in->base.type->kind == AIR_TYPE_STRUCT ||
+             in->base.type->kind == AIR_TYPE_ARRAY) {
+            unsigned nleaves = 0;
+            if (!phi_type_leaves(c, in->base.type, NULL, &nleaves))
+               return false;
+            nir_def **regs = e->data;
+            nir_def *defs[AIR_MAX_ARG_LEAVES];
+            for (unsigned li = 0; li < nleaves; li++)
+               defs[li] = nir_load_reg(&c->b, regs[li]);
+            unsigned idx = 0;
+            struct air_val *agg = val_from_leaves(c, in->base.type, defs, &idx);
+            if (!agg || idx != nleaves)
+               return air_error(c, "instruction: aggregate phi leaf count mismatch");
+            air_set(c, &in->base, agg);
+            continue;
+         }
          air_set(c, &in->base,
                  air_val_ssa(c, nir_load_reg(&c->b, e->data)));
       }
@@ -5791,6 +5909,21 @@ translate_body(struct air_ctx *c)
             if (!ce)
                continue; /* an edge from a block the entry cannot reach */
             c->b.cursor = *(nir_cursor *)ce->data;
+            if (in->base.type->kind == AIR_TYPE_STRUCT ||
+                in->base.type->kind == AIR_TYPE_ARRAY) {
+               struct air_val *ov = air_get(c, in->operands[k]);
+               if (!ov)
+                  return false;
+               nir_def *defs[AIR_MAX_ARG_LEAVES];
+               unsigned nleaves = 0;
+               if (!phi_val_leaves(c, in->base.type, ov, defs, &nleaves))
+                  return false;
+               nir_def **regs = re->data;
+               for (unsigned li = 0; li < nleaves; li++)
+                  nir_store_reg(&c->b, defs[li], regs[li]);
+               *(nir_cursor *)ce->data = c->b.cursor;
+               continue;
+            }
             nir_def *val;
             if (in->base.type->kind == AIR_TYPE_POINTER && undef_operand(in->operands[k]))
                continue;   /* the register holds whatever it held: undef over this edge */
