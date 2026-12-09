@@ -995,12 +995,13 @@ sweet_rpmh_vreg_enable(const char *res, unsigned mv)
 	/* Board-specific helper: do not apply PMIC5-LDO policy to arbitrary resources. */
 	/* Redmi touch L11C; flame touch L14A (DVDD) and L17A (AVDD), DT ranges;
 	 * redfin touch AVDD L17A fixed at 3304 mV (lito-redfin-touch.dtsi). */
-	/* USB femto HS PHY (lito-usb.dtsi): L5A 0.88V vdd, L12A 1.8V vdda18, L2A 3.072V vdda33. */
+	/* USB femto HS PHY (lito-usb.dtsi): L5A 0.88V vdd, L12A 1.8V vdda18, L2A 3.072V vdda33; QMP SS PHY: L9A 1.2V. */
 	bool ok = res && ((!strcmp(res, "ldoc11") && mv >= 2950 && mv <= 3400) ||
 	    (!strcmp(res, "ldoa14") && mv >= 1800 && mv <= 1840) ||
 	    (!strcmp(res, "ldoa17") && ((mv >= 2856 && mv <= 3008) || mv == 3304)) ||
 	    (!strcmp(res, "ldoa2") && mv >= 3050 && mv <= 3304) ||
 	    (!strcmp(res, "ldoa5") && mv >= 800 && mv <= 925) ||
+	    (!strcmp(res, "ldoa9") && mv >= 1152 && mv <= 1320) ||
 	    (!strcmp(res, "ldoa12") && mv >= 1704 && mv <= 1800));
 	if (!ok) {
 		printf("SWEET RPMH: %s %u mV is not an allowed rail\n", res ? res : "?", mv);
