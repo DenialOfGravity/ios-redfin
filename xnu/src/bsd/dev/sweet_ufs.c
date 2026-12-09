@@ -1263,7 +1263,6 @@ sweet_rpmb_xfer_kern(uint32_t op, uint32_t nf, uint32_t rwc, const uint8_t *in_f
 	}
 	ufs_lun_ovr = 0;
 	ufs_quiet = false;
-	lck_mtx_unlock(&sweet_ufs_lock);
 
 	rpmb.ops++;
 	if (op == 1) {
@@ -1282,6 +1281,7 @@ sweet_rpmb_xfer_kern(uint32_t op, uint32_t nf, uint32_t rwc, const uint8_t *in_f
 		rpmb.last_counter = wc;
 		rpmb.have_counter = true;
 	}
+	lck_mtx_unlock(&sweet_ufs_lock);
 	return 0;
 }
 

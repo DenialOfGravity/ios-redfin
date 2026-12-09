@@ -2875,16 +2875,20 @@ SweetMesaBridgeUserClient::externalMethod(uint32_t selector, IOExternalMethodArg
 extern "C" {
 void sweet_mesa_kbackend_attach(void);
 void sweet_mesa_kbackend_detach(void);
+void sweet_mesa_kbackend_wake(void);
 int sweet_mesa_kbackend_wait(uint32_t *seq, uint32_t *cmd, uint8_t *data, uint32_t *len, uint32_t cap, uint32_t timeout_ms);
 int sweet_mesa_kbackend_reply(uint32_t seq, int32_t status, const uint8_t *data, uint32_t len);
 int sweet_mesa_kbackend_event(uint32_t subtype, const uint8_t *data, uint32_t len);
 uint32_t sweet_mesa_kbackend_flags(void);
 }
 
+static bool gKBackendWake = false;
+
 void
 sweet_mesa_kbackend_attach(void)
 {
 	IOLockLock(gM);
+	gKBackendWake = false;
 	gBridgeClients++;
 	bool first = gBridgeClients == 1;
 	IOLockWakeup(gM, &gEvBridge, false);
@@ -2898,9 +2902,19 @@ sweet_mesa_kbackend_attach(void)
 }
 
 void
+sweet_mesa_kbackend_wake(void)
+{
+	IOLockLock(gM);
+	gKBackendWake = true;
+	IOLockWakeup(gM, &gEvQueued, false);
+	IOLockUnlock(gM);
+}
+
+void
 sweet_mesa_kbackend_detach(void)
 {
 	IOLockLock(gM);
+	gKBackendWake = false;
 	if (gBridgeClients == 1) {
 		gPHead = gPCount = 0;
 	}
@@ -2920,11 +2934,21 @@ sweet_mesa_kbackend_wait(uint32_t *seq, uint32_t *cmd, uint8_t *data, uint32_t *
 	uint64_t dl = deadline_ms(timeout_ms > 60000 ? 60000 : timeout_ms);
 	IOLockLock(gM);
 	while (slot.state != SLOT_QUEUED && gPCount == 0) {
+		if (gKBackendWake) {
+			gKBackendWake = false;
+			IOLockUnlock(gM);
+			return EINTR;
+		}
 		if (timeout_ms == 0) {
 			IOLockUnlock(gM);
 			return ETIMEDOUT;
 		}
 		wait_result_t wr = IOLockSleepDeadline(gM, &gEvQueued, dl, THREAD_ABORTSAFE);
+		if (gKBackendWake) {
+			gKBackendWake = false;
+			IOLockUnlock(gM);
+			return EINTR;
+		}
 		if (wr != THREAD_AWAKENED && slot.state != SLOT_QUEUED && gPCount == 0) {
 			IOLockUnlock(gM);
 			return wr == THREAD_INTERRUPTED ? EINTR : ETIMEDOUT;

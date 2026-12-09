@@ -34,6 +34,7 @@ extern int sweet_fpc_wait_edge_kern(int ms);
 /* SweetMesa.cpp in-kernel backend hooks */
 extern void sweet_mesa_kbackend_attach(void);
 extern void sweet_mesa_kbackend_detach(void);
+extern void sweet_mesa_kbackend_wake(void);
 extern int sweet_mesa_kbackend_wait(uint32_t *seq, uint32_t *cmd, uint8_t *data, uint32_t *len, uint32_t cap, uint32_t timeout_ms);
 extern int sweet_mesa_kbackend_reply(uint32_t seq, int32_t status, const uint8_t *data, uint32_t len);
 extern int sweet_mesa_kbackend_event(uint32_t subtype, const uint8_t *data, uint32_t len);
@@ -210,18 +211,19 @@ static LCK_MTX_DECLARE(st_mx, &kfpcd_grp);
 
 static int g_qsee_kernel = 1;       /* kern.sweet_qsee_kernel (default 1; boot-arg sweetqseekernel=0 pins off) */
 static int g_qsee_pinned;
-static int g_running, g_stop, g_attached;
+static int g_running, g_stop, g_attached, g_threads_alive;
 static uint32_t g_appid;
 static int g_ta_resident, g_sensor_ok;
 
 static struct {
 	int op, running;
 	uint32_t gen, evseq, gid;
-	int finger_on, wakedet, fdet, prematch, prematched, extend;
+	int finger_on, wakedet, fdet, prematch, prematched, pm_have, extend;
 	uint32_t up_seq, pm_up;
 	int held_image;
 	uint64_t held_at;
 	uint32_t ids[5], nids;
+	uint32_t pre_ids[5], pre_n;
 	int ids_valid;
 	uint64_t dbid;
 	int dbid_valid;
@@ -290,7 +292,10 @@ ev_send2(unsigned code, int32_t status, uint32_t fid, int32_t score, uint32_t re
 static void
 ev_send(unsigned code, int32_t status, uint32_t fid, int32_t score, uint32_t remaining, uint32_t samples, uint32_t flags)
 {
-	ev_send2(code, status, fid, score, remaining, samples, flags, (uint32_t)S.op, 0, 0);
+	lck_mtx_lock(&st_mx);
+	uint32_t op = (uint32_t)S.op;
+	lck_mtx_unlock(&st_mx);
+	ev_send2(code, status, fid, score, remaining, samples, flags, op, 0, 0);
 }
 
 /* ---- TA helpers (caller holds ta_mx) ---- */
@@ -379,13 +384,15 @@ fpcd_verify_hat(void)
 {
 	uint8_t hat[QSEE_HAT_LEN] = { 0 };
 	int32_t st = 0;
+	uint64_t ch = g_auth_challenge;
+	g_auth_challenge = 0;
 	if (sweet_qsee_fpc_get_auth_result(g_appid, hat, &st) != 0 || st != 0) {
 		return FPCD_HAT_NONE;
 	}
 	struct qsee_hat_info hi;
 	sweet_qsee_hat_parse(hat, &hi);
 	bzero(hat, sizeof(hat));
-	if (hi.version != 0 || hi.authenticator_type != 2 || hi.challenge != g_auth_challenge) {
+	if (hi.version != 0 || hi.authenticator_type != 2 || hi.challenge != ch) {
 		return FPCD_HAT_BAD;
 	}
 	/* Same policy as sweetfpcd built-in "none" verifier (kern.sweet_mesa_match=2 accepts unverified HAT) */
@@ -459,7 +466,17 @@ static int cap_stop(void *c) { return cancelled(((struct capctx *)c)->gen); }
 static void cap_lock(void *c) { (void)c; lck_mtx_lock(&ta_mx); }
 static void cap_unlock(void *c) { (void)c; lck_mtx_unlock(&ta_mx); }
 static void cap_wake(void *c, long ms) { (void)c; if (ms > FPC_EARLY_WAKE_MS) finger_set(1); }
-static void cap_idle(void *c, long ms) { (void)c; if (ms >= 150) finger_set(0); }
+static int cap_idle(void *c, long ms)
+{
+	(void)c;
+	if (ms >= 120) {
+		finger_set(0);
+	}
+	lck_mtx_lock(&st_mx);
+	int on = S.finger_on;
+	lck_mtx_unlock(&st_mx);
+	return on;
+}
 static void cap_retry(void *c, int32_t st4) {
 	(void)c;
 	lck_mtx_lock(&st_mx);
@@ -477,13 +494,13 @@ capture_once(uint32_t gen, int32_t *st4, long deadline_ms)
 	struct fpc_hal_cb cb;
 	bzero(&cb, sizeof(cb));
 	cb.ctx = &ctx;
-	cb.slice_ms = 150;
+	cb.slice_ms = 50;
 	cb.cap3_ms = 0;
 	lck_mtx_lock(&st_mx);
 	if (S.wakedet && S.op == OP_DETECT && S.gen == gen) {
-		cb.edge_ms = S.finger_on ? 150 : 2000;
+		cb.edge_ms = 2000;
 	} else {
-		cb.edge_ms = 150;
+		cb.edge_ms = 500;
 	}
 	lck_mtx_unlock(&st_mx);
 	cb.stop = cap_stop;
@@ -547,6 +564,7 @@ run_enrol(uint32_t gen)
 		int same_touch = have_last && S.up_seq == last_up;
 		lck_mtx_unlock(&st_mx);
 		if (same_touch) {
+			sleep_ms(40);
 			continue;
 		}
 
@@ -570,10 +588,31 @@ run_enrol(uint32_t gen)
 			uint32_t fid = rd_u32(ed + 0xc);
 			ids_refresh();
 			dbid_refresh();
-			lck_mtx_unlock(&ta_mx);
 			if (er || endst) {
-				ev_send(FPCD_EV_ENROL_FAILED, endst == -1 ? FPCD_E_NOTAUTH : endst, fid, 0, 0, samples,
-				    endst == -1 ? FPCD_EF_END_UNAUTH : 0);
+				/* Remove any stray unauthorised template left behind by the TA */
+				uint32_t stray[5] = { 0 }, ns = 0;
+				lck_mtx_lock(&st_mx);
+				for (uint32_t i = 0; i < S.nids && i < 5; i++) {
+					int old = 0;
+					for (uint32_t j = 0; j < S.pre_n && j < 5; j++) {
+						if (S.pre_ids[j] == S.ids[i]) old = 1;
+					}
+					if (!old) stray[ns++] = S.ids[i];
+				}
+				lck_mtx_unlock(&st_mx);
+				for (uint32_t i = 0; i < ns; i++) {
+					(void)sweet_qsee_fpc_delete(g_appid, stray[i]);
+				}
+				if (ns) {
+					ids_refresh();
+					dbid_refresh();
+				}
+			}
+			lck_mtx_unlock(&ta_mx);
+			if (er || endst || !fid) {
+				ev_send(FPCD_EV_ENROL_FAILED, endst == -1 ? FPCD_E_NOTAUTH : (endst ? endst : FPCD_E_IO),
+				    0, 0, 0, samples, endst == -1 ? FPCD_EF_END_UNAUTH : 0);
+				ev_send(FPCD_EV_TEMPLATES, 0, 0, 0, 0, 0, 0);
 			} else {
 				ev_send2(FPCD_EV_ENROL_DONE, 0, fid, 0, 0, samples, 0, OP_ENROL, 100, 0);
 				ev_send(FPCD_EV_TEMPLATES, 0, fid, 0, 0, 0, 0);
@@ -596,8 +635,8 @@ run_enrol(uint32_t gen)
 static void
 run_match(uint32_t gen)
 {
-	uint32_t attempts = 0, last_up = 0;
-	int have_last = 0;
+	uint32_t attempts = 0, last_up = 0, io_touch = 0;
+	int have_last = 0, io_retries = 0;
 
 	lck_mtx_lock(&st_mx);
 	int ext = S.extend;
@@ -625,9 +664,15 @@ run_match(uint32_t gen)
 		}
 
 		lck_mtx_lock(&st_mx);
-		int same_touch = have_last && S.up_seq == last_up;
+		uint32_t up_now = S.up_seq;
+		int same_touch = have_last && up_now == last_up;
 		lck_mtx_unlock(&st_mx);
+		if (up_now != io_touch) {
+			io_touch = up_now;
+			io_retries = 0;
+		}
 		if (same_touch) {
+			sleep_ms(40);
 			continue;
 		}
 
@@ -643,29 +688,41 @@ run_match(uint32_t gen)
 			int32_t score = (int32_t)rd_u32(d + 0x20);
 			int is_match = (!r && ist == 0 && (tres != 0 || fid != 0));
 			int32_t hat = is_match ? fpcd_verify_hat() : FPCD_HAT_NONE;
-			int tpl_upd = (!r && ist >= 0) ? bio_update_template() : 0;
+			g_auth_challenge = 0;
 			lck_mtx_unlock(&ta_mx);
 
 			if (r) { ev_send(FPCD_EV_ERROR, r, 0, 0, 0, attempts, 0); return; }
-			if (ist == -6 && reident_left > 0) {
+			if (ist == -6 && reident_left > 0 && !cancelled(gen)) {
 				reident_left--;
 				continue;
 			}
+			if (ist == -6 && io_retries < 2 && !cancelled(gen)) {
+				io_retries++;
+				sleep_ms(80);
+				break; /* re-capture without counting as a failed attempt */
+			}
 			attempts++;
-			if (ist == 0 && tres == 0 && fid == 0 && !ext) {
+			if (ist == 0 && tres == 0 && fid == 0) {
 				/* TA no-match (status 0, result 0, fid 0): keep MatchMode running for next touch after lift */
 				lck_mtx_lock(&st_mx);
 				S.nomatches++;
 				last_up = S.up_seq;
 				lck_mtx_unlock(&st_mx);
 				have_last = 1;
-				if (tpl_upd) ev_send(FPCD_EV_TEMPLATES, 0, 0, 0, 0, 0, 0);
 				ev_send2(FPCD_EV_NOMATCH, 0, 0, score, 0, attempts, 0, OP_MATCH, 0, 0);
+				lck_mtx_lock(&ta_mx);
+				int tpl_upd = bio_update_template();
+				lck_mtx_unlock(&ta_mx);
+				if (tpl_upd) ev_send(FPCD_EV_TEMPLATES, 0, 0, 0, 0, 0, 0);
 				break;
 			}
 			if (ist == 0) {
-				if (tpl_upd) ev_send(FPCD_EV_TEMPLATES, 0, fid, 0, 0, 0, 0);
 				match_deliver_as(FPCD_EV_MATCH, 0, fid, score, attempts, hat);
+				/* Update template AFTER delivering match so unlock latency is not delayed */
+				lck_mtx_lock(&ta_mx);
+				int tpl_upd = bio_update_template();
+				lck_mtx_unlock(&ta_mx);
+				if (tpl_upd) ev_send(FPCD_EV_TEMPLATES, 0, fid, 0, 0, 0, 0);
 				if (!ext) return;
 				/* Extend-enrolment (Settings phase 2): keep matching one result per touch until Cancel */
 				lck_mtx_lock(&st_mx);
@@ -680,6 +737,12 @@ run_match(uint32_t gen)
 			lck_mtx_unlock(&st_mx);
 			have_last = 1;
 			ev_send2(FPCD_EV_NOMATCH, ist, fid, score, 0, attempts, 0, OP_MATCH, 0, 0);
+			if (ist > 0) {
+				lck_mtx_lock(&ta_mx);
+				int tpl_upd = bio_update_template();
+				lck_mtx_unlock(&ta_mx);
+				if (tpl_upd) ev_send(FPCD_EV_TEMPLATES, 0, 0, 0, 0, 0, 0);
+			}
 			break;
 		}
 	}
@@ -688,27 +751,49 @@ run_match(uint32_t gen)
 static void
 prematch_attempt(uint32_t gen)
 {
-	uint8_t d[FPC_SENSOR_LEN] = { 0 };
-	int32_t ist = 0;
-	lck_mtx_lock(&ta_mx);
-	auth_challenge_set();
-	int r = sweet_qsee_fpc_bio(g_appid, d, 3, &ist);
-	uint32_t fid = rd_u32(d + 0xc);
-	uint32_t cov = rd_u32(d + 0x10);
-	uint32_t tres = rd_u32(d + 0x1c);
-	int32_t score = (int32_t)rd_u32(d + 0x20);
-	int is_match = (!r && ist == 0 && (tres != 0 || fid != 0));
-	int32_t hat = is_match ? fpcd_verify_hat() : FPCD_HAT_NONE;
-	int tpl_upd = (!r && ist >= 0) ? bio_update_template() : 0;
-	lck_mtx_unlock(&ta_mx);
-	if (r || cancelled(gen)) return;
-	if (is_match) {
-		lck_mtx_lock(&st_mx); S.pm_up = S.up_seq; lck_mtx_unlock(&st_mx);
-		if (tpl_upd) ev_send(FPCD_EV_TEMPLATES, 0, fid, 0, 0, 0, 0);
-		match_deliver_as(FPCD_EV_PREMATCH, 0, fid, score, 1, hat);
-	} else if (cov >= 50) {
-		lck_mtx_lock(&st_mx); S.nomatches++; lck_mtx_unlock(&st_mx);
-		ev_send2(FPCD_EV_PREMATCH_NOMATCH, ist, fid, score, 0, cov, 0, OP_DETECT, 0, 0);
+	lck_mtx_lock(&st_mx);
+	uint32_t up = S.up_seq;
+	int same = S.pm_have && S.pm_up == up;
+	lck_mtx_unlock(&st_mx);
+	if (same) {
+		sleep_ms(40);
+		return;
+	}
+	for (int pass = 0; pass < 2 && !cancelled(gen); pass++) {
+		uint8_t d[FPC_SENSOR_LEN] = { 0 };
+		int32_t ist = 0;
+		lck_mtx_lock(&ta_mx);
+		auth_challenge_set();
+		int r = sweet_qsee_fpc_bio(g_appid, d, 3, &ist);
+		uint32_t fid = rd_u32(d + 0xc);
+		uint32_t cov = rd_u32(d + 0x10);
+		uint32_t tres = rd_u32(d + 0x1c);
+		int32_t score = (int32_t)rd_u32(d + 0x20);
+		int is_match = (!r && ist == 0 && (tres != 0 || fid != 0));
+		int32_t hat = is_match ? fpcd_verify_hat() : FPCD_HAT_NONE;
+		g_auth_challenge = 0;
+		lck_mtx_unlock(&ta_mx);
+		if (r || cancelled(gen)) return;
+		if (ist == -6 && pass == 0) {
+			continue;
+		}
+		lck_mtx_lock(&st_mx);
+		S.pm_have = 1;
+		S.pm_up = up;
+		lck_mtx_unlock(&st_mx);
+		if (is_match) {
+			match_deliver_as(FPCD_EV_PREMATCH, 0, fid, score, 1, hat);
+		} else if (ist == 0 && cov >= 50) {
+			lck_mtx_lock(&st_mx); S.nomatches++; lck_mtx_unlock(&st_mx);
+			ev_send2(FPCD_EV_PREMATCH_NOMATCH, 0, 0, score, 0, cov, 0, OP_DETECT, 0, 0);
+		}
+		if (ist >= 0) {
+			lck_mtx_lock(&ta_mx);
+			int tpl_upd = bio_update_template();
+			lck_mtx_unlock(&ta_mx);
+			if (tpl_upd) ev_send(FPCD_EV_TEMPLATES, 0, fid, 0, 0, 0, 0);
+		}
+		break;
 	}
 }
 
@@ -718,20 +803,32 @@ run_detect(uint32_t gen)
 	while (!cancelled(gen)) {
 		int32_t st4 = 0;
 		lck_mtx_lock(&st_mx);
-		int wd = S.wakedet, pm = S.prematch;
+		int wd0 = S.wakedet;
 		lck_mtx_unlock(&st_mx);
 		int cr = capture_once(gen, &st4, 0);
 		if (cr == FPC_HAL_CANCEL) return;
 		if (cr == FPC_HAL_GOOD) {
-			if (wd && pm) {
-				prematch_attempt(gen);
-			} else if (wd) {
-				lck_mtx_lock(&st_mx);
+			lck_mtx_lock(&st_mx);
+			int pmode = wd0 && S.prematch;
+			int hold = !pmode && wd0;
+			if (hold) {
 				S.held_image = 1;
 				S.held_at = now_ms();
-				lck_mtx_unlock(&st_mx);
 			}
-			sleep_ms(200);
+			lck_mtx_unlock(&st_mx);
+			if (pmode) {
+				prematch_attempt(gen);
+			} else if (hold) {
+				/* Keep wake image in TA up to 1500 ms for the upcoming MatchMode */
+				uint64_t t0 = now_ms();
+				while (!cancelled(gen) && now_ms() - t0 < 1500) {
+					lck_mtx_lock(&st_mx);
+					int still = S.held_image;
+					lck_mtx_unlock(&st_mx);
+					if (!still) break;
+					sleep_ms(30);
+				}
+			}
 		} else if (cr != FPC_HAL_TIMEOUT) {
 			sleep_ms(100);
 		}
@@ -770,6 +867,9 @@ kfpcd_capture_thread(__unused void *arg, __unused wait_result_t wr)
 		wakeup(&S.running);
 		lck_mtx_unlock(&st_mx);
 	}
+	lck_mtx_lock(&st_mx);
+	if (g_threads_alive > 0 && --g_threads_alive == 0) wakeup(&g_threads_alive);
+	lck_mtx_unlock(&st_mx);
 }
 
 static void
@@ -838,19 +938,27 @@ kfpcd_worker_thread(__unused void *arg, __unused wait_result_t wr)
 			(void)ta_sensor_init();
 			break;
 		case JOB_ENROL_BEGIN: {
+			lck_mtx_lock(&st_mx);
+			int stale = (S.gen != j.gen || S.op != OP_ENROL);
+			lck_mtx_unlock(&st_mx);
+			if (stale) break;
 			int ar = sweet_qsee_fpc_authorize_enrol(g_appid, &st);
 			if (ar == 0) {
 				(void)ta_set_gid(j.arg, &st);
 				uint8_t d[FPC_SENSOR_LEN] = { 0 };
 				int br = sweet_qsee_fpc_bio(g_appid, d, 0, &st);
 				lck_mtx_lock(&st_mx);
-				S.enrol_ready = (!br && !st);
-				S.enrol_auth_err = (!S.enrol_ready);
+				if (S.gen == j.gen && S.op == OP_ENROL) {
+					S.enrol_ready = (!br && !st);
+					S.enrol_auth_err = (!S.enrol_ready);
+				}
 				lck_mtx_unlock(&st_mx);
 			} else {
 				FSAY("enrol authorize failed step=%d st=%d", ar, st);
 				lck_mtx_lock(&st_mx);
-				S.enrol_auth_err = 1;
+				if (S.gen == j.gen && S.op == OP_ENROL) {
+					S.enrol_auth_err = 1;
+				}
 				lck_mtx_unlock(&st_mx);
 			}
 			break;
@@ -889,6 +997,9 @@ kfpcd_worker_thread(__unused void *arg, __unused wait_result_t wr)
 		}
 		lck_mtx_unlock(&ta_mx);
 	}
+	lck_mtx_lock(&st_mx);
+	if (g_threads_alive > 0 && --g_threads_alive == 0) wakeup(&g_threads_alive);
+	lck_mtx_unlock(&st_mx);
 }
 
 /* ---- Catacomb (SWCT v1, identical to sweetfpcd.c) ---- */
@@ -1002,6 +1113,7 @@ h_cat_load(const uint8_t *in, uint32_t in_len, uint8_t *out, uint32_t *out_len)
 	cat_free(&g_cat_in, &g_cat_in_total);
 	g_cat_in_have = 0;
 
+	op_set_nowait(OP_NONE);
 	jobs_drain();
 	int32_t st = 0, gst = 0;
 	lck_mtx_lock(&ta_mx);
@@ -1015,8 +1127,12 @@ h_cat_load(const uint8_t *in, uint32_t in_len, uint8_t *out, uint32_t *out_len)
 		FSAY("catacomb load FAILED r=%d st=%d gr=%d gst=%d", r, st, gr, gst);
 		return FPCD_E_IO;
 	}
-	lck_mtx_lock(&st_mx); S.gid = h.gid; uint32_t nids = S.nids; lck_mtx_unlock(&st_mx);
-	FSAY("catacomb LOADED user=%u fids=%u dbid=0x%llx", h.user, nids, (unsigned long long)S.dbid);
+	lck_mtx_lock(&st_mx);
+	S.gid = h.gid;
+	uint32_t nids = S.nids;
+	uint64_t dbid = S.dbid;
+	lck_mtx_unlock(&st_mx);
+	FSAY("catacomb LOADED user=%u fids=%u dbid=0x%llx", h.user, nids, (unsigned long long)dbid);
 	return FPCD_OK;
 }
 
@@ -1033,6 +1149,8 @@ dispatch_cmd(uint32_t cmd, const uint8_t *in, uint32_t in_len, uint8_t *out, uin
 		uint32_t gid = in_len >= 4 ? rd_u32(in) : 0;
 		lck_mtx_lock(&st_mx);
 		S.gid = gid; S.enrol_ready = 0; S.enrol_auth_err = 0;
+		S.pre_n = S.ids_valid ? S.nids : 0;
+		memcpy(S.pre_ids, S.ids, sizeof(S.pre_ids));
 		lck_mtx_unlock(&st_mx);
 		op_set_nowait(OP_ENROL);
 		(void)job_post(JOB_ENROL_BEGIN, gid);
@@ -1044,7 +1162,8 @@ dispatch_cmd(uint32_t cmd, const uint8_t *in, uint32_t in_len, uint8_t *out, uin
 		uint32_t fl = in_len >= 4 ? rd_u32(in) : 0;
 		lck_mtx_lock(&st_mx);
 		S.extend = (fl & FPCD_MM_EXTEND) != 0;
-		S.prematched = (fl & FPCD_MM_PREMATCHED) != 0;
+		S.prematched = ((fl & FPCD_MM_PREMATCHED) != 0) && S.pm_have;
+		S.pm_have = 0;
 		lck_mtx_unlock(&st_mx);
 		op_set_nowait(OP_MATCH);
 		return FPCD_OK;
@@ -1087,8 +1206,15 @@ dispatch_cmd(uint32_t cmd, const uint8_t *in, uint32_t in_len, uint8_t *out, uin
 	case 38:
 	case 69: {
 		uint32_t en = in_len >= 4 ? rd_u32(in) : 1;
-		lck_mtx_lock(&st_mx); S.fdet = en != 0; lck_mtx_unlock(&st_mx);
-		op_set_nowait(en ? OP_DETECT : OP_NONE);
+		lck_mtx_lock(&st_mx);
+		int op = S.op, wd = S.wakedet;
+		S.fdet = en != 0;
+		lck_mtx_unlock(&st_mx);
+		if (!en) {
+			if (op == OP_DETECT && !wd) op_set_nowait(OP_NONE);
+		} else if (op == OP_NONE) {
+			op_set_nowait(OP_DETECT);
+		}
 		return FPCD_OK;
 	}
 	case 83: put_u32(out, (g_appid && g_sensor_ok) ? 1 : 0); *out_len = 4; return FPCD_OK;
@@ -1142,18 +1268,20 @@ dispatch_cmd(uint32_t cmd, const uint8_t *in, uint32_t in_len, uint8_t *out, uin
 		uint32_t n = S.ids_valid ? S.nids : 0;
 		S.wakedet = (on && n > 0);
 		S.prematch = S.wakedet && ((fl & FPCD_WD_PREMATCH) != 0);
-		int cur = S.op;
+		if (!S.wakedet) S.pm_have = 0;
+		int wd = S.wakedet, fd = S.fdet, cur = S.op;
 		lck_mtx_unlock(&st_mx);
-		if (S.wakedet && cur == OP_NONE) op_set_nowait(OP_DETECT);
-		else if (!S.wakedet && cur == OP_DETECT && !S.fdet) op_set_nowait(OP_NONE);
+		if (wd && cur == OP_NONE) op_set_nowait(OP_DETECT);
+		else if (!wd && cur == OP_DETECT && !fd) op_set_nowait(OP_NONE);
 		return FPCD_OK;
 	}
 	case FPCD_CMD_STATUS: {
 		struct fpcd_status st;
 		bzero(&st, sizeof(st));
+		uint32_t allow = (uint32_t)file_exists(ALLOW_MATCH_PATH);
 		lck_mtx_lock(&st_mx);
 		st.abi = FPCD_ABI_VERSION; st.appid = g_appid; st.op = (uint32_t)S.op; st.op_gen = S.gen;
-		st.finger_on = (uint32_t)S.finger_on; st.allow_match = (uint32_t)file_exists(ALLOW_MATCH_PATH);
+		st.finger_on = (uint32_t)S.finger_on; st.allow_match = allow;
 		st.captures = S.captures; st.good_images = S.good_images; st.matches = S.matches;
 		st.nomatches = S.nomatches; st.withheld = S.withheld;
 		st.ids.count = S.nids; memcpy(st.ids.ids, S.ids, sizeof(st.ids.ids));
@@ -1194,7 +1322,13 @@ kfpcd_bridge_thread(__unused void *arg, __unused wait_result_t wr)
 	}
 	if (lr != 0 || id == 0) {
 		FSAY("TA load failed after wait (lr=%d); in-kernel backend not attached", lr);
+		lck_mtx_lock(&st_mx);
+		g_stop = 1;
+		wakeup(&S.op);
+		wakeup(&jq_head);
+		if (g_threads_alive > 0 && --g_threads_alive == 0) wakeup(&g_threads_alive);
 		g_running = 0;
+		lck_mtx_unlock(&st_mx);
 		return;
 	}
 	g_appid = id;
@@ -1227,23 +1361,47 @@ kfpcd_bridge_thread(__unused void *arg, __unused wait_result_t wr)
 	if (rep_buf) kfree_data(rep_buf, SMB_DATA_MAX);
 
 	sweet_mesa_kbackend_detach();
+	cat_free(&g_cat_out, &g_cat_out_len);
+	cat_free(&g_cat_in, &g_cat_in_total);
+	g_cat_in_have = 0;
+	if (g_cat_vfs_ready) {
+		sweet_qsee_vfs_clear(&g_cat_vfs);
+	}
+	lck_mtx_lock(&st_mx);
 	g_attached = 0;
+	if (g_threads_alive > 0 && --g_threads_alive == 0) wakeup(&g_threads_alive);
 	g_running = 0;
+	lck_mtx_unlock(&st_mx);
 	FSAY("stopped");
 }
 
 static int
 kfpcd_start(void)
 {
-	if (g_running) return 0;
+	lck_mtx_lock(&st_mx);
+	if (g_running || g_threads_alive > 0) {
+		lck_mtx_unlock(&st_mx);
+		return g_running ? 0 : EBUSY;
+	}
 	g_stop = 0;
 	g_running = 1;
+	g_threads_alive = 3;
+	lck_mtx_unlock(&st_mx);
 	thread_t t1 = NULL, t2 = NULL, t3 = NULL;
 	if (kernel_thread_start(kfpcd_worker_thread, NULL, &t1) != KERN_SUCCESS ||
 	    kernel_thread_start(kfpcd_capture_thread, NULL, &t2) != KERN_SUCCESS ||
 	    kernel_thread_start(kfpcd_bridge_thread, NULL, &t3) != KERN_SUCCESS) {
+		int started = (t1 != NULL) + (t2 != NULL) + (t3 != NULL);
+		lck_mtx_lock(&st_mx);
 		g_stop = 1;
 		g_running = 0;
+		g_threads_alive = started;
+		wakeup(&S.op);
+		wakeup(&jq_head);
+		lck_mtx_unlock(&st_mx);
+		if (t1) thread_deallocate(t1);
+		if (t2) thread_deallocate(t2);
+		if (t3) thread_deallocate(t3);
 		return ENOMEM;
 	}
 	thread_deallocate(t1);
@@ -1284,11 +1442,20 @@ sysctl_sweet_qsee_kernel SYSCTL_HANDLER_ARGS
 		return kfpcd_start();
 	}
 	if (!g_qsee_kernel && g_running) {
+		lck_mtx_lock(&st_mx);
 		g_stop = 1;
+		lck_mtx_unlock(&st_mx);
 		op_set_nowait(OP_NONE);
+		sweet_mesa_kbackend_wake();
 		lck_mtx_lock(&st_mx);
 		wakeup(&S.op);
 		wakeup(&jq_head);
+		struct timespec ts = { .tv_sec = 5, .tv_nsec = 0 };
+		while (g_threads_alive > 0) {
+			if (msleep(&g_threads_alive, &st_mx, PZERO, "kfpcd_stop", &ts) == EWOULDBLOCK) {
+				break;
+			}
+		}
 		lck_mtx_unlock(&st_mx);
 	}
 	return 0;
@@ -1302,12 +1469,17 @@ sysctl_sweet_qsee_state SYSCTL_HANDLER_ARGS
 #pragma unused(oidp, arg1, arg2)
 	uint32_t smcs = 0, lsnr = 0, errs = 0;
 	sweet_qsee_get_stats(&smcs, &lsnr, &errs);
+	lck_mtx_lock(&st_mx);
+	int running = g_running, attached = g_attached, op = S.op;
+	uint32_t gen = S.gen, nids = S.nids, cap = S.captures, good = S.good_images;
+	uint32_t match = S.matches, nomatch = S.nomatches;
+	lck_mtx_unlock(&st_mx);
 	char b[256];
 	snprintf(b, sizeof(b),
 	    "on=%d running=%d attached=%d appid=%u resident=%d sensor=%d op=%d gen=%u ids=%u "
 	    "cap=%u good=%u match=%u nomatch=%u smcs=%u lsnr=%u errs=%u",
-	    g_qsee_kernel, g_running, g_attached, g_appid, g_ta_resident, g_sensor_ok, S.op, S.gen,
-	    S.nids, S.captures, S.good_images, S.matches, S.nomatches, smcs, lsnr, errs);
+	    g_qsee_kernel, running, attached, g_appid, g_ta_resident, g_sensor_ok, op, gen,
+	    nids, cap, good, match, nomatch, smcs, lsnr, errs);
 	return SYSCTL_OUT(req, b, strlen(b) + 1);
 }
 SYSCTL_PROC(_kern, OID_AUTO, sweet_qsee_state, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, 0, 0,

@@ -185,12 +185,14 @@ sweet_qsee_get_stats(uint32_t *smcs, uint32_t *lsnr_served, uint32_t *errors)
 	if (errors) *errors = qsee_stat_errs;
 }
 
+static int qsee_slp_chan;
+
 static void
 qsee_sleep_ms(uint32_t ms)
 {
 	uint64_t dl;
 	clock_interval_to_deadline(ms, NSEC_PER_MSEC, &dl);
-	(void)assert_wait_deadline(&qsee_stat_smcs, THREAD_UNINT, dl);
+	(void)assert_wait_deadline(&qsee_slp_chan, THREAD_UNINT, dl);
 	(void)thread_block(THREAD_CONTINUE_NULL);
 }
 
@@ -293,8 +295,8 @@ qsmc(uint64_t x[8])
 }
 
 /* ---- Kernel VFS file reader ---- */
-int
-sweet_qsee_read_file(const char *path, uint8_t **buf_out, size_t *len_out, size_t max_len)
+static int
+read_file_internal(const char *path, uint8_t **buf_out, size_t *len_out, size_t max_len, int require_root_0600)
 {
 	vnode_t vp = NULLVP;
 	vfs_context_t ctx = vfs_context_kernel();
@@ -306,10 +308,22 @@ sweet_qsee_read_file(const char *path, uint8_t **buf_out, size_t *len_out, size_
 	VATTR_INIT(&va);
 	VATTR_WANTED(&va, va_data_size);
 	VATTR_WANTED(&va, va_type);
+	if (require_root_0600) {
+		VATTR_WANTED(&va, va_uid);
+		VATTR_WANTED(&va, va_mode);
+	}
 	err = vnode_getattr(vp, &va, ctx);
-	if (err || va.va_type != VREG || va.va_data_size > max_len) {
+	if (err || va.va_type != VREG || !VATTR_IS_SUPPORTED(&va, va_data_size) || va.va_data_size > max_len) {
 		vnode_close(vp, FREAD, ctx);
 		return err ? err : EINVAL;
+	}
+	if (require_root_0600 &&
+	    (!VATTR_IS_SUPPORTED(&va, va_uid) || !VATTR_IS_SUPPORTED(&va, va_mode) ||
+	    va.va_uid != 0 || (va.va_mode & 07777) != 0600)) {
+		QSAY("refused %s: must be root-owned mode 0600 (uid %u mode %o)",
+		    path, (unsigned)va.va_uid, (unsigned)(va.va_mode & 07777));
+		vnode_close(vp, FREAD, ctx);
+		return EPERM;
 	}
 	size_t sz = (size_t)va.va_data_size;
 	if (sz == 0) {
@@ -328,12 +342,19 @@ sweet_qsee_read_file(const char *path, uint8_t **buf_out, size_t *len_out, size_
 	    vfs_context_ucred(ctx), &resid, vfs_context_proc(ctx));
 	vnode_close(vp, FREAD, ctx);
 	if (err || resid != 0) {
+		bzero(buf, sz);
 		kfree_data(buf, sz);
 		return err ? err : EIO;
 	}
 	*buf_out = buf;
 	*len_out = sz;
 	return 0;
+}
+
+int
+sweet_qsee_read_file(const char *path, uint8_t **buf_out, size_t *len_out, size_t max_len)
+{
+	return read_file_internal(path, buf_out, len_out, max_len, 0);
 }
 
 /* ---- App lookup / load / unload (caller holds qsee_lock) ---- */
@@ -451,7 +472,7 @@ sweet_qsee_load_ta(const char *dir, const char *name, uint32_t *appid_out)
 		return 2;
 	}
 	unsigned phnum = (unsigned)(mdt[0x38] | ((unsigned)mdt[0x39] << 8));
-	if (phnum > 32) {
+	if (phnum == 0 || phnum > 32) {
 		kfree_data(mdt, mdt_len);
 		lck_mtx_unlock(&qsee_lock);
 		return 2;
@@ -463,6 +484,10 @@ sweet_qsee_load_ta(const char *dir, const char *name, uint32_t *appid_out)
 	for (unsigned i = 0; i < phnum; i++) {
 		snprintf(path, sizeof(path), "%s/%s.b%02u", dir, name, i);
 		if (sweet_qsee_read_file(path, &segs[i], &slens[i], 4 * 1024 * 1024) != 0) {
+			ferr = 1;
+			break;
+		}
+		if (slens[i] > (16 * 1024 * 1024) - total) {
 			ferr = 1;
 			break;
 		}
@@ -789,7 +814,8 @@ serve_rpmb(uint8_t *b, uint32_t sb_len)
 				return 0x14;
 			}
 			if (!rwc) rwc = n;
-			int bad = (n < 1 || (n % rwc) != 0 || rwc > 64 || off + n * 512 > sb_len);
+			int bad = (n < 1 || n > 64 || rwc < 1 || rwc > 64 || (n % rwc) != 0 ||
+			    (uint64_t)off + (uint64_t)n * 512 > sb_len);
 			for (uint32_t i = 0; !bad && i < n; i++) {
 				const uint8_t *f = b + off + i * 512;
 				uint16_t ft = (uint16_t)((f[510] << 8) | f[511]);
@@ -818,11 +844,12 @@ serve_rpmb(uint8_t *b, uint32_t sb_len)
 					rlen = 512;
 				}
 			}
-		} else if (off + 512 <= sb_len && n >= 1 && n <= 64 && 0x14 + n * 512 <= sb_len) {
+		} else if ((uint64_t)off + 512 <= sb_len && n >= 1 && n <= 64 &&
+		    (uint64_t)0x14 + (uint64_t)n * 512 <= sb_len) {
 			uint32_t per = g_rpmb_rwc ? g_rpmb_rwc : n;
 			uint32_t chunks = (n + per - 1) / per;
 			uint8_t *out = (uint8_t *)kalloc_data((size_t)n * 512, Z_WAITOK | Z_ZERO);
-			int err = (out && off + chunks * 512 <= sb_len) ? 0 : ENOMEM;
+			int err = (out && (uint64_t)off + (uint64_t)chunks * 512 <= sb_len) ? 0 : ENOMEM;
 			uint32_t left = n, got_tot = 0;
 			for (uint32_t c = 0; !err && c < chunks; c++) {
 				uint32_t k = left < per ? left : per;
@@ -862,6 +889,7 @@ map_persist_path(const char *tz, char *out, size_t len)
 static uint32_t
 serve_fs(uint8_t *b, uint32_t sb_len)
 {
+	if (sb_len < 0x110) return 0;
 	uint32_t cmd = rd_u32(b);
 	char p[0x101];
 	const char *rel;
@@ -987,7 +1015,7 @@ serve_fs(uint8_t *b, uint32_t sb_len)
 			k = fd - VFS_FD_BASE;
 			uint32_t len = g_vfs_active->f[g_vfd[k].file].len;
 			int64_t np = wh == 0 ? off : wh == 1 ? (int64_t)g_vfd[k].pos + off : (int64_t)len + off;
-			if (np < 0) return fs_ret(b, cmd, fs_fail(LX_EINVAL));
+			if (np < 0 || np > 0x7fffffffLL) return fs_ret(b, cmd, fs_fail(LX_EINVAL));
 			g_vfd[k].pos = (uint32_t)np;
 			return fs_ret(b, cmd, (int32_t)np);
 		}
@@ -997,7 +1025,7 @@ serve_fs(uint8_t *b, uint32_t sb_len)
 			VATTR_INIT(&va); VATTR_WANTED(&va, va_data_size);
 			if (vnode_getattr(g_rofd[k].vp, &va, vfs_context_kernel()) != 0) return fs_ret(b, cmd, fs_fail(LX_EIO));
 			int64_t np = wh == 0 ? off : wh == 1 ? (int64_t)g_rofd[k].pos + off : (int64_t)va.va_data_size + off;
-			if (np < 0) return fs_ret(b, cmd, fs_fail(LX_EINVAL));
+			if (np < 0 || np > 0x7fffffffLL) return fs_ret(b, cmd, fs_fail(LX_EINVAL));
 			g_rofd[k].pos = (off_t)np;
 			return fs_ret(b, cmd, (int32_t)np);
 		}
@@ -1056,6 +1084,7 @@ serve_fs(uint8_t *b, uint32_t sb_len)
 static uint32_t
 serve_gpfs(uint8_t *b, uint32_t sb_len)
 {
+	if (sb_len < 0x204) return 0;
 	uint32_t cmd = rd_u32(b), op = cmd & 3, base = cmd >> 2;
 	if (cmd == 12) {
 		put_u32(b + 4, 2); put_u32(b + 8, 0);
@@ -1425,12 +1454,13 @@ gk_verify_locked(uint32_t km_id, uint64_t challenge, const char *pw, uint8_t hat
 	uint32_t req_len = 0x20 + (uint32_t)hl + plen;
 	uint32_t rsp_off = (req_len + 0x3f) & ~0x3fu;
 	if (req_len > 0x400 || rsp_off + 0x100 > 0xa000) {
+		bzero(handle, hl);
 		kfree_data(handle, hl);
 		return -1;
 	}
 	uint8_t *req = (uint8_t *)kalloc_data(0x400, Z_WAITOK | Z_ZERO);
 	uint8_t rsp[0x100] = { 0 };
-	if (!req) { kfree_data(handle, hl); return -1; }
+	if (!req) { bzero(handle, hl); kfree_data(handle, hl); return -1; }
 	put_u32(req + 0, 0x1002);
 	put_u32(req + 4, QSEE_GK_UID);
 	put_u64(req + 8, challenge);
@@ -1440,6 +1470,7 @@ gk_verify_locked(uint32_t km_id, uint64_t challenge, const char *pw, uint8_t hat
 	put_u32(req + 0x1c, plen);
 	memcpy(req + 0x20, handle, hl);
 	memcpy(req + 0x20 + hl, pw, plen);
+	bzero(handle, hl);
 	kfree_data(handle, hl);
 
 	int prev_rpmb = sweet_rpmb_set_mode_kern(2);
@@ -1469,7 +1500,7 @@ sweet_qsee_fpc_authorize_enrol(uint32_t fpc_appid, int32_t *ta_status)
 	uint8_t *pwbuf = NULL;
 	size_t pwlen = 0;
 	*ta_status = 0;
-	if (sweet_qsee_read_file(QSEE_GK_PW_PATH, &pwbuf, &pwlen, 128) != 0) {
+	if (read_file_internal(QSEE_GK_PW_PATH, &pwbuf, &pwlen, 128, 1) != 0) {
 		QSAY("authorize_enrol: cannot read %s", QSEE_GK_PW_PATH);
 		return 5;
 	}
@@ -1595,7 +1626,6 @@ hal_wait(const struct fpc_hal_cb *cb, uint64_t t0_ms, long deadline_ms, long cap
 {
 	uint64_t tw = qsee_now_ms();
 	uint32_t c0 = sweet_fpc_irq_count_kern();
-	long idle_at = 0;
 	for (;;) {
 		if (irq_storm()) return -3;
 		if (cb && cb->stop && cb->stop(cb->ctx)) {
@@ -1608,9 +1638,14 @@ hal_wait(const struct fpc_hal_cb *cb, uint64_t t0_ms, long deadline_ms, long cap
 		if (left <= 0) {
 			return sweet_fpc_level_kern() ? 1 : 0;
 		}
+		long since_pre = (long)(qsee_now_ms() - tw);
+		int fast = 0;
+		if (cb && cb->idle) {
+			fast = cb->idle(cb->ctx, has_armed ? (long)(qsee_now_ms() - armed_ms) : since_pre);
+		}
 		int hit;
-		long edge_sl = (cb && cb->edge_ms > 0) ? cb->edge_ms : 250;
-		if ((long)(qsee_now_ms() - tw) >= FPC_EARLY_WAKE_MS) {
+		long edge_sl = fast ? 50 : ((cb && cb->edge_ms > 0) ? cb->edge_ms : 500);
+		if (since_pre >= FPC_EARLY_WAKE_MS) {
 			hit = sweet_fpc_wait_edge_kern(left < edge_sl ? (int)left : (int)edge_sl);
 			if (hit == 1 || hit == 2) return 1;
 			hit = 0;
@@ -1626,10 +1661,8 @@ hal_wait(const struct fpc_hal_cb *cb, uint64_t t0_ms, long deadline_ms, long cap
 		} else if (c != c0) {
 			return 1;
 		}
-		int slice = (cb && cb->slice_ms > 0) ? cb->slice_ms : 250;
-		if (cb && cb->idle && since - idle_at >= slice) {
-			idle_at = since;
-			cb->idle(cb->ctx, has_armed ? (long)(qsee_now_ms() - armed_ms) : since);
+		if (cb && cb->idle) {
+			(void)cb->idle(cb->ctx, has_armed ? (long)(qsee_now_ms() - armed_ms) : since);
 		}
 	}
 }
@@ -1682,7 +1715,8 @@ sweet_qsee_fpc_capture_hal(uint32_t appid, long deadline_ms, const struct fpc_ha
 				why = hit == -3 ? 4 : hit == -2 ? 2 : hit == -1 ? 3 : 1;
 				break;
 			}
-			hal_cmd(cb, appid, d, 4, st4);
+			int r4 = hal_cmd(cb, appid, d, 4, st4);
+			if (r4 && r4 != 5) { why = 3; break; }
 			if (cb && cb->wake) cb->wake(cb->ctx, (long)(qsee_now_ms() - ta));
 			if (*st4 != 3 || (cb && cb->stop && cb->stop(cb->ctx))) break;
 		}
