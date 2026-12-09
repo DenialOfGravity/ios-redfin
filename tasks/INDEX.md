@@ -3,6 +3,12 @@
 Generated from the task files by `pa tasks` tooling (track.py index) on every state change: do not edit it.
 The task file is the truth. Live view with activity and STALE flags: `pa tasks` (`--all` for done ones).
 
+## doing (1)
+
+| Task | Title | Owner | Priority | Value / complexity | Phone | Owner needed | Depends on |
+|---|---|---|---|---|---|---|---|
+| [KMV-03](KMV-03.md) | fastrpcd audit (ADSP FastRPC) | KMV-03/mcp | tier 3 of 4 | 2/5 / 2/5 | light | no | nothing |
+
 ## blocked (1)
 
 | Task | Title | Owner | Priority | Value / complexity | Phone | Owner needed | Depends on |
@@ -17,7 +23,7 @@ The task file is the truth. Live view with activity and STALE flags: `pa tasks` 
 | [MED-02](MED-02.md) | Camera: Time-lapse crash loop | unassigned | tier 3 of 4 | 2/5 / 3/5 | light | no | nothing |
 | [TEL-06b](TEL-06b.md) | Bluetooth HFP call audio | unassigned | tier 4 of 4 | 3/5 / 5/5 | heavy | Several calls with a BT headset. | TEL-06a |
 
-## todo (26)
+## todo (25)
 
 | Task | Title | Owner | Priority | Value / complexity | Phone | Owner needed | Depends on |
 |---|---|---|---|---|---|---|---|
@@ -28,7 +34,6 @@ The task file is the truth. Live view with activity and STALE flags: `pa tasks` 
 | [SYS-08](SYS-08.md) | USB controller power-on on any boot, soft-reattach, and missing USB features | unassigned | tier 2 of 4 | 4/5 (remote USB recovery without physical replug + fills remaining USB gadget/host gaps) / 3/5 | medium (kernel RAM boot + USB reconnect / host-mode accessory tests) | optional (physical replug / USB-C accessory tests for Phase 2) | nothing |
 | [TEL-05](TEL-05.md) | Proximity: on during calls, off otherwise | unassigned | tier 2 of 4 | 3/5 / 3/5 | heavy (calls) | One test call. | nothing |
 | [KMV-02](KMV-02.md) | Move the fingerprint / QSEECOM path into the kernel | unassigned | tier 3 of 4 | 3/5 / 4/5 | heavy | Re-enrol a finger at the end if the template store has to move. | nothing |
-| [KMV-03](KMV-03.md) | fastrpcd audit (ADSP FastRPC) | unassigned | tier 3 of 4 | 2/5 / 2/5 | light | no | nothing |
 | [KMV-06](KMV-06.md) | Camera sensor control and 3A timing in the kernel | unassigned | tier 3 of 4 | 3/5 / 4/5 | heavy | no | nothing |
 | [KMV-09](KMV-09.md) | Native kernel IOAudio2 driver and VideoToolbox encoder slot (retire RedwoodAudio audio/haptics and vtvenc injection) | unassigned | tier 3 of 4 | 3/5 (moves audio, haptics, and video encoder discovery to Apple-native kernel/plug-in boundaries inside mediaserverd) / 5/5 | none for Phase 1 (research & ABI spec); heavy for Phase 2 (audio/call/haptic/video-encode regression tests) | yes (Phase 2 audio/call/haptic listening check) | nothing (KMV-01 done; coordinates with KMV-06 / MED-06) |
 | [MED-08](MED-08.md) | QuickLook video scrubber thumbnails: ThumbnailExtension killed at its memory limit | unassigned | tier 3 of 4 | 3/5 (thumbnails in the QuickLook scrubber and Files) / 3/5 | light | yes (confirm thumbnails) | nothing |

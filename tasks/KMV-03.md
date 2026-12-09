@@ -2,8 +2,8 @@
 
 | | |
 |---|---|
-| State | todo |
-| Owner | unassigned |
+| State | doing |
+| Owner | KMV-03/mcp |
 | Branch | `task/KMV-03` (worktree `~/wt/KMV-03`) |
 | Priority | tier 3 of 4 (2026-11-26 ranking) |
 | Category | Userland -> kernel |
@@ -39,3 +39,4 @@ Report.
 Stopping it only temporarily (restart after).
 
 ## Result log
+- 2026-12-09 07:50 KMV-03/mcp [rsv05c (68A93C14)]: starting: auditing live fastrpcd RPC traffic and /dev/redwood-fastrpc in sweet_adsp.c to plan in-kernel apps_std listener
