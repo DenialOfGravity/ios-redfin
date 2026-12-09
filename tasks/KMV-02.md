@@ -20,24 +20,20 @@
 - PF/logs/research/touchid-integration-2026-11-18.md and touchid-persistence-store-2026-11-18.md (on disk; targeted)
 
 ## Where it stands (2026-11-26; verify on the phone before relying on it)
-**2026-12-09: merged into `main` as work in progress. The task is NOT done; work on the fix continues on `task/KMV-02`.**
-The in-kernel backend (`sweet_qsee.c`, `sweet_fpcd.c`, SweetMesa kbackend hooks, `kern.sweet_qsee_kernel=1` default) went
-into main at `task/KMV-02@ae96d065` (rtr-0020 `71c90958` + manifest/doc commit) on the owner's request so other tasks
-build on it. Evidence at merge: rtr-0020 (kern.uuid 6D1EDF17) `verified`; 14 min up, panic 0, CRASH lines only the known
-assistantd loop (`pa learnings siri`) plus driverkitd/CacheDeleteExten seen in older boots; Wi-Fi joined, CommCenter
-live on NAS QMI, display presenting; `sweetfpcd` absent, catacomb loaded, 0.0 SMCs/s and 0.0 GPIO112 IRQs/s screen-off
-idle (rtr-0019/0020 checkpoints). The main manifest now carries the early-exit sweetfpcd (`task_KMV-02-40c3b48f3c`) and
-no longer expects a `sweetfpcd` process; boot-arg `sweetqseekernel=0` is the fallback to the userland daemon.
+**2026-12-09: done.** In `main` since `a4081668` (rtr-0020, `task/KMV-02@71c90958` + manifest/doc commit `ae96d065`).
+The owner's hands-on Touch ID test passed on rtr-0020 (kern.uuid 6D1EDF17): enrolment, lock-screen and screen-off
+unlock, wrong-finger lockout (klog: 2 matches, 2 display-off matches, BioLockout reported, 0 kfpcd/QSEE errors).
+`sweetfpcd` stays installed and its launchd job stays in place on purpose: it is the `sweetqseekernel=0` fallback
+and exits 0 at start (no respawn) while the kernel backend is on.
 
-Still open (keep working these on `task/KMV-02`, re-merge each verified fix):
-1. The fix in progress: enrolment / registration feel and finger-up / finger-down timing (rtr-0018..0020 changes) still
-   wait for the owner's hands-on test; keep iterating until enrolment is as quick and reliable as the userland path.
-2. Owner checks not yet passed on the in-kernel path: screen-off unlock, lock screen and passcode-pad unlock,
-   wrong-finger lockout after 5 + passcode clear, reboot persistence (fids persisted across reboot already seen on rtr-0017).
-3. Then retire `com.redfin.sweetfpcd` from `launchd.plist`, decide whether the fallback binary stays, and close the task
-   (`pa checkpoint KMV-02 "merged: ..." --state done`) only after items 1-2 pass.
-
-Touch ID works (enrol, unlock, screen-off unlock, lockout, persistence). sweetfpcd (userland) drives the FPC sensor + the TrustZone fingerprint TA through qsee_lib (QSEECOM-like), including RPMB/SFS listener services; still ~88-90 wakeups/s idle after the 6fe11097 fix; launchd KeepAlive quirk (SIGTERM exit 0 = no respawn). Apple's design: the sensor/SEP path is kernel (AppleMesa + SEP) with biometrickitd above it.
+Settings hang after removing the passcode (owner report, 2026-12-09):
+- Seen once, on rtr-0014 (`0edbc06a`, first in-kernel build): passcode removed at 19:44:49.7 (`netlog-20261209-181540`
+  5399.2 s); from ~5405 s the screen stopped presenting (scanout 235 -> 6 -> 1 frames per 5 s) and no touch reached the
+  kernel for ~70 s, with no fingerprint traffic or errors (one MatchMode running since 5399.9, cancelled at 5476.1);
+  it came back after a display off/on at 19:46:06. Root cause not established; it predates the rtr-0017 fix of cmd 69
+  EnableBackgroundFdet clobbering OP_MATCH (the cause of the lock screen ignoring taps).
+- Not seen on rtr-0020: two removals (895.7 s, 942.7 s) and one re-set (911.8 s); touches and frames continued right
+  after each removal (e.g. 380 frames and 5 touches in the 5 s after 942.7 s). Reopen if it comes back.
 
 Audit update (2026-12-06, `main` `82ba1b25`): after `KMV-01` retired `venusd`, `sweetfpcd` is now **one of the last 2 active userland hardware daemons** (with `fastrpcd`) and **one of the last 2 runtime `/dev/pmem` users** (`phone/qsee/qsee_lib.c` `PMEM_SMC` + `PMEM_ALLOC`). `MobileGestalt` manual `CacheExtra` overrides for `touch-id`/`HasMesa` are already gone (`TEL-13`). Moving QSEECOM + RPMB/SFS listeners + kernel-derived Gatekeeper password (retiring `/var/local/fpc/gk-test.pw`) into XNU behind `SweetMesa.cpp` removes the entire userland fingerprint daemon & `/dev/pmem` dependency (only the iPhone X rootfs UI pieces `libBKDM1.dylib`, `biometrickitd.mesa.plist`, and `SweetTIDUI.m` remain).
 
