@@ -41,17 +41,23 @@
 
 extern vm_offset_t ml_io_map(vm_offset_t, vm_size_t);
 extern vm_offset_t ml_io_map_wcomb(vm_offset_t, vm_size_t);
+extern int sweet_rpmh_vreg_enable(const char *res, unsigned mv);
 void sweet_usb_probe(void);
-static void sweet_usb_gadget_start(vm_offset_t dwc);
+static void sweet_usb_gadget_start(vm_offset_t dwc, bool cold_boot);
 extern ppnum_t pmap_find_phys(pmap_t pmap, addr64_t va);
 extern bool sweet_spi_attach(uint32_t intid, bool edge, void (*fn)(void *arg), void *arg);
 extern volatile int sweet_display_off;
 extern uint32_t sweet_pm_idle_flags;
 #define DWC3_IRQ_INTID  (32u + 240u)
 
-#define GCC_PA                  0x00100000
-#define GCC_SIZE                0x00090000
-#define GCC_USB30_PRIM_GDSCR    0x0f004         /* bit 31: power on (same on lito) */
+#define GCC_PA                          0x00100000
+#define GCC_SIZE                        0x00090000
+#define GCC_USB30_PRIM_BCR              0x0f000
+#define GCC_USB30_PRIM_GDSCR            0x0f004 /* bit 0: SW_COLLAPSE, bit 31: PWR_ON (lito) */
+#define GCC_USB30_PRIM_MASTER_CMD_RCGR  0x0f020 /* CFG +4 = 0x105: GPLL0_OUT_MAIN 600MHz / 3 = 200MHz */
+#define GCC_USB30_PRIM_MOCK_UTMI_CMD_RCGR 0x0f038 /* CFG +4 = 0x001: BI_TCXO 19.2MHz / 1 */
+#define GCC_USB3_PRIM_PHY_AUX_CMD_RCGR  0x0f064 /* CFG +4 = 0x001: BI_TCXO 19.2MHz / 1 */
+#define GCC_QUSB2PHY_PRIM_BCR           0x12000 /* lito HS femto PHY block reset (gcc-lito.c) */
 /* DWC3 stream ID in the apps SMMU: redfin DT iommus = <&apps_smmu 0xe0 0x0> (flame/sunfish 0x140) */
 #define USB_SID                 0xe0u
 #define CBCR_CLK_OFF            (1u << 31)
@@ -68,6 +74,7 @@ static const struct {
 	{ "cfg-noc-axi", 0x0f07c },
 	{ "aggre-axi", 0x0f080 },
 	{ "phy-aux", 0x0f054 },
+	{ "phy-com-aux", 0x0f058 },
 	{ "clkref", 0x8c010 },
 };
 
@@ -84,12 +91,113 @@ usb_rd(vm_offset_t base, uint32_t off)
 	return v;
 }
 
+static void
+usb_wr(vm_offset_t base, uint32_t off, uint32_t v)
+{
+	*(volatile uint32_t *)(base + off) = v;
+	__asm__ volatile ("dsb sy" ::: "memory");
+}
+
+static bool
+ud_rcg_set(vm_offset_t gcc, const char *name, uint32_t cmd_off, uint32_t cfg_val)
+{
+	usb_wr(gcc, cmd_off + 4, cfg_val);
+	usb_wr(gcc, cmd_off, usb_rd(gcc, cmd_off) | 1u); /* UPDATE */
+	for (int i = 0; i < 500; i++) {
+		if (!(usb_rd(gcc, cmd_off) & 1u)) {
+			return true;
+		}
+		delay(10);
+	}
+	printf("SWEET USB: RCG %s (0x%x) update timed out (cmd 0x%08x cfg 0x%08x)\n",
+	    name, cmd_off, usb_rd(gcc, cmd_off), usb_rd(gcc, cmd_off + 4));
+	return false;
+}
+
+static bool
+ud_cbcr_on(vm_offset_t gcc, const char *name, uint32_t off)
+{
+	uint32_t v = usb_rd(gcc, off);
+	if (!(v & CBCR_CLK_OFF)) {
+		return true;
+	}
+	usb_wr(gcc, off, v | 1u);
+	for (int i = 0; i < 500; i++) {
+		if (!(usb_rd(gcc, off) & CBCR_CLK_OFF)) {
+			return true;
+		}
+		delay(10);
+	}
+	printf("SWEET USB: clk %s (0x%x) stuck off (0x%08x)\n", name, off, usb_rd(gcc, off));
+	return false;
+}
+
+/*
+ * SYS-08: Cold/normal-boot USB power-on (when ABL did not run fastboot and left
+ * USB30_PRIM GDSC, GCC clocks, and HS PHY powered off). Enables PM8150 L5A/L12A/L2A
+ * (lito-usb.dtsi hsphy@88e3000), uncollapses USB30_PRIM GDSC, programs the three
+ * GCC USB RCGs, enables branch clocks, and pulses GCC_QUSB2PHY_PRIM_BCR.
+ */
+static bool
+ud_power_on(vm_offset_t gcc)
+{
+	printf("SWEET USB: cold-boot power-on starting\n");
+	int e5 = sweet_rpmh_vreg_enable("ldoa5", 880);
+	int e12 = sweet_rpmh_vreg_enable("ldoa12", 1800);
+	int e2 = sweet_rpmh_vreg_enable("ldoa2", 3072);
+	printf("SWEET USB: PHY rails ldoa5=%d ldoa12=%d ldoa2=%d\n", e5, e12, e2);
+
+	uint32_t gdscr = usb_rd(gcc, GCC_USB30_PRIM_GDSCR);
+	if (!(gdscr & (1u << 31))) {
+		usb_wr(gcc, GCC_USB30_PRIM_GDSCR, gdscr & ~1u);
+		int i;
+		for (i = 0; i < 1000 && !(usb_rd(gcc, GCC_USB30_PRIM_GDSCR) & (1u << 31)); i++) {
+			delay(10);
+		}
+		gdscr = usb_rd(gcc, GCC_USB30_PRIM_GDSCR);
+		printf("SWEET USB: GDSC usb30_prim 0x%08x (%s after %d0 us)\n",
+		    gdscr, (gdscr & (1u << 31)) ? "on" : "STUCK", i);
+		if (!(gdscr & (1u << 31))) {
+			return false;
+		}
+	}
+
+	(void)ud_rcg_set(gcc, "master", GCC_USB30_PRIM_MASTER_CMD_RCGR, 0x00000105u);
+	(void)ud_rcg_set(gcc, "mock-utmi", GCC_USB30_PRIM_MOCK_UTMI_CMD_RCGR, 0x00000001u);
+	(void)ud_rcg_set(gcc, "phy-aux", GCC_USB3_PRIM_PHY_AUX_CMD_RCGR, 0x00000001u);
+
+	/* Enable NoC/AXI clocks first, then core and PHY clocks. */
+	(void)ud_cbcr_on(gcc, "cfg-noc-axi", 0x0f07c);
+	(void)ud_cbcr_on(gcc, "aggre-axi", 0x0f080);
+	for (unsigned i = 0; i < sizeof(usb_cbcr) / sizeof(usb_cbcr[0]); i++) {
+		(void)ud_cbcr_on(gcc, usb_cbcr[i].name, usb_cbcr[i].off);
+	}
+
+	/* Pulse HS femto PHY block reset (GCC_QUSB2PHY_PRIM_BCR, 0x12000). */
+	usb_wr(gcc, GCC_QUSB2PHY_PRIM_BCR, 1u);
+	delay(150);
+	usb_wr(gcc, GCC_QUSB2PHY_PRIM_BCR, 0u);
+	delay(100);
+
+	bool ok = (usb_rd(gcc, GCC_USB30_PRIM_GDSCR) & (1u << 31)) &&
+	    !(usb_rd(gcc, 0x0f010) & CBCR_CLK_OFF) &&
+	    !(usb_rd(gcc, 0x0f07c) & CBCR_CLK_OFF);
+	printf("SWEET USB: cold-boot power-on %s (GDSC 0x%08x master 0x%08x cfg-noc 0x%08x)\n",
+	    ok ? "ok" : "FAILED", usb_rd(gcc, GCC_USB30_PRIM_GDSCR),
+	    usb_rd(gcc, 0x0f010), usb_rd(gcc, 0x0f07c));
+	return ok;
+}
+
+static vm_offset_t ud_gcc_base;
+static bool ud_cold_boot;
+
 void
 sweet_usb_probe(void)
 {
 	int enabled = 1;
 	uint32_t gdscr, cbcr[sizeof(usb_cbcr) / sizeof(usb_cbcr[0])];
 	bool clocks_on = true;
+	bool cold_boot = false;
 
 	/* sweetusb=0 off, 1 (default) report state only, 2 also start the USB device */
 	PE_parse_boot_argn("sweetusb", &enabled, sizeof(enabled));
@@ -101,6 +209,7 @@ sweet_usb_probe(void)
 		printf("SWEET USB: GCC map failed\n");
 		return;
 	}
+	ud_gcc_base = gcc;
 	gdscr = usb_rd(gcc, GCC_USB30_PRIM_GDSCR);
 	printf("SWEET USB: GDSC usb30_prim 0x%08x (%s)\n", gdscr, (gdscr & (1u << 31)) ? "on" : "off");
 	for (unsigned i = 0; i < sizeof(usb_cbcr) / sizeof(usb_cbcr[0]); i++) {
@@ -110,9 +219,25 @@ sweet_usb_probe(void)
 	}
 	/* DWC3 registers need the GDSC, the master clock and the config-NoC path. */
 	clocks_on = (gdscr & (1u << 31)) && !(cbcr[0] & CBCR_CLK_OFF) && !(cbcr[3] & CBCR_CLK_OFF);
+	if (enabled >= 3 && clocks_on) {
+		printf("SWEET USB: sweetusb=%d: collapsing GDSC & gating clocks to test cold-boot path\n", enabled);
+		for (unsigned i = 0; i < sizeof(usb_cbcr) / sizeof(usb_cbcr[0]); i++) {
+			usb_wr(gcc, usb_cbcr[i].off, usb_rd(gcc, usb_cbcr[i].off) & ~1u);
+		}
+		usb_wr(gcc, GCC_USB30_PRIM_GDSCR, usb_rd(gcc, GCC_USB30_PRIM_GDSCR) | 1u);
+		for (int i = 0; i < 1000 && (usb_rd(gcc, GCC_USB30_PRIM_GDSCR) & (1u << 31)); i++) {
+			delay(10);
+		}
+		printf("SWEET USB: sweetusb=%d: GDSC now 0x%08x\n", enabled, usb_rd(gcc, GCC_USB30_PRIM_GDSCR));
+		clocks_on = false;
+	}
 	if (!clocks_on) {
-		printf("SWEET USB: controller unpowered or unclocked; DWC3 not read\n");
-		return;
+		if (enabled < 2 || !ud_power_on(gcc)) {
+			printf("SWEET USB: controller unpowered or unclocked; DWC3 not read\n");
+			return;
+		}
+		cold_boot = true;
+		ud_cold_boot = true;
 	}
 	vm_offset_t dwc = ml_io_map(DWC3_PA, DWC3_SIZE);
 	if (dwc == 0) {
@@ -128,7 +253,7 @@ sweet_usb_probe(void)
 	    usb_rd(dwc, 0xc404), usb_rd(dwc, 0xc400), usb_rd(dwc, 0xc408), usb_rd(dwc, 0xc40c),
 	    usb_rd(dwc, 0xc140));
 	if (enabled >= 2) {
-		sweet_usb_gadget_start(dwc);
+		sweet_usb_gadget_start(dwc, cold_boot);
 	}
 	/*
 	 * flame's HS PHY at 0x088e2000 is a Synopsys femto PHY, not the Redmi's
@@ -162,6 +287,8 @@ sweet_usb_probe(void)
  * ep0.c).
  */
 #define GCTL            0xc110
+#define GUSB2PHYCFG     0xc200
+#define GUSB3PIPECTL    0xc2c0
 #define GEVNTADRLO      0xc400
 #define GEVNTADRHI      0xc404
 #define GEVNTSIZ        0xc408
@@ -176,6 +303,9 @@ sweet_usb_probe(void)
 #define DEPCMDPAR0(n)   (0xc808 + 0x10 * (n))
 #define DEPCMD(n)       (0xc80c + 0x10 * (n))
 
+/* DEVTEN: disconnect (0), USB reset (1), connect done (2), wakeup (4), U3/L2 suspend (6), erratic (9) */
+#define UD_DEVTEN_MASK  ((1u << 0) | (1u << 1) | (1u << 2) | (1u << 4) | (1u << 6) | (1u << 9))
+
 /*
  * Qualcomm wrapper registers ("QSCRATCH", core base + 0xf8800). The
  * controller only connects (pull-up on D+) while it sees a valid VBUS
@@ -183,6 +313,10 @@ sweet_usb_probe(void)
  * reports a cable (dwc3_qcom_vbus_override_enable).
  */
 #define QSCRATCH_PA             0x0a6f8800
+#define QSCRATCH_GENERAL_CFG    0x08
+#define   PIPE_UTMI_CLK_SEL     (1u << 0)
+#define   PIPE3_PHYSTATUS_SW    (1u << 3)
+#define   PIPE_UTMI_CLK_DIS     (1u << 8)
 #define QSCRATCH_HS_PHY_CTRL    0x10
 #define   UTMI_OTG_VBUS_VALID   (1u << 20)
 #define   SW_SESSVLD_SEL        (1u << 28)
@@ -238,6 +372,8 @@ sweet_usb_probe(void)
 
 static struct {
 	vm_offset_t dwc;
+	vm_offset_t qs;
+	vm_offset_t hsphy;
 	vm_offset_t dma;
 	uint64_t    dma_pa;
 	uint32_t    evt_pos;
@@ -424,6 +560,119 @@ SYSCTL_PROC(_kern, OID_AUTO, sweet_usb_recover, CTLTYPE_INT | CTLFLAG_RW | CTLFL
 SYSCTL_QUAD(_kern, OID_AUTO, sweet_usb_resets, CTLFLAG_RD | CTLFLAG_LOCKED, &ud_resets, "");
 SYSCTL_QUAD(_kern, OID_AUTO, sweet_usb_rearms, CTLFLAG_RD | CTLFLAG_LOCKED, &ud_rearms, "");
 SYSCTL_QUAD(_kern, OID_AUTO, sweet_usb_stuck, CTLFLAG_RD | CTLFLAG_LOCKED, &ud_stuck, "");
+
+/*
+ * SYS-08: Remote soft-reattach (kern.sweet_usb_reattach) & link/controller diagnostics
+ * (kern.sweet_usb_state). Writing 1 triggers soft-disconnect (DCTL.RunStop 0 -> 250 ms ->
+ * DCTL.CSFTRST -> EP0 re-arm -> RunStop 1) inside ud_thread; 2 also re-runs ud_hsphy_init();
+ * 3 also pulses GCC_QUSB2PHY_PRIM_BCR before ud_hsphy_init().
+ */
+static volatile int ud_reattach_req;
+static int ud_reattach_wait_chan;
+static uint64_t ud_reattach_count, ud_suspends, ud_resumes;
+static uint32_t ud_last_disc_dsts;
+static const char *ud_last_disc_reason = "none";
+
+static void ud_hsphy_init(void);
+static void ud_qscratch_vbus_override(void);
+
+static const char *
+ud_speed_str(uint32_t spd)
+{
+	switch (spd) {
+	case 0: return "HS";
+	case 1: return "FS";
+	case 4: return "SS";
+	case 5: return "SSP";
+	default: return "?";
+	}
+}
+
+static const char *
+ud_lnk_str(uint32_t lnk)
+{
+	switch (lnk) {
+	case 0:  return "U0/L0";
+	case 1:  return "U1/L1";
+	case 2:  return "U2/L2";
+	case 3:  return "U3/SUSP";
+	case 4:  return "SS_DIS";
+	case 5:  return "RX_DET";
+	case 6:  return "SS_INACT";
+	case 7:  return "POLL";
+	case 8:  return "RECOV";
+	case 10: return "COMP";
+	case 11: return "LOOP";
+	case 14: return "RESUME";
+	case 15: return "RESET";
+	default: return "?";
+	}
+}
+
+static int
+sysctl_sweet_usb_reattach SYSCTL_HANDLER_ARGS
+{
+#pragma unused(oidp, arg1, arg2)
+	int value = 0, changed = 0;
+	int cur = (int)ud_reattach_count;
+	int error = sysctl_io_number(req, cur, sizeof(value), &value, &changed);
+	if (error || !changed) {
+		return error;
+	}
+	if (value < 0 || value > 3) {
+		return EINVAL;
+	}
+	if (value == 0) {
+		return 0;
+	}
+	if (!ud.dwc) {
+		return ENXIO;
+	}
+	__atomic_store_n(&ud_reattach_req, value, __ATOMIC_RELEASE);
+	thread_wakeup(&ud.sleep_chan);
+	for (int i = 0; i < 250; i++) {
+		if (__atomic_load_n(&ud_reattach_req, __ATOMIC_ACQUIRE) == 0) {
+			break;
+		}
+		uint64_t deadline;
+		clock_interval_to_deadline(10, NSEC_PER_MSEC, &deadline);
+		if (assert_wait_deadline(&ud_reattach_wait_chan, THREAD_ABORTSAFE, deadline) == THREAD_WAITING) {
+			thread_block(THREAD_CONTINUE_NULL);
+		}
+	}
+	return 0;
+}
+SYSCTL_PROC(_kern, OID_AUTO, sweet_usb_reattach, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED,
+    0, 0, sysctl_sweet_usb_reattach, "I",
+    "SYS-08: write 1=soft-reattach, 2=+hsphy re-init, 3=+BCR reset; read returns count");
+
+static int
+sysctl_sweet_usb_state SYSCTL_HANDLER_ARGS
+{
+#pragma unused(oidp, arg1, arg2)
+	char buf[256];
+	if (!ud.dwc) {
+		snprintf(buf, sizeof(buf), "off (controller not started, cold=%d)", ud_cold_boot ? 1 : 0);
+	} else {
+		uint32_t dsts = dwc_rd(DSTS);
+		uint32_t dctl = dwc_rd(DCTL);
+		uint32_t spd = dsts & 7u;
+		uint32_t lnk = (dsts >> 18) & 0xfu;
+		uint32_t hlt = (dsts & DSTS_DEVCTRLHLT) ? 1u : 0u;
+		uint32_t run = (dctl & DCTL_RUN_STOP) ? 1u : 0u;
+		snprintf(buf, sizeof(buf),
+		    "cold=%d cfg=%d alt=%u up=%d tx_busy=%d dsts=0x%08x(spd=%s,lnk=%s,hlt=%u) "
+		    "dctl=0x%08x(run=%u) rx=%llu tx=%llu rst=%llu rearm=%llu stuck=%llu "
+		    "susp=%llu res=%llu reatt=%llu last=%s@0x%08x",
+		    ud_cold_boot ? 1 : 0, ud.configured ? 1 : 0, (unsigned)ud.data_alt,
+		    ud.data_up ? 1 : 0, ud.tx_busy ? 1 : 0, dsts, ud_speed_str(spd), ud_lnk_str(lnk), hlt,
+		    dctl, run, ud.rx_frames, ud.tx_frames, ud_resets, ud_rearms, ud_stuck,
+		    ud_suspends, ud_resumes, ud_reattach_count, ud_last_disc_reason, ud_last_disc_dsts);
+	}
+	return sysctl_io_string(req, buf, sizeof(buf), 0, NULL);
+}
+SYSCTL_PROC(_kern, OID_AUTO, sweet_usb_state, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED,
+    0, 0, sysctl_sweet_usb_state, "A", "SYS-08: DWC3 link/controller state and disconnect diagnostics");
 
 static void
 ud_sleep_us_crit(unsigned us)
@@ -1448,8 +1697,11 @@ ud_event(uint32_t ev)
 	if (ev & 1) {                   /* device event */
 		uint32_t type = (ev >> 8) & 0xf;
 		if (type == 1) {        /* USB reset */
+			uint32_t dsts = dwc_rd(DSTS);
+			ud_last_disc_dsts = dsts;
+			ud_last_disc_reason = "bus_reset";
 			dwc_wr(DCFG, dwc_rd(DCFG) & ~(0x7fu << 3));
-			printf("SWEET USB: bus reset\n");
+			printf("SWEET USB: bus reset (DSTS 0x%08x)\n", dsts);
 			if (ud_recover) {
 				ud_resets++;
 				ud.data_alt = 0;
@@ -1464,12 +1716,30 @@ ud_event(uint32_t ev)
 			    (1u << 8) | (1u << 10) | (1u << 25), 0);
 			printf("SWEET USB: connected, speed %u\n", speed);
 		} else if (type == 0) {
-			printf("SWEET USB: disconnect\n");
+			uint32_t dsts = dwc_rd(DSTS);
+			ud_last_disc_dsts = dsts;
+			ud_last_disc_reason = "disconnect";
+			printf("SWEET USB: disconnect (DSTS 0x%08x)\n", dsts);
 			if (ud_recover) {
 				ud_resets++;
 				ud.data_alt = 0;
 				ud_data_down("disconnect", true);
 			}
+		} else if (type == 4) { /* wakeup / resume */
+			uint32_t dsts = dwc_rd(DSTS);
+			ud_resumes++;
+			printf("SWEET USB: resume (DSTS 0x%08x, resumes %llu)\n", dsts, ud_resumes);
+		} else if (type == 6) { /* U3/L2/L1 suspend */
+			uint32_t dsts = dwc_rd(DSTS);
+			ud_suspends++;
+			ud_last_disc_dsts = dsts;
+			ud_last_disc_reason = "suspend";
+			printf("SWEET USB: suspend (DSTS 0x%08x, suspends %llu)\n", dsts, ud_suspends);
+		} else if (type == 9) { /* erratic error */
+			uint32_t dsts = dwc_rd(DSTS);
+			ud_last_disc_dsts = dsts;
+			ud_last_disc_reason = "erratic";
+			printf("SWEET USB: erratic error (DSTS 0x%08x)\n", dsts);
 		}
 		return;
 	}
@@ -1548,6 +1818,85 @@ ud_event(uint32_t ev)
 	}
 }
 
+/*
+ * SYS-08: Run inside ud_thread so DWC3 register/endpoint state has a single owner.
+ * Drops DCTL.RunStop for 250 ms so the host hub detects disconnect, soft-resets the
+ * device controller (DCTL.CSFTRST), re-arms event buffer & EP0, optionally re-inits
+ * the HS PHY (mode >= 2, plus BCR pulse on mode >= 3), and re-asserts DCTL.RunStop.
+ */
+static void
+ud_soft_reattach(int mode)
+{
+	uint32_t dsts_before = dwc_rd(DSTS), dctl_before = dwc_rd(DCTL);
+	int i;
+
+	printf("SWEET USB: soft reattach (mode %d) starting: DSTS 0x%08x DCTL 0x%08x\n",
+	    mode, dsts_before, dctl_before);
+	ud_last_disc_dsts = dsts_before;
+	ud_last_disc_reason = "reattach";
+
+	ud.data_alt = 0;
+	ud_data_down("reattach", true);
+
+	dwc_wr(DCTL, dwc_rd(DCTL) & ~DCTL_RUN_STOP);
+	for (i = 0; i < 500 && !(dwc_rd(DSTS) & DSTS_DEVCTRLHLT); i++) {
+		ud_sleep_ms(1);
+	}
+	if (!(dwc_rd(DSTS) & DSTS_DEVCTRLHLT)) {
+		printf("SWEET USB: soft reattach halt timed out (DSTS 0x%08x)\n", dwc_rd(DSTS));
+	}
+
+	/* Hold D+ pull-up off long enough for Windows/Linux root hubs to drop the port. */
+	ud_sleep_ms(250);
+
+	dwc_wr(DCTL, DCTL_CSFTRST);
+	for (i = 0; i < 500 && (dwc_rd(DCTL) & DCTL_CSFTRST); i++) {
+		delay(1000);
+	}
+	if (dwc_rd(DCTL) & DCTL_CSFTRST) {
+		printf("SWEET USB: soft reattach CSFTRST STUCK (DCTL 0x%08x)\n", dwc_rd(DCTL));
+	}
+
+	dwc_wr(GEVNTADRLO, (uint32_t)(ud.dma_pa + UD_EVT));
+	dwc_wr(GEVNTADRHI, (uint32_t)((ud.dma_pa + UD_EVT) >> 32));
+	dwc_wr(GEVNTSIZ, (1u << 31) | UD_EVT_SIZE);
+	dwc_wr(GEVNTCOUNT, dwc_rd(GEVNTCOUNT) & 0xffff);
+	ud.evt_pos = 0;
+
+	uint32_t dcfg = dwc_rd(DCFG) & ~(7u | (0x7fu << 3));
+	dwc_wr(DCFG, dcfg | 0);
+	dwc_wr(DEVTEN, UD_DEVTEN_MASK);
+
+	if (ud_epcmd(0, DEPCMD_DEPSTARTCFG, 0, 0, 0) ||
+	    ud_epcmd(0, DEPCMD_SETEPCONFIG, (0u << 1) | (512u << 3), (1u << 8) | (1u << 10) | (0u << 25), 0) ||
+	    ud_epcmd(0, DEPCMD_SETTRANSFRESOURCE, 1, 0, 0) ||
+	    ud_epcmd(1, DEPCMD_SETEPCONFIG, (0u << 1) | (512u << 3), (1u << 8) | (1u << 10) | (1u << 25), 0) ||
+	    ud_epcmd(1, DEPCMD_SETTRANSFRESOURCE, 1, 0, 0)) {
+		printf("SWEET USB: soft reattach EP0 setup failed\n");
+	}
+	dwc_wr(DALEPENA, 0x3);
+	ud_start_setup();
+
+	if (mode >= 3 && ud_gcc_base != 0) {
+		usb_wr(ud_gcc_base, GCC_QUSB2PHY_PRIM_BCR, 1u);
+		delay(150);
+		usb_wr(ud_gcc_base, GCC_QUSB2PHY_PRIM_BCR, 0u);
+		delay(100);
+	}
+	if (mode >= 2) {
+		ud_hsphy_init();
+	}
+	ud_qscratch_vbus_override();
+
+	dwc_wr(DCTL, dwc_rd(DCTL) | DCTL_RUN_STOP);
+	for (i = 0; i < 500 && (dwc_rd(DSTS) & DSTS_DEVCTRLHLT); i++) {
+		delay(1000);
+	}
+	ud_reattach_count++;
+	printf("SWEET USB: soft reattach (mode %d) done after %d ms: DSTS 0x%08x -> 0x%08x, DCTL 0x%08x -> 0x%08x (reattaches %llu)\n",
+	    mode, i, dsts_before, dwc_rd(DSTS), dctl_before, dwc_rd(DCTL), ud_reattach_count);
+}
+
 static void
 ud_thread(void *arg __unused, wait_result_t wr __unused)
 {
@@ -1561,6 +1910,15 @@ ud_thread(void *arg __unused, wait_result_t wr __unused)
 	uint64_t wd_rx = 0, wd_txc = 0;
 	PE_parse_boot_argn("sweetudpoll", &fast, sizeof(fast));
 	for (;;) {
+		int reatt = __atomic_load_n(&ud_reattach_req, __ATOMIC_ACQUIRE);
+		if (reatt != 0) {
+			SWEET_WHERE(SWEET_STALL_USB, "usb:reattach");
+			ud_soft_reattach(reatt);
+			__atomic_store_n(&ud_reattach_req, 0, __ATOMIC_RELEASE);
+			thread_wakeup(&ud_reattach_wait_chan);
+			quiet = 0;
+			last_ms = ud_now_ms();
+		}
 		sweet_stall_beat(SWEET_STALL_USB, "usb:evcount");        /* 1311 */
 		dwc_wr(GEVNTSIZ, (1u << 31) | UD_EVT_SIZE);
 		uint32_t count = dwc_rd(GEVNTCOUNT) & 0xffff;
@@ -2081,7 +2439,10 @@ ud_hsphy_init(void)
 {
 	int doinit = 1;
 	PE_parse_boot_argn("sweethsphy", &doinit, sizeof(doinit));
-	vm_offset_t p = ml_io_map(HSPHY_PA, 0x1000);
+	if (!ud.hsphy) {
+		ud.hsphy = ml_io_map(HSPHY_PA, 0x1000);
+	}
+	vm_offset_t p = ud.hsphy;
 	if (!p) {
 		return;
 	}
@@ -2164,11 +2525,47 @@ ud_qusb2_init(void)
 }
 
 static void
-sweet_usb_gadget_start(vm_offset_t dwc)
+ud_qscratch_select_utmi_clk(void)
+{
+	if (!ud.qs) {
+		return;
+	}
+	/* Linux dwc3_qcom_select_utmi_clk: route UTMI clk as PIPE clk when QMP SS PHY is off. */
+	uint32_t cfg = usb_rd(ud.qs, QSCRATCH_GENERAL_CFG);
+	usb_wr(ud.qs, QSCRATCH_GENERAL_CFG, cfg | PIPE_UTMI_CLK_DIS);
+	delay(200);
+	cfg = usb_rd(ud.qs, QSCRATCH_GENERAL_CFG);
+	usb_wr(ud.qs, QSCRATCH_GENERAL_CFG, cfg | PIPE_UTMI_CLK_SEL | PIPE3_PHYSTATUS_SW);
+	delay(200);
+	cfg = usb_rd(ud.qs, QSCRATCH_GENERAL_CFG);
+	usb_wr(ud.qs, QSCRATCH_GENERAL_CFG, cfg & ~PIPE_UTMI_CLK_DIS);
+	delay(200);
+	printf("SWEET USB: QSCRATCH UTMI clk selected: GENERAL_CFG 0x%08x\n",
+	    usb_rd(ud.qs, QSCRATCH_GENERAL_CFG));
+}
+
+static void
+ud_qscratch_vbus_override(void)
+{
+	if (!ud.qs) {
+		return;
+	}
+	uint32_t hs = usb_rd(ud.qs, QSCRATCH_HS_PHY_CTRL), ss = usb_rd(ud.qs, QSCRATCH_SS_PHY_CTRL);
+	printf("SWEET USB: QSCRATCH HS_PHY_CTRL 0x%08x SS_PHY_CTRL 0x%08x GENERAL_CFG 0x%08x\n",
+	    hs, ss, usb_rd(ud.qs, QSCRATCH_GENERAL_CFG));
+	usb_wr(ud.qs, QSCRATCH_HS_PHY_CTRL, hs | UTMI_OTG_VBUS_VALID | SW_SESSVLD_SEL);
+	usb_wr(ud.qs, QSCRATCH_SS_PHY_CTRL, ss | LANE0_PWR_PRESENT);
+	printf("SWEET USB: VBUS override on: HS_PHY_CTRL 0x%08x SS_PHY_CTRL 0x%08x\n",
+	    usb_rd(ud.qs, QSCRATCH_HS_PHY_CTRL), usb_rd(ud.qs, QSCRATCH_SS_PHY_CTRL));
+}
+
+static void
+sweet_usb_gadget_start(vm_offset_t dwc, bool cold_boot)
 {
 	thread_t thread;
 
 	ud.dwc = dwc;
+	ud.qs = ml_io_map(QSCRATCH_PA, 0x100);
 	/*
 	 * flame: DMA buffers at a fixed physical address below 4 GB (RAM XNU
 	 * does not manage; ABL's own USB buffers were at 0xfd34c000), mapped
@@ -2232,7 +2629,35 @@ sweet_usb_gadget_start(vm_offset_t dwc)
 		return;
 	}
 
-	/* Device controller soft reset (PHY and global setup stay as ABL left them). */
+	if (cold_boot) {
+		/*
+		 * SYS-08 cold-boot init: bring up the femto HS PHY first so its 60 MHz UTMI
+		 * clock is live, route UTMI clock to DWC3 PIPE input (QMP SS PHY is off),
+		 * perform core+PHY soft reset, and set GUSB2PHYCFG / GCTL to device mode
+		 * (matching ABL's working 0x00002400 / 0x00112001).
+		 */
+		if (!ud_qusb2_init()) {
+			ud_hsphy_init();
+		}
+		ud_qscratch_select_utmi_clk();
+		dwc_wr(GCTL, dwc_rd(GCTL) | (1u << 11));          /* CORESOFTRESET */
+		dwc_wr(GUSB2PHYCFG, dwc_rd(GUSB2PHYCFG) | (1u << 31)); /* PHYSOFTRST */
+		dwc_wr(GUSB3PIPECTL, dwc_rd(GUSB3PIPECTL) | (1u << 31));
+		delay(1000);
+		dwc_wr(GUSB2PHYCFG, dwc_rd(GUSB2PHYCFG) & ~(1u << 31));
+		dwc_wr(GUSB3PIPECTL, dwc_rd(GUSB3PIPECTL) & ~(1u << 31));
+		dwc_wr(GCTL, dwc_rd(GCTL) & ~(1u << 11));
+		delay(1000);
+		dwc_wr(GUSB2PHYCFG, 0x00002400u);                 /* 8-bit UTMI, USBTRDTIM=9, SUSPHY=0 */
+		uint32_t gctl = dwc_rd(GCTL);
+		gctl &= ~((3u << 12) | (3u << 4) | (0x1fffu << 19));
+		gctl |= (2u << 12) | (1u << 16) | (1u << 0) | (2u << 19); /* PRTCAPDIR=dev, U2RSTECN, DSBLCLKGTNG, PWRDNSCALE=2 */
+		dwc_wr(GCTL, gctl);
+		printf("SWEET USB: cold-boot core init: GCTL 0x%08x GUSB2PHYCFG 0x%08x\n",
+		    dwc_rd(GCTL), dwc_rd(GUSB2PHYCFG));
+	}
+
+	/* Device controller soft reset (on fastboot boot, PHY and global setup stay as ABL left them). */
 	dwc_wr(DCTL, DCTL_CSFTRST);
 	int i;
 	for (i = 0; i < 500 && (dwc_rd(DCTL) & DCTL_CSFTRST); i++) {
@@ -2255,8 +2680,8 @@ sweet_usb_gadget_start(vm_offset_t dwc)
 	/* High speed, address 0 */
 	uint32_t dcfg = dwc_rd(DCFG) & ~(7u | (0x7fu << 3));
 	dwc_wr(DCFG, dcfg | 0);
-	/* Events: disconnect, USB reset, connect done */
-	dwc_wr(DEVTEN, 0x7);
+	/* Events: disconnect, USB reset, connect done, wakeup, suspend, erratic error */
+	dwc_wr(DEVTEN, UD_DEVTEN_MASK);
 
 	printf("SWEET USB: step ep0 commands\n");
 	/* Endpoint 0 OUT/IN: start config, control type, max packet 512 until connect done. */
@@ -2272,21 +2697,10 @@ sweet_usb_gadget_start(vm_offset_t dwc)
 	printf("SWEET USB: step start setup\n");
 	ud_start_setup();
 	printf("SWEET USB: step qscratch\n");
-	if (!ud_qusb2_init()) {
+	if (!cold_boot && !ud_qusb2_init()) {
 		ud_hsphy_init();
 	}
-
-	vm_offset_t qs = ml_io_map(QSCRATCH_PA, 0x100);
-	if (qs != 0) {
-		uint32_t hs = usb_rd(qs, QSCRATCH_HS_PHY_CTRL), ss = usb_rd(qs, QSCRATCH_SS_PHY_CTRL);
-		printf("SWEET USB: QSCRATCH HS_PHY_CTRL 0x%08x SS_PHY_CTRL 0x%08x GENERAL_CFG 0x%08x\n",
-		    hs, ss, usb_rd(qs, 0x08));
-		*(volatile uint32_t *)(qs + QSCRATCH_HS_PHY_CTRL) = hs | UTMI_OTG_VBUS_VALID | SW_SESSVLD_SEL;
-		*(volatile uint32_t *)(qs + QSCRATCH_SS_PHY_CTRL) = ss | LANE0_PWR_PRESENT;
-		__asm__ volatile ("dsb sy" ::: "memory");
-		printf("SWEET USB: VBUS override on: HS_PHY_CTRL 0x%08x SS_PHY_CTRL 0x%08x\n",
-		    usb_rd(qs, QSCRATCH_HS_PHY_CTRL), usb_rd(qs, QSCRATCH_SS_PHY_CTRL));
-	}
+	ud_qscratch_vbus_override();
 
 	dwc_wr(DCTL, dwc_rd(DCTL) | DCTL_RUN_STOP);
 	for (i = 0; i < 500 && (dwc_rd(DSTS) & DSTS_DEVCTRLHLT); i++) {
