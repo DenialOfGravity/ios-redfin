@@ -1011,15 +1011,15 @@ files = { "AppIcon60x60@2x.png" = "bafb34036ef3e903128e7e839af6f71074a1befc211a4
 
 [[bundle]]
 path = "/System/Library/Audio/Plug-Ins/HAL/RedwoodAudio.driver"
-source = "builds/userland/task_MED-06-cf5d592197/RedwoodAudio.driver"
+source = "builds/userland/task_SEN-04-588253a6db/RedwoodAudio.driver"
 target = "userland"
-ref = "task/MED-06"
-sha = "cf5d592197"
-note = "2026-12-04 (MED-06): rebase ws-speaker-tune (48b15b59: /private/var/local/speaker-tune switches + per-run speaker level/clip/DC telemetry) onto current audio_plugin.c. Previous 1296c39dd6 (f009c13e96)."
+ref = "task/SEN-04"
+sha = "588253a6db"
+note = "2026-12-09 (SEN-04): sync FigFlashlight internal state on torch auto-off via SetLevel(0) vtable call (fallback to CMNotificationCenter) and return error from TorchLevel when turning on fails. Previous cf5d592197."
 restart = "mediaserverd"
 CFBundleIdentifier = "com.redwood.audio"
 CFBundleVersion = "1"
-files = { "Info.plist" = "8737f502b722742a6a37bce8c512220fabc18add88717f4eb8fae5524a08d6fd", RedwoodAudio = "05f0833a800a2afd865c9bb85c67404c0142fe921bbe6d473e3ca95047a2e023", "_CodeSignature/CodeResources" = "d2e2111153b1577826830721700db06230437bdd60d4373f633f81f227ab3155" }
+files = { "Info.plist" = "8737f502b722742a6a37bce8c512220fabc18add88717f4eb8fae5524a08d6fd", RedwoodAudio = "3cdac3c41e37d87e3209c6bc614625c529ea9e3a88d9d24da7a5c76530a55590", "_CodeSignature/CodeResources" = "d2e2111153b1577826830721700db06230437bdd60d4373f633f81f227ab3155" }
 
 [[bundle]]
 path = "/System/Library/Extensions/SweetMetal2.bundle"

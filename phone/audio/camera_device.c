@@ -1081,7 +1081,7 @@ stream_copy_property(CMBaseObjectRef o, CFStringRef key, CFAllocatorRef allocato
 	return 0;
 }
 
-static void torch_set(struct stream *s, CFTypeRef value);
+static OSStatus torch_set(struct stream *s, CFTypeRef value);
 static bool torch_ui(void);
 static void torch_log(const char *format, ...) __attribute__((format(printf, 1, 2)));
 
@@ -1512,8 +1512,7 @@ stream_set_property(CMBaseObjectRef o, CFStringRef key, CFTypeRef value)
 		return 0;
 	}
 	if (key_is(key, "TorchLevel")) {
-		torch_set(s, value);
-		return 0;
+		return torch_set(s, value);
 	}
 	if (key_is(key, "HighCurrentTorchEnabled")) {
 		/* redfin (torch1): the flashlight sets this before TorchLevel; the kernel's current is capped anyway */
@@ -1869,8 +1868,8 @@ torch_heard(const void *center, const void *listener, CFStringRef name, const vo
 			CFNumberGetValue(x, kCFNumberFloatType, &v);
 		}
 	}
-	if (object != NULL && object != torch_flashlight) {
-		torch_flashlight = object;
+	if (object != NULL && object != __atomic_load_n(&torch_flashlight, __ATOMIC_ACQUIRE)) {
+		__atomic_store_n(&torch_flashlight, object, __ATOMIC_RELEASE);
 		torch_log("flashlight object %p learnt from its %s (%.3f)", object, n, v);
 	} else {
 		torch_log("heard %s (%.3f) from %p", n, v, object);
@@ -1893,8 +1892,55 @@ torch_ui_listen(void)
 	add(center(), &torch_flashlight, torch_heard, torch_symbol("kFigFlashlightNotification_Available", CFSTR("FlashlightAvailable")), NULL, 0);
 }
 
+/*
+ * redfin (SEN-04): call FigFlashlight's own SetLevel(fl, 0) via its CMBaseObject vtable
+ * (CMBaseObjectGetVTable(fl)->derived->set_level, offset +0x28 on iOS 16 CMCapture) so
+ * FigFlashlight updates its internal level (otherwise re-enabling at the same level no-ops),
+ * releases its sleep-prevention assertion, lets PowerOff tear down the device, AND posts
+ * kFigFlashlightNotification_Level=0 to Control Centre / AVFlashlight.
+ */
+struct fig_cm_vtable {
+	uint64_t version;
+	const void *base;
+	const void *derived;
+};
+
+struct fig_flashlight_vtable {
+	uint64_t version;
+	OSStatus (*is_available)(const void *, Boolean *);
+	OSStatus (*is_overheated)(const void *, Boolean *);
+	OSStatus (*power_on)(const void *);
+	OSStatus (*power_off)(const void *);
+	OSStatus (*set_level)(const void *, float);
+	float (*get_level)(const void *);
+};
+
+static bool
+torch_fig_set_off(const void *fl, const char *why)
+{
+	const struct fig_cm_vtable *(*get_vtable)(const void *) = dlsym(RTLD_DEFAULT, "CMBaseObjectGetVTable");
+	CFTypeID (*get_type_id)(void) = dlsym(RTLD_DEFAULT, "FigFlashlightGetTypeID");
+
+	if (fl == NULL || get_vtable == NULL) {
+		return false;
+	}
+	if (get_type_id != NULL && CFGetTypeID(fl) != get_type_id()) {
+		torch_log("off (%s): %p is not FigFlashlight (type %lu != %lu)", why, fl,
+		    (unsigned long)CFGetTypeID(fl), (unsigned long)get_type_id());
+		return false;
+	}
+	const struct fig_cm_vtable *vt = get_vtable(fl);
+	const struct fig_flashlight_vtable *fvt = vt != NULL ? (const struct fig_flashlight_vtable *)vt->derived : NULL;
+	if (fvt == NULL || fvt->set_level == NULL) {
+		return false;
+	}
+	OSStatus e = fvt->set_level(fl, 0.0f);
+	torch_log("off told to FigFlashlight (%s): SetLevel(0) on %p -> %d", why, fl, (int)e);
+	return e == 0;
+}
+
 static void
-torch_ui_off(const char *why)
+torch_ui_off(const void *why_fl, const char *why)
 {
 	const void *(*center)(void) = dlsym(RTLD_DEFAULT, "CMNotificationCenterGetDefaultLocalCenter");
 	OSStatus (*post)(const void *, CFStringRef, const void *, CFTypeRef) = dlsym(RTLD_DEFAULT, "CMNotificationCenterPostNotification");
@@ -1903,6 +1949,9 @@ torch_ui_off(const char *why)
 	CFDictionaryRef payload;
 	const void *k, *v;
 
+	if (torch_fig_set_off(why_fl, why)) {
+		return;
+	}
 	if (center == NULL || post == NULL) {
 		torch_log("off not told to Control Centre: no CMNotificationCenter");
 		return;
@@ -1911,8 +1960,8 @@ torch_ui_off(const char *why)
 	k = torch_symbol("kFigFlashlightNotificationPayloadKey_Value", CFSTR("Value"));
 	v = value;
 	payload = CFDictionaryCreate(NULL, &k, &v, 1, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
-	OSStatus e = post(center(), torch_symbol("kFigFlashlightNotification_Level", CFSTR("FlashlightLevel")), torch_flashlight, payload);
-	torch_log("off told to Control Centre (%s): Level 0 posted from %p (%d)", why, torch_flashlight, (int)e);
+	OSStatus e = post(center(), torch_symbol("kFigFlashlightNotification_Level", CFSTR("FlashlightLevel")), why_fl, payload);
+	torch_log("off told to Control Centre (%s): Level 0 posted from %p (%d)", why, why_fl, (int)e);
 	CFRelease(payload);
 	CFRelease(value);
 }
@@ -1998,17 +2047,19 @@ torch_keep(void *arg)
 	torch_keeper = false;
 	pthread_mutex_unlock(&torch_lock);
 	if (off_why != NULL) {
-		torch_ui_off(off_why);  /* (outside the lock: a listener may ask for a TorchLevel) */
+		const void *fl = __atomic_load_n(&torch_flashlight, __ATOMIC_ACQUIRE);
+		torch_ui_off(fl, off_why);  /* (outside the lock: SetLevel(0) re-enters torch_set(0)) */
 	}
 	return NULL;
 }
 
-static void
+static OSStatus
 torch_set(struct stream *s, CFTypeRef value)
 {
 	float level = 0;
 	uint32_t thousandths;
 	bool ui = torch_ui();
+	OSStatus rc = 0;
 
 	if (ui) {
 		torch_ui_listen();
@@ -2025,6 +2076,9 @@ torch_set(struct stream *s, CFTypeRef value)
 		say("the flashlight at %u of 1000 NOT TAKEN (kern.sweet_torch: %s)", thousandths, strerror(e));
 		if (ui) {
 			torch_log("%s: TorchLevel %.3f -> %u of 1000 NOT TAKEN (%s)", s->camera->name, level, thousandths, strerror(e));
+		}
+		if (thousandths > 0) {
+			rc = -12780; /* kFigCaptureStreamError_DeviceUnavailable */
 		}
 		thousandths = 0;
 	} else if (ui) {
@@ -2047,6 +2101,7 @@ torch_set(struct stream *s, CFTypeRef value)
 		}
 	}
 	pthread_mutex_unlock(&torch_lock);
+	return rc;
 }
 
 /* ---- the frames ------------------------------------------------------------------------------------- */

@@ -29,7 +29,7 @@ Made by `tools/docs-gen.py redfin` from [devices/redfin/device.conf](../../devic
 | thermal | works | TSENS temperature readout and caps |
 | storage | works | HFS+ root on userdata (journaled, 109 GiB), Files > On My iPhone and iPhone Storage |
 | backlight | works | panel brightness in nits for CoreBrightness |
-| torch | works | camera flash LED as the torch, Control Center button; UI state sync: SEN-04 |
+| torch | works | camera flash LED as the torch, Control Center button with auto-off UI sync; shared SPMI lock |
 | haptics | works | TI DRV2624 on QUP I2C SE3 |
 | audio | works | speakers (two CS35L41 amps, MED-06 tuned: -6 dB below, 0 dB pre-gain, HPF off, top Surface -12 dB balance; opt-in Halo DSP via kern.sweet_amp_dsp) and microphones through the ADSP (RedwoodAudio.driver, FastRPC) |
 | usb | works | USB networking (CDC Ethernet) and the live kernel log |
