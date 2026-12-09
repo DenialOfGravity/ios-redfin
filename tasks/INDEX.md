@@ -3,6 +3,12 @@
 Generated from the task files by `pa tasks` tooling (track.py index) on every state change: do not edit it.
 The task file is the truth. Live view with activity and STALE flags: `pa tasks` (`--all` for done ones).
 
+## doing (1)
+
+| Task | Title | Owner | Priority | Value / complexity | Phone | Owner needed | Depends on |
+|---|---|---|---|---|---|---|---|
+| [GPU-21](GPU-21.md) | Google Maps: map tiles not displayed (rendering or tile-load investigation) | GPU-21/mcp | tier 2 of 4 | 3/5 (restores Google Maps tile/vector display) / 3/5 | medium (Google Maps launch, `maps.log` / oslog / screenshot inspection, HakiosMetal or network/subsystem diagnosis) | optional (final eyeball check of Google Maps panning/zooming once fixed) | nothing |
+
 ## blocked (2)
 
 | Task | Title | Owner | Priority | Value / complexity | Phone | Owner needed | Depends on |
@@ -19,13 +25,12 @@ The task file is the truth. Live view with activity and STALE flags: `pa tasks` 
 | [PWR-07](PWR-07.md) | Research & design: ApplePPM Peak Power Manager backed by SM7250 PMIC BCL | unassigned | tier 4 of 4 | 2/5 (battery peak-current protection and clean `thermalmonitord`/`powerd` integration) / 3/5 | none for Phase 1 (research & DT/ABI inspection); light for Phase 2 (PMIC BCL readback + load tests) | no | nothing (`PWR-04` helpful for charger/PM7250B coordination) |
 | [TEL-06b](TEL-06b.md) | Bluetooth HFP call audio | unassigned | tier 4 of 4 | 3/5 / 5/5 | heavy | Several calls with a BT headset. | TEL-06a |
 
-## todo (19)
+## todo (18)
 
 | Task | Title | Owner | Priority | Value / complexity | Phone | Owner needed | Depends on |
 |---|---|---|---|---|---|---|---|
 | [NET-04](NET-04.md) | Bluetooth on the kernel bridge: validation incl. LE | unassigned | tier 1 of 4 | 3/5 / 2/5 | light | Owner pairs headphones and an LE device (watch/tracker/keyboard) if available. | nothing |
 | [RES-01](RES-01.md) | Never-tried feature sweep | unassigned | tier 1 of 4 | 3/5 / 1/5 | heavy (interactive) | Some items need the owner (USB-C audio adapter, USB stick, BT LE device). | nothing |
-| [GPU-21](GPU-21.md) | Google Maps: map tiles not displayed (rendering or tile-load investigation) | unassigned | tier 2 of 4 | 3/5 (restores Google Maps tile/vector display) / 3/5 | medium (Google Maps launch, `maps.log` / oslog / screenshot inspection, HakiosMetal or network/subsystem diagnosis) | optional (final eyeball check of Google Maps panning/zooming once fixed) | nothing |
 | [TEL-05](TEL-05.md) | Proximity: on during calls, off otherwise | unassigned | tier 2 of 4 | 3/5 / 3/5 | heavy (calls) | One test call. | nothing |
 | [KMV-02](KMV-02.md) | Move the fingerprint / QSEECOM path into the kernel | unassigned | tier 3 of 4 | 3/5 / 4/5 | heavy | Re-enrol a finger at the end if the template store has to move. | nothing |
 | [KMV-06](KMV-06.md) | Camera sensor control and 3A timing in the kernel | unassigned | tier 3 of 4 | 3/5 / 4/5 | heavy | no | nothing |

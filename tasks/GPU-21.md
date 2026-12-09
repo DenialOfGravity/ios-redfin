@@ -2,8 +2,8 @@
 
 | | |
 |---|---|
-| State | todo |
-| Owner | unassigned |
+| State | doing |
+| Owner | GPU-21/mcp |
 | Branch | `task/GPU-21` (worktree `~/wt/GPU-21`) |
 | Priority | tier 2 of 4 |
 | Value / complexity | 3/5 (restores Google Maps tile/vector display) / 3/5 |
@@ -47,3 +47,4 @@ Determine whether the missing map tiles in Google Maps are caused by a rendering
 
 ## Result log
 - 2026-12-08 RES-02/antigravity: Split out from `RES-02` after owner hands-on testing confirmed Google Maps still displays no map tiles despite `GPU-18` (`5b3c2dee`) eliminating `maps.log` draw refusals.
+- 2026-12-09 11:45 GPU-21/mcp [rsys10b-cold (4CDD48C0)]: starting: launch Google Maps, capture screenshot/maps.log/oslog to determine tile fetch vs HakiosMetal rendering root cause
