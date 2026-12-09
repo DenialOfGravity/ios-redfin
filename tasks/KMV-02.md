@@ -41,3 +41,4 @@ Any TA error that could corrupt RPMB/SFS state: stop.
 
 ## Result log
 - 2026-12-09 18:25 KMV-02/gemini [rtr-0014 (CD376B41)]: rtr-0014 (0edbc06a) verified: in-kernel QSEECOM+FPC TA online (appid=4, catacomb fids=1 loaded, sweetfpcd absent, 0.0 SMCs/s & 0.0 IRQs/s idle); pending owner hands-on Touch ID test before retiring launchd job and merging
+- 2026-12-09 20:04 KMV-02/gemini [rtr-0015 (94A1E7E5)]: rtr-0015 (c89450aa, kern.uuid 94A1E7E5) verified: fixed (1) enrol RPMB write refusal by scoping sweet_rpmb_set_mode_kern(2->prev) around gk_verify_locked in sweet_qsee.c, and (2) kfpcd run_match/prematch_attempt returning on TA no-match (ist==0, tres==0, fid==0) + added finger-lift up_seq tracking and FPCD_MM_EXTEND support; pending owner re-test of enrol + 5x lockout
