@@ -9,3 +9,7 @@ Evidence: MED-04b rmed04b (f9d11bd9a2, 2026-12-08): 35 ms boot probe + 17-18 ms 
 ### L2 · 2026-12-08 01:59 · MED-04c/antigravity · rmed04c (39D3B30B) · observed
 Titan 175 IPE M2 runs in-kernel via sweet_icp.c multi-chunk 4 KB SMMU IO-region mapping + shbuf MEM_MAP (0xe) + ASYNC_INDIRECT + on-device C11 striping generator (1700-redfin-icp-ipe-m2.patch via __has_include): 9-10 ms per 1080p frame (single or dual DISPLAY+VIDEO), 0/3110400 diff against round(in/4) when IQ modules are bypassed (8-bit LSB-in -> 10-bit pipeline -> top-8-bit out; M3 CDM rescale/IQ program needed for 1:1 8-bit).
 Evidence: MED-04c rmed04c (854acbe792 + ec7126b1a5, 2026-12-08): copy 9-11 ms 0/3110400 diff, half 10 ms sad 0.00, dual 9-10 ms 0 diff/sad 0.00, concurrent with 76-frame 12 MP IFE capture, 0 SMMU faults.
+
+### L3 · 2026-12-09 08:27 · SEN-04/gemini · rsv05c (68A93C14) · observed
+FigFlashlight caches its internal level ([derived+0x18]) and short-circuits SetLevel if newLevel == currentLevel; posting kFigFlashlightNotification_Level=0 directly to CMNotificationCenter updates AVFlashlight/Control Center but leaves FigFlashlight stuck so re-enabling at the same level no-ops and PowerOff/sleep-prevention stay active. Calling CMBaseObjectGetVTable(fl)->derived->SetLevel(fl, 0.0f) (offset +0x28) updates internal state, releases sleep prevention, and posts the level-0 notification cleanly.
+Evidence: SEN-04 (588253a6db): CMCapture _flashlight_SetLevel/_flashlight_setLevelInternal/_flashlight_PowerOff disassembly + live AVFlashlight probe before/after on rsv05c
