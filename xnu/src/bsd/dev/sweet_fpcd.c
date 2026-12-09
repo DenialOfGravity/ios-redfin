@@ -465,7 +465,7 @@ capture_once(uint32_t gen, int32_t *st4, long deadline_ms)
 	bzero(&cb, sizeof(cb));
 	cb.ctx = &ctx;
 	cb.slice_ms = 250;
-	cb.cap3_ms = 1200;
+	cb.cap3_ms = 0;
 	lck_mtx_lock(&st_mx);
 	if (S.wakedet && S.op == OP_DETECT && S.gen == gen) {
 		cb.edge_ms = 2000;
