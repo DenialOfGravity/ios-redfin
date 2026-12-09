@@ -137,8 +137,8 @@ mcp = MCPServer(
         "sandboxed files, and background builds."
     ),
     instructions=(
-        "Call redfin_guide() first if unfamiliar. Conserve per-turn tool calls: use batch(calls=[...]) to combine "
-        "multiple reads, searches, ctx_run, or pa_run calls into one round-trip. Prefer ctx_run(args, root='repo'|'TASK'|'redfin-build') "
+        "Call redfin_guide() first if unfamiliar. Conserve per-turn tool calls: use batch_read(calls=[...]) for "
+        "read-only batches (fs_read/fs_search/fs_list/ctx_run/redfin_doc) and batch(calls=[...]) when mixing writes/pa_run/run_shell. Prefer ctx_run(args, root='repo'|'TASK'|'redfin-build') "
         "over chunked fs_read, and fs_search before fs_read. Pass task='TASK' on pa_run/pa_start_job/pa_shot for "
         "multi-agent attribution, and use job('status', job_id, wait_s=90) to wait on builds/jobs (never short polls or shell sleep loops)."
     ),
@@ -854,7 +854,7 @@ def redfin_guide() -> str:
             f"Docs: {', '.join(config.DOCS_MAP)} (redfin_doc or redfin://docs/{{doc}})",
             "Tools:",
             "  ctx_run(['running'|'find'|'show'|'outline'|'sysctl'|'patches'|'notes'...], root='repo'|'TASK'|'redfin-build')",
-            "  batch(calls=[{'tool':...,'args':{...}}], stop_on_error=False): up to 10 tool calls in 1 turn.",
+            "  batch_read(calls) / batch(calls, stop_on_error=False): <=10 calls/turn (batch_read=RO).",
             "  pa_run(args, task='TASK'): phone ops (pass task= so PA_ACTOR does not collide on 'mcp').",
             "    Read/log: ['snap','--short'] | ['ui','[--wait-idle]'] | ['tap-ui','LABEL'] | ['klog'|'digest'|'oslog'|'sh'|'locks']",
             "    Overlay: ['overlay','put','[--no-restart]','TASK','LOCAL','REMOTE','[MODE]'] | status/drop (redfin_doc('state'))",
@@ -1567,37 +1567,37 @@ def _job_report(job_id: str, wait_s: int, tail_lines: int, *, delta: bool = True
 
 
 MAX_BATCH_CALLS = 10
-_BATCH_ALLOWED_TOOLS: dict[str, Any] = {
+_BATCH_READ_ALLOWED_TOOLS: dict[str, Any] = {
     "redfin_guide": redfin_guide,
     "redfin_doc": redfin_doc,
     "ctx_run": ctx_run,
-    "pa_run": pa_run,
-    "pa_start_job": pa_start_job,
     "fs_list": fs_list,
     "fs_read": fs_read,
+    "fs_search": fs_search,
+}
+_BATCH_ALLOWED_TOOLS: dict[str, Any] = {
+    **_BATCH_READ_ALLOWED_TOOLS,
+    "pa_run": pa_run,
+    "pa_start_job": pa_start_job,
     "fs_write": fs_write,
     "fs_edit": fs_edit,
     "fs_manage": fs_manage,
-    "fs_search": fs_search,
     "run_shell": run_shell,
     "job": job,
 }
 
 
-@mcp.tool(structured_output=False, annotations=_WRITE_ANNOT)
-@audited
-def batch(
+def _run_batch(
     calls: list[dict[str, Any]],
+    allowed_tools: dict[str, Any],
+    *,
+    label: str,
     stop_on_error: bool = False,
 ) -> str:
-    """Run up to 10 MCP tool calls in one round-trip to conserve per-turn tool-call limits.
-    Each item is {"tool": "<name>", "args": {...}} (supports redfin_guide, redfin_doc, ctx_run, pa_run,
-    pa_start_job, fs_list, fs_read, fs_write, fs_edit, fs_manage, fs_search, run_shell, job).
-    Set stop_on_error=True for dependent sequences (e.g. multiple overlay puts or edits)."""
     if not isinstance(calls, list) or not calls:
         raise ValueError("calls must be a non-empty list of {'tool': ..., 'args': {...}} objects.")
     if len(calls) > MAX_BATCH_CALLS:
-        raise ValueError(f"batch supports at most {MAX_BATCH_CALLS} calls per request (got {len(calls)}).")
+        raise ValueError(f"{label} supports at most {MAX_BATCH_CALLS} calls per request (got {len(calls)}).")
 
     meta = _CALL_META.get()
     if meta is not None:
@@ -1611,7 +1611,7 @@ def batch(
             msg = f"=== [{idx}/{n}] ERROR: call entry must be a dict ==="
             sections.append(msg)
             if stop_on_error:
-                sections.append(f"[batch stopped on error at {idx}/{n}]")
+                sections.append(f"[{label} stopped on error at {idx}/{n}]")
                 break
             continue
         tool_name = str(item.get("tool", "")).strip()
@@ -1621,15 +1621,15 @@ def batch(
         if not isinstance(call_args, dict):
             sections.append(f"=== [{idx}/{n}] {tool_name} ERROR ===\nargs must be a dict")
             if stop_on_error:
-                sections.append(f"[batch stopped on error at {idx}/{n}]")
+                sections.append(f"[{label} stopped on error at {idx}/{n}]")
                 break
             continue
-        fn = _BATCH_ALLOWED_TOOLS.get(tool_name)
+        fn = allowed_tools.get(tool_name)
         if fn is None:
-            allowed = ", ".join(sorted(_BATCH_ALLOWED_TOOLS))
-            sections.append(f"=== [{idx}/{n}] {tool_name} ERROR ===\nUnsupported batch tool '{tool_name}'. Allowed: {allowed}")
+            allowed = ", ".join(sorted(allowed_tools))
+            sections.append(f"=== [{idx}/{n}] {tool_name} ERROR ===\nUnsupported {label} tool '{tool_name}'. Allowed: {allowed}")
             if stop_on_error:
-                sections.append(f"[batch stopped on error at {idx}/{n}]")
+                sections.append(f"[{label} stopped on error at {idx}/{n}]")
                 break
             continue
 
@@ -1639,15 +1639,40 @@ def batch(
             res_str = str(res) if not isinstance(res, str) else res
             sections.append(f"=== [{idx}/{n}] {tool_name} ===\n{res_str}")
             if stop_on_error and (res_str.startswith("[exit ") or res_str.startswith("[timed out ")):
-                sections.append(f"[batch stopped on non-zero exit at {idx}/{n}]")
+                sections.append(f"[{label} stopped on non-zero exit at {idx}/{n}]")
                 break
         except Exception as exc:
             sections.append(f"=== [{idx}/{n}] {tool_name} ERROR ===\n{exc}")
             if stop_on_error:
-                sections.append(f"[batch stopped on error at {idx}/{n}]")
+                sections.append(f"[{label} stopped on error at {idx}/{n}]")
                 break
 
-    return _cap_output("\n\n".join(sections), label="batch", limit=MAX_OUTPUT_CHARS * 2)
+    return _cap_output("\n\n".join(sections), label=label, limit=MAX_OUTPUT_CHARS * 2)
+
+
+@mcp.tool(structured_output=False, annotations=_RO_ANNOT)
+@audited
+def batch_read(
+    calls: list[dict[str, Any]],
+    stop_on_error: bool = False,
+) -> str:
+    """Read-only batch: run up to 10 strictly read-only MCP tool calls in one round-trip.
+    Each item is {"tool": "<name>", "args": {...}} (supports ONLY: redfin_guide, redfin_doc,
+    ctx_run, fs_list, fs_read, fs_search). Prefer this over batch() for pure reads/searches."""
+    return _run_batch(calls, _BATCH_READ_ALLOWED_TOOLS, label="batch_read", stop_on_error=stop_on_error)
+
+
+@mcp.tool(structured_output=False, annotations=_WRITE_ANNOT)
+@audited
+def batch(
+    calls: list[dict[str, Any]],
+    stop_on_error: bool = False,
+) -> str:
+    """Run up to 10 MCP tool calls in one round-trip to conserve per-turn tool-call limits.
+    Each item is {"tool": "<name>", "args": {...}} (supports redfin_guide, redfin_doc, ctx_run, pa_run,
+    pa_start_job, fs_list, fs_read, fs_write, fs_edit, fs_manage, fs_search, run_shell, job).
+    Use batch_read() when all calls are read-only; set stop_on_error=True for dependent sequences."""
+    return _run_batch(calls, _BATCH_ALLOWED_TOOLS, label="batch", stop_on_error=stop_on_error)
 
 
 def main() -> None:

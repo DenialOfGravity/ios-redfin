@@ -57,6 +57,7 @@ EXPECTED_TOOLS = {
     "run_shell",
     "job",
     "batch",
+    "batch_read",
 }
 
 
@@ -243,7 +244,7 @@ async def run_tests() -> None:
                         for tname, tdef in tools_by_name.items():
                             assert tdef.annotations is not None, f"Missing annotations on {tname}"
                             assert tdef.annotations.open_world_hint is False, f"open_world_hint should be False on {tname}"
-                        for ro in ("redfin_guide", "redfin_doc", "ctx_run", "fs_list", "fs_read", "fs_read_image", "fs_search", "pa_shot"):
+                        for ro in ("redfin_guide", "redfin_doc", "ctx_run", "fs_list", "fs_read", "fs_read_image", "fs_search", "pa_shot", "batch_read"):
                             assert tools_by_name[ro].annotations.read_only_hint is True, f"{ro} should be read_only_hint=True"
                         print(f"[PASS] 6a. MCP list_tools ({len(tool_names)} tools + ToolAnnotations)")
 
@@ -529,7 +530,27 @@ async def run_tests() -> None:
                             {"calls": [{"tool": "fs_list", "args": {"root": "repo", "path": "."}}] * 11},
                         )
                         assert b_over.is_error, tool_text(b_over)
-                        print("[PASS] 6j. batch() multi-call, stop_on_error, and max-calls cap")
+                        br_res = await session.call_tool(
+                            "batch_read",
+                            {
+                                "calls": [
+                                    {"tool": "fs_read", "args": {"root": "repo", "path": "AGENTS.md", "start_line": 1, "end_line": 2}},
+                                    {"tool": "ctx_run", "args": {"args": ["running"]}},
+                                    {"tool": "run_shell", "args": {"command": "echo should-not-run"}},
+                                    {"tool": "pa_run", "args": {"args": ["status"]}},
+                                ],
+                            },
+                        )
+                        br_txt = tool_text(br_res)
+                        assert (
+                            not br_res.is_error
+                            and "=== [1/4] fs_read ===" in br_txt
+                            and "=== [2/4] ctx_run ===" in br_txt
+                            and "Unsupported batch_read tool 'run_shell'" in br_txt
+                            and "Unsupported batch_read tool 'pa_run'" in br_txt
+                            and "should-not-run" not in br_txt
+                        ), br_txt
+                        print("[PASS] 6j. batch() & batch_read() multi-call, read-only enforcement, stop_on_error, and cap")
 
                         # Writable WSL-native scratch root
                         sw = await session.call_tool(
