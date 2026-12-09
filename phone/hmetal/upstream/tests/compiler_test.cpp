@@ -2032,3 +2032,23 @@ TEST(gpu21_named_user_varyings_link_across_omitted_vs_outputs) {
     CHECK(linkProgram(vs, badFs, PixelFormat::kRGBA8Unorm, &why) == nullptr);
     expectRefusal(why, "the fragment stage reads varying user(locn99) (slot 32), which the vertex stage does not write");
 }
+
+// (GPU-21) Verify the remaining two Google Maps AIR patterns discovered by sweeping all 1,017 Maps metallibs:
+// 1. Pointer-to-pointer bitcast on a runtime `select` between two buffer offsets (`AIR_VAL_PTR_SELECT`).
+// 2. Value-only aggregate `phi { <4 x half>, i8 }` merging conditional texture sample structs.
+TEST(gpu21_ptr_select_bitcast_and_value_struct_phi_compile) {
+    if (!hasCompiler()) return;
+    std::vector<uint8_t> ptrBc = bitcodeOf("ptr_sel_bitcast_fs");
+    std::vector<uint8_t> phiBc = bitcodeOf("struct_phi_fs");
+    CHECK(!ptrBc.empty() && !phiBc.empty());
+    if (ptrBc.empty() || phiBc.empty()) return;
+
+    std::string why;
+    auto ptrStage = compileStage(ptrBc.data(), ptrBc.size(), &why);
+    CHECK(ptrStage != nullptr);
+    if (ptrStage == nullptr) std::printf("       ptr_sel_bitcast_fs failed: %s\n", why.c_str());
+
+    auto phiStage = compileStage(phiBc.data(), phiBc.size(), &why);
+    CHECK(phiStage != nullptr);
+    if (phiStage == nullptr) std::printf("       struct_phi_fs failed: %s\n", why.c_str());
+}
