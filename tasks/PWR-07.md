@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| State | todo |
+| State | paused |
 | Owner | unassigned |
 | Branch | `task/PWR-07` (worktree `~/wt/PWR-07`) |
 | Priority | tier 4 of 4 |
@@ -57,3 +57,17 @@ Research what iOS 16.7 (`thermalmonitord`, `powerd`, `BatteryHealth`) actually e
 - Enabling `ApplePPM` causes `thermalmonitord` to aggressively clamp CPU/GPU frequencies due to uncalibrated Pixel 5 battery impedance/health parameters (`SweetBattery` SOC is still an uncalibrated estimate).
 
 ## Result log
+
+- **2026-12-09 (Phase 1 research & Go/No-Go report complete; stopped at Go/No-Go gate before kernel code):**
+  - **iOS 16.7 `ApplePPM` caller audit (live `rsys10b-cold` klog + `pa oslog thermalmonitord`):**
+    - Only **`backboardd`** (1x at `t = 49.566 s`) and **`CommCenter`** (2x at `t = 50.240 s`, `50.290 s`) call `IOServiceMatching("ApplePPM")`.
+    - **`thermalmonitord` does NOT match or poll `ApplePPM`** (0 `ApplePPM` messages in `oslog`; its only errors are missing Apple-only thermal sensors like `PMGR SOC Die Temp Sensor3`, `PMU tdev5`, `TG0B`).
+    - Zero retries, zero wakeups, and zero crashes from missing `ApplePPM` after boot — both `backboardd` and `CommCenter` silently fall back.
+  - **SM7250 PMIC BCL hardware inventory (AOSP `pm7250b.dtsi` + `lito-redbull-thermal.dtsi` + `bcl_pmic5.c`):**
+    - Peripheral: **`pm7250b_bcl: bcl@1d00`** on **SPMI SID 2 `0x1d00`** (`compatible = "qcom,bcl-v5"`).
+    - Key registers: `0x1d46` (`BCL_MONITOR_EN`), `0x1d08` (`BCL_IRQ_STATUS`, bits 0..2 = L0/L1/L2), `0x1d48/49/4a` (`VBAT_ADC_LOW` / `COMP_LOW` / `COMP_TLOW`), `0x1d4b/4c` (`IBAT_HIGH` / `TOO_HIGH`), `0x1d76` (`VBAT_READ`), `0x1d86` (`IBAT_READ`).
+    - Pixel 5 stock thresholds (`lito-redbull-thermal.dtsi`): `vbat_lvl0 = 3200 mV`, `vbat_lvl1 = 3100 mV`, `vbat_lvl2 = 3000 mV` (hysteresis 200 mV); `ibat_lvl0 = 5500 mA`, `ibat_lvl1 = 6000 mA` (hysteresis 200 mA); `bcl_soc` trip at 10% SOC.
+  - **Go/No-Go recommendation:**
+    - **Full `ApplePPM` IOKit service / dynamic budgeting -> NO-GO:** Zero runtime benefit (no polling/crash penalty when absent) and high risk of false CPU/GPU/modem throttling because `SweetBattery` SOC/impedance is uncalibrated. Hardware PMIC UVLO/BCL protection operates independently of `ApplePPM`.
+    - **Optional minimal read-only BCL telemetry -> LOW-COST OPTIONAL:** If needed for `SYS-02` brownout triage, reading `2:1d08`/`1d46`/`1d76`/`1d86` in `kern.sweet_chg_state` or `sweet_chg_dump` is ~10 lines of read-only SPMI code with zero throttling risk.
+- 2026-12-09 11:41 PWR-07/gemini [rsys10b-cold (4CDD48C0)]: Phase 1 research & Go/No-Go complete (stopped at gate): ApplePPM is only looked up at boot by backboardd (1x) and CommCenter (2x) with 0 retries/crashes and thermalmonitord ignores it; PM7250B BCL is at 2:1d00 (vbat 3200/3100/3000mV, ibat 5500/6000mA). Recommendation: NO-GO on full ApplePPM (false-throttle risk on uncalibrated SOC); optional read-only BCL status in sweet_chg_state only if needed for SYS-02.
