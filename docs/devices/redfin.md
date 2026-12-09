@@ -41,8 +41,8 @@ Made by `tools/docs-gen.py redfin` from [devices/redfin/device.conf](../../devic
 | bluetooth | partial | WCN3998 in the kernel; scan, pairing and A2DP headphone audio work; safe refusal + chip recovery during calls (TEL-06a); HFP call audio not yet (TEL-06b) |
 | cellular | partial | unmodified Apple CommCenter (CS_VALID=1, real ABM BHI/Sahara boot, TEL-12) + kernel QMI router and MPSS/IPA/QRTR: native SIM PIN, registration, signal bars + 4G status bar indicator (TEL-03/TEL-13), SMS, voice calls with two-way audio, LTE data, Visual Voicemail; the data activation retry storm (TEL-11); no MMS (TEL-07), 5G NR untested |
 | sensors | partial | accelerometer, barometer, proximity, ambient light, orientation and auto-rotate; gyroscope and compass waiting for the owner's rotation check (LOC-03); proximity during calls (TEL-05) |
-| battery | partial | charge level is an estimate (SDAM-seeded coulomb count + voltage); not calibrated |
-| charging | partial | charges while iOS runs, up to 900 mA on USB 3 ports; detection and fast charge: PWR-04 |
+| battery | partial | charge level is an estimate (SDAM-seeded coulomb count + voltage); real QG SDAM thermistor temperature and live AdapterDetails published to iOS (PWR-04); not calibrated |
+| charging | partial | PM7250B SMB5 policy active (`kern.sweet_chg=1`): SDP up to 900 mA (`kern.sweet_chg_sdp_ma`), CDP/DCP/QC/Rp1.5 1500 mA, Type-C Rp3.0 2000 mA (`kern.sweet_chg_rp3_ma` 1500..3000 mA, AICL active), FCC 2000 mA (1000 mA thermal throttle), `kern.sweet_chg_state` live status; USB-PD 9V negotiation not implemented (PM7250B `0x1700` PDPHY reads `00:00`); wall-charger current measurements pending owner plug test (PWR-04) |
 | nfc | partial | nfcd reaches "Hardware available"; never tested with a tag; long writes limited to 8 bytes (NET-01) |
 | appstore | missing | native App Store sign-in and DRM apps are out of scope for the public repo (no SEP/FairPlay) |
 | keychain | missing | no SEP/Titan M hardware keychain (stub keystore), no FairPlay DRM; Apple Pay out of scope |
