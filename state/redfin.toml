@@ -38,6 +38,8 @@ note_med04d = "2026-12-08 (MED-04d): Titan 175 IPE M3 hardware IQ & live IFE->IP
 
 note_med05 = "2026-12-08 (MED-05): Camera ultra-wide, flash, and 50 Hz anti-banding validated. Fixed MED-04d x flash regression in xnu/src/bsd/dev/sweet_cam.c (50ed996a, booted rmed05b): preserve unread FLASH_LIT ring slot (<8 frames old) from DMA overwrite (leaving next=-1 if 3rd slot is PLACE_READING) and prefer FLASH_LIT in camdev_read(), restoring 10/10 (100%) automated and 3/3 live Camera.app Try-1 flash capture on 12 MP IFE+IPE (metered 143.1/126.2/141.4 vs target 143.9, owner confirmed good); 50 Hz anti-banding (kern.sweet_cam_antiband=50 default) verified locked to 10 ms multiples (+/-4 us, owner confirmed band-free); IMX481 sensor 3 verified (45/45 photo, 60/60 60fps video), stock Camera.app 0.5x confirmed blocked by D22AP AVCaptureSession.plist (camera-uw-as-back keys fallback works); public-only build verified clean (ISA check ok)."
 
+note_dsp11 = "2026-12-08 (DSP-11): SweetControl.app + sweetctl (task_DSP-11-e4d0a44f04) gain on-device Display Zoom canvas presets (320 pt Larger Text 960x2080, 360 pt Native 1:1 1080x2340, 375 pt Standard 1125x2436, 390 pt More Space 1170x2532 via IOMobileFramebufferSetCanvasSize sel 53 + atomic intent-marked backboardd restart on confirmation) and zero-CPU DMA2 SmartDMA Hardware Rounded Corners live toggle (p scanout corners 0|1 via loopback UDP 5141 + /var/tmp/sweetctl.corners boot-scoped readback); unified /var/local/sweetctl/knobs.json with bundled Knobs.json (including 1126 Display pacing knobs)."
+
 # What runs: image/kernel/cmdline. Never applied by state.py (no reboots): `cycle` / `boot` do that; diff checks kern.uuid and kern.bootargs.
 [boot]
 image = "rmed05b"
@@ -659,14 +661,14 @@ note = "byte-identical local rebuild of phone/tools/simpin.c (main)"
 
 [[file]]
 path = "/var/local/bin/sweetctl"
-source = "builds/userland/3f952500334dfaaed21e3a24a55f28c265457dcd-3f95250033/sweetctl"
-sha256 = "c13ab15f0368955ef210a27cdbd0fbab2f278f20e264778ce4a6e72ade72620e"
+source = "builds/userland/task_DSP-11-e4d0a44f04/sweetctl"
+sha256 = "300f47f3184f72a6790567e59101cb6d59aa5850588b500babfb30fb0fdd1ef2"
 mode = "4755"
 owner = "0:0"
 target = "userland"
-ref = "3f952500334dfaaed21e3a24a55f28c265457dcd"
-sha = "3f95250033"
-note = "2026-11-19 final: redfin-int 3f95250 (ws-hm-fallback: kills note their intent in /var/local/hmetal/intent so the dispatcher does not count them)"
+ref = "task/DSP-11"
+sha = "e4d0a44f04"
+note = "2026-12-08 (DSP-11): adds `sweetctl canvas [320|360|375|390 | W H] [--render]` (IOMobileFramebuffer sel 8/53 + atomic backboardd restart) and `sweetctl corners [0|1]` (UDP 5141 p scanout corners + /var/tmp/sweetctl.corners). Previous 3f95250033."
 
 [[file]]
 path = "/var/local/bin/sweetmon"
@@ -947,10 +949,14 @@ sha = ""
 
 [[file]]
 path = "/var/local/sweetctl/knobs.json"
-source = "agent/stage/sweetctl/knobs.json"
-sha256 = "d76ac65bdd442803d41e5e83d8a30d537880ceb19f8e7be50c8e2d258383919c"
+source = "builds/userland/task_DSP-11-e4d0a44f04/SweetControl.app/Knobs.json"
+sha256 = "4eb73f53c6c187f7a606a1ca8004f765eb5863e3595b9606beae6f19fbdeb3c8"
 mode = "644"
 owner = "0:0"
+target = "userland"
+ref = "task/DSP-11"
+sha = "e4d0a44f04"
+note = "2026-12-08 (DSP-11): unified with phone/sweetctl/app/Knobs.json (Display Zoom + DMA2 Hardware Rounded Corners + 1126 Display pacing)."
 
 [[file]]
 path = "/var/local/bin/sweetfpcd"
@@ -993,15 +999,15 @@ note = "copied from the phone's own vendor/firmware partitions: never in git, ne
 
 [[bundle]]
 path = "/Applications/SweetControl.app"
-source = "builds/userland/ws-n-ctl-496dd46c22/SweetControl.app"
+source = "builds/userland/task_DSP-11-e4d0a44f04/SweetControl.app"
 target = "userland"
-ref = "ws-n-ctl"
-sha = "496dd46c22"
-note = "all files match the ws-n-ctl 496dd46 build (the 2e899aa build has a newer binary/Info.plist/CodeResources)"
+ref = "task/DSP-11"
+sha = "e4d0a44f04"
+note = "2026-12-08 (DSP-11): Display Zoom 320/360/375/390 pt picker (with backboardd restart confirmation) and DMA2 Hardware Rounded Corners toggle. Previous ws-n-ctl 496dd46c22."
 CFBundleIdentifier = "org.iosonpixel.sweetcontrol"
 CFBundleShortVersionString = "1.0"
 CFBundleVersion = "1"
-files = { "AppIcon60x60@2x.png" = "bafb34036ef3e903128e7e839af6f71074a1befc211a4d6323bc91dbf649d619", "AppIcon60x60@3x.png" = "8309f4373f83b3e0481e28a41d298d996e1b8d7dd9e41a30b9863ee9a2fabe84", "Info.plist" = "ced1437a4164bb0247964e68032b348be5e321aa9a727b9f25c33e786d09ea5b", "Knobs.json" = "596db8f8c712f834159a4d0af6f41388250a0ca481cc7ec850f42ba863fff824", SweetControl = "409f9371d40940d01d9f2ca60e3d00251d415c1d6e04b553baa274d15ecda8c5", "_CodeSignature/CodeResources" = "9b0c7d0dd5a4e5ed8305a0f7691a264a54a46173641f275738c8e337d8c0c97b" }
+files = { "AppIcon60x60@2x.png" = "bafb34036ef3e903128e7e839af6f71074a1befc211a4d6323bc91dbf649d619", "AppIcon60x60@3x.png" = "8309f4373f83b3e0481e28a41d298d996e1b8d7dd9e41a30b9863ee9a2fabe84", "Info.plist" = "686fe708990c14011c61d81cfc5bb030aadc3cbb859ebe5fa6010a58754222c8", "Knobs.json" = "4eb73f53c6c187f7a606a1ca8004f765eb5863e3595b9606beae6f19fbdeb3c8", SweetControl = "32eeb96da357d5a4df513afa655db6ff7841d577da827e489bb5b6ed6d539063", "_CodeSignature/CodeResources" = "1d882a51f9e10fd1cf39ad015275ba890db5da15baaca12f1e8d5d73102180b5" }
 
 [[bundle]]
 path = "/System/Library/Audio/Plug-Ins/HAL/RedwoodAudio.driver"

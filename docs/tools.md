@@ -46,6 +46,8 @@ pa wake  iOS awake and the UI usable: power key only when iOS is asleep (its las
 pa sleep  iOS's own sleep (power key, only when it is awake), then p disp off
 pa shot [NAME]  screenshot -> logs/shots/NAME-MMDD-HHMMSS.png + .thumb.jpg (360 px, cheap to look at);
 pa tap X Y | pa swipe X1 Y1 X2 Y2 [MS] | pa key N [MS]
+pa ui [--wait-idle [MS]] [--find TEXT] [--json]
+pa tap-ui [--wait-idle MS] [--press] [--index N] QUERY
 pa fpsbench LABEL  the UI bench (redfin-fpsbench.sh v4, ~4-5 min, takes the phone): home pages, app open /
 pa benchsum LABEL [LABEL ...]
 pa perf on|off [--restart] | status
@@ -98,9 +100,9 @@ Output over CTX_MAX (60) lines is cut; the full text goes to logs/ctx-out/ (path
 | `read_redfin_doc_resource` |  |
 | `redfin_guide` | Return compact project orientation, roots, hints, and safety rules. |
 | `redfin_doc` | Read core project docs ('list', 'agents', 'common', 'tools', 'boot', 'build', 'state', 'status', 'pa', 'ctx'). |
-| `ctx_run` | Run ~/bin/ctx (running, map, outline, find, refs, grep, show, sysctl, patches, notes). |
+| `ctx_run` | Run ~/bin/ctx (running, map, outline, find, refs, grep, show, sysctl, patches, notes). Pass root='<worktree>' (e.g. 'DSP-15') or 'redfin-build' to inspect that directory via --dir. |
 | `pa_run` | Run ~/bin/pa and return its output (supports concurrent sessions, overlay, train, test, run --class, locks). Pass task='TASK' (or actor='TASK/agent') so concurrent MCP agents get distinct PA_ACTOR attribution. Long actions (build, cycle, session, trace, fpsbench, train enqueue/boot, test submit --wait, test wait >90s, run --class perf/reboot) wait up to 90 s via job_manager then return a job_id for job('status', job_id, wait_s=90). Bounded `pa test wait JOB_ID SECS` (SECS <= 90) runs inline without double job-id indirection. Lock-taking commands default to 180 s timeout so they queue cleanly behind an in-progress train reboot. |
-| `pa_start_job` | Start ~/bin/pa in background for long tasks (build, cycle, trace, session, fpsbench, train enqueue/boot, test wait, run --class perf/reboot). |
+| `pa_start_job` | Start ~/bin/pa in background for long tasks (build, cycle, trace, session, fpsbench, train enqueue/boot, test wait, run --class perf/reboot). For `pa build TARGET [REF]`, attaches directly to the detached lb.sh build PID and log so job('status', job_id, wait_s=90) tracks it. |
 | `pa_shot` | Capture a phone screenshot via 'pa shot' and return viewable MCP ImageContent. Pass wake=True to run wake + shot atomically under a single screen.lock; pass task='TASK' for multi-agent attribution. Default timeout is 180 s so screenshots queue cleanly behind an in-progress kernel train reboot. |
 | `fs_list` | List directory entries under a root ('pf', 'repo', or worktree dirname), with optional glob filter. |
 | `fs_read` | Read a bounded line range from a text file under a configured root. ref='main' (or any branch/sha) reads the file as committed on that git ref instead of the checkout (roots 'repo' and worktrees). |
@@ -110,7 +112,8 @@ Output over CTX_MAX (60) lines is cut; the full text goes to logs/ctx-out/ (path
 | `fs_manage` | Move or delete a file or directory within a configured root. |
 | `fs_search` | Search with extended regex in a file or directory under a configured root. Directory searches skip bulky data (builds, Stock, archives, images); a slow search returns the hits found so far. ref='main' (or any branch/sha) searches that git ref instead of the checkout (roots 'repo' and worktrees). |
 | `run_shell` | Run a bash command in root/subpath synchronously or as a background job. |
-| `job` | Manage background jobs: action='list' / 'status' (supports wait_s up to 90s) / 'kill'. |
+| `job` | Manage background jobs: action='list' / 'status' (prefer wait_s=90 instead of short polls; delta=True skips unchanged log tails while running; tail_lines=0 uses 15 while running / 40 when finished) / 'kill'. |
+| `batch` | Run up to 10 MCP tool calls in one round-trip to conserve per-turn tool-call limits. Each item is {"tool": "<name>", "args": {...}} (supports redfin_guide, redfin_doc, ctx_run, pa_run, pa_start_job, fs_list, fs_read, fs_write, fs_edit, fs_manage, fs_search, run_shell, job). Set stop_on_error=True for dependent sequences (e.g. multiple overlay puts or edits). |
 
 ## tools/agent: the phone agent's helpers (most are called by pa)
 
