@@ -3,10 +3,11 @@
 Generated from the task files by `pa tasks` tooling (track.py index) on every state change: do not edit it.
 The task file is the truth. Live view with activity and STALE flags: `pa tasks` (`--all` for done ones).
 
-## doing (1)
+## doing (2)
 
 | Task | Title | Owner | Priority | Value / complexity | Phone | Owner needed | Depends on |
 |---|---|---|---|---|---|---|---|
+| [MED-08](MED-08.md) | QuickLook video scrubber thumbnails: ThumbnailExtension killed at its memory limit | MED-08/mcp | tier 3 of 4 | 3/5 (thumbnails in the QuickLook scrubber and Files) / 3/5 | light | yes (confirm thumbnails) | nothing |
 | [SYS-07](SYS-07.md) | Research & design: Hardware-backed AppleKeyStore (SEP replacement) via QSEE / Titan M | SYS-07/gemini | tier 4 of 4 | 3/5 (real hardware-sealed Keychain / Data Protection keys instead of stub keystore) / 5/5 | none for Phase 1 (research & security design); heavy for Phase 2 (QSEE/Titan M integration + boot/lock tests) | yes (sign-off on any key-wrapping / data-protection migration before touching persisted keychain data) | KMV-02 (kernel QSEECOM path makes QSEE Keymaster/Gatekeeper access much cleaner; helpful, not required for Phase 1) |
 
 ## blocked (2)
@@ -22,7 +23,7 @@ The task file is the truth. Live view with activity and STALE flags: `pa tasks` 
 |---|---|---|---|---|---|---|---|
 | [TEL-06b](TEL-06b.md) | Bluetooth HFP call audio | unassigned | tier 4 of 4 | 3/5 / 5/5 | heavy | Several calls with a BT headset. | TEL-06a |
 
-## todo (23)
+## todo (22)
 
 | Task | Title | Owner | Priority | Value / complexity | Phone | Owner needed | Depends on |
 |---|---|---|---|---|---|---|---|
@@ -32,9 +33,9 @@ The task file is the truth. Live view with activity and STALE flags: `pa tasks` 
 | [PWR-09](PWR-09.md) | System sleep: suspend the AP when powerd asks, wake on power key, alarms and the modem | unassigned | tier 2 of 4 | 5/5 (screen-off drain is 282-550 mA against 10-25 mA on stock Android) / 4/5 | heavy (sleep/wake cycles, one unplugged drain run) | One incoming call and one SMS while the phone sleeps; optionally one unplugged screen-off run (30-60 min) for the drain number. | nothing (builds on PWR-02's RPMh sleep sets and `kern.sweet_idle`) |
 | [TEL-05](TEL-05.md) | Proximity: on during calls, off otherwise | unassigned | tier 2 of 4 | 3/5 / 3/5 | heavy (calls) | One test call. | nothing |
 | [GPU-22](GPU-22.md) | IOSurface release traps: trap 4 detaches, trap 5 releases (lookup race) | unassigned | tier 3 of 4 | 2/5 (removes a rare unmapped-surface crash path in multithreaded IOSurface users: backboardd, WebKit, mediaserverd) / 1/5 | light | no | nothing |
+| [GPU-24](GPU-24.md) | CoreML and Vision on the GPU: measure where ML runs (no Neural Engine), then fix the MPS/Espresso refusals and spills that real features hit | unassigned | tier 3 of 4 | 3/5 (Live Text, Visual Look Up, Photos search and people/scene analysis faster and off the CPU; the GPU is the only ML accelerator iOS can use here) / 3/5 for part 1, unknown for part 2 until part 1 sizes it | medium (part 1: trigger ML features, collect hm logs, oslog and CPU profiles; part 2: A/B runs and v4 bench) | no (optional glance that Live Text and Photos search results look right after part 2) | nothing |
 | [KMV-06](KMV-06.md) | Camera sensor control and 3A timing in the kernel | unassigned | tier 3 of 4 | 3/5 / 4/5 | heavy | no | nothing |
 | [KMV-09](KMV-09.md) | Native kernel IOAudio2 driver and VideoToolbox encoder slot (retire RedwoodAudio audio/haptics and vtvenc injection) | unassigned | tier 3 of 4 | 3/5 (moves audio, haptics, and video encoder discovery to Apple-native kernel/plug-in boundaries inside mediaserverd) / 5/5 | none for Phase 1 (research & ABI spec); heavy for Phase 2 (audio/call/haptic/video-encode regression tests) | yes (Phase 2 audio/call/haptic listening check) | nothing (KMV-01 done; coordinates with KMV-06 / MED-06) |
-| [MED-08](MED-08.md) | QuickLook video scrubber thumbnails: ThumbnailExtension killed at its memory limit | unassigned | tier 3 of 4 | 3/5 (thumbnails in the QuickLook scrubber and Files) / 3/5 | light | yes (confirm thumbnails) | nothing |
 | [NET-01](NET-01.md) | NFC: tag reading and long writes | unassigned | tier 3 of 4 | 2/5 / 2/5 | light | Owner taps an NFC tag (needs one). | nothing |
 | [NET-03](NET-03.md) | Wi-Fi: interrupt-driven CE path and WMI power save | unassigned | tier 3 of 4 | 3/5 / 4/5 | heavy | no | nothing |
 | [NET-07](NET-07.md) | Bluetooth HID devices: keyboards, mice and game controllers through IOHIDResource | unassigned | tier 3 of 4 | 3/5 (Bluetooth keyboards, mice and game controllers usable in iOS) / 3/5 | light | Owner pairs a Bluetooth keyboard and, if available, a game controller. | NET-04 (helps: Bluetooth on the kernel bridge validated) |
@@ -48,7 +49,6 @@ The task file is the truth. Live view with activity and STALE flags: `pa tasks` 
 | [NET-05](NET-05.md) | AirDrop / AWDL research | unassigned | tier 4 of 4 | 2/5 / 5/5 | none | no | nothing |
 | [NET-06](NET-06.md) | Research & design: native Bluetooth host transport (Skywalk and stock BlueTool) | unassigned | tier 4 of 4 | 2/5 (eliminates the last 2 Bluetooth userland plist overrides: custom bluetool stub and BT_HCI_TRANSPORT env var) / 4/5 | none for Phase 1 (desk research); light for Phase 2 if Go | no | NET-04 (validate current kernel BT bridge first) |
 | [TEL-10](TEL-10.md) | VoLTE / Wi-Fi calling research | unassigned | tier 4 of 4 | 2/5 / 5/5 | none | no | nothing |
-| [GPU-24](GPU-24.md) | CoreML and Vision on the GPU: measure where ML runs (no Neural Engine), then fix the MPS/Espresso refusals and spills that real features hit | unassigned | - | ?/5 / ?/5 | none / light / heavy | no | nothing |
 
 ## done (91)
 

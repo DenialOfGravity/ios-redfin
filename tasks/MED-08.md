@@ -2,8 +2,8 @@
 
 | | |
 |---|---|
-| State | todo |
-| Owner | unassigned |
+| State | doing |
+| Owner | MED-08/mcp |
 | Branch | `task/MED-08` (worktree `~/wt/MED-08`) |
 | Priority | tier 3 of 4 |
 | Value / complexity | 3/5 (thumbnails in the QuickLook scrubber and Files) / 3/5 |
@@ -52,4 +52,4 @@ Thumbnails appear for the HDR10 file without ThumbnailExtension being killed: fi
 - The only fix found would raise Apple's jetsam limits or patch Apple code: report with the numbers instead.
 
 ## Result log
-
+- 2026-12-09 22:47 MED-08/mcp [rtr-0020 (6D1EDF17)]: starting (with GPU-23 sprint 1): rtr-0020 cold-cache measurement found two mechanisms: (1) HDR10 thumbs/scrubber fail in mediaserverd FigAssetImageGeneratorServer because SweetM2Scaler m2_get_geom rejects 10-bit P010 'x420' -> BGRA (kIOReturnUnsupported); (2) ThumbnailExtensionSecure active limit is 50 MB (peaks 5.6-8.4 MB, decoder surfaces stay in mediaserverd), while runningboardd drops idle suspended limit to 6 MB Hard Inactive where ~6.7 MB dirty CoreMedia heap triggers ns 1 code 7 on next XPC wake. Implementing P010 source support in SweetM2Scaler + proper non-mapper surface ownership in SweetSurface on task/GPU-23.
