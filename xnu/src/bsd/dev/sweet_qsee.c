@@ -297,7 +297,7 @@ sweet_qsee_read_file(const char *path, uint8_t **buf_out, size_t *len_out, size_
 {
 	vnode_t vp = NULLVP;
 	vfs_context_t ctx = vfs_context_kernel();
-	int err = vnode_open(path, FREAD | O_NOFOLLOW_ANY, 0, 0, &vp, ctx);
+	int err = vnode_open(path, FREAD, 0, 0, &vp, ctx);
 	if (err) {
 		return err;
 	}
@@ -306,11 +306,17 @@ sweet_qsee_read_file(const char *path, uint8_t **buf_out, size_t *len_out, size_
 	VATTR_WANTED(&va, va_data_size);
 	VATTR_WANTED(&va, va_type);
 	err = vnode_getattr(vp, &va, ctx);
-	if (err || va.va_type != VREG || va.va_data_size == 0 || va.va_data_size > max_len) {
+	if (err || va.va_type != VREG || va.va_data_size > max_len) {
 		vnode_close(vp, FREAD, ctx);
 		return err ? err : EINVAL;
 	}
 	size_t sz = (size_t)va.va_data_size;
+	if (sz == 0) {
+		vnode_close(vp, FREAD, ctx);
+		*buf_out = NULL;
+		*len_out = 0;
+		return 0;
+	}
 	uint8_t *buf = (uint8_t *)kalloc_data(sz, Z_WAITOK | Z_ZERO);
 	if (!buf) {
 		vnode_close(vp, FREAD, ctx);
@@ -468,8 +474,10 @@ sweet_qsee_load_ta(const char *dir, const char *name, uint32_t *appid_out)
 		memcpy(dst, mdt, mdt_len);
 		size_t off = mdt_len;
 		for (unsigned i = 0; i < phnum; i++) {
-			memcpy(dst + off, segs[i], slens[i]);
-			off += slens[i];
+			if (segs[i] && slens[i]) {
+				memcpy(dst + off, segs[i], slens[i]);
+				off += slens[i];
+			}
 		}
 		qbuf_sync_to_tz(&img, 0, total);
 		uint64_t x[8] = { QSEE_SMC_APP_START, QSEE_ARGS_APP_START, mdt_len, total, img.pa };
@@ -890,7 +898,7 @@ serve_fs(uint8_t *b, uint32_t sb_len)
 		for (k = 0; k < RO_NFD && g_rofd[k].used; k++) {}
 		if (k == RO_NFD) return fs_ret(b, cmd, fs_fail(24));
 		vnode_t vp = NULLVP;
-		if (vnode_open(hp, FREAD | O_NOFOLLOW_ANY, 0, 0, &vp, vfs_context_kernel()) != 0) {
+		if (vnode_open(hp, FREAD, 0, 0, &vp, vfs_context_kernel()) != 0) {
 			return fs_ret(b, cmd, fs_fail(LX_ENOENT));
 		}
 		g_rofd[k].used = 1; g_rofd[k].vp = vp; g_rofd[k].pos = 0;

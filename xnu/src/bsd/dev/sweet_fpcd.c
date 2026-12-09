@@ -249,7 +249,7 @@ file_exists(const char *path)
 {
 	vnode_t vp = NULLVP;
 	vfs_context_t ctx = vfs_context_kernel();
-	if (vnode_open(path, FREAD | O_NOFOLLOW_ANY, 0, 0, &vp, ctx) == 0) {
+	if (vnode_open(path, FREAD, 0, 0, &vp, ctx) == 0) {
 		vnode_close(vp, FREAD, ctx);
 		return 1;
 	}
