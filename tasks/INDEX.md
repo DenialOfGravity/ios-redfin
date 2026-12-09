@@ -3,6 +3,13 @@
 Generated from the task files by `pa tasks` tooling (track.py index) on every state change: do not edit it.
 The task file is the truth. Live view with activity and STALE flags: `pa tasks` (`--all` for done ones).
 
+## doing (2)
+
+| Task | Title | Owner | Priority | Value / complexity | Phone | Owner needed | Depends on |
+|---|---|---|---|---|---|---|---|
+| [KMV-02](KMV-02.md) | Move the fingerprint / QSEECOM path into the kernel | KMV-02/gemini | tier 3 of 4 | 3/5 / 4/5 | heavy | Re-enrol a finger at the end if the template store has to move. | nothing |
+| [SYS-07](SYS-07.md) | Research & design: Hardware-backed AppleKeyStore (SEP replacement) via QSEE / Titan M | SYS-07/gemini | tier 4 of 4 | 3/5 (real hardware-sealed Keychain / Data Protection keys instead of stub keystore) / 5/5 | none for Phase 1 (research & security design); heavy for Phase 2 (QSEE/Titan M integration + boot/lock tests) | yes (sign-off on any key-wrapping / data-protection migration before touching persisted keychain data) | KMV-02 (kernel QSEECOM path makes QSEE Keymaster/Gatekeeper access much cleaner; helpful, not required for Phase 1) |
+
 ## blocked (2)
 
 | Task | Title | Owner | Priority | Value / complexity | Phone | Owner needed | Depends on |
@@ -10,39 +17,40 @@ The task file is the truth. Live view with activity and STALE flags: `pa tasks` 
 | [LOC-03](LOC-03.md) | Gyroscope and compass | unassigned | tier 2 of 4 | 3/5 / 3/5 | light | no | nothing |
 | [PWR-04](PWR-04.md) | Charging: charger detection and fast-charge policy | unassigned | tier 2 of 4 | 3/5 / 3/5 | light | Owner plugs a wall charger (and USB-PD charger if available). | nothing |
 
-## paused (3)
+## paused (1)
 
 | Task | Title | Owner | Priority | Value / complexity | Phone | Owner needed | Depends on |
 |---|---|---|---|---|---|---|---|
-| [MED-01](MED-01.md) | Camera: 4K30 recording runs at ~14 fps | unassigned | tier 3 of 4 | 2/5 / 3/5 | heavy | no | nothing |
-| [MED-02](MED-02.md) | Camera: Time-lapse crash loop | unassigned | tier 3 of 4 | 2/5 / 3/5 | light | no | nothing |
 | [TEL-06b](TEL-06b.md) | Bluetooth HFP call audio | unassigned | tier 4 of 4 | 3/5 / 5/5 | heavy | Several calls with a BT headset. | TEL-06a |
 
-## todo (19)
+## todo (22)
 
 | Task | Title | Owner | Priority | Value / complexity | Phone | Owner needed | Depends on |
 |---|---|---|---|---|---|---|---|
 | [NET-04](NET-04.md) | Bluetooth on the kernel bridge: validation incl. LE | unassigned | tier 1 of 4 | 3/5 / 2/5 | light | Owner pairs headphones and an LE device (watch/tracker/keyboard) if available. | nothing |
 | [RES-01](RES-01.md) | Never-tried feature sweep | unassigned | tier 1 of 4 | 3/5 / 1/5 | heavy (interactive) | Some items need the owner (USB-C audio adapter, USB stick, BT LE device). | nothing |
+| [GPU-23](GPU-23.md) | IOSurface parity with iPhone: native YCbCr sampling, purgeable and ownership, shared events, release traps | unassigned | tier 2 of 4 | 4/5 (no decode copy for every video frame and its 96 MB cache; reclaimable surface memory; surfaces behaving as iOS expects) / 4/5 | heavy (A/B benches, video playback, memory checks) | One glance at video colours (Photos, Safari, Camera) after part 2. | nothing |
+| [PWR-09](PWR-09.md) | System sleep: suspend the AP when powerd asks, wake on power key, alarms and the modem | unassigned | tier 2 of 4 | 5/5 (screen-off drain is 282-550 mA against 10-25 mA on stock Android) / 4/5 | heavy (sleep/wake cycles, one unplugged drain run) | One incoming call and one SMS while the phone sleeps; optionally one unplugged screen-off run (30-60 min) for the drain number. | nothing (builds on PWR-02's RPMh sleep sets and `kern.sweet_idle`) |
 | [TEL-05](TEL-05.md) | Proximity: on during calls, off otherwise | unassigned | tier 2 of 4 | 3/5 / 3/5 | heavy (calls) | One test call. | nothing |
-| [KMV-02](KMV-02.md) | Move the fingerprint / QSEECOM path into the kernel | unassigned | tier 3 of 4 | 3/5 / 4/5 | heavy | Re-enrol a finger at the end if the template store has to move. | nothing |
+| [GPU-22](GPU-22.md) | IOSurface release traps: trap 4 detaches, trap 5 releases (lookup race) | unassigned | tier 3 of 4 | 2/5 (removes a rare unmapped-surface crash path in multithreaded IOSurface users: backboardd, WebKit, mediaserverd) / 1/5 | light | no | nothing |
 | [KMV-06](KMV-06.md) | Camera sensor control and 3A timing in the kernel | unassigned | tier 3 of 4 | 3/5 / 4/5 | heavy | no | nothing |
 | [KMV-09](KMV-09.md) | Native kernel IOAudio2 driver and VideoToolbox encoder slot (retire RedwoodAudio audio/haptics and vtvenc injection) | unassigned | tier 3 of 4 | 3/5 (moves audio, haptics, and video encoder discovery to Apple-native kernel/plug-in boundaries inside mediaserverd) / 5/5 | none for Phase 1 (research & ABI spec); heavy for Phase 2 (audio/call/haptic/video-encode regression tests) | yes (Phase 2 audio/call/haptic listening check) | nothing (KMV-01 done; coordinates with KMV-06 / MED-06) |
 | [MED-08](MED-08.md) | QuickLook video scrubber thumbnails: ThumbnailExtension killed at its memory limit | unassigned | tier 3 of 4 | 3/5 (thumbnails in the QuickLook scrubber and Files) / 3/5 | light | yes (confirm thumbnails) | nothing |
 | [NET-01](NET-01.md) | NFC: tag reading and long writes | unassigned | tier 3 of 4 | 2/5 / 2/5 | light | Owner taps an NFC tag (needs one). | nothing |
 | [NET-03](NET-03.md) | Wi-Fi: interrupt-driven CE path and WMI power save | unassigned | tier 3 of 4 | 3/5 / 4/5 | heavy | no | nothing |
+| [NET-07](NET-07.md) | Bluetooth HID devices: keyboards, mice and game controllers through IOHIDResource | unassigned | tier 3 of 4 | 3/5 (Bluetooth keyboards, mice and game controllers usable in iOS) / 3/5 | light | Owner pairs a Bluetooth keyboard and, if available, a game controller. | NET-04 (helps: Bluetooth on the kernel bridge validated) |
 | [PWR-08](PWR-08.md) | Calibrate SweetBattery with Pixel 5 OCV/impedance curve and PMIC BCL telemetry | unassigned | tier 3 of 4 | 3/5 (accurate battery % under load/low SOC, Settings Battery Health, and brownout diagnostics) / 2/5 | light (kernel RAM-boot + discharge/load spot check) | no | PWR-04 |
 | [SEN-05](SEN-05.md) | Research & design: AppleSPU / AppleSPUTimesync offload backed by ADSP SEE | unassigned | tier 3 of 4 | 3/5 (hardware-timestamped sensor sync, FIFO batching, low-power motion/wake gestures via ADSP SEE) / 4/5 | none for Phase 1 (research & design); light/heavy for Phase 2 (kernel driver + power/wakeup tests) | no (motion/raise-to-wake eyeball test in Phase 2) | LOC-03 (gyroscope + compass validation on `sweet_sensors`) |
 | [SYS-06](SYS-06.md) | Give iOS all 8 GB of RAM | unassigned | tier 3 of 4 | 3/5 / 4/5 | heavy (boots) | no | nothing |
+| [SYS-11](SYS-11.md) | Build the kernel with __ARM_ARCH_8_2__ (LSE os_atomic, CASA ticket lock, UAO) | unassigned | tier 3 of 4 | 2/5 (XNU's own atomics on LSE instead of LL/SC on 8 cores; starvation-free read-modify-write) / 1/5 | light (one boot, smoke test, fpsbench A/B) | no | nothing |
 | [TEL-07](TEL-07.md) | MMS send and receive | unassigned | tier 3 of 4 | 3/5 / 3/5 | heavy | Owner sends an MMS to the port and receives one (SFR data cap: tiny images). | nothing |
 | [TEL-08](TEL-08.md) | Personal Hotspot | unassigned | tier 3 of 4 | 3/5 / 4/5 | heavy | Owner connects a second device to the hotspot. | NET-02 (helps) |
 | [MED-07](MED-07.md) | Research & design: AppleJPEGDriver hardware JPEG codec backed by SM7250 cam_jpeg | unassigned | tier 4 of 4 | 2/5 (hardware JPEG offload for 12 MP Camera bursts & Photos; Kryo 475 NEON CPU JPEG is already fast) / 4/5 | none for Phase 1 (research & benchmark planning); heavy for Phase 2 (SM7250 cam_jpeg bring-up + tests) | no | nothing |
 | [NET-05](NET-05.md) | AirDrop / AWDL research | unassigned | tier 4 of 4 | 2/5 / 5/5 | none | no | nothing |
 | [NET-06](NET-06.md) | Research & design: native Bluetooth host transport (Skywalk and stock BlueTool) | unassigned | tier 4 of 4 | 2/5 (eliminates the last 2 Bluetooth userland plist overrides: custom bluetool stub and BT_HCI_TRANSPORT env var) / 4/5 | none for Phase 1 (desk research); light for Phase 2 if Go | no | NET-04 (validate current kernel BT bridge first) |
-| [SYS-07](SYS-07.md) | Research & design: Hardware-backed AppleKeyStore (SEP replacement) via QSEE / Titan M | unassigned | tier 4 of 4 | 3/5 (real hardware-sealed Keychain / Data Protection keys instead of stub keystore) / 5/5 | none for Phase 1 (research & security design); heavy for Phase 2 (QSEE/Titan M integration + boot/lock tests) | yes (sign-off on any key-wrapping / data-protection migration before touching persisted keychain data) | KMV-02 (kernel QSEECOM path makes QSEE Keymaster/Gatekeeper access much cleaner; helpful, not required for Phase 1) |
 | [TEL-10](TEL-10.md) | VoLTE / Wi-Fi calling research | unassigned | tier 4 of 4 | 2/5 / 5/5 | none | no | nothing |
 
-## done (88)
+## done (90)
 
 | Task | Title | Owner | Priority | Value / complexity | Phone | Owner needed | Depends on |
 |---|---|---|---|---|---|---|---|
@@ -106,6 +114,8 @@ The task file is the truth. Live view with activity and STALE flags: `pa tasks` 
 | [GPU-19](GPU-19.md) | Live triage of GPU-17 sweep: 30 compiler aborts, failing and spilling shaders that real apps reach | unassigned | tier 3 of 4 | 3/5 (turns GPU-17's 1,716 failures / 3,324 spills into the short list that real apps hit; finds compiler aborts) / 2/5 | light (pull current HakiosMetal logs, cache entries and traces; optional klog greps while opening Maps / Notes / passcode UI) | no | GPU-17 (sweep data in `$P/research/gpu17/`) |
 | [KMV-03](KMV-03.md) | fastrpcd audit (ADSP FastRPC) | KMV-03/mcp | tier 3 of 4 | 2/5 / 2/5 | light | no | nothing |
 | [KMV-10](KMV-10.md) | Remove dead SweetFPS.dylib hooks (SweetCell/SweetCT/SweetPIN, SweetHUD boot-apply spawn) | KMV-10/antigravity | tier 3 of 4 | 2/5 (less code injected into SpringBoard, one useless process spawn per boot) / 1/5 | light (SweetFPS overlay + SpringBoard restart, cellular / SIM PIN / HUD check) | no | KMV-08 (merged: boot sysctls are kernel defaults) |
+| [MED-01](MED-01.md) | Camera: 4K30 recording runs at ~14 fps | unassigned | tier 3 of 4 | 2/5 / 3/5 | heavy | no | nothing |
+| [MED-02](MED-02.md) | Camera: Time-lapse crash loop | unassigned | tier 3 of 4 | 2/5 / 3/5 | light | no | nothing |
 | [MED-04b](MED-04b.md) | Camera back end M1: ICP alive | MED-04b/antigravity | tier 3 of 4 | 4/5 / 5/5 | heavy | no | MED-04a |
 | [MED-04d](MED-04d.md) | Camera back end M3: IPE hardware IQ & live camera pipeline | MED-04d/antigravity | tier 3 of 4 | 4/5 / 5/5 | heavy | yes (visual photo/video quality A/B sign-off) | MED-04c (done) |
 | [MED-06](MED-06.md) | Speaker sound quality (tuning / CS35L41 DSP) | antigravity | tier 3 of 4 | 3/5 / 4/5 | light | Owner listening tests (Phase 1 A/B sweep + Phase 3/4 sign-off). | nothing |

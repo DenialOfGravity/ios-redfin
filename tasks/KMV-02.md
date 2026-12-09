@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | State | doing |
-| Owner | unassigned |
+| Owner | KMV-02/gemini |
 | Branch | `task/KMV-02` (worktree `~/wt/KMV-02`) |
 | Priority | tier 3 of 4 (2026-11-26 ranking) |
 | Category | Userland -> kernel |
@@ -91,3 +91,4 @@ Move **QSEECOM + Listeners + FPC TA engine** completely into XNU (retiring `swee
   2. Lock screen & passcode pad Touch ID unlock.
   3. Wrong-finger lockout after 5 attempts + passcode clear.
   4. Reboot persistence, then retire `com.redfin.sweetfpcd` from `launchd.plist`, update `state/redfin.toml` & `docs/devices/redfin.md`, and merge `task/KMV-02` to `main`.
+- 2026-12-09 18:25 KMV-02/gemini [rtr-0014 (CD376B41)]: rtr-0014 (0edbc06a) verified: in-kernel QSEECOM+FPC TA online (appid=4, catacomb fids=1 loaded, sweetfpcd absent, 0.0 SMCs/s & 0.0 IRQs/s idle); pending owner hands-on Touch ID test before retiring launchd job and merging

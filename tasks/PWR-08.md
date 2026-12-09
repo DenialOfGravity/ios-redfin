@@ -43,3 +43,4 @@
 - A `4.45 V` OCV curve causes premature critical-battery shutdown warnings in iOS when SOC drops below 10%.
 
 ## Result log
+- 2026-12-09 19:46 scan/claude [rtr-0014 (CD376B41)]: Upstream scan 2026-12-09, optional low-value extra: SweetBattery.cpp:151 always publishes TimeRemaining -1 and no AvgTimeToEmpty/AvgTimeToFull. hakios BoardBattery estimates to-empty / to-full from a ~1 min time-weighted current average (restarted on plug change, silent under 20 mA or without a charge count). In iOS 16.7 only BatteryCenter subscribes to the time-remaining notifications and no UI shows it: fold in only if cheap.

@@ -37,6 +37,7 @@ note_med04c = "2026-12-08 (MED-04c): Public ICP M2 plumbing in xnu/src/bsd/dev/s
 note_med04d = "2026-12-08 (MED-04d): Titan 175 IPE M3 hardware IQ & live IFE->IPE pipeline in xnu/src/bsd/dev/sweet_icp.c (icp_smmu_map_phys, always-log A5 error drain, runtime-configurable kern.sweet_icp_pipe=1 default on [0=IFE-only, 1=IFE->IPE IQ, 2=IFE->IPE 1:1 bypass], kern.sweet_icp_iq=0x7, kern.sweet_icp_sharp=35, kern.sweet_icp_nr=35, auto-fallback on error, ENOTSUP stubs without private overlay) + private overlay private/camera/kernel/series/1710-redfin-icp-ipe-m3.patch (4b6d761: CST12 8<->10-bit 1:1 rescale, ASF30 2-program DMI LUT + Pixel 5 IMX363 symmetric kernels, ANR10 single-pass CYLPF spatial NR, 16/16 byte-exact +/-6 px IQ striping margins, persistent zero-copy live session in sweet_cam.c). Hardware verified on rmed04df (0 carve-outs, 0 SMMU faults): CST12 9 ms diff=0, ASF30 11 ms edge=128->135 flat=0, ANR10 10 ms var=85->2, combined IQ 11 ms (1080p) / 14 ms (2016x1512) / 49 ms (12 MP), 108/108 live IMX363 frames 14 ms avg (0 errs), owner visually approved balanced preset (sharp=35 nr=35) on 12 MP IMG_0317.JPG (-85% flat noise, -57% chroma noise, crisp zero-halo edges); public-only build verified clean (ISA check ok)."
 
 note_med05 = "2026-12-08 (MED-05): Camera ultra-wide, flash, and 50 Hz anti-banding validated. Fixed MED-04d x flash regression in xnu/src/bsd/dev/sweet_cam.c (50ed996a, booted rmed05b): preserve unread FLASH_LIT ring slot (<8 frames old) from DMA overwrite (leaving next=-1 if 3rd slot is PLACE_READING) and prefer FLASH_LIT in camdev_read(), restoring 10/10 (100%) automated and 3/3 live Camera.app Try-1 flash capture on 12 MP IFE+IPE (metered 143.1/126.2/141.4 vs target 143.9, owner confirmed good); 50 Hz anti-banding (kern.sweet_cam_antiband=50 default) verified locked to 10 ms multiples (+/-4 us, owner confirmed band-free); IMX481 sensor 3 verified (45/45 photo, 60/60 60fps video), stock Camera.app 0.5x confirmed blocked by D22AP AVCaptureSession.plist (camera-uw-as-back keys fallback works); public-only build verified clean (ISA check ok)."
+note_med01_02 = "2026-12-09 (MED-01 + MED-02): Camera 4K30 recording and Time-lapse fixed in RedwoodAudio.driver + vtvenc.dylib (task_MED-01-6378535559). MED-02: advertised ISPMotionDataEnabled in camera_device.c (fixes CMCapture BWMotionAttachmentsNode motionAttachmentsSource=0 crash loop), marked isp_ae() stable when clamped at exposure/gain limits, echoed ManualFocusCommandID in frame metadata (with FocusPosition=INT_MAX keep-current handling), and exported ExampleIPBEncoderRegister in vtvenc.c installed at /System/Library/VideoEncoders/ExampleIPB.videoencoder so nebulad encodes time-lapse via SweetVenus (32 s time-lapse -> IMG_0328.MOV 5.57 MB, avc1 1920x1080 30 fps, plays cleanly). MED-01: ARM64 NEON separable isp_render_from_nv12() + 1:1 420f->420v NEON fast path cuts render time from 41.8 ms to 12.9-14.6 ms/frame (IMG_0332.MOV 119.1 MB, avc1 3840x2160, 632 frames / 21.067 s = 30.00 fps, 0 skipped frames, 61.1 C)."
 
 note_dsp11 = "2026-12-08 (DSP-11): SweetControl.app + sweetctl (task_DSP-11-e4d0a44f04) gain on-device Display Zoom canvas presets (320 pt Larger Text 960x2080, 360 pt Native 1:1 1080x2340, 375 pt Standard 1125x2436, 390 pt More Space 1170x2532 via IOMobileFramebufferSetCanvasSize sel 53 + atomic intent-marked backboardd restart on confirmation) and zero-CPU DMA2 SmartDMA Hardware Rounded Corners live toggle (p scanout corners 0|1 via loopback UDP 5141 + /var/tmp/sweetctl.corners boot-scoped readback); unified /var/local/sweetctl/knobs.json with bundled Knobs.json (including 1126 Display pacing knobs)."
 
@@ -72,6 +73,7 @@ roots = [
   "/System/Library/Extensions/SweetMetal2.bundle",
   "/System/Library/Audio/Plug-Ins/HAL/RedwoodAudio.driver",
   "/System/Library/VideoDecoders/ExampleIPB.videodecoder",
+  "/System/Library/VideoEncoders/ExampleIPB.videoencoder",
   "/System/Library/xpc",
   "/Applications/SweetControl.app",
   "/private/var/containers/Shared/SystemGroup/systemgroup.com.apple.mobilegestaltcache/Library/Caches",
@@ -889,13 +891,13 @@ note = "2026-12-04 (KMV-01): uses SweetVenus kernel IOUserClient (venus_xport.h)
 
 [[file]]
 path = "/var/local/lib/vtvenc.dylib"
-source = "builds/userland/task_KMV-01-5d999d6192/vtvenc.dylib"
-sha256 = "f69153e48d9e04644c391857638eb666fb932f0f05c84f91e0cf7a73a767ff2a"
+source = "builds/userland/task_MED-01-6378535559/vtvenc.dylib"
+sha256 = "c4b5c362e773b1c897c4fe14018e38d1b0fc848f81df4415b9b1ee2633b084a5"
 mode = "644"
 owner = "0:0"
 target = "userland"
-ref = "task/KMV-01"
-sha = "5d999d6192"
+ref = "task/MED-01"
+sha = "6378535559"
 restart = "mediaserverd"
 note = "2026-12-04 (KMV-01): uses SweetVenus kernel IOUserClient (venus_xport.h) when kern.sweet_venus_kernel=1, socket fallback when 0. Previous 4fe8b6a1. 2026-11-27 (KMV-05): settings from kern.sweet_venus_on / kern.sweet_venus_hevc / kern.sweet_venus_hwrc (kernel defaults 1)."
 
@@ -930,6 +932,17 @@ target = "userland"
 ref = "task/DSP-12"
 sha = "3295b3d79f"
 note = "2026-12-07 (DSP-12): vtvenus atomic hw_slot_busy returns ERR_NO_DECODER for concurrent thumbnail/scrubber sessions so VideoToolbox falls back cleanly to SW Main10 without tripping mediaserverd 9 s watchdog (SIGKILL ns=2 code=9); 74.6 fps HW Main10 decode on 1080p HDR10. Previous 3d67f4fe (DSP-10)."
+
+[[file]]
+path = "/System/Library/VideoEncoders/ExampleIPB.videoencoder"
+source = "builds/userland/task_MED-01-6378535559/vtvenc.dylib"
+sha256 = "c4b5c362e773b1c897c4fe14018e38d1b0fc848f81df4415b9b1ee2633b084a5"
+mode = "644"
+owner = "0:0"
+target = "userland"
+ref = "task/MED-01"
+sha = "6378535559"
+note = "2026-12-09 (MED-02): VideoToolbox _VTLoadVideoEncoders slot (ExampleIPBEncoderRegister) so non-mediaserverd processes (e.g. nebulad time-lapse) get hardware H.264/HEVC encode via SweetVenus"
 
 [[file]]
 path = "/var/local/bin/xtrafetch"
@@ -1016,15 +1029,15 @@ files = { "AppIcon60x60@2x.png" = "bafb34036ef3e903128e7e839af6f71074a1befc211a4
 
 [[bundle]]
 path = "/System/Library/Audio/Plug-Ins/HAL/RedwoodAudio.driver"
-source = "builds/userland/task_SEN-04-588253a6db/RedwoodAudio.driver"
+source = "builds/userland/task_MED-01-6378535559/RedwoodAudio.driver"
 target = "userland"
-ref = "task/SEN-04"
-sha = "588253a6db"
+ref = "task/MED-01"
+sha = "6378535559"
 note = "2026-12-09 (SEN-04): sync FigFlashlight internal state on torch auto-off via SetLevel(0) vtable call (fallback to CMNotificationCenter) and return error from TorchLevel when turning on fails. Previous cf5d592197."
 restart = "mediaserverd"
 CFBundleIdentifier = "com.redwood.audio"
 CFBundleVersion = "1"
-files = { "Info.plist" = "8737f502b722742a6a37bce8c512220fabc18add88717f4eb8fae5524a08d6fd", RedwoodAudio = "3cdac3c41e37d87e3209c6bc614625c529ea9e3a88d9d24da7a5c76530a55590", "_CodeSignature/CodeResources" = "d2e2111153b1577826830721700db06230437bdd60d4373f633f81f227ab3155" }
+files = { "Info.plist" = "8737f502b722742a6a37bce8c512220fabc18add88717f4eb8fae5524a08d6fd", RedwoodAudio = "52a78463ceabcc4b49141c6c065d3fcf5a4cf3ff713b65675c094e51d4fd02ad", "_CodeSignature/CodeResources" = "d2e2111153b1577826830721700db06230437bdd60d4373f633f81f227ab3155" }
 
 [[bundle]]
 path = "/System/Library/Extensions/SweetMetal2.bundle"

@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| State | paused |
+| State | done |
 | Owner | unassigned |
 | Branch | `task/MED-01` (worktree `~/wt/MED-01`) |
 | Priority | tier 3 of 4 (2026-11-26 ranking) |
@@ -73,3 +73,4 @@ rdef1127, temp overrides (pa put, .st-prev kept): ExampleIPB.videodecoder (new p
 
 #### Promotion (owner)
 After a hand check (Photos video playback, a Camera video, Safari video), put the 4 files in the manifest (new [[file]] for ExampleIPB.videodecoder) and make wq/MED-u the userland base.
+- 2026-12-09 19:39 MED-01/gemini [rtr-0014 (CD376B41)]: merged: 0bcf6a9d (builds/userland/task_MED-01-6378535559). Profiled 4K30 recording with camera-pace (baseline IMG_0330.MOV 17.86 fps, 181 frames / 10.135 s): IFE delivered 30.0 fps and Venus give was 0.2 ms, while scalar isp_render_from_nv12() took 38.5-43.3 ms/frame (SecondaryScaler 2016x1134 420v missed the 1:1 fast path and PrimaryScaler 3840x2160 420v ran scalar bilinear + /255 divisions). Replaced isp_render_from_nv12() in camera_isp.c with ARM64 NEON separable vertical blend + branchless horizontal lerp + NEON 420f->420v conversion and 1:1 420v NEON fast path; render dropped to 12.9-14.6 ms/frame. Verified 21 s 4K30 recording -> IMG_0332.MOV (119.1 MB, avc1 3840x2160, 632 frames / 21.067 s = 30.00 fps, 0 skipped frames, 61.1 C, plays via avplay, isp_hosttest 0 failures, metal: all on hm).

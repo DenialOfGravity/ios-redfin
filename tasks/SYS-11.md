@@ -1,0 +1,57 @@
+# SYS-11: Build the kernel with __ARM_ARCH_8_2__ (LSE os_atomic, CASA ticket lock, UAO)
+
+| | |
+|---|---|
+| State | todo |
+| Owner | unassigned |
+| Branch | `task/SYS-11` (worktree `~/wt/SYS-11`) |
+| Priority | tier 3 of 4 |
+| Value / complexity | 2/5 (XNU's own atomics on LSE instead of LL/SC on 8 cores; starvation-free read-modify-write) / 1/5 |
+| Phone use | light (one boot, smoke test, fpsbench A/B) |
+| Owner needed | no |
+| Depends on | nothing |
+| Related | GPU-01 (UI pacing), `tools/agent/localbuild/xnu.sh` |
+| Kernel changes | commits on `task/SYS-11` in `xnu/src` (`makedefs/MakeInc.def`) |
+
+## Problem
+
+XNU keys its ARMv8.2 code on `__ARM_ARCH_8_2__`, a macro that Apple's clang defines and upstream clang does not.
+Our local toolchain (clang 24.0.0git, `-mcpu=cortex-a55+crypto`) defines `__ARM_ARCH 8`,
+`__ARM_FEATURE_ATOMICS 1` and the FP16 feature macros, but not `__ARM_ARCH_8_2__`. The kernels on the phone come from
+these local builds. What that turns off:
+
+- `libkern/os/atomic_private.h:182`: `OS_ATOMIC_USE_LLSC` stays 1, so `os_atomic_rmw_loop` uses LDXR/STXR loops and
+  `OS_ATOMIC_HAS_STARVATION_FREE_RMW` is 0. In the built kernel (`DEVELOPMENT_ARM64_SWEET`, 2026-12-06) the compiler
+  already emits LSE where it chooses (159 CAS, 856 LD<op>, 148 SWP), next to 272 LDXR / 212 STXR from those loops.
+- `osfmk/arm64/machine_routines_asm.s:759`: the ticket lock takes LDAXR/STXR instead of CASA.
+- `osfmk/arm64/cswitch.s:77/139`: UAO is not saved or restored on context switch. This is harmless while nothing sets
+  UAO; the define turns both on together.
+- Not affected: FP16 reporting (`hw.optional.neon_fp16`, commpage `kHasFeatFP16` come from ID_AA64PFR0_EL1).
+
+hakios-xnu-kernel `17101b57` builds with `-D__ARM_ARCH_8_2__=1` for the same reason (their CPUs are A55 + A78).
+
+## Goal
+
+Kernels built with `__ARM_ARCH_8_2__` defined, verified on the phone, with no regression.
+
+## Steps
+
+1. Add `-D__ARM_ARCH_8_2__=1` to `MACHINE_FLAGS_ARM64_SWEET` (`makedefs/MakeInc.def:67`). `grep -rn __ARM_ARCH_8_2__`
+   the tree for anything else it switches on and check each one is valid on A55/A76 (all are ARMv8.2-A with LSE, UAO
+   and FP16).
+2. Build. Count exclusive pairs versus LSE in the kernel's executable sections: LDXR/STXR should drop to the
+   hand-written assembly only.
+3. RAM-boot, `verified`, smoke test 10 min, `fpsbench` v4 A/B against main.
+
+## Done when
+
+The kernel boots `verified` with the define, LL/SC loops are gone from `os_atomic`, the smoke test passes, fpsbench shows
+no regression, and it is merged.
+
+## Stop and report if
+
+An undefined-instruction panic early in boot (UAO or CASA on a core), or any new panic.
+
+## Result log
+
+  `clang -dM -E -mcpu=cortex-a55+crypto`; atomics counted in the built kernel's `__TEXT_EXEC`).

@@ -38,3 +38,7 @@ Evidence: KMV-08 2026-12-06 15:50 overlay add printed install /var/local/bin/pme
 ### L9 · 2026-12-09 09:04 · HK-07/antigravity · rsv05c (68A93C14) · observed
 WSL has xtool 1.24 (/usr/local/bin/xtool) + Darwin SDK (~/.swiftpm/swift-sdks/darwin.artifactbundle) for iOS app builds, but no xcrun: Apple metal compiler and xctrace in the bundle are arm64 Mach-O and cannot run on Linux; compile Metal shaders at runtime (device.makeLibrary(source:options:)) and enable validation/HUD in-app.
 Evidence: Observed 2026-11-30 on WSL x86_64; migrated from Claude-only memory so Gemini/MCP sessions see it too
+
+### L10 · 2026-12-09 19:46 · scan/claude · rtr-0014 (CD376B41) · observed
+Upstream clang (localbuild, clang 24.0.0git) never defines __ARM_ARCH_8_2__ (Apple clang does), so XNU's os_atomic stays on LL/SC (OS_ATOMIC_USE_LLSC=1), the ticket lock skips CASA and cswitch skips UAO save/restore, though the CPUs have LSE; FP16 reporting is unaffected (it reads ID_AA64PFR0_EL1). Fix: -D__ARM_ARCH_8_2__=1 in MACHINE_FLAGS_ARM64_SWEET (SYS-11).
+Evidence: clang -target arm64-apple-macos14.0 -mcpu=cortex-a55+crypto -dM -E: __ARM_ARCH 8, __ARM_FEATURE_ATOMICS 1, no __ARM_ARCH_8_2__; built DEVELOPMENT_ARM64_SWEET kernel (2026-12-06): 159 CAS, 856 LD<op>, 148 SWP, 272 LDXR, 212 STXR in __TEXT_EXEC
