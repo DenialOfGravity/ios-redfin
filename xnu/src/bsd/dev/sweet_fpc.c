@@ -453,4 +453,135 @@ sysctl_sweet_fpc_state SYSCTL_HANDLER_ARGS
 SYSCTL_PROC(_kern, OID_AUTO, sweet_fpc_state, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, NULL, 0,
     sysctl_sweet_fpc_state, "A", "1190 FPC: gpio16 out level, gpio112 in level, irq count");
 
+/* KMV-02: direct in-kernel FPC GPIO wait helpers for sweet_fpcd.c (no sysctl overhead) */
+uint32_t sweet_fpc_irq_count_kern(void);
+int sweet_fpc_level_kern(void);
+int sweet_fpc_wait_kern(int ms);
+int sweet_fpc_wait_edge_kern(int ms);
+
+uint32_t
+sweet_fpc_irq_count_kern(void)
+{
+	return fpc_irqs;
+}
+
+int
+sweet_fpc_level_kern(void)
+{
+	lck_mtx_lock(&fpc_lock);
+	fpc_map();
+	lck_mtx_unlock(&fpc_lock);
+	if (!fpc_irqp) {
+		return 0;
+	}
+	return (int)fpc_level();
+}
+
+int
+sweet_fpc_wait_kern(int ms)
+{
+	if (ms < 1) {
+		return 0;
+	}
+	if (ms > 60000) {
+		ms = 60000;
+	}
+	lck_mtx_lock(&fpc_lock);
+	fpc_map();
+	fpc_storm_unmask();
+	lck_mtx_unlock(&fpc_lock);
+	if (!fpc_irqp) {
+		return -1;
+	}
+	uint64_t deadline;
+	clock_interval_to_deadline((uint32_t)ms, NSEC_PER_MSEC, &deadline);
+	int result = 0;
+	for (;;) {
+		if (fpc_level()) {
+			result = 1;
+			break;
+		}
+		if (mach_absolute_time() >= deadline) {
+			break;
+		}
+		uint64_t until = deadline;
+		if (!fpc_irq_on || fpc_storm_masked || !(sweet_pm_idle_flags & 0x40u)) {
+			uint64_t step;
+			clock_interval_to_deadline(5, NSEC_PER_MSEC, &step);
+			if (step < until) {
+				until = step;
+			}
+		}
+		(void)assert_wait_deadline(&fpc_wait_chan, THREAD_ABORTSAFE, until);
+		if (fpc_level()) {
+			clear_wait(current_thread(), THREAD_AWAKENED);
+			result = 1;
+			break;
+		}
+		if (thread_block(THREAD_CONTINUE_NULL) == THREAD_INTERRUPTED) {
+			return 0;
+		}
+	}
+	fpc_wait_last = result;
+	return result;
+}
+
+int
+sweet_fpc_wait_edge_kern(int ms)
+{
+	if (ms == 0) {
+		OSAddAtomic(1, &fpc_kicks);
+		thread_wakeup(&fpc_wait_chan);
+		return 3;
+	}
+	if (ms < 0) {
+		return -1;
+	}
+	if (ms > 60000) {
+		ms = 60000;
+	}
+	lck_mtx_lock(&fpc_lock);
+	fpc_map();
+	fpc_storm_unmask();
+	lck_mtx_unlock(&fpc_lock);
+	if (!fpc_irqp) {
+		return -1;
+	}
+	uint32_t irq0 = fpc_irqs;
+	SInt32 k0 = fpc_kicks;
+	uint64_t deadline;
+	clock_interval_to_deadline((uint32_t)ms, NSEC_PER_MSEC, &deadline);
+	int result = 0;
+	for (;;) {
+		if (fpc_level()) {
+			result = 1;
+		} else if (fpc_irqs != irq0) {
+			result = 2;
+		} else if (fpc_kicks != k0) {
+			result = 3;
+		}
+		if (result || mach_absolute_time() >= deadline) {
+			break;
+		}
+		uint64_t until = deadline;
+		if (!fpc_irq_on || fpc_storm_masked) {
+			uint64_t step;
+			clock_interval_to_deadline(5, NSEC_PER_MSEC, &step);
+			if (step < until) {
+				until = step;
+			}
+		}
+		(void)assert_wait_deadline(&fpc_wait_chan, THREAD_ABORTSAFE, until);
+		if (fpc_level() || fpc_irqs != irq0 || fpc_kicks != k0) {
+			clear_wait(current_thread(), THREAD_AWAKENED);
+			continue;
+		}
+		if (thread_block(THREAD_CONTINUE_NULL) == THREAD_INTERRUPTED) {
+			return 0;
+		}
+	}
+	fpc_edge_last = result;
+	return result;
+}
+
 #endif /* ARM64_BOARD_CONFIG_SWEET */
