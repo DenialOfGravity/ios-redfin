@@ -2,8 +2,8 @@
 
 | | |
 |---|---|
-| State | todo |
-| Owner | unassigned |
+| State | doing |
+| Owner | SYS-07/gemini |
 | Branch | `task/SYS-07` (worktree `~/wt/SYS-07`) |
 | Priority | tier 4 of 4 |
 | Value / complexity | 3/5 (real hardware-sealed Keychain / Data Protection keys instead of stub keystore) / 5/5 |
@@ -63,3 +63,4 @@ Research and design a safe, recoverable **hardware-backed `AppleKeyStore` archit
 - Neither QSEE `keymaster` nor Titan M permits key operations under an unlocked-bootloader / non-Android boot chain without blowing irreversible fuses or modifying Android's AVB state (never touch irreversible fuses or Titan M lockout counters blindly).
 
 ## Result log
+- 2026-12-09 18:25 SYS-07/gemini [rtr-0014 (CD376B41)]: Phase 1 research & Go/No-Go architecture committed on task/SYS-07 (2568ef67): GO for QSEE keymaster64 (KM 4.0 legacy structs, 0 RPMB writes); sequenced behind KMV-02
