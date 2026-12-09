@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| State | todo |
+| State | doing |
 | Owner | unassigned |
 | Branch | `task/KMV-02` (worktree `~/wt/KMV-02`) |
 | Priority | tier 3 of 4 (2026-11-26 ranking) |
@@ -40,3 +40,40 @@ All Touch ID checks pass with sweetfpcd absent; wakeups measured.
 Any TA error that could corrupt RPMB/SFS state: stop.
 
 ## Result log
+
+### 2026-12-09 — Step 1 & 2: Inventory & Kernel Architecture Design
+
+#### Inventory (`sweetfpcd` + `phone/qsee/` + XNU)
+- `phone/qsee/` (`qsee_lib.c` 1118 L, `qsee_lsnr.inc` 1667 L, `qsee_gk.c` 303 L, `qsee_wl.c`):
+  - Uses `/dev/pmem` (`PMEM_SMC` + `PMEM_ALLOC`, all `below4g = 0` — standard `kmem_alloc_contig` works for every buffer).
+  - Hard SMC whitelist (`qsee_wl`): `APP_LOOKUP`, `APP_START`, `APP_SHUTDOWN`, `SEND_DATA_WL`, `SHMB_CREATE/DELETE`, `LSTNR_REG(_SI)/DEREG/RESP(_WL)/CONT_BLOCKED(_SI)`.
+  - Listeners: `0x2000` RPMB (via `kern.sweet_rpmb_xfer`), `10` FS (read-only `/var/local/tz/persist/data` + in-memory `qsee_vfs` for FPC template DB `/data/vendor_de/0/fpdata`), `11` TIME.
+  - Gatekeeper/KM: only `0x200`, `0x205`, `0x1002` (UID `0x7e000001`, handle `/var/local/tz/gk/handle-7e000001`, pw `/var/local/fpc/gk-test.pw`, RPMB writes only on GK blocks `1642..1689` during `gk_verify` at `kern.sweet_rpmb=2`).
+- `phone/fpc/sweetfpcd.c` (2511 L):
+  - Connects to `SweetMesaBridge` (`WAIT`/`REPLY`/`EVENT`/`STATE`), runs `capture_thread` + `ta_worker`, polls `kern.sweet_fpc_wait`/`wait_edge`, calls `fpc_send64` for sensor/bio/catacomb/enrol/match/wakedet/prematch.
+- XNU already has:
+  - `sweet_pmem.c`: `void sweet_smc(uint64_t x[8])`.
+  - `sweet_ufs.c`: `sysctl_sweet_rpmb_xfer` + `rpmb_query_locked()` (RPMB W-LUN `0xC4`).
+  - `sweet_fpc.c`: GPIO16 reset + GPIO112 interrupt (`kern.sweet_fpc_wait`, `kern.sweet_fpc_wait_edge`).
+  - `SweetMesa.cpp` (4110 L): full `AppleMesaSEPDriver` / `AppleBiometricServices` persona, catacomb state machine, lockout, InBioUnlock, screen-off wake, and `SweetMesaBridge`.
+
+#### Kernel Architecture Design
+Move **QSEECOM + Listeners + FPC TA engine** completely into XNU (retiring `sweetfpcd` and eliminating the last `/dev/pmem` runtime user, dropping idle wakeups to ~0, and providing a shared in-kernel QSEECOM service for `SYS-07` `SweetKeyStore`):
+
+1. **Export existing kernel helpers** (`sweet_ufs.c`, `sweet_fpc.c`):
+   - `sweet_ufs.c`: `sweet_rpmb_info_kern()` and `sweet_rpmb_xfer_kern()` sharing the exact same `sweet_ufs_lock`, frame filter, and `kern.sweet_rpmb` mode checks (key programming always refused; writes refused unless mode 2).
+   - `sweet_fpc.c`: `sweet_fpc_wait_kern(int ms)`, `sweet_fpc_wait_edge_kern(int ms)` (0 = kick), `sweet_fpc_irq_count_kern()`, `sweet_fpc_level_kern()`.
+2. **New `xnu/src/bsd/dev/sweet_qsee.c` + `sweet_qsee.h`** (shared in-kernel QSEECOM + Listeners + KM/GK):
+   - Single kernel mutex `qsee_lock` (QSEE 5.2 Phase-2 reentrancy rule; shared by `SweetMesa` and future `SYS-07` `SweetKeyStore`).
+   - `kmem_alloc_contig` + `flush_dcache64` + SHMBridge (zero `/dev/pmem`).
+   - Hard SMC whitelist identical to `qsee_wl.c`.
+   - `APP_LOOKUP` / `APP_START` (reads `/var/local/fpc/ta/fpctzappfingerprint.{mdt,bNN}` via `vnode_open`/`vn_rdwr`) / `APP_SHUTDOWN` / `SEND_DATA_WL` + listener loop (`0x2000` RPMB direct to `sweet_ufs.c`, `10` FS read-only `/var/local/tz/persist/data` + in-memory `sweet_qsee_vfs`, `11` TIME via `clock_get_calendar_microtime`).
+   - `sweet_qsee_fpc_send64`, `sweet_qsee_fpc_authorize_enrol` (KM `0x205` + GK `0x1002` preserving existing `/var/local/tz/gk/handle-7e000001` and `/var/local/fpc/gk-test.pw` — zero GK state change), `sweet_qsee_fpc_db_cmd` (in-memory VFS for `SWCT v1` catacomb — zero template format change).
+3. **New `xnu/src/bsd/dev/sweet_fpcd.c`** (in-kernel FPC TA engine replacing userland `sweetfpcd`):
+   - Controlled by `kern.sweet_qsee_kernel` (RW int; `0` = off so userland `sweetfpcd` can still attach as fallback; `1` = in-kernel backend active; boot-arg `sweetqseekernel=0` pins off).
+   - 3 kernel threads (`kfpcd_bridge`, `kfpcd_capture`, `kfpcd_worker`) blocking cleanly on `msleep` / `IOLockSleep` / GPIO112 IRQ (~0 idle wakeups).
+   - Implements the exact `smb_req` command table, `OP_ENROL`/`OP_MATCH`/`OP_DETECT`, screen-off `WAKEDET` + `FPCD_WD_PREMATCH`, `io_retry`, `upd_tpl`, and `SWCT v1` catacomb load/store.
+   - Diagnostic sysctl `kern.sweet_qsee_state` (RO).
+4. **Minimal hook in `xnu/src/iokit/Kernel/arm/SweetMesa.cpp`** (~80 lines):
+   - Export `sweet_mesa_kbackend_attach()`, `sweet_mesa_kbackend_detach()`, `sweet_mesa_kbackend_wait()`, `sweet_mesa_kbackend_reply()`, `sweet_mesa_kbackend_event()` wrapping the existing `gM` / `gBridgeClients` / `slot` / `posted` / `bridge_event` paths so all 4,110 lines of `SweetMesa.cpp` work unchanged.
+   - Hook `sweet_touchid_init()` (`sweettouchid=1`) to start `sweet_fpcd_kset(1)` when `kern.sweet_qsee_kernel != 0`.
