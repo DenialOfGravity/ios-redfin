@@ -803,15 +803,17 @@ TEST(compiler_matches_the_stage_fixtures) {
         CHECK_EQ(s->stage.k.numUbos, 0u);
         CHECK_EQ(s->stage.k.numTextureSlots, 0u);
     }
-    // the varyings' names: the VS side carries the mangled name the front end recorded, VAR0 first; the FS side is
-    // left empty because air_shader_info only has air.arg_name ("color") for it, which cannot match the VS's string
-    // (src/compiler.cpp says so; air-vs-fs.md's varying-names gap)
+    // the varyings' names: both VS and FS carry the linkage string at key + 1 ("generated(5colorDv4_f)" or "user(locnN)"),
+    // VAR0 first, so linkProgram matches named varyings even when the FS omits unused VS outputs (GPU-21)
     if (colorVs != nullptr) {
         CHECK_EQ(colorVs->varyingNames.size(), size_t(1));
         if (!colorVs->varyingNames.empty()) CHECK(colorVs->varyingNames[0] == "generated(5colorDv4_f)");
     }
     if (flatVs != nullptr) CHECK(flatVs->varyingNames.empty());
-    if (colorFs != nullptr) CHECK(colorFs->varyingNames.empty());
+    if (colorFs != nullptr) {
+        CHECK_EQ(colorFs->varyingNames.size(), size_t(1));
+        if (!colorFs->varyingNames.empty()) CHECK(colorFs->varyingNames[0] == "generated(5colorDv4_f)");
+    }
     if (flatFs != nullptr) CHECK(flatFs->varyingNames.empty());
 }
 
@@ -1952,4 +1954,81 @@ TEST(dsp15_rotated_stage_compilation_and_cache_keys) {
     CHECK(k0 == kDef);
     CHECK(k1 != k0 && k2 != k0 && k3 != k0);
     CHECK(k1 != k2 && k1 != k3 && k2 != k3);
+}
+
+// (GPU-21) SPIRV-Cross / Filament shaders assign explicit [[user(locnN)]] attribute IDs and omit unused VS outputs from
+// the FS signature. Verify that linkProgram matches FS inputs to VS outputs by linkage name rather than ordinal position,
+// keeps flat interpolation on the remapped location, agrees with draw-time render::link, and refuses missing names cleanly.
+TEST(gpu21_named_user_varyings_link_across_omitted_vs_outputs) {
+    if (!hasCompiler()) return;
+    std::vector<uint8_t> vsBc = bitcodeOf("user_var_vs");
+    std::vector<uint8_t> fsBc = bitcodeOf("user_var_fs");
+    CHECK(!vsBc.empty() && !fsBc.empty());
+    if (vsBc.empty() || fsBc.empty()) return;
+
+    std::string why;
+    std::shared_ptr<CompiledStage> vs = compileStage(vsBc.data(), vsBc.size(), &why);
+    std::shared_ptr<CompiledStage> fs = compileStage(fsBc.data(), fsBc.size(), &why);
+    CHECK(vs != nullptr && fs != nullptr);
+    if (vs == nullptr || fs == nullptr) {
+        std::printf("       user_var compile failed: %s\n", why.c_str());
+        return;
+    }
+    CHECK_EQ(vs->varyingNames.size(), size_t(4));
+    CHECK_EQ(fs->varyingNames.size(), size_t(2));
+    if (vs->varyingNames.size() == 4 && fs->varyingNames.size() == 2) {
+        CHECK(vs->varyingNames[0] == "user(locn0)");
+        CHECK(vs->varyingNames[1] == "user(locn4)");
+        CHECK(vs->varyingNames[2] == "user(locn5)");
+        CHECK(vs->varyingNames[3] == "user(locn10)");
+        CHECK(fs->varyingNames[0] == "user(locn4)");
+        CHECK(fs->varyingNames[1] == "user(locn10)");
+    }
+
+    auto linked = linkProgram(vs, fs, PixelFormat::kRGBA8Unorm, &why);
+    CHECK(linked != nullptr);
+    if (linked == nullptr) {
+        std::printf("       user_var link failed: %s\n", why.c_str());
+        return;
+    }
+
+    // Find VS output registers for slot 33 (VAR1 = user(locn4)) and slot 35 (VAR3 = user(locn10))
+    int regLocn4 = -1, regLocn10 = -1;
+    for (uint32_t i = 0; i < vs->stage.numOutputs; i++) {
+        if (vs->stage.outputs[i].slot == 33) regLocn4 = vs->stage.outputs[i].regid;
+        if (vs->stage.outputs[i].slot == 35) regLocn10 = vs->stage.outputs[i].regid;
+    }
+    CHECK(regLocn4 >= 0 && regLocn10 >= 0);
+
+    const Linkage& l = linked->program.link;
+    CHECK_EQ(l.cnt, 3u);   // user(locn4), user(locn10), position
+    CHECK_EQ(l.var[0].slot, 33u);
+    CHECK_EQ(int(l.var[0].regid), regLocn4);
+    CHECK_EQ(l.var[0].compmask, 0xfu);
+    CHECK_EQ(l.var[0].loc, 0u);
+    CHECK_EQ(l.var[1].slot, 35u);
+    CHECK_EQ(int(l.var[1].regid), regLocn10);
+    CHECK_EQ(l.var[1].compmask, 0x1u);
+    CHECK_EQ(l.var[1].loc, 4u);
+    // Flat interpolation bit (kInterpFlat = 1) at component location 4 -> bits 9:8 of interpMode[0]
+    CHECK_EQ((l.interpMode[0] >> (4 * 2)) & 0x3u, 1u);
+    CHECK_EQ(l.interpMode[0] & 0xffu, 0u);   // loc 0..3 (vertex_color) stays smooth
+
+    // Draw-time render::link over linked->program.{vs,fs} must produce the exact same linkage
+    Linkage drawLink{};
+    CHECK(render::link(linked->program.vs, linked->program.fs, &drawLink, &why));
+    CHECK_EQ(drawLink.cnt, l.cnt);
+    CHECK_EQ(drawLink.maxLoc, l.maxLoc);
+    CHECK_EQ(drawLink.positionLoc, l.positionLoc);
+    for (uint32_t i = 0; i < l.cnt; i++) {
+        CHECK_EQ(drawLink.var[i].slot, l.var[i].slot);
+        CHECK_EQ(drawLink.var[i].regid, l.var[i].regid);
+        CHECK_EQ(drawLink.var[i].loc, l.var[i].loc);
+    }
+
+    // Missing named varying is cleanly refused by name
+    auto badFs = copyOf(fs);
+    badFs->varyingNames[0] = "user(locn99)";
+    CHECK(linkProgram(vs, badFs, PixelFormat::kRGBA8Unorm, &why) == nullptr);
+    expectRefusal(why, "the fragment stage reads varying user(locn99) (slot 32), which the vertex stage does not write");
 }

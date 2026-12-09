@@ -2618,8 +2618,13 @@ translate_input(struct air_ctx *c, const struct air_md *node, unsigned *next_var
          var->data.interpolation = INTERP_MODE_SMOOTH;
       var->data.centroid = md_key(node, "air.centroid") >= 0;
       var->data.sample = md_key(node, "air.sample") >= 0;
-      if (c->nir->info.stage == MESA_SHADER_FRAGMENT)
-         add_varying(c, name, slot, air_nir_components(t), node);
+      if (c->nir->info.stage == MESA_SHADER_FRAGMENT) {
+         int fi = md_key(node, "air.fragment_input");
+         const char *vname = fi >= 0 ? md_str(node, fi + 1) : NULL;
+         if (vname && !strncmp(vname, "air.", 4))
+            vname = NULL;
+         add_varying(c, vname ? vname : name, slot, air_nir_components(t), node);
+      }
       nir_def *loaded = nir_load_var(&c->b, var);
       if (io_is_boolean(t))
          loaded = nir_ine_imm(&c->b, loaded, 0);   /* see io_is_boolean */

@@ -2171,7 +2171,7 @@ constexpr uint32_t kCacheMagic = 0x53434d48;   // "HMCS"
 // bundle swap no longer empties it. A forgotten bump is what HM_CACHE_VERIFY=N is for. HM_CACHE_KEY=build: the old
 // key, the hash of this file, the headers and the Mesa archives (HAKIOS_METAL_CACHE_BUILD), empty after any core change.
 #ifndef HAKIOS_METAL_CACHE_FORMAT
-#define HAKIOS_METAL_CACHE_FORMAT 5   // 2: hm-int3; 3: hm-int4; 4: GPU-18 (dense UBO compaction); 5: DSP-14 (KernelTexture::lutBuffer + GammaLUTs TP R16Uint lowering)
+#define HAKIOS_METAL_CACHE_FORMAT 6   // 2: hm-int3; 3: hm-int4; 4: GPU-18 (dense UBO compaction); 5: DSP-14 (KernelTexture::lutBuffer + GammaLUTs TP R16Uint lowering); 6: GPU-21 (FS varyingNames for by-name [[user(...)]]/generated(...) linkage)
 #endif
 #ifndef HAKIOS_METAL_MESA_ID
 #define HAKIOS_METAL_MESA_ID "unknown-mesa"
@@ -2383,6 +2383,8 @@ std::string stageCacheDigest(const CompiledStage& s) {
         w.u32(r.sizeBytes);
         w.u32(r.readEnd);
     }
+    w.u32(uint32_t(s.varyingNames.size()));
+    for (const std::string& v : s.varyingNames) w.str(v);
     const Kernel& k = s.stage.k;
     const uint32_t shape[6] = {k.numWords, k.numImmediates, k.pvtmemSize, k.numSsbos, k.numTextureSlots, uint32_t(s.stage.kind)};
     w.raw(shape, sizeof(shape));
@@ -3557,11 +3559,11 @@ std::unique_ptr<CompiledStage> compileStageOnce(const void* bitcode, size_t size
     // The varyings' names, VAR0 first. The front end records the VERTEX side as the mangled string after the
     // air.vertex_output key ("generated(5colorDv4_f)", air_to_nir.c:2571-2573) and the FRAGMENT side as air.arg_name
     // ("color", :2499-2511) -- two different strings for one varying, and air_shader_info has no field for the FS's
-    // mangled name (nir_air.h: air_varying holds one name). A by-name link needs the same string on both sides, so the
-    // FS's names are left EMPTY here rather than filled with a name that cannot match (the gap air-vs-fs.md names:
-    // the front end would have to record md_str(node, key + 1) for an air.fragment_input). With one varying both
-    // sides land on VAR0 by order and the link is by slot (render::link), which is what the milestone needs.
-    if (out->stage.kind == kStageVertex) {
+    // (GPU-21) Both VS (`air.vertex_output`) and FS (`air.fragment_input`) record the linkage key string at operand
+    // key + 1 ("user(locn4)" from SPIRV-Cross/Filament, "generated(5colorDv4_f)" from Apple's Metal compiler), in slot
+    // order (VAR0 first). Recording both sides lets linkProgram match FS varyings to VS outputs by linkage name when an
+    // FS omits unused varyings declared earlier in the VS signature, instead of mis-pairing them by ordinal position.
+    if (out->stage.kind == kStageVertex || out->stage.kind == kStageFragment) {
         for (unsigned i = 0; i < t.info.num_varyings; i++) {
             const air_varying& var = t.info.varyings[i];
             if (var.slot < VARYING_SLOT_VAR0 || var.slot >= VARYING_SLOT_VAR0 + 32) continue;
@@ -3581,7 +3583,7 @@ std::unique_ptr<CompiledProgram> linkProgram(std::shared_ptr<CompiledStage> vs, 
         return nullptr;
     }
     const Stage& V = vs->stage;
-    const Stage& F = fs->stage;
+    Stage F = fs->stage;
     if (V.kind != kStageVertex) {
         refuse(why, vs->name + " is not a vertex stage");
         return nullptr;
@@ -3650,6 +3652,34 @@ std::unique_ptr<CompiledProgram> linkProgram(std::shared_ptr<CompiledStage> vs, 
         refuse(why, "the two stages need " + std::to_string(V.k.constlen + F.k.constlen) + " vec4 of constants together (" + std::to_string(V.k.constlen) +
                         " + " + std::to_string(F.k.constlen) + "): the pipeline has " + std::to_string(kMaxConstPipeline) + " (ir3_compiler.c max_const_pipeline)");
         return nullptr;
+    }
+    // (GPU-21) Remap named FS barycentric inputs (`[[user(...)]]` / `generated(...)`) onto the matching VS output slot
+    // before render::link and ir3_link_shaders run (and keep the remapped Stage in out->program.fs so draw-time
+    // encodeDraw link checks agree). Preserves F.inputs[i].inloc (the VPC offset FS bary.f reads) while routing the
+    // right VS output register into that VPC location when the FS omits earlier VS varyings. Falls back to positional
+    // slot matching when either stage carries no varyingNames (synthetic/hand-built stages, or position-only VS).
+    if (!vs->varyingNames.empty() && !fs->varyingNames.empty()) {
+        for (uint32_t i = 0; i < F.numInputs; i++) {
+            StageInput& in = F.inputs[i];
+            if (in.sysval || !in.bary || in.compmask == 0 || in.inloc >= F.totalIn) continue;
+            if (in.slot < VARYING_SLOT_VAR0 || in.slot >= VARYING_SLOT_VAR0 + 32) continue;
+            const size_t fn = in.slot - VARYING_SLOT_VAR0;
+            if (fn >= fs->varyingNames.size() || fs->varyingNames[fn].empty()) continue;
+            const std::string& want = fs->varyingNames[fn];
+            int matched = -1;
+            for (size_t vn = 0; vn < vs->varyingNames.size() && vn < 32; vn++) {
+                if (vs->varyingNames[vn] == want) {
+                    matched = int(vn);
+                    break;
+                }
+            }
+            if (matched < 0) {
+                refuse(why, "the fragment stage reads varying " + want + " (slot " + std::to_string(in.slot) +
+                                "), which the vertex stage does not write");
+                return nullptr;
+            }
+            in.slot = uint8_t(VARYING_SLOT_VAR0 + matched);
+        }
     }
     // --- the link, ours, then held to Mesa's own ir3_link_shaders over the same two tables ---
     auto out = std::make_unique<CompiledProgram>();
