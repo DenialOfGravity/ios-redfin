@@ -1644,7 +1644,7 @@ hal_wait(const struct fpc_hal_cb *cb, uint64_t t0_ms, long deadline_ms, long cap
 			fast = cb->idle(cb->ctx, has_armed ? (long)(qsee_now_ms() - armed_ms) : since_pre);
 		}
 		int hit;
-		long edge_sl = fast ? 50 : ((cb && cb->edge_ms > 0) ? cb->edge_ms : 500);
+		long edge_sl = fast ? 30 : ((cb && cb->edge_ms > 0) ? cb->edge_ms : 500);
 		if (since_pre >= FPC_EARLY_WAKE_MS) {
 			hit = sweet_fpc_wait_edge_kern(left < edge_sl ? (int)left : (int)edge_sl);
 			if (hit == 1 || hit == 2) return 1;

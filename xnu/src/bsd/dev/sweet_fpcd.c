@@ -469,7 +469,7 @@ static void cap_wake(void *c, long ms) { (void)c; if (ms > FPC_EARLY_WAKE_MS) fi
 static int cap_idle(void *c, long ms)
 {
 	(void)c;
-	if (ms >= 120) {
+	if (ms >= 90) {
 		finger_set(0);
 	}
 	lck_mtx_lock(&st_mx);
@@ -551,22 +551,13 @@ run_enrol(uint32_t gen)
 		}
 		sleep_ms(20);
 	}
-	uint32_t samples = 0, last_up = 0;
-	int have_last = 0;
+	uint32_t samples = 0;
 	while (!cancelled(gen)) {
 		int32_t st4 = 0;
 		int cr = capture_once(gen, &st4, 120000);
 		if (cr == FPC_HAL_CANCEL) return;
 		if (cr == FPC_HAL_TIMEOUT) { ev_send(FPCD_EV_OP_TIMEOUT, 0, 0, 0, 0, samples, 0); return; }
 		if (cr != FPC_HAL_GOOD) { ev_send(FPCD_EV_ERROR, st4, 0, 0, 0, samples, 0); return; }
-
-		lck_mtx_lock(&st_mx);
-		int same_touch = have_last && S.up_seq == last_up;
-		lck_mtx_unlock(&st_mx);
-		if (same_touch) {
-			sleep_ms(40);
-			continue;
-		}
 
 		uint8_t d[FPC_SENSOR_LEN] = { 0 };
 		int32_t est = 0;
@@ -620,10 +611,6 @@ run_enrol(uint32_t gen)
 			return;
 		}
 		if (est == 1 || est == 4 || est == 5 || est == 6) {
-			lck_mtx_lock(&st_mx);
-			last_up = S.up_seq;
-			lck_mtx_unlock(&st_mx);
-			have_last = 1;
 			ev_send2(FPCD_EV_ENROL_PROGRESS, est, 0, 0, rem, samples, 0, OP_ENROL, pct, 0);
 		} else {
 			ev_send(FPCD_EV_ENROL_FAILED, est, 0, 0, rem, samples, 0);
