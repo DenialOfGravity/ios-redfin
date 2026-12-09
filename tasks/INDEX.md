@@ -23,7 +23,7 @@ The task file is the truth. Live view with activity and STALE flags: `pa tasks` 
 |---|---|---|---|---|---|---|---|
 | [TEL-06b](TEL-06b.md) | Bluetooth HFP call audio | unassigned | tier 4 of 4 | 3/5 / 5/5 | heavy | Several calls with a BT headset. | TEL-06a |
 
-## todo (19)
+## todo (20)
 
 | Task | Title | Owner | Priority | Value / complexity | Phone | Owner needed | Depends on |
 |---|---|---|---|---|---|---|---|
@@ -44,6 +44,7 @@ The task file is the truth. Live view with activity and STALE flags: `pa tasks` 
 | [NET-05](NET-05.md) | AirDrop / AWDL research | unassigned | tier 4 of 4 | 2/5 / 5/5 | none | no | nothing |
 | [NET-06](NET-06.md) | Research & design: native Bluetooth host transport (Skywalk and stock BlueTool) | unassigned | tier 4 of 4 | 2/5 (eliminates the last 2 Bluetooth userland plist overrides: custom bluetool stub and BT_HCI_TRANSPORT env var) / 4/5 | none for Phase 1 (desk research); light for Phase 2 if Go | no | NET-04 (validate current kernel BT bridge first) |
 | [TEL-10](TEL-10.md) | VoLTE / Wi-Fi calling research | unassigned | tier 4 of 4 | 2/5 / 5/5 | none | no | nothing |
+| [GPU-22](GPU-22.md) | IOSurface release traps: trap 4 detaches, trap 5 releases (lookup race) | unassigned | - | ?/5 / ?/5 | none / light / heavy | no | nothing |
 | [PWR-09](PWR-09.md) | System sleep: suspend the AP when powerd asks, wake on power key, alarms and the modem | unassigned | - | ?/5 / ?/5 | none / light / heavy | no | nothing |
 | [SYS-11](SYS-11.md) | Build the kernel with __ARM_ARCH_8_2__ (LSE os_atomic, CASA ticket lock, UAO) | unassigned | - | ?/5 / ?/5 | none / light / heavy | no | nothing |
 
