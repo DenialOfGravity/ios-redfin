@@ -64,3 +64,4 @@ Surface or mapping counts grow without bound, or backboardd crashes in `IOSurfac
 ## Result log
 
   `MiniIOSurface.cpp`; pixel3-ios 0182).
+- 2026-12-09 19:58 scan/claude [rtr-0014 (CD376B41)]: Folded into GPU-23 as part 1a (same file, same pass): do it there; close this task when GPU-23 merges.
