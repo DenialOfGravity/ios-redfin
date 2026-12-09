@@ -23,7 +23,7 @@ The task file is the truth. Live view with activity and STALE flags: `pa tasks` 
 | [MED-02](MED-02.md) | Camera: Time-lapse crash loop | unassigned | tier 3 of 4 | 2/5 / 3/5 | light | no | nothing |
 | [TEL-06b](TEL-06b.md) | Bluetooth HFP call audio | unassigned | tier 4 of 4 | 3/5 / 5/5 | heavy | Several calls with a BT headset. | TEL-06a |
 
-## todo (22)
+## todo (23)
 
 | Task | Title | Owner | Priority | Value / complexity | Phone | Owner needed | Depends on |
 |---|---|---|---|---|---|---|---|
@@ -49,6 +49,7 @@ The task file is the truth. Live view with activity and STALE flags: `pa tasks` 
 | [PWR-07](PWR-07.md) | Research & design: ApplePPM Peak Power Manager backed by SM7250 PMIC BCL | unassigned | tier 4 of 4 | 2/5 (battery peak-current protection and clean `thermalmonitord`/`powerd` integration) / 3/5 | none for Phase 1 (research & DT/ABI inspection); light for Phase 2 (PMIC BCL readback + load tests) | no | nothing (`PWR-04` helpful for charger/PM7250B coordination) |
 | [SYS-07](SYS-07.md) | Research & design: Hardware-backed AppleKeyStore (SEP replacement) via QSEE / Titan M | unassigned | tier 4 of 4 | 3/5 (real hardware-sealed Keychain / Data Protection keys instead of stub keystore) / 5/5 | none for Phase 1 (research & security design); heavy for Phase 2 (QSEE/Titan M integration + boot/lock tests) | yes (sign-off on any key-wrapping / data-protection migration before touching persisted keychain data) | KMV-02 (kernel QSEECOM path makes QSEE Keymaster/Gatekeeper access much cleaner; helpful, not required for Phase 1) |
 | [TEL-10](TEL-10.md) | VoLTE / Wi-Fi calling research | unassigned | tier 4 of 4 | 2/5 / 5/5 | none | no | nothing |
+| [SYS-09](SYS-09.md) | USB 3.x SuperSpeed gadget (DWC3 SS + QMP PHY) | unassigned | - | ?/5 / ?/5 | none / light / heavy | no | nothing |
 
 ## done (82)
 
