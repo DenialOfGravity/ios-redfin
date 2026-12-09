@@ -459,8 +459,16 @@ static int cap_stop(void *c) { return cancelled(((struct capctx *)c)->gen); }
 static void cap_lock(void *c) { (void)c; lck_mtx_lock(&ta_mx); }
 static void cap_unlock(void *c) { (void)c; lck_mtx_unlock(&ta_mx); }
 static void cap_wake(void *c, long ms) { (void)c; if (ms > FPC_EARLY_WAKE_MS) finger_set(1); }
-static void cap_idle(void *c, long ms) { (void)c; if (ms >= 400) finger_set(0); }
-static void cap_retry(void *c, int32_t st4) { (void)c; if (st4) ev_send(FPCD_EV_IMAGE, st4, 0, 0, 0, 0, 0); }
+static void cap_idle(void *c, long ms) { (void)c; if (ms >= 150) finger_set(0); }
+static void cap_retry(void *c, int32_t st4) {
+	(void)c;
+	lck_mtx_lock(&st_mx);
+	int on = S.finger_on;
+	lck_mtx_unlock(&st_mx);
+	if (st4 == 2 || (st4 == 3 && on)) {
+		ev_send(FPCD_EV_IMAGE, st4, 0, 0, 0, 0, 0);
+	}
+}
 
 static int
 capture_once(uint32_t gen, int32_t *st4, long deadline_ms)
@@ -469,11 +477,13 @@ capture_once(uint32_t gen, int32_t *st4, long deadline_ms)
 	struct fpc_hal_cb cb;
 	bzero(&cb, sizeof(cb));
 	cb.ctx = &ctx;
-	cb.slice_ms = 250;
+	cb.slice_ms = 150;
 	cb.cap3_ms = 0;
 	lck_mtx_lock(&st_mx);
 	if (S.wakedet && S.op == OP_DETECT && S.gen == gen) {
-		cb.edge_ms = S.finger_on ? 300 : 2000;
+		cb.edge_ms = S.finger_on ? 150 : 2000;
+	} else {
+		cb.edge_ms = 150;
 	}
 	lck_mtx_unlock(&st_mx);
 	cb.stop = cap_stop;
@@ -524,13 +534,21 @@ run_enrol(uint32_t gen)
 		}
 		sleep_ms(20);
 	}
-	uint32_t samples = 0;
+	uint32_t samples = 0, last_up = 0;
+	int have_last = 0;
 	while (!cancelled(gen)) {
 		int32_t st4 = 0;
 		int cr = capture_once(gen, &st4, 120000);
 		if (cr == FPC_HAL_CANCEL) return;
 		if (cr == FPC_HAL_TIMEOUT) { ev_send(FPCD_EV_OP_TIMEOUT, 0, 0, 0, 0, samples, 0); return; }
 		if (cr != FPC_HAL_GOOD) { ev_send(FPCD_EV_ERROR, st4, 0, 0, 0, samples, 0); return; }
+
+		lck_mtx_lock(&st_mx);
+		int same_touch = have_last && S.up_seq == last_up;
+		lck_mtx_unlock(&st_mx);
+		if (same_touch) {
+			continue;
+		}
 
 		uint8_t d[FPC_SENSOR_LEN] = { 0 };
 		int32_t est = 0;
@@ -540,8 +558,9 @@ run_enrol(uint32_t gen)
 		if (r) { ev_send(FPCD_EV_ERROR, r, 0, 0, 0, samples, 0); return; }
 
 		uint32_t rem = rd_u32(d + 0xc);
-		if (est == 0 || est == 1 || est == 5) samples++;
+		if (est == 0 || est == 1) samples++;
 		uint32_t pct = (est == 0) ? 100 : (samples + rem ? (samples * 100) / (samples + rem) : 0);
+		if (pct > 100) pct = 100;
 		if (est == 0) {
 			ev_send2(FPCD_EV_ENROL_PROGRESS, 0, 0, 0, 0, samples, 0, OP_ENROL, 100, 0);
 			uint8_t ed[FPC_SENSOR_LEN] = { 0 };
@@ -562,6 +581,10 @@ run_enrol(uint32_t gen)
 			return;
 		}
 		if (est == 1 || est == 4 || est == 5 || est == 6) {
+			lck_mtx_lock(&st_mx);
+			last_up = S.up_seq;
+			lck_mtx_unlock(&st_mx);
+			have_last = 1;
 			ev_send2(FPCD_EV_ENROL_PROGRESS, est, 0, 0, rem, samples, 0, OP_ENROL, pct, 0);
 		} else {
 			ev_send(FPCD_EV_ENROL_FAILED, est, 0, 0, rem, samples, 0);

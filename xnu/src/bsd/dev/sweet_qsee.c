@@ -1627,9 +1627,9 @@ hal_wait(const struct fpc_hal_cb *cb, uint64_t t0_ms, long deadline_ms, long cap
 			return 1;
 		}
 		int slice = (cb && cb->slice_ms > 0) ? cb->slice_ms : 250;
-		if (has_armed && cb && cb->idle && since - idle_at >= slice) {
+		if (cb && cb->idle && since - idle_at >= slice) {
 			idle_at = since;
-			cb->idle(cb->ctx, (long)(qsee_now_ms() - armed_ms));
+			cb->idle(cb->ctx, has_armed ? (long)(qsee_now_ms() - armed_ms) : since);
 		}
 	}
 }
