@@ -2429,8 +2429,62 @@ sweet_struct_in_copy(IOExternalMethodArguments *args, uint32_t *lenOut, uint32_t
 }
 
 static void
+sweet_values_sync_color_locked(SweetSurface *s)
+{
+	if (s == NULL || s->values == NULL) {
+		return;
+	}
+	uint8_t *st = (s->state != NULL) ? (uint8_t *)s->state->getBytesNoCopy() : NULL;
+	if (OSString *ym = OSDynamicCast(OSString, s->values->getObject("IOSurfaceYCbCrMatrix"))) {
+		const char *ms = ym->getCStringNoCopy();
+		uint8_t code = 0;
+		if (ms != NULL) {
+			if (strnstr(ms, "709", 64) != NULL) code = 1;
+			else if (strnstr(ms, "601", 64) != NULL) code = 6;
+			else if (strnstr(ms, "2020", 64) != NULL) code = 9;
+			else if (strnstr(ms, "240", 64) != NULL) code = 7;
+		}
+		if (code != 0) {
+			__atomic_store_n(&s->ycbcrMatrix, code, __ATOMIC_RELEASE);
+			if (st != NULL) {
+				__atomic_store_n((uint32_t *)(st + 0x24), (uint32_t)code, __ATOMIC_RELEASE);
+				st[0x30 + 0x3a] = code;
+			}
+		}
+	}
+	if (OSString *cp = OSDynamicCast(OSString, s->values->getObject("IOSurfaceColorPrimaries"))) {
+		const char *cs = cp->getCStringNoCopy();
+		uint8_t code = 0;
+		if (cs != NULL) {
+			if (strnstr(cs, "2020", 64) != NULL) code = 9;
+			else if (strnstr(cs, "P3", 64) != NULL) code = 12;
+			else if (strnstr(cs, "709", 64) != NULL) code = 1;
+		}
+		if (code != 0) {
+			__atomic_store_n(&s->colorPrimaries, code, __ATOMIC_RELEASE);
+			if (st != NULL) st[0x30 + 0x3b] = code;
+		}
+	}
+	if (OSString *tf = OSDynamicCast(OSString, s->values->getObject("IOSurfaceTransferFunction"))) {
+		const char *ts = tf->getCStringNoCopy();
+		uint8_t code = 0;
+		if (ts != NULL) {
+			if (strnstr(ts, "2084", 64) != NULL || strnstr(ts, "PQ", 64) != NULL) code = 16;
+			else if (strnstr(ts, "HLG", 64) != NULL || strnstr(ts, "2100", 64) != NULL) code = 18;
+			else if (strnstr(ts, "sRGB", 64) != NULL) code = 13;
+			else if (strnstr(ts, "709", 64) != NULL) code = 1;
+		}
+		if (code != 0) {
+			__atomic_store_n(&s->transferFunction, code, __ATOMIC_RELEASE);
+			if (st != NULL) st[0x30 + 0x3c] = code;
+		}
+	}
+}
+
+static void
 sweet_values_publish_locked(SweetSurface *s)
 {
+	sweet_values_sync_color_locked(s);
 	OSSafeReleaseNULL(s->valuesBin);
 	uint32_t binLen = 0;
 	if (s->values != NULL && s->values->getCount() > 0) {
