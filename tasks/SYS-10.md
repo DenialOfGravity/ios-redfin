@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| State | doing |
+| State | done |
 | Owner | unassigned |
 | Branch | `task/SYS-10` (worktree `~/wt/SYS-10`) |
 | Priority | tier 2 of 4 |
@@ -48,3 +48,4 @@
 - **Implementation scope (future task):** PM7250B sink/source role monitor + `ext_boost` VBUS control with overcurrent safety + DWC3 xHCI host driver + IOKit `IOUSBHostController` (HID/audio/mass storage). Requires physical USB-C accessories to validate.
 
 ## Result log
+- 2026-12-09 11:20 SYS-10/gemini [rsys10b-cold (4CDD48C0)]: merged to main (rsys10b-cold verified, kern.uuid 4CDD48C0-20E5-3087-ABF7-CE469CD1C21F, metal all on hm, panic 0): (1) Cold-boot SM7250 QMP SS PHY init (ssphy@88e8000, 146-reg lito-usb.dtsi table, ldoa9 1.2V, GCC_USB3_PHY_PRIM_BCR/DP_PHY_PRIM_BCR, PM7250B 0x150b CC1/CC2 orientation) brings up 5 Gbps USB 3.0 SuperSpeed in 840 us from a fully collapsed GDSC + reset QMP PHY (speed=5000M, version=3.00, cold=1 cfg=1 alt=1 up=1 spd=SS lnk=U0/L0, with automatic HS UTMI fallback if QMP ever times out). (2) 16-slot RX TRB ring (kern.sweet_usb_rxring=1, Link TRB + XferInProgress + DEPCMD_UPDATETRANSFER) verified with 48,853 RX / 56,772 TX frames, 16 MiB host->phone 1.48s vs 1.57s 1-TRB, and clean live rxring 1<->0<->1 switching via kern.sweet_usb_reattach (reatt=2, stuck=0). (3) Documented hardware-grounded exploration in tasks/SYS-10.md for non-interfering Apple usbmuxd (TCP-over-ue0 proxy), USB-PD 9V/19.8W (pm7250b_pdphy 0x1700), and USB-C DRD/OTG host mode (ext_boost pm8150_gpio8 + TLMM gpio93 + DWC3 xHCI).

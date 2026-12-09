@@ -18,7 +18,7 @@ The task file is the truth. Live view with activity and STALE flags: `pa tasks` 
 | [MED-02](MED-02.md) | Camera: Time-lapse crash loop | unassigned | tier 3 of 4 | 2/5 / 3/5 | light | no | nothing |
 | [TEL-06b](TEL-06b.md) | Bluetooth HFP call audio | unassigned | tier 4 of 4 | 3/5 / 5/5 | heavy | Several calls with a BT headset. | TEL-06a |
 
-## todo (22)
+## todo (21)
 
 | Task | Title | Owner | Priority | Value / complexity | Phone | Owner needed | Depends on |
 |---|---|---|---|---|---|---|---|
@@ -43,9 +43,8 @@ The task file is the truth. Live view with activity and STALE flags: `pa tasks` 
 | [PWR-07](PWR-07.md) | Research & design: ApplePPM Peak Power Manager backed by SM7250 PMIC BCL | unassigned | tier 4 of 4 | 2/5 (battery peak-current protection and clean `thermalmonitord`/`powerd` integration) / 3/5 | none for Phase 1 (research & DT/ABI inspection); light for Phase 2 (PMIC BCL readback + load tests) | no | nothing (`PWR-04` helpful for charger/PM7250B coordination) |
 | [SYS-07](SYS-07.md) | Research & design: Hardware-backed AppleKeyStore (SEP replacement) via QSEE / Titan M | unassigned | tier 4 of 4 | 3/5 (real hardware-sealed Keychain / Data Protection keys instead of stub keystore) / 5/5 | none for Phase 1 (research & security design); heavy for Phase 2 (QSEE/Titan M integration + boot/lock tests) | yes (sign-off on any key-wrapping / data-protection migration before touching persisted keychain data) | KMV-02 (kernel QSEECOM path makes QSEE Keymaster/Gatekeeper access much cleaner; helpful, not required for Phase 1) |
 | [TEL-10](TEL-10.md) | VoLTE / Wi-Fi calling research | unassigned | tier 4 of 4 | 2/5 / 5/5 | none | no | nothing |
-| [SYS-10](SYS-10.md) | USB 3.0 cold-boot QMP PHY, RX ring throughput, and USB roadmap | unassigned | - | ?/5 / ?/5 | none / light / heavy | no | nothing |
 
-## done (84)
+## done (85)
 
 | Task | Title | Owner | Priority | Value / complexity | Phone | Owner needed | Depends on |
 |---|---|---|---|---|---|---|---|
@@ -94,6 +93,7 @@ The task file is the truth. Live view with activity and STALE flags: `pa tasks` 
 | [SEN-01](SEN-01.md) | Auto-brightness | unassigned | tier 2 of 4 | 3/5 / 3/5 | light | no | nothing |
 | [SYS-02](SYS-02.md) | Root-cause the spontaneous resets | mcp | tier 2 of 4 | 5/5 / 4/5 | light | no | SYS-01 (helps, not required) |
 | [SYS-08](SYS-08.md) | USB controller power-on on any boot, soft-reattach, and missing USB features | unassigned | tier 2 of 4 | 4/5 (remote USB recovery without physical replug + fills remaining USB gadget/host gaps) / 3/5 | medium (kernel RAM boot + USB reconnect / host-mode accessory tests) | optional (physical replug / USB-C accessory tests for Phase 2) | nothing |
+| [SYS-10](SYS-10.md) | USB 3.0 cold-boot QMP PHY, RX ring throughput, and USB roadmap | unassigned | tier 2 of 4 | 4/5 (cold-boot 5 Gbps USB 3.0 + RX ring + concrete hardware roadmap for remaining USB gaps) / 3/5 | medium (RAM-boot `sweetusb=3` cold-boot SS test + RX ring A/B) | no (physical flashed-boot / accessory checks tracked separately) | SYS-08, SYS-09 |
 | [TEL-01](TEL-01.md) | Modem survives offline/LPM (AOSS QMP) | unassigned | tier 2 of 4 | 5/5 / 4/5 | heavy (modem resets need reboots) | no | nothing |
 | [TEL-02](TEL-02.md) | Native SOS / baseband node in the device tree | unassigned | tier 2 of 4 | 4/5 / 3/5 | heavy (boots) | no | nothing |
 | [TEL-03](TEL-03.md) | Signal bars on home and lock screen | unassigned | tier 2 of 4 | 3/5 / 3/5 | light | no | TEL-02 (do after; may fix this) |
