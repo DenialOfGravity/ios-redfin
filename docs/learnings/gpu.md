@@ -79,3 +79,7 @@ Evidence: $P/research/gpu19/ + task/GPU-19 (a961389b): 1,551 shaders re-swept wi
 ### L19 · 2026-12-08 04:06 · GPU-20/antigravity · rmed04d10 (3B75DBD1) · observed
 A620 supports 4/8-byte kElemUint and kElemInt render targets in GMEM when rbBlitInfo passes sample0 (non-float) and clearWords uses R2D_INT32/INT16/INT8; sparse integer fb-fetch passes (<=8 tiles or with linear color0 + memoryless attachments) fit 7 binned GMEM tiles with DontCare memoryless stores eliminating DRAM loads/stores on scratch targets (Spotify Rive 420x420 45.99->15.63 ms 2.94x, steady 28.5->61.9 fps).
 Evidence: task/GPU-20 (0dff22cd), 3x interleaved Spotify A/B in $P/research/gpu20_ab/, gpu20_fbb ok=1, mosaic 16/16, host 425/425 A635+A620
+
+### L20 · 2026-12-09 16:05 · GPU-21/mcp · rsys10b-cold (4CDD48C0) · observed
+SPIRV-Cross / Filament shaders (e.g. Google Maps main0+main0) assign explicit [[user(locnN)]] attribute IDs and omit unused VS outputs from the FS signature; positional VAR0+ordinal linkage shifts FS bary.f inputs (including flat int instance_index) onto the wrong VS registers. Matching air.vertex_output and air.fragment_input operand key+1 strings in linkProgram fixes the linkage while keeping Stage binary-compatible.
+Evidence: task/GPU-21 7b7804b2: 24 pulled Maps format-5 stages (VS 2dfe86a3 8 vo locn0,4..10 -> FS d3cb2365 7 fi locn4..10; FS 6b23cbe0 locn5,9), 444/444 CA pipelinelib pairs 0 mismatches, host 430+17+220 A620/A635 PASS, mosaic 16/16 PASS
