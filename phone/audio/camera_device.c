@@ -941,6 +941,7 @@ struct stream {
 	double          ae_max_raw;     /* (ws-cam-video) MaxIntegrationTime as the graph set it, for its getter */
 	int             af_mode;        /* AF_MODE_*: what focus does once it has found the sharpest */
 	int32_t         manual_focus;   /* ManualFocusNow: where the lens is to go (0 infinity to 1023 macro), -1: nowhere */
+	int32_t         manual_focus_cmd_id; /* MED-02: ManualFocusNow CommandID echoed in frame metadata once settled */
 	volatile bool   has_focus;      /* the frames say where the lens is (a lens motor): HasAutoFocusPositionSensor */
 	int             flash_mode;     /* FlashMode: 0 off, 1 on, 2 auto */
 	int             still_flash;    /* the flash the latest StillImageCaptureNow asked for: 0 off, 1 on, 2 auto, -1 as FlashMode */
@@ -1360,6 +1361,9 @@ focus_of(CFTypeRef value)
 	} else if (!number_of(value, &p)) {
 		return -1;
 	}
+	if (p >= 2147483640.0) {
+		return -1;  /* AVCaptureLensPositionCurrent (INT_MAX): lock at current position */
+	}
 	if (p > 1.001) {
 		return (int32_t)(p > 1023 ? 1023 : p);  /* (already a position) */
 	}
@@ -1706,10 +1710,15 @@ stream_set_property(CMBaseObjectRef o, CFStringRef key, CFTypeRef value)
 			s->af_locked = on != 0;
 		} else if (key_is(key, "ManualFocusNow")) {
 			int32_t at = focus_of(value);
+			double cmd = 0;
 
+			s->af_locked = true;
 			if (at >= 0) {
 				s->manual_focus = at;
-				s->af_locked = true;
+			}
+			if (value != NULL && CFGetTypeID(value) == CFDictionaryGetTypeID() &&
+			    dict_find(value, "CommandID", &cmd, NULL) && cmd > 0) {
+				s->manual_focus_cmd_id = (int32_t)cmd;
 			}
 		} else if (key_is(key, "AutoFocusNow") || key_is(key, "ContinuousAutoFocusNow") || key_is(key, "FocusNow") ||
 		    key_is(key, "PeakTrackingFocusNow")) {
@@ -2232,6 +2241,7 @@ struct md_extra {
 	int             af_status;      /* 2: searching (a photograph waits for it), 0 not */
 	bool            af_locked, ae_locked, awb_locked, flash;
 	float           cct;
+	int32_t         manual_focus_cmd_id;
 };
 
 /* the frame's metadata, as H10ISP's stream gives them (see md_names) */
@@ -2286,6 +2296,9 @@ frame_metadata(const struct isp *isp, const struct redwood_camera_frame *f, cons
 	if (x->cct > 0) {
 		md_put(m, MD_AWB_CCT, number_i((int64_t)(x->cct + 0.5)));
 		md_put(m, MD_CCT, number_i((int64_t)(x->cct + 0.5)));
+	}
+	if (x->manual_focus_cmd_id > 0) {
+		put(m, "ManualFocusCommandID", number_i(x->manual_focus_cmd_id));
 	}
 	/*
 	 * The zoom the picture was made with: the source node takes it for what the ISP applied
@@ -3745,7 +3758,7 @@ frames(CMBaseObjectRef o, unsigned generation, int device)
 		float window[4];
 		bool af_locked, af_now, give_still = false, has_flash = s->camera->sensor != 2;
 		int af_mode, flash = 0;
-		int32_t manual_focus;
+		int32_t manual_focus, manual_focus_cmd_id;
 
 		/* redfin (B4-B7): the controls as the capture stack has set them, for this frame */
 		pthread_mutex_lock(&s->ctl_lock);
@@ -3769,6 +3782,7 @@ frames(CMBaseObjectRef o, unsigned generation, int device)
 		af_locked = s->af_locked;
 		af_mode = s->af_mode;
 		manual_focus = s->manual_focus;
+		manual_focus_cmd_id = s->manual_focus_cmd_id;
 		af_now = s->af_now;
 		s->af_now = false;
 		pthread_mutex_unlock(&s->ctl_lock);
@@ -4090,6 +4104,7 @@ frames(CMBaseObjectRef o, unsigned generation, int device)
 		struct md_extra extra = {
 			.af_status = af_searching(&af) ? 2 : 0, .af_locked = af_locked || af.hold, .ae_locked = isp.ae_locked && shot.state == SHOT_IDLE,
 			.awb_locked = isp.awb_locked || isp.awb_manual, .cct = cct, .flash = give_still && shot.state == SHOT_FIRING,
+			.manual_focus_cmd_id = !af_searching(&af) ? manual_focus_cmd_id : 0,
 		};
 		CFDictionaryRef metadata = frame_metadata(&isp, f, &st, s->port, &extra);
 
