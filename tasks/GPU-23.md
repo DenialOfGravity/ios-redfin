@@ -2,8 +2,8 @@
 
 | | |
 |---|---|
-| State | todo |
-| Owner | unassigned |
+| State | doing |
+| Owner | GPU-23/mcp |
 | Branch | `task/GPU-23` (worktree `~/wt/GPU-23`) |
 | Priority | tier 2 of 4 |
 | Value / complexity | 4/5 (no decode copy for every video frame and its 96 MB cache; reclaimable surface memory; surfaces behaving as iOS expects) / 4/5 |
@@ -186,4 +186,4 @@ m. 10-minute smoke test, no new CRASH lines; `kern.sweet_surf_coh` stats unchang
   decode for those and report.
 
 ## Result log
-
+- 2026-12-09 22:47 GPU-23/mcp [rtr-0020 (6D1EDF17)]: starting sprint 1 (SweetSurface.cpp + SweetM2Scaler.cpp on task/GPU-23): settled jetsam fact (MASTER.arm64.sweet has CONFIG_MEMORYSTATUS=1 + VM_PRESSURE_EVENTS=1 without CONFIG_JETSAM/CONFIG_FREEZE, so band jetsam is absent while per-process phys_footprint kills ns 1 code 7 are active); verified 16.7 IOSurface.framework ABIs for traps 4/5 and sels 5, 20, 21, 32, 36-49 and ran MED-08 baseline footprint measurement before part 1c. Implementing part 1a-1f + MED-08 P010 scaler fix next.
