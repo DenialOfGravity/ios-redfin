@@ -77,3 +77,17 @@ Move **QSEECOM + Listeners + FPC TA engine** completely into XNU (retiring `swee
 4. **Minimal hook in `xnu/src/iokit/Kernel/arm/SweetMesa.cpp`** (~80 lines):
    - Export `sweet_mesa_kbackend_attach()`, `sweet_mesa_kbackend_detach()`, `sweet_mesa_kbackend_wait()`, `sweet_mesa_kbackend_reply()`, `sweet_mesa_kbackend_event()` wrapping the existing `gM` / `gBridgeClients` / `slot` / `posted` / `bridge_event` paths so all 4,110 lines of `SweetMesa.cpp` work unchanged.
    - Hook `sweet_touchid_init()` (`sweettouchid=1`) to start `sweet_fpcd_kset(1)` when `kern.sweet_qsee_kernel != 0`.
+
+### 2026-12-09 — Boot & Idle Verification (`rtr-0014`, `task/KMV-02@0edbc06a`) — Pending Owner Hand Test
+- **Kernel (`0edbc06a`)**: Built clean (`ISA check ok`, 9 s) with `sweet_qsee.{h,c}`, `sweet_fpcd.c`, and direct kernel hooks in `sweet_ufs.c`, `sweet_fpc.c`, `SweetMesa.cpp`; `phone/fpc/sweetfpcd.c` exits `0` when `kern.sweet_qsee_kernel != 0` (staged via `pa overlay KMV-02`).
+- **Boot & live checks (`rtr-0014`, `verified`)**:
+  - `SWEET QSEE: load fpctzappfingerprint: SUCCESS app id 4 (8 segs, 816579 bytes)`
+  - `SWEET MESA: kfpcd attached in-kernel backend (bridge_clients=1)`
+  - `SWEET KFPCD: catacomb LOADED user=501 fids=1 dbid=0xf3f4c625037d9e78` (`biometrickitd cmd 66 GetIdentitiesList -> 0x0 out 20`)
+  - `psx`: `sweetfpcd` **absent** (`securityd`, `biometrickitd`, `keybagd` running; 0 userland `/dev/pmem` runtime users from Touch ID).
+  - **10 s idle measurement** (`op=3`, screen-off detect armed): `smcs: 50 -> 50` (**0.0/s**), `gpio112 irqs: 27 -> 27` (**0.0/s**), `lsnr=5`, `errs=0`.
+- **Still open (waiting for owner hands-on verification)**:
+  1. Screen-off Touch ID unlock (existing enrolled finger).
+  2. Lock screen & passcode pad Touch ID unlock.
+  3. Wrong-finger lockout after 5 attempts + passcode clear.
+  4. Reboot persistence, then retire `com.redfin.sweetfpcd` from `launchd.plist`, update `state/redfin.toml` & `docs/devices/redfin.md`, and merge `task/KMV-02` to `main`.
