@@ -4,7 +4,7 @@ schema = 1
 device = "redfin"
 adopted = "2026-11-14T16:58:10Z"
 from_dump = "state/snapshots/2026-11-14T1650Z-adopt.dump"
-note = "bootstrapped by state.py adopt 2026-11-14, provenance resolved by hand (ws-tools-state 235f83b+); remaining unknown: fastrpcd (source known, binary not reproducible)"
+note = "bootstrapped by state.py adopt 2026-11-14, provenance resolved by hand (ws-tools-state 235f83b+; KMV-03 resolved fastrpcd)"
 known_good_baseline = """
 === BASELINE 2026-11-14 (boot rbb2b) ===
 Kernel ws-n-bba2 7100798 (builds/xnu/ws-n-bba2-7100798df6, sha256 33bb5524..., klog PA 0x101d76f18), base r5p3a, cmdline.bb19u15. Lacks 1094.
@@ -40,15 +40,17 @@ note_med05 = "2026-12-08 (MED-05): Camera ultra-wide, flash, and 50 Hz anti-band
 
 note_dsp11 = "2026-12-08 (DSP-11): SweetControl.app + sweetctl (task_DSP-11-e4d0a44f04) gain on-device Display Zoom canvas presets (320 pt Larger Text 960x2080, 360 pt Native 1:1 1080x2340, 375 pt Standard 1125x2436, 390 pt More Space 1170x2532 via IOMobileFramebufferSetCanvasSize sel 53 + atomic intent-marked backboardd restart on confirmation) and zero-CPU DMA2 SmartDMA Hardware Rounded Corners live toggle (p scanout corners 0|1 via loopback UDP 5141 + /var/tmp/sweetctl.corners boot-scoped readback); unified /var/local/sweetctl/knobs.json with bundled Knobs.json (including 1126 Display pacing knobs)."
 
+note_kmv03 = "2026-12-09 (KMV-03): In-kernel ADSP FastRPC reverse-tunnel and apps_std VFS listener in xnu/src/bsd/dev/sweet_adsp.c (kern.sweet_fastrpc_kernel=1 default, boot-arg sweetfastrpck=0 fallback, kern.sweet_fastrpc_stats, direct adsp=2 bring-up, 64 KiB GPU-pool DMA buffer below 4 GiB with zero /dev/pmem usage, /private/var/local/hexagon confinement + /persist-only writes + CHRE tcs3701/lsm6dsr/sns_ priority readdir sort); org.iosonpixel.fastrpcd pruned from launchd.plist (state/files/kmv03/launchd.plist) and /var/local/bin/fastrpcd replaced by reproducible early-exit fallback binary (task_KMV-03-4a4bf002d9)."
+
 # What runs: image/kernel/cmdline. Never applied by state.py (no reboots): `cycle` / `boot` do that; diff checks kern.uuid and kern.bootargs.
 [boot]
-image = "rmed05b"
-base = "rmed04df"
-kernel_dir = "builds/xnu/task_MED-05-50ed996a83"
-kernel_branch = "task/MED-05"
-kernel_sha = "50ed996a83"
-kernel_uuid = "AED3A088-6F48-3A04-87D4-7D3FF9D1EDE2"
-cmdline_file = "rmed05b/rmed05b.cmdline"
+image = "rkmv03a"
+base = "rsys09a"
+kernel_dir = "builds/xnu/task_KMV-03-8abc953465"
+kernel_branch = "task/KMV-03"
+kernel_sha = "8abc953465"
+kernel_uuid = "93D988E4-5243-3926-82E5-F731482ABC5D"
+cmdline_file = "rkmv03a/rkmv03a.cmdline"
 bootargs = "debug=0xc serial=3 cpus=8 rd=ufsroot0 ufsrw=1 rootrw=1 unentitled_ios_sim_launch=1 ignition_level=1 launchd_unsecure_cache=1 wdt=-1 sweetfb_noconsole=1 sweetfb_hz=90 sweetusb=2 sweetgpufreq=4 sweetbattery=1 sweetgpu=1 sweetmtl=2 sectouch=1 sweethaptic=2 sweetbl=1 sweetnull=backboardd sweettorch=2 sweetcam=2 sweetcamdev=1 flamecpufreq=2 sweetbig=2 adsp=2 adsp_sleep=1 sndgpio=1 sound=4 mic=1 micgain=51 sweetbtnub=7 btbridge=1 sweetfbx=263 sectouchx=0xd sweetfbflip=1 sweetgov=4060 sweetrtcoff=1792779327 xram=15 sweetabp=15 sweetbb=31 sweetufs=15 sweetubwc=2 sweettouchid=1 sweetui90=29"
 
 # The boot slot: what a power press or a reset brings back. Changes only when the owner flashes (`pa flashed NAME --manifest FILE`); diff reports it apart from [boot], never as drift.
@@ -199,6 +201,8 @@ scratch = "/var/local/scratch"
 "kern.sweet_venus_hevc10" = 1
 "kern.sweet_venus_hwrc" = 1
 "kern.sweet_venus_kernel" = 1
+"kern.sweet_fastrpc_kernel" = 1
+"kern.sweet_fastrpc_verbose" = 0
 "kern.sweet_venus_pc_ms" = 1500
 "kern.sweet_venus_idle_s" = 0
 "kern.sweet_venus_debug" = 24
@@ -363,9 +367,6 @@ name = "mediaserverd"
 name = "CommCenter"
 
 [[process]]
-name = "fastrpcd"
-
-[[process]]
 name = "bluetoothd"
 
 [[process]]
@@ -404,12 +405,12 @@ note = "vmd disabled 2026-10-29; job restored into /System/Library/xpc/launchd.p
 
 [[file]]
 path = "/System/Library/xpc/launchd.plist"
-source = "state/files/dsp08/launchd.plist"
-sha256 = "2cfddf85c153c866c0db2d2f73aff191d7f95b7ca6b01796ee4adf3023b8ef94"
+source = "state/files/kmv03/launchd.plist"
+sha256 = "0dbf61856bfa62ce3c0990ed0632e64981f9d03d93104d9b0ce447bb431c9871"
 mode = "644"
 owner = "0:0"
 restart = "reboot"
-note = "Apple's launchd.plist (binary) + the org.iosonpixel jobs, com.apple.biometrickitd.mesa (Touch ID, 2026-11-18) and com.redfin.sweetfpcd (phone/fpc, ws-fpcd-d); made by tools/launchd-add-job.py from the phone copy (state/files/tid-i/launchd.plist-phone-1bca506365); 2026-11-19 + org.iosonpixel.sweetlocd; 2026-11-20 + org.iosonpixel.venusd; 2026-11-24 + com.apple.voicemail.vmd restored (9a22e4d834); 2026-11-24 + org.iosonpixel.sweetearly (phone/boot/org.iosonpixel.sweetearly.plist, root Nice -20); 2026-12-06 - org.iosonpixel.fstypeovr (KMV-07: the kernel reports the root as apfs from mountroot); 2026-12-06 - org.iosonpixel.{wland,btd,sweetlocd,sensdprobe,venusd} (KMV-08: each exited at boot since its work moved into the kernel; binaries kept as fallbacks); 2026-12-06 - CA_HEARTBEAT_RATE=90 from com.apple.backboardd.plist (DSP-08: QuartzCore reads AppleCLCD IOMFBDisplayRefresh.displayMinRefreshInterval natively; CA_FORCE_TIMER=1 kept for A11 ChipID VBL gate)"
+note = "Apple's launchd.plist (binary) + the org.iosonpixel jobs, com.apple.biometrickitd.mesa (Touch ID, 2026-11-18) and com.redfin.sweetfpcd (phone/fpc, ws-fpcd-d); made by tools/launchd-add-job.py from the phone copy (state/files/tid-i/launchd.plist-phone-1bca506365); 2026-11-19 + org.iosonpixel.sweetlocd; 2026-11-20 + org.iosonpixel.venusd; 2026-11-24 + com.apple.voicemail.vmd restored (9a22e4d834); 2026-11-24 + org.iosonpixel.sweetearly (phone/boot/org.iosonpixel.sweetearly.plist, root Nice -20); 2026-12-06 - org.iosonpixel.fstypeovr (KMV-07: the kernel reports the root as apfs from mountroot); 2026-12-06 - org.iosonpixel.{wland,btd,sweetlocd,sensdprobe,venusd} (KMV-08: each exited at boot since its work moved into the kernel; binaries kept as fallbacks); 2026-12-06 - CA_HEARTBEAT_RATE=90 from com.apple.backboardd.plist (DSP-08: QuartzCore reads AppleCLCD IOMFBDisplayRefresh.displayMinRefreshInterval natively; CA_FORCE_TIMER=1 kept for A11 ChipID VBL gate); 2026-12-09 - org.iosonpixel.fastrpcd (KMV-03: ADSP FastRPC apps_std VFS listener moved into XNU sweet_adsp.c under kern.sweet_fastrpc_kernel=1; binary kept as fallback)"
 
 [[file]]
 path = "/var/local/bin/a2s"
@@ -475,12 +476,14 @@ owner = "0:0"
 
 [[file]]
 path = "/var/local/bin/fastrpcd"
-source = "unknown-binary"
-sha256 = "1bc4a68c5d1f3a668428ff5ec8d9d46ffdbbce964061162f096b1498aa800dd6"
+source = "builds/userland/task_KMV-03-4a4bf002d9/fastrpcd"
+sha256 = "5de8431b68c4c8e92f01c2301b5ee7716925a63890de07bb6de86128474638a3"
 mode = "755"
 owner = "0:0"
-restart = "fastrpcd"
-note = "source phone/fastrpc (first commit 559321a 2026-10-26); this 128288-byte binary of 2026-10-26 09:37 matches no build folder, CI artefact or local rebuild of 559321a/3b1017a/b005fa5 (110-111 KB): built by an unrecorded toolchain; rebuild + install in a reboot/restart window to replace it"
+target = "userland"
+ref = "task/KMV-03"
+sha = "4a4bf002d9"
+note = "2026-12-09 (KMV-03): reproducible build from phone/fastrpc; exits 0 immediately when kern.sweet_fastrpc_kernel=1 (ADSP FastRPC apps_std VFS listener in XNU sweet_adsp.c); fallback daemon when 0. Replaces 2026-10-26 unknown-binary 1bc4a68c5d."
 
 [[file]]
 path = "/var/local/bin/flingtrace.sh"
