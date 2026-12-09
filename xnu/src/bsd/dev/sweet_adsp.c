@@ -127,12 +127,18 @@ extern void sweet_ipcc_take_adsp(uint32_t *glink_cnt, uint32_t *smp2p_cnt);
 #include <sys/proc.h>
 #include <sys/select.h>
 #include <sys/uio.h>
+#include <sys/dirent.h>
+#include <sys/vnode_if.h>
 #include <miscfs/devfs/devfs.h>
 #include <vm/pmap.h>
 #include <arm/caches_internal.h>
 #include <sys/sysctl.h>                 /* (0956: kern.sweet_adsp_services) */
 #include "sweet_ssr.h"                  /* 1070 */
 extern ppnum_t pmap_find_phys(pmap_t pmap, addr64_t va);
+extern int sweet_vfs_mkdir(const char *path, int mode);
+extern int sweet_vfs_unlink(const char *path);
+extern int sweet_vfs_rename(const char *from, const char *to);
+extern int sweet_vfs_rmdir(const char *path);
 
 #if defined(ARM64_BOARD_CONFIG_SWEET)
 /* (sys/redwood_input.h of HackiOS: what the battery manager below would hand on) */
@@ -1971,6 +1977,8 @@ static struct {
 
 /* 0950: FastRPC's and glink_ssr's channels are answered unless adsp_fastrpc=0 (below, /dev/redwood-fastrpc) */
 static uint32_t fastrpc_mode = 1;
+static int sweet_fastrpc_kernel = 1;            /* KMV-03: in-kernel apps_std VFS listener (boot-arg sweetfastrpck=0: userland fastrpcd) */
+static int sweet_fastrpc_verbose = 0;           /* KMV-03: log every apps_std RPC in klog (boot-arg sweetfastrpcv=1) */
 static volatile bool fastrpc_dsp_gone;
 static bool fastrpc_start_on_open;             /* adsp=2: the DSP is started by the first open of the device */
 static bool fastrpc_started_by_open;
@@ -3411,20 +3419,68 @@ static struct {
 } fastrpc;
 static int fastrpc_major = -1;
 
+/* KMV-03: in-kernel FastRPC reverse-tunnel & apps_std VFS listener state */
+static struct {
+	bool thread_started;
+	bool active;
+	bool call_busy, call_done, call_early;
+	uint64_t call_ctx;
+	int32_t call_res;
+	uint32_t next_slot;
+	uint64_t dma_pa;
+	vm_offset_t dma_va;
+	size_t dma_cap;
+	uint8_t *stage;
+	uint8_t *req_buf;
+	size_t req_cap;
+	uint8_t *rsp_buf;
+	size_t rsp_cap;
+	uint32_t attaches, calls, errors, opens, reads, writes, stats, dirs, renames, unlinks, stray;
+	uint32_t last_hdl, last_mid, last_err;
+} kfrpc;
+static void kfrpc_start_thread(void);
+
 /* An answer from the DSP. From the link's thread. */
 static void
 fastrpc_input(const uint8_t *data, uint32_t length)
 {
 	uint64_t ctx = 0;
 	int32_t result = 0;
+	uint32_t flags = 0;
 	bool dropped = false;
 
 	if (length >= 12) {
 		memcpy(&ctx, data, 8);
 		memcpy(&result, data + 8, 4);
 	}
+	if (length >= 24) {
+		memcpy(&flags, data + 12, 4);
+	}
 	lck_mtx_lock(&fastrpc_lock);
-	if (!fastrpc.open || fastrpc.head - fastrpc.tail >= FASTRPC_ANSWERS) {
+	if (sweet_fastrpc_kernel && !fastrpc.open) {
+		if (kfrpc.call_busy && (kfrpc.call_ctx & ~0xfull) == (ctx & ~0xfull)) {
+			fastrpc.answered++;
+			if (flags == 2) {
+				/* USER_EARLY_SIGNAL: hint only */
+			} else if (flags == 1) {
+				kfrpc.call_res = result;
+				kfrpc.call_early = true;
+				wakeup(&kfrpc.call_done);
+			} else if (flags == 3) {
+				if (!kfrpc.call_early) {
+					kfrpc.call_res = result;
+				}
+				kfrpc.call_done = true;
+				wakeup(&kfrpc.call_done);
+			} else {
+				kfrpc.call_res = result;
+				kfrpc.call_done = true;
+				wakeup(&kfrpc.call_done);
+			}
+		} else {
+			kfrpc.stray++;
+		}
+	} else if (!fastrpc.open || fastrpc.head - fastrpc.tail >= FASTRPC_ANSWERS) {
 		fastrpc.dropped++;
 		dropped = true;
 	} else {
@@ -3439,7 +3495,7 @@ fastrpc_input(const uint8_t *data, uint32_t length)
 		selwakeup(&fastrpc.select);
 	}
 	lck_mtx_unlock(&fastrpc_lock);
-	if (fastrpc_mode >= 2 || dropped || result != 0 || fastrpc.answered <= FASTRPC_LOGGED) {
+	if (fastrpc_mode >= 2 || dropped || result != 0 || (!sweet_fastrpc_kernel && fastrpc.answered <= FASTRPC_LOGGED)) {
 		printf("SWEET FASTRPC: < ctx %#llx result %d (%u bytes)%s\n", ctx, result, length,
 		    dropped ? (fastrpc.open ? ": NO ROOM, dropped" : ": nobody has the device open, dropped") : "");
 	}
@@ -3452,6 +3508,7 @@ fastrpc_dsp_down(const char *why)
 	fastrpc_dsp_gone = true;
 	lck_mtx_lock(&fastrpc_lock);
 	wakeup(&fastrpc.head);
+	wakeup(&kfrpc.call_done);
 	selwakeup(&fastrpc.select);
 	lck_mtx_unlock(&fastrpc_lock);
 	if (fastrpc_mode != 0) {
@@ -3710,7 +3767,7 @@ static int
 fastrpc_open(__unused dev_t dev, __unused int flags, __unused int devtype, proc_t p)
 {
 	lck_mtx_lock(&fastrpc_lock);
-	if (fastrpc.open) {
+	if (fastrpc.open || sweet_fastrpc_kernel) {
 		lck_mtx_unlock(&fastrpc_lock);
 		return EBUSY;
 	}
@@ -3866,10 +3923,1722 @@ static const struct cdevsw fastrpc_cdevsw = {
 	.d_type       = 0,
 };
 
+/* ---- KMV-03: in-kernel FastRPC reverse-tunnel & apps_std VFS listener ------------------------------- */
+
+#define KFRPC_ROOT              "/private/var/local/hexagon"
+#define KFRPC_SESS              FASTRPC_SESSION(FASTRPC_SID_FIRST)
+#define KFRPC_PD_SENSORS        2u
+#define KFRPC_HDL_REMOTECTL     0u
+#define KFRPC_HDL_INIT          1u
+#define KFRPC_HDL_LISTENER      3u
+#define KFRPC_INIT_DMA          (64u << 10)
+#define KFRPC_INIT_BUF          (16u << 10)
+#define KFRPC_MAX_IO            (2u << 20)
+#define KFRPC_NEXT2_CAP         4096u
+#define KFRPC_MAX_ARGS          8u
+#define KFRPC_MAX_FILES         64u
+#define KFRPC_MAX_DIRS          16u
+#define KFRPC_HBASE             0x100u
+
+#define KFRPC_SC(m, in, out)    ((((uint32_t)(m) & 0x1fu) << 24) | (((uint32_t)(in) & 0xffu) << 16) | (((uint32_t)(out) & 0xffu) << 8))
+
+#define KFRPC_AEE_EFAILED       1u
+#define KFRPC_AEE_ENOMEMORY     2u
+#define KFRPC_AEE_EBADPARM      14u
+#define KFRPC_AEE_EUNSUPPORTED  20u
+#define KFRPC_AEE_EBUFFERTOOSMALL 38u
+#define KFRPC_AEE_ENOSUCH       39u
+#define KFRPC_AEE_EOUTOFHANDLES 45u
+
+struct kfrpc_arg {
+	void *buf;
+	uint32_t len;
+};
+
+struct kfrpc_slice {
+	uint8_t *p;
+	uint32_t s;
+};
+
+struct kfrpc_dent {
+	uint32_t ino;
+	char name[256];
+};
+
+struct kfrpc_file {
+	vnode_t vp;
+	int fmode;
+	bool append;
+	bool eof;
+	off_t off;
+	char path[160];
+};
+
+struct kfrpc_dir {
+	struct kfrpc_dent *ent;
+	int count;              /* < 0: unused */
+	int idx;
+	char path[160];
+};
+
+struct kfrpc_stat_out {
+	uint64_t tsz;
+	uint64_t dev;
+	uint64_t ino;
+	uint32_t mode;
+	uint32_t nlink;
+	uint64_t rdev;
+	uint64_t size;
+	int64_t atime;
+	int64_t atimensec;
+	int64_t mtime;
+	int64_t mtimensec;
+	int64_t ctime;
+	int64_t ctimensec;
+};
+_Static_assert(sizeof(struct kfrpc_stat_out) == 96, "kfrpc_stat_out size");
+
+static struct kfrpc_file kfrpc_files[KFRPC_MAX_FILES];
+static struct kfrpc_dir kfrpc_dirs[KFRPC_MAX_DIRS];
+static bool kfrpc_tables_inited;
+
+static uint32_t
+kfrpc_rd32(const void *p)
+{
+	uint32_t v;
+	memcpy(&v, p, sizeof(v));
+	return v;
+}
+
+static int32_t
+kfrpc_rds32(const void *p)
+{
+	int32_t v;
+	memcpy(&v, p, sizeof(v));
+	return v;
+}
+
+static uint64_t
+kfrpc_rd64(const void *p)
+{
+	uint64_t v;
+	memcpy(&v, p, sizeof(v));
+	return v;
+}
+
+static uint32_t
+kfrpc_err(int e, bool for_write)
+{
+	if (e == ELOOP) {
+		return for_write ? (uint32_t)EACCES : (uint32_t)ENOENT;
+	}
+	return (e > 0 && e <= 34) ? (uint32_t)e : KFRPC_AEE_EFAILED;
+}
+
+static void
+kfrpc_reset_handles(void)
+{
+	vfs_context_t ctx = vfs_context_kernel();
+
+	if (!kfrpc_tables_inited) {
+		for (unsigned i = 0; i < KFRPC_MAX_DIRS; i++) {
+			kfrpc_dirs[i].count = -1;
+		}
+		kfrpc_tables_inited = true;
+		return;
+	}
+	for (unsigned i = 0; i < KFRPC_MAX_FILES; i++) {
+		if (kfrpc_files[i].vp != NULLVP) {
+			(void)vnode_close(kfrpc_files[i].vp, kfrpc_files[i].fmode, ctx);
+			kfrpc_files[i].vp = NULLVP;
+		}
+	}
+	for (unsigned i = 0; i < KFRPC_MAX_DIRS; i++) {
+		if (kfrpc_dirs[i].ent != NULL) {
+			kfree_data(kfrpc_dirs[i].ent, (size_t)kfrpc_dirs[i].count * sizeof(struct kfrpc_dent));
+			kfrpc_dirs[i].ent = NULL;
+		}
+		kfrpc_dirs[i].count = -1;
+		kfrpc_dirs[i].idx = 0;
+	}
+}
+
+static int
+kfrpc_ensure_buf(uint8_t **bufp, size_t *capp, size_t min_cap, bool preserve)
+{
+	if (min_cap <= *capp && *bufp != NULL) {
+		return 0;
+	}
+	if (min_cap > KFRPC_MAX_IO) {
+		return ENOMEM;
+	}
+	size_t ncap = *capp ? *capp : KFRPC_INIT_BUF;
+	while (ncap < min_cap) {
+		ncap *= 2u;
+	}
+	if (ncap > KFRPC_MAX_IO) {
+		ncap = KFRPC_MAX_IO;
+	}
+	uint8_t *nbuf = kalloc_data(ncap, Z_WAITOK | Z_ZERO);
+	if (nbuf == NULL) {
+		return ENOMEM;
+	}
+	if (*bufp != NULL) {
+		if (preserve && *capp > 0) {
+			memcpy(nbuf, *bufp, *capp);
+		}
+		kfree_data(*bufp, *capp);
+	}
+	*bufp = nbuf;
+	*capp = ncap;
+	return 0;
+}
+
+static int
+kfrpc_ensure_dma(size_t min_bytes)
+{
+	if (min_bytes <= kfrpc.dma_cap && kfrpc.dma_va != 0 && kfrpc.stage != NULL) {
+		return 0;
+	}
+	if (min_bytes > KFRPC_MAX_IO) {
+		return ENOMEM;
+	}
+	size_t ncap = kfrpc.dma_cap ? kfrpc.dma_cap : KFRPC_INIT_DMA;
+	while (ncap < min_bytes) {
+		ncap *= 2u;
+	}
+	if (ncap > KFRPC_MAX_IO) {
+		ncap = KFRPC_MAX_IO;
+	}
+	uint64_t npa = 0;
+	if (sweet_gpu_pool_alloc(ncap, &npa) != 0 || npa == 0 || npa + ncap > 0x100000000ull) {
+		printf("SWEET FASTRPC: kernel listener: no %zu bytes below 4 GiB in GPU pool\n", ncap);
+		return ENOMEM;
+	}
+	if (!fastrpc_zero(npa, ncap)) {
+		return ENOMEM;
+	}
+	vm_offset_t nva = ml_io_map_unmappable((vm_offset_t)npa, ncap, VM_WIMG_IO);
+	if (nva == 0) {
+		return ENOMEM;
+	}
+	uint8_t *nstage = kalloc_data(ncap, Z_WAITOK | Z_ZERO);
+	if (nstage == NULL) {
+		ml_io_unmap(nva, ncap);
+		return ENOMEM;
+	}
+	if (kfrpc.dma_va != 0) {
+		ml_io_unmap(kfrpc.dma_va, kfrpc.dma_cap);
+	}
+	if (kfrpc.stage != NULL) {
+		kfree_data(kfrpc.stage, kfrpc.dma_cap);
+	}
+	kfrpc.dma_pa = npa;
+	kfrpc.dma_va = nva;
+	kfrpc.dma_cap = ncap;
+	kfrpc.stage = nstage;
+	printf("SWEET FASTRPC: kernel listener buffer %zu KiB at %#llx\n", ncap >> 10, (unsigned long long)npa);
+	return 0;
+}
+
+static int
+kfrpc_invoke(uint32_t handle, uint32_t sc, struct kfrpc_arg *args, int32_t *dsp_res)
+{
+	unsigned n_in = (sc >> 16) & 0xffu;
+	unsigned n_out = (sc >> 8) & 0xffu;
+	unsigned n_tot = n_in + n_out;
+	size_t arg_off[KFRPC_MAX_ARGS];
+
+	if ((sc & 0xffu) != 0 || n_tot > KFRPC_MAX_ARGS) {
+		return EINVAL;
+	}
+	size_t metalen = (size_t)n_tot * 40u + 16u * 8u + 64u * 4u + 4u;
+	size_t cur = metalen;
+	for (unsigned i = 0; i < n_tot; i++) {
+		arg_off[i] = 0;
+		if (args[i].len > 0) {
+			cur = (cur + 127u) & ~(size_t)127u;
+			arg_off[i] = cur;
+			cur += args[i].len;
+		}
+	}
+	size_t msg_sz = (cur + 4095u) & ~(size_t)4095u;
+	if (msg_sz == 0) {
+		msg_sz = 4096u;
+	}
+	int err = kfrpc_ensure_dma(msg_sz);
+	if (err != 0) {
+		return err;
+	}
+
+	bzero(kfrpc.stage, metalen);
+	uint8_t *p_rpra = kfrpc.stage;
+	uint8_t *p_list = p_rpra + (size_t)n_tot * 16u;
+	uint8_t *p_page = p_list + (size_t)n_tot * 8u;
+
+	for (unsigned i = 0; i < n_tot; i++) {
+		struct { uint64_t pv, len; } rpra = { 0, args[i].len };
+		struct { int32_t num, pgidx; } ibuf = { args[i].len ? 1 : 0, (int32_t)i };
+		struct { uint64_t addr, size; } phy = { 0, 0 };
+
+		if (args[i].len > 0) {
+			size_t boff = arg_off[i];
+			uint64_t pa_at = kfrpc.dma_pa + boff;
+			uint64_t p0 = pa_at & ~4095ull;
+			uint64_t p1 = (pa_at + args[i].len - 1ull) & ~4095ull;
+
+			rpra.pv = pa_at;
+			phy.addr = p0 | ((uint64_t)KFRPC_SESS << 32);
+			phy.size = (p1 - p0) + 4096ull;
+			if (i < n_in && args[i].buf != NULL) {
+				memcpy(kfrpc.stage + boff, args[i].buf, args[i].len);
+			} else {
+				bzero(kfrpc.stage + boff, args[i].len);
+			}
+		}
+		memcpy(p_rpra + (size_t)i * 16u, &rpra, sizeof(rpra));
+		memcpy(p_list + (size_t)i * 8u, &ibuf, sizeof(ibuf));
+		memcpy(p_page + (size_t)i * 16u, &phy, sizeof(phy));
+	}
+
+	size_t copy_bytes = (cur + 7u) & ~(size_t)7u;
+	if (copy_bytes > cur) {
+		bzero(kfrpc.stage + cur, copy_bytes - cur);
+	}
+	volatile uint64_t *io_dst = (volatile uint64_t *)kfrpc.dma_va;
+	const uint64_t *st_src = (const uint64_t *)(const void *)kfrpc.stage;
+	for (size_t w = 0; w < copy_bytes / 8u; w++) {
+		io_dst[w] = st_src[w];
+	}
+	__asm__ volatile ("dsb sy" ::: "memory");
+
+	struct fastrpc_message m;
+	lck_mtx_lock(&fastrpc_lock);
+	if (fastrpc_dsp_gone || !sweet_fastrpc_kernel) {
+		lck_mtx_unlock(&fastrpc_lock);
+		return ECONNRESET;
+	}
+	if (!glink.channel[CHANNEL_FASTRPC].open) {
+		lck_mtx_unlock(&fastrpc_lock);
+		return ENOTCONN;
+	}
+	uint32_t slot = 1u + (kfrpc.next_slot % 63u);
+	kfrpc.next_slot = slot;
+	kfrpc.call_ctx = ((uint64_t)slot << 4) | KFRPC_PD_SENSORS;
+	kfrpc.call_busy = true;
+	kfrpc.call_done = false;
+	kfrpc.call_early = false;
+	kfrpc.call_res = 0;
+
+	m.client = (handle == KFRPC_HDL_INIT) ? 0 : 1;
+	m.thread = 1;
+	m.ctx = kfrpc.call_ctx;
+	m.handle = handle;
+	m.scalars = sc;
+	m.addr = kfrpc.dma_pa | ((uint64_t)KFRPC_SESS << 32);
+	m.size = msg_sz;
+	lck_mtx_unlock(&fastrpc_lock);
+
+	err = glink_send(&glink.channel[CHANNEL_FASTRPC], &m, sizeof(m));
+	if (err != 0) {
+		lck_mtx_lock(&fastrpc_lock);
+		kfrpc.call_busy = false;
+		lck_mtx_unlock(&fastrpc_lock);
+		return err;
+	}
+	fastrpc.last = m;
+	fastrpc.sent++;
+	if (fastrpc_mode >= 2) {
+		printf("SWEET FASTRPC: k> ctx %#llx handle %u sc %#x size %#llx\n",
+		    m.ctx, m.handle, m.scalars, m.size);
+	}
+
+	lck_mtx_lock(&fastrpc_lock);
+	while (!kfrpc.call_done && !fastrpc_dsp_gone && sweet_fastrpc_kernel) {
+		if (kfrpc.call_early) {
+			struct timespec ts = { .tv_sec = 0, .tv_nsec = 50 * 1000 * 1000 };
+			if (msleep(&kfrpc.call_done, &fastrpc_lock, PZERO, "kfrpce", &ts) == EWOULDBLOCK) {
+				kfrpc.call_done = true;
+			}
+		} else {
+			(void)msleep(&kfrpc.call_done, &fastrpc_lock, PZERO, "kfrpc", NULL);
+		}
+	}
+	bool finished = kfrpc.call_done;
+	int32_t res = kfrpc.call_res;
+	kfrpc.call_busy = false;
+	lck_mtx_unlock(&fastrpc_lock);
+
+	if (!finished) {
+		return ECONNRESET;
+	}
+	*dsp_res = res;
+	if (res == 0) {
+		for (unsigned i = n_in; i < n_tot; i++) {
+			if (args[i].len > 0 && args[i].buf != NULL) {
+				size_t boff = arg_off[i];
+				size_t words = (args[i].len + 7u) / 8u;
+				const volatile uint64_t *io_src = (const volatile uint64_t *)(kfrpc.dma_va + boff);
+				uint64_t *st_dst = (uint64_t *)(void *)(kfrpc.stage + boff);
+
+				for (size_t w = 0; w < words; w++) {
+					st_dst[w] = io_src[w];
+				}
+				memcpy(args[i].buf, kfrpc.stage + boff, args[i].len);
+			}
+		}
+	}
+	return 0;
+}
+
+static bool
+kfrpc_has_prefix(const char *s, const char *pfx)
+{
+	size_t n = strlen(pfx);
+	return strncmp(s, pfx, n) == 0 && (s[n] == '\0' || s[n] == '/');
+}
+
+/* Normalize DSP path into KFRPC_ROOT; refuse traversal outside root and writes outside /persist. */
+static int
+kfrpc_map_path(const char *dsp_path, bool for_write, char *out, size_t out_cap)
+{
+	char canon[512];
+	size_t clen = 0;
+	const char *p = dsp_path;
+
+	if (p == NULL || *p != '/') {
+		return -1;
+	}
+	canon[0] = '\0';
+	while (*p != '\0') {
+		while (*p == '/') {
+			p++;
+		}
+		if (*p == '\0') {
+			break;
+		}
+		const char *seg = p;
+		while (*p != '\0' && *p != '/') {
+			p++;
+		}
+		size_t slen = (size_t)(p - seg);
+		if (slen == 1 && seg[0] == '.') {
+			continue;
+		}
+		if (slen == 2 && seg[0] == '.' && seg[1] == '.') {
+			if (clen == 0) {
+				return -1;
+			}
+			while (clen > 0 && canon[clen - 1] != '/') {
+				clen--;
+			}
+			if (clen > 0) {
+				clen--;
+			}
+			canon[clen] = '\0';
+			continue;
+		}
+		if (clen + 1u + slen + 1u > sizeof(canon)) {
+			return -1;
+		}
+		canon[clen++] = '/';
+		memcpy(canon + clen, seg, slen);
+		clen += slen;
+		canon[clen] = '\0';
+	}
+	if (clen == 0) {
+		strlcpy(canon, "/", sizeof(canon));
+	}
+
+	const char *rel = canon;
+	if (kfrpc_has_prefix(canon, "/system/vendor")) {
+		rel = canon + strlen("/system");
+	} else if (kfrpc_has_prefix(canon, "/mnt/vendor/persist")) {
+		rel = canon + strlen("/mnt/vendor");
+	}
+	if (for_write && !kfrpc_has_prefix(rel, "/persist")) {
+		return -1;
+	}
+	int n = snprintf(out, out_cap, "%s%s", KFRPC_ROOT, strcmp(rel, "/") == 0 ? "" : rel);
+	if (n < 0 || (size_t)n >= out_cap) {
+		return -1;
+	}
+	return 0;
+}
+
+static const char *
+kfrpc_cstr(const struct kfrpc_slice *b)
+{
+	if (b->s == 0 || b->p == NULL || b->p[b->s - 1] != 0) {
+		return NULL;
+	}
+	return (const char *)b->p;
+}
+
+static int
+kfrpc_pack_slices(const struct kfrpc_slice *outs, unsigned n_out, uint32_t *out_len)
+{
+	size_t total = 0;
+	for (unsigned i = 0; i < n_out; i++) {
+		total += 4u;
+		if (outs[i].s > 0) {
+			total = (total + 7u) & ~(size_t)7u;
+			total += outs[i].s;
+		}
+	}
+	if (kfrpc_ensure_buf(&kfrpc.rsp_buf, &kfrpc.rsp_cap, MAX(total, 64u), false) != 0) {
+		return ENOMEM;
+	}
+	size_t pos = 0;
+	for (unsigned i = 0; i < n_out; i++) {
+		uint32_t sz = outs[i].s;
+		memcpy(kfrpc.rsp_buf + pos, &sz, 4);
+		pos += 4u;
+		if (sz > 0) {
+			size_t aligned = (pos + 7u) & ~(size_t)7u;
+			if (aligned > pos) {
+				bzero(kfrpc.rsp_buf + pos, aligned - pos);
+			}
+			pos = aligned;
+			if (outs[i].p != NULL) {
+				memcpy(kfrpc.rsp_buf + pos, outs[i].p, sz);
+			} else {
+				bzero(kfrpc.rsp_buf + pos, sz);
+			}
+			pos += sz;
+		}
+	}
+	*out_len = (uint32_t)pos;
+	return 0;
+}
+
+static struct kfrpc_file *
+kfrpc_get_file(uint32_t h)
+{
+	if (h < KFRPC_HBASE || h >= KFRPC_HBASE + KFRPC_MAX_FILES) {
+		return NULL;
+	}
+	struct kfrpc_file *f = &kfrpc_files[h - KFRPC_HBASE];
+	return f->vp != NULLVP ? f : NULL;
+}
+
+static struct kfrpc_dir *
+kfrpc_get_dir(uint64_t h)
+{
+	if (h < KFRPC_HBASE || h >= KFRPC_HBASE + KFRPC_MAX_DIRS) {
+		return NULL;
+	}
+	struct kfrpc_dir *d = &kfrpc_dirs[h - KFRPC_HBASE];
+	return d->count >= 0 ? d : NULL;
+}
+
+static uint32_t
+kfrpc_file_open(const char *dsp_name, const char *mode, bool probing, uint32_t *hdl_out)
+{
+	char host[512];
+	bool plus = strchr(mode, '+') != NULL;
+	bool for_write = (mode[0] != 'r') || plus;
+	bool trunc = (mode[0] == 'w');
+	bool append = (mode[0] == 'a');
+	int fmode;
+
+	*hdl_out = 0;
+	switch (mode[0]) {
+	case 'r':
+		fmode = plus ? (FREAD | FWRITE) : FREAD;
+		break;
+	case 'w':
+		fmode = (plus ? (FREAD | FWRITE) : FWRITE) | O_CREAT | O_TRUNC;
+		break;
+	case 'a':
+		fmode = (plus ? (FREAD | FWRITE) : FWRITE) | O_CREAT;
+		break;
+	default:
+		return KFRPC_AEE_EBADPARM;
+	}
+
+	if (kfrpc_map_path(dsp_name, for_write, host, sizeof(host)) != 0) {
+		printf("SWEET FASTRPC: open %s (%s): REFUSED\n", dsp_name, mode);
+		return for_write ? (uint32_t)EACCES : (uint32_t)ENOENT;
+	}
+
+	unsigned slot = KFRPC_MAX_FILES;
+	for (unsigned i = 0; i < KFRPC_MAX_FILES; i++) {
+		if (kfrpc_files[i].vp == NULLVP) {
+			slot = i;
+			break;
+		}
+	}
+	if (slot == KFRPC_MAX_FILES) {
+		printf("SWEET FASTRPC: open %s: out of file handles\n", dsp_name);
+		return KFRPC_AEE_EOUTOFHANDLES;
+	}
+
+	vfs_context_t ctx = vfs_context_kernel();
+	vnode_t vp = NULLVP;
+	int open_flags = fmode | O_NOFOLLOW_ANY;
+	int err = vnode_open(host, open_flags, 0644, 0, &vp, ctx);
+	if (err != 0) {
+		if (!(probing && err == ENOENT) && sweet_fastrpc_verbose) {
+			printf("SWEET FASTRPC: open %s (%s) -> err %d\n", dsp_name, mode, err);
+		}
+		return kfrpc_err(err, for_write);
+	}
+	int close_mode = fmode & (FREAD | FWRITE);
+	if (vnode_isdir(vp)) {
+		(void)vnode_close(vp, close_mode, ctx);
+		return (uint32_t)EISDIR;
+	}
+	if (trunc) {
+		(void)vnode_setsize(vp, 0, 0, ctx);
+	}
+
+	kfrpc_files[slot].vp = vp;
+	kfrpc_files[slot].fmode = close_mode;
+	kfrpc_files[slot].append = append;
+	kfrpc_files[slot].eof = false;
+	kfrpc_files[slot].off = 0;
+	strlcpy(kfrpc_files[slot].path, dsp_name, sizeof(kfrpc_files[slot].path));
+	kfrpc.opens++;
+	*hdl_out = KFRPC_HBASE + slot;
+	if (sweet_fastrpc_verbose) {
+		printf("SWEET FASTRPC: open %s (%s) -> %#x\n", dsp_name, mode, *hdl_out);
+	}
+	return 0;
+}
+
+static int
+kfrpc_dent_rank(const char *n)
+{
+	if (strncmp(n, "tcs3701", 7) == 0) {
+		return 0;
+	}
+	if (strncmp(n, "lsm6dsr", 7) == 0) {
+		return 1;
+	}
+	if (strncmp(n, "sns_", 4) == 0) {
+		return 2;
+	}
+	return 3;
+}
+
+static bool
+kfrpc_dent_less(const struct kfrpc_dent *a, const struct kfrpc_dent *b)
+{
+	int ra = kfrpc_dent_rank(a->name);
+	int rb = kfrpc_dent_rank(b->name);
+	return ra != rb ? (ra < rb) : (strcmp(a->name, b->name) < 0);
+}
+
+static uint32_t
+kfrpc_opendir(const char *dsp_name, uint64_t *hdl_out)
+{
+	char host[512];
+	*hdl_out = 0;
+
+	if (kfrpc_map_path(dsp_name, false, host, sizeof(host)) != 0) {
+		printf("SWEET FASTRPC: opendir %s: REFUSED\n", dsp_name);
+		return (uint32_t)ENOENT;
+	}
+	unsigned slot = KFRPC_MAX_DIRS;
+	for (unsigned i = 0; i < KFRPC_MAX_DIRS; i++) {
+		if (kfrpc_dirs[i].count < 0) {
+			slot = i;
+			break;
+		}
+	}
+	if (slot == KFRPC_MAX_DIRS) {
+		return KFRPC_AEE_EOUTOFHANDLES;
+	}
+
+	vfs_context_t ctx = vfs_context_kernel();
+	vnode_t dvp = NULLVP;
+	int err = vnode_open(host, FREAD | O_NOFOLLOW_ANY, 0, 0, &dvp, ctx);
+	if (err != 0) {
+		return kfrpc_err(err, false);
+	}
+	if (!vnode_isdir(dvp)) {
+		(void)vnode_close(dvp, FREAD, ctx);
+		return (uint32_t)ENOTDIR;
+	}
+
+	const size_t rbuf_sz = 8192u;
+	uint8_t *rbuf = kalloc_data(rbuf_sz, Z_WAITOK);
+	uio_t auio = uio_create(1, 0, UIO_SYSSPACE, UIO_READ);
+	if (rbuf == NULL || auio == NULL) {
+		if (auio != NULL) {
+			uio_free(auio);
+		}
+		if (rbuf != NULL) {
+			kfree_data(rbuf, rbuf_sz);
+		}
+		(void)vnode_close(dvp, FREAD, ctx);
+		return KFRPC_AEE_ENOMEMORY;
+	}
+
+	struct kfrpc_dent *ents = NULL;
+	int count = 0, cap = 0;
+	off_t dir_off = 0;
+
+	for (int iter = 0; iter < 1024; iter++) {
+		int eofflag = 0, nent = 0;
+		uio_reset(auio, dir_off, UIO_SYSSPACE, UIO_READ);
+		uio_addiov(auio, CAST_USER_ADDR_T(rbuf), rbuf_sz);
+		err = vnode_readdir64(dvp, auio, VNODE_READDIR_EXTENDED, &eofflag, &nent, ctx);
+		size_t used = rbuf_sz - (size_t)uio_resid(auio);
+		dir_off = uio_offset(auio);
+		if (err != 0 || used == 0) {
+			break;
+		}
+		size_t at = 0;
+		while (at + offsetof(struct direntry, d_name) <= used) {
+			const struct direntry *de = (const struct direntry *)(const void *)(rbuf + at);
+			if (de->d_reclen < offsetof(struct direntry, d_name) || at + de->d_reclen > used) {
+				break;
+			}
+			if (de->d_ino != 0 && de->d_namlen > 0 &&
+			    !(de->d_namlen == 1 && de->d_name[0] == '.') &&
+			    !(de->d_namlen == 2 && de->d_name[0] == '.' && de->d_name[1] == '.')) {
+				if (count == cap) {
+					int ncap = cap ? cap * 2 : 64;
+					struct kfrpc_dent *nents = kalloc_data((size_t)ncap * sizeof(*nents), Z_WAITOK | Z_ZERO);
+					if (nents == NULL) {
+						err = ENOMEM;
+						break;
+					}
+					if (ents != NULL) {
+						memcpy(nents, ents, (size_t)count * sizeof(*nents));
+						kfree_data(ents, (size_t)cap * sizeof(*nents));
+					}
+					ents = nents;
+					cap = ncap;
+				}
+				bzero(&ents[count], sizeof(ents[count]));
+				ents[count].ino = (uint32_t)de->d_ino;
+				size_t copy_n = MIN((size_t)de->d_namlen, 254u);
+				memcpy(ents[count].name, de->d_name, copy_n);
+				ents[count].name[copy_n] = '\0';
+				count++;
+			}
+			at += de->d_reclen;
+		}
+		if (err != 0 || eofflag) {
+			break;
+		}
+	}
+
+	uio_free(auio);
+	kfree_data(rbuf, rbuf_sz);
+	(void)vnode_close(dvp, FREAD, ctx);
+
+	if (err != 0) {
+		if (ents != NULL) {
+			kfree_data(ents, (size_t)cap * sizeof(*ents));
+		}
+		return err == ENOMEM ? KFRPC_AEE_ENOMEMORY : kfrpc_err(err, false);
+	}
+
+	/* Shrink allocation to exact count so kfrpc_reset_handles/closedir frees exact size. */
+	struct kfrpc_dent *exact = NULL;
+	if (count > 0) {
+		exact = kalloc_data((size_t)count * sizeof(*exact), Z_WAITOK);
+		if (exact == NULL) {
+			kfree_data(ents, (size_t)cap * sizeof(*ents));
+			return KFRPC_AEE_ENOMEMORY;
+		}
+		memcpy(exact, ents, (size_t)count * sizeof(*exact));
+	}
+	if (ents != NULL) {
+		kfree_data(ents, (size_t)cap * sizeof(*ents));
+	}
+
+	/* Sort tcs3701*, lsm6dsr*, sns_* first so SEE publishes CHRE sensors before sar.cc timeout. */
+	for (int i = 1; i < count; i++) {
+		struct kfrpc_dent cur_e = exact[i];
+		int j = i - 1;
+		while (j >= 0 && kfrpc_dent_less(&cur_e, &exact[j])) {
+			exact[j + 1] = exact[j];
+			j--;
+		}
+		exact[j + 1] = cur_e;
+	}
+
+	kfrpc_dirs[slot].ent = exact;
+	kfrpc_dirs[slot].count = count;
+	kfrpc_dirs[slot].idx = 0;
+	strlcpy(kfrpc_dirs[slot].path, dsp_name, sizeof(kfrpc_dirs[slot].path));
+	kfrpc.dirs++;
+	*hdl_out = KFRPC_HBASE + (uint64_t)slot;
+	if (sweet_fastrpc_verbose) {
+		printf("SWEET FASTRPC: opendir %s -> %#llx (%d entries)\n", dsp_name, (unsigned long long)*hdl_out, count);
+	}
+	return 0;
+}
+
+static uint32_t
+kfrpc_dispatch_localctl(uint32_t mid, const struct kfrpc_slice *in, unsigned n_in, unsigned n_out, uint32_t *out_len)
+{
+	if (mid == 0) { /* open(name) -> handle, err_str, dlerr */
+		if (n_in != 2 || n_out != 2 || in[0].s < 8) {
+			return KFRPC_AEE_EBADPARM;
+		}
+		uint32_t name_len = kfrpc_rd32(in[0].p);
+		uint32_t err_cap = kfrpc_rd32(in[0].p + 4);
+		const char *iname = kfrpc_cstr(&in[1]);
+		if (iname == NULL || in[1].s != name_len || err_cap > KFRPC_MAX_IO / 2u) {
+			return KFRPC_AEE_EBADPARM;
+		}
+		struct { uint32_t hdl, dlerr; } ret_o = { 0, 0 };
+		if (strcmp(iname, "remotectl") == 0) {
+			ret_o.hdl = 0;
+		} else if (strcmp(iname, "apps_std") == 0) {
+			ret_o.hdl = 1;
+		} else {
+			printf("SWEET FASTRPC: localctl open \"%s\": unsupported\n", iname);
+			return (uint32_t)-5;
+		}
+		struct kfrpc_slice outs[2] = {
+			{ (uint8_t *)&ret_o, sizeof(ret_o) },
+			{ NULL, err_cap },
+		};
+		return kfrpc_pack_slices(outs, 2, out_len) == 0 ? 0 : KFRPC_AEE_ENOMEMORY;
+	}
+	if (mid == 1) { /* close(handle) -> err_str, dlerr */
+		if (n_in != 1 || n_out != 2 || in[0].s < 8) {
+			return KFRPC_AEE_EBADPARM;
+		}
+		uint32_t err_cap = kfrpc_rd32(in[0].p + 4);
+		if (err_cap > KFRPC_MAX_IO / 2u) {
+			return KFRPC_AEE_EBADPARM;
+		}
+		uint32_t dlerr = 0;
+		struct kfrpc_slice outs[2] = {
+			{ (uint8_t *)&dlerr, sizeof(dlerr) },
+			{ NULL, err_cap },
+		};
+		return kfrpc_pack_slices(outs, 2, out_len) == 0 ? 0 : KFRPC_AEE_ENOMEMORY;
+	}
+	return KFRPC_AEE_EUNSUPPORTED;
+}
+
+static uint32_t
+kfrpc_dispatch_apps_std(uint32_t mid, const uint8_t *prim, uint32_t prim_len,
+    const struct kfrpc_slice *in, unsigned n_in, unsigned n_out, uint32_t *out_len)
+{
+	static const char *const lib_dirs[] = { "/usr/lib/qcom/adsp", "/vendor/lib/rfsa/adsp", "/vendor/dsp", NULL };
+	static const char *const avs_dirs[] = { "/vendor/etc/acdbdata", NULL };
+	vfs_context_t ctx = vfs_context_kernel();
+
+	switch (mid) {
+	case 0: { /* fopen(name, mode) -> handle */
+		if (n_in != 3 || n_out != 1 || prim_len < 8) {
+			return KFRPC_AEE_EBADPARM;
+		}
+		const char *fname = kfrpc_cstr(&in[1]);
+		const char *fmode = kfrpc_cstr(&in[2]);
+		if (fname == NULL || fmode == NULL || in[1].s != kfrpc_rd32(prim) || in[2].s != kfrpc_rd32(prim + 4)) {
+			return KFRPC_AEE_EBADPARM;
+		}
+		uint32_t hdl = 0;
+		uint32_t rc = kfrpc_file_open(fname, fmode, false, &hdl);
+		if (rc != 0) {
+			return rc;
+		}
+		struct kfrpc_slice outs[1] = { { (uint8_t *)&hdl, sizeof(hdl) } };
+		return kfrpc_pack_slices(outs, 1, out_len) == 0 ? 0 : KFRPC_AEE_ENOMEMORY;
+	}
+	case 1: { /* freopen(old_h, name, mode) -> handle */
+		if (n_in != 3 || n_out != 1 || prim_len < 12) {
+			return KFRPC_AEE_EBADPARM;
+		}
+		uint32_t old_h = kfrpc_rd32(prim);
+		const char *fname = kfrpc_cstr(&in[1]);
+		const char *fmode = kfrpc_cstr(&in[2]);
+		if (fname == NULL || fmode == NULL || in[1].s != kfrpc_rd32(prim + 4) || in[2].s != kfrpc_rd32(prim + 8)) {
+			return KFRPC_AEE_EBADPARM;
+		}
+		struct kfrpc_file *oldf = kfrpc_get_file(old_h);
+		if (oldf != NULL) {
+			(void)vnode_close(oldf->vp, oldf->fmode, ctx);
+			oldf->vp = NULLVP;
+		}
+		uint32_t hdl = 0;
+		uint32_t rc = kfrpc_file_open(fname, fmode, false, &hdl);
+		if (rc != 0) {
+			return rc;
+		}
+		struct kfrpc_slice outs[1] = { { (uint8_t *)&hdl, sizeof(hdl) } };
+		return kfrpc_pack_slices(outs, 1, out_len) == 0 ? 0 : KFRPC_AEE_ENOMEMORY;
+	}
+	case 2: { /* fflush(h) */
+		if (n_in != 1 || n_out != 0 || prim_len < 4) {
+			return KFRPC_AEE_EBADPARM;
+		}
+		return kfrpc_get_file(kfrpc_rd32(prim)) != NULL ? 0 : KFRPC_AEE_EBADPARM;
+	}
+	case 3: { /* fclose(h) */
+		if (n_in != 1 || n_out != 0 || prim_len < 4) {
+			return KFRPC_AEE_EBADPARM;
+		}
+		struct kfrpc_file *f = kfrpc_get_file(kfrpc_rd32(prim));
+		if (f == NULL) {
+			return KFRPC_AEE_EBADPARM;
+		}
+		(void)vnode_close(f->vp, f->fmode, ctx);
+		f->vp = NULLVP;
+		return 0;
+	}
+	case 4: { /* fread(h, buf_cap) -> buf, bytes_read, eof */
+		if (n_in != 1 || n_out != 2 || prim_len < 8) {
+			return KFRPC_AEE_EBADPARM;
+		}
+		struct kfrpc_file *f = kfrpc_get_file(kfrpc_rd32(prim));
+		uint32_t cap = kfrpc_rd32(prim + 4);
+		if (f == NULL || !(f->fmode & FREAD) || cap > KFRPC_MAX_IO - 64u) {
+			return KFRPC_AEE_EBADPARM;
+		}
+		size_t total_out = (cap > 0) ? (24u + (size_t)cap) : 20u;
+		if (kfrpc_ensure_buf(&kfrpc.rsp_buf, &kfrpc.rsp_cap, total_out, false) != 0) {
+			return KFRPC_AEE_ENOMEMORY;
+		}
+		bzero(kfrpc.rsp_buf, 24u);
+		uint32_t got = 0;
+		if (cap > 0) {
+			int resid = 0;
+			int err = vn_rdwr(UIO_READ, f->vp, (caddr_t)(kfrpc.rsp_buf + 24u), (int)cap, f->off,
+			    UIO_SYSSPACE, 0, vfs_context_ucred(ctx), &resid, vfs_context_proc(ctx));
+			if (err != 0) {
+				return kfrpc_err(err, false);
+			}
+			got = cap - (uint32_t)resid;
+			if (got < cap) {
+				bzero(kfrpc.rsp_buf + 24u + got, cap - got);
+			}
+			f->off += (off_t)got;
+		}
+		uint32_t is_eof = (got < cap) ? 1u : 0u;
+		f->eof = (is_eof != 0);
+		kfrpc.reads++;
+
+		uint32_t len0 = 8u;
+		memcpy(kfrpc.rsp_buf + 0, &len0, 4);
+		memcpy(kfrpc.rsp_buf + 8, &got, 4);
+		memcpy(kfrpc.rsp_buf + 12, &is_eof, 4);
+		memcpy(kfrpc.rsp_buf + 16, &cap, 4);
+		*out_len = (uint32_t)total_out;
+		return 0;
+	}
+	case 5: { /* fwrite(h, buf) -> bytes_written, eof */
+		if (n_in != 2 || n_out != 1 || prim_len < 8) {
+			return KFRPC_AEE_EBADPARM;
+		}
+		struct kfrpc_file *f = kfrpc_get_file(kfrpc_rd32(prim));
+		uint32_t blen = kfrpc_rd32(prim + 4);
+		if (f == NULL || !(f->fmode & FWRITE) || in[1].s != blen) {
+			return KFRPC_AEE_EBADPARM;
+		}
+		if (f->append) {
+			struct vnode_attr va;
+			VATTR_INIT(&va);
+			VATTR_WANTED(&va, va_data_size);
+			if (vnode_getattr(f->vp, &va, ctx) == 0) {
+				f->off = (off_t)va.va_data_size;
+			}
+		}
+		if (blen > 0) {
+			int resid = 0;
+			int err = vn_rdwr(UIO_WRITE, f->vp, (caddr_t)in[1].p, (int)blen, f->off,
+			    UIO_SYSSPACE, IO_UNIT, vfs_context_ucred(ctx), &resid, vfs_context_proc(ctx));
+			if (err != 0 || resid != 0) {
+				return err != 0 ? kfrpc_err(err, true) : (uint32_t)EIO;
+			}
+			f->off += (off_t)blen;
+		}
+		kfrpc.writes++;
+		struct { uint32_t written, eof; } ret_w = { blen, 0 };
+		struct kfrpc_slice outs[1] = { { (uint8_t *)&ret_w, sizeof(ret_w) } };
+		return kfrpc_pack_slices(outs, 1, out_len) == 0 ? 0 : KFRPC_AEE_ENOMEMORY;
+	}
+	case 8: { /* ftell(h) -> pos */
+		if (n_in != 1 || n_out != 1 || prim_len < 4) {
+			return KFRPC_AEE_EBADPARM;
+		}
+		struct kfrpc_file *f = kfrpc_get_file(kfrpc_rd32(prim));
+		if (f == NULL) {
+			return KFRPC_AEE_EBADPARM;
+		}
+		uint32_t pos = (uint32_t)f->off;
+		struct kfrpc_slice outs[1] = { { (uint8_t *)&pos, sizeof(pos) } };
+		return kfrpc_pack_slices(outs, 1, out_len) == 0 ? 0 : KFRPC_AEE_ENOMEMORY;
+	}
+	case 9: { /* fseek(h, off, whence) */
+		if (n_in != 1 || n_out != 0 || prim_len < 12) {
+			return KFRPC_AEE_EBADPARM;
+		}
+		struct kfrpc_file *f = kfrpc_get_file(kfrpc_rd32(prim));
+		int32_t delta = kfrpc_rds32(prim + 4);
+		uint32_t whence = kfrpc_rd32(prim + 8);
+		if (f == NULL || whence > 2) {
+			return KFRPC_AEE_EBADPARM;
+		}
+		off_t base = 0;
+		if (whence == 1) {
+			base = f->off;
+		} else if (whence == 2) {
+			struct vnode_attr va;
+			VATTR_INIT(&va);
+			VATTR_WANTED(&va, va_data_size);
+			int err = vnode_getattr(f->vp, &va, ctx);
+			if (err != 0) {
+				return kfrpc_err(err, false);
+			}
+			base = (off_t)va.va_data_size;
+		}
+		if (base + (off_t)delta < 0) {
+			return (uint32_t)EINVAL;
+		}
+		f->off = base + (off_t)delta;
+		f->eof = false;
+		return 0;
+	}
+	case 10: { /* flen(h) -> u64 size */
+		if (n_in != 1 || n_out != 1 || prim_len < 4) {
+			return KFRPC_AEE_EBADPARM;
+		}
+		struct kfrpc_file *f = kfrpc_get_file(kfrpc_rd32(prim));
+		if (f == NULL) {
+			return KFRPC_AEE_EBADPARM;
+		}
+		struct vnode_attr va;
+		VATTR_INIT(&va);
+		VATTR_WANTED(&va, va_data_size);
+		int err = vnode_getattr(f->vp, &va, ctx);
+		if (err != 0) {
+			return kfrpc_err(err, false);
+		}
+		uint64_t fsz = va.va_data_size;
+		struct kfrpc_slice outs[1] = { { (uint8_t *)&fsz, sizeof(fsz) } };
+		return kfrpc_pack_slices(outs, 1, out_len) == 0 ? 0 : KFRPC_AEE_ENOMEMORY;
+	}
+	case 11: { /* rewind(h) */
+		if (n_in != 1 || n_out != 0 || prim_len < 4) {
+			return KFRPC_AEE_EBADPARM;
+		}
+		struct kfrpc_file *f = kfrpc_get_file(kfrpc_rd32(prim));
+		if (f == NULL) {
+			return KFRPC_AEE_EBADPARM;
+		}
+		f->off = 0;
+		f->eof = false;
+		return 0;
+	}
+	case 12: { /* feof(h) -> u32 eof */
+		if (n_in != 1 || n_out != 1 || prim_len < 4) {
+			return KFRPC_AEE_EBADPARM;
+		}
+		struct kfrpc_file *f = kfrpc_get_file(kfrpc_rd32(prim));
+		if (f == NULL) {
+			return KFRPC_AEE_EBADPARM;
+		}
+		uint32_t is_eof = f->eof ? 1u : 0u;
+		struct kfrpc_slice outs[1] = { { (uint8_t *)&is_eof, sizeof(is_eof) } };
+		return kfrpc_pack_slices(outs, 1, out_len) == 0 ? 0 : KFRPC_AEE_ENOMEMORY;
+	}
+	case 15: { /* print_string(str) */
+		if (n_in != 2 || n_out != 0 || prim_len < 4) {
+			return KFRPC_AEE_EBADPARM;
+		}
+		const char *msg = kfrpc_cstr(&in[1]);
+		printf("SWEET FASTRPC: DSP print: %s\n", msg ? msg : "(unterminated)");
+		return 0;
+	}
+	case 16: { /* getenv(name) -> val, val_len */
+		if (n_in != 2 || n_out != 2 || prim_len < 8) {
+			return KFRPC_AEE_EBADPARM;
+		}
+		uint32_t nlen = kfrpc_rd32(prim);
+		uint32_t vcap = kfrpc_rd32(prim + 4);
+		const char *ename = kfrpc_cstr(&in[1]);
+		if (ename == NULL || in[1].s != nlen || vcap > KFRPC_MAX_IO / 2u) {
+			return KFRPC_AEE_EBADPARM;
+		}
+		const char *val = NULL;
+		if (strcmp(ename, "ADSP_LIBRARY_PATH") == 0 || strcmp(ename, "DSP_LIBRARY_PATH") == 0) {
+			val = "/usr/lib/qcom/adsp;/vendor/lib/rfsa/adsp;/vendor/dsp";
+		} else if (strcmp(ename, "ADSP_AVS_CFG_PATH") == 0) {
+			val = "/vendor/etc/acdbdata";
+		}
+		if (val == NULL) {
+			return KFRPC_AEE_ENOSUCH;
+		}
+		uint32_t vlen = (uint32_t)strlen(val) + 1u;
+		if (vlen > vcap) {
+			return KFRPC_AEE_EBUFFERTOOSMALL;
+		}
+		uint8_t *vbuf = kalloc_data(vcap, Z_WAITOK | Z_ZERO);
+		if (vbuf == NULL) {
+			return KFRPC_AEE_ENOMEMORY;
+		}
+		memcpy(vbuf, val, vlen);
+		struct kfrpc_slice outs[2] = {
+			{ (uint8_t *)&vlen, sizeof(vlen) },
+			{ vbuf, vcap },
+		};
+		int perr = kfrpc_pack_slices(outs, 2, out_len);
+		kfree_data(vbuf, vcap);
+		return perr == 0 ? 0 : KFRPC_AEE_ENOMEMORY;
+	}
+	case 19: { /* fopen_with_env(env, delim, name, mode) -> handle */
+		if (n_in != 5 || n_out != 1 || prim_len < 16) {
+			return KFRPC_AEE_EBADPARM;
+		}
+		const char *ename = kfrpc_cstr(&in[1]);
+		const char *delim = kfrpc_cstr(&in[2]);
+		const char *fname = kfrpc_cstr(&in[3]);
+		const char *fmode = kfrpc_cstr(&in[4]);
+		if (ename == NULL || delim == NULL || fname == NULL || fmode == NULL ||
+		    in[1].s != kfrpc_rd32(prim) || in[2].s != kfrpc_rd32(prim + 4) ||
+		    in[3].s != kfrpc_rd32(prim + 8) || in[4].s != kfrpc_rd32(prim + 12)) {
+			return KFRPC_AEE_EBADPARM;
+		}
+		uint32_t hdl = 0, rc = (uint32_t)ENOENT;
+		if (fname[0] == '/') {
+			rc = kfrpc_file_open(fname, fmode, false, &hdl);
+		} else {
+			const char *const *dirs = NULL;
+			if (strcmp(ename, "ADSP_LIBRARY_PATH") == 0 || strcmp(ename, "DSP_LIBRARY_PATH") == 0) {
+				dirs = lib_dirs;
+			} else if (strcmp(ename, "ADSP_AVS_CFG_PATH") == 0) {
+				dirs = avs_dirs;
+			}
+			if (dirs == NULL) {
+				return (uint32_t)ENOENT;
+			}
+			char cand[512];
+			for (unsigned i = 0; dirs[i] != NULL; i++) {
+				snprintf(cand, sizeof(cand), "%s/adsp/%s", dirs[i], fname);
+				rc = kfrpc_file_open(cand, fmode, true, &hdl);
+				if (rc == 0 && hdl != 0) {
+					break;
+				}
+				snprintf(cand, sizeof(cand), "%s/%s", dirs[i], fname);
+				rc = kfrpc_file_open(cand, fmode, true, &hdl);
+				if (rc == 0 && hdl != 0) {
+					break;
+				}
+			}
+		}
+		if (rc != 0) {
+			return rc;
+		}
+		struct kfrpc_slice outs[1] = { { (uint8_t *)&hdl, sizeof(hdl) } };
+		return kfrpc_pack_slices(outs, 1, out_len) == 0 ? 0 : KFRPC_AEE_ENOMEMORY;
+	}
+	case 22: { /* fileExists(name) -> u8 bool */
+		if (n_in != 2 || n_out != 1 || prim_len < 4) {
+			return KFRPC_AEE_EBADPARM;
+		}
+		const char *fname = kfrpc_cstr(&in[1]);
+		if (fname == NULL || in[1].s != kfrpc_rd32(prim)) {
+			return KFRPC_AEE_EBADPARM;
+		}
+		char host[512];
+		uint8_t exists = 0;
+		if (kfrpc_map_path(fname, false, host, sizeof(host)) == 0) {
+			vnode_t vp = NULLVP;
+			if (vnode_open(host, FREAD | O_NOFOLLOW_ANY, 0, 0, &vp, ctx) == 0) {
+				exists = 1;
+				(void)vnode_close(vp, FREAD, ctx);
+			}
+		}
+		struct kfrpc_slice outs[1] = { { &exists, sizeof(exists) } };
+		return kfrpc_pack_slices(outs, 1, out_len) == 0 ? 0 : KFRPC_AEE_ENOMEMORY;
+	}
+	case 23: { /* fsync(h) */
+		if (n_in != 1 || n_out != 0 || prim_len < 4) {
+			return KFRPC_AEE_EBADPARM;
+		}
+		struct kfrpc_file *f = kfrpc_get_file(kfrpc_rd32(prim));
+		if (f == NULL) {
+			return KFRPC_AEE_EBADPARM;
+		}
+		(void)VNOP_FSYNC(f->vp, MNT_WAIT, ctx);
+		return 0;
+	}
+	case 24: { /* fremove(name) */
+		if (n_in != 2 || n_out != 0 || prim_len < 4) {
+			return KFRPC_AEE_EBADPARM;
+		}
+		const char *fname = kfrpc_cstr(&in[1]);
+		if (fname == NULL || in[1].s != kfrpc_rd32(prim)) {
+			return KFRPC_AEE_EBADPARM;
+		}
+		char host[512];
+		if (kfrpc_map_path(fname, true, host, sizeof(host)) != 0) {
+			printf("SWEET FASTRPC: fremove %s: REFUSED\n", fname);
+			return (uint32_t)EACCES;
+		}
+		int err = sweet_vfs_unlink(host);
+		if (err != 0) {
+			return kfrpc_err(err, true);
+		}
+		kfrpc.unlinks++;
+		return 0;
+	}
+	case 26: { /* opendir(name) -> u64 handle */
+		if (n_in != 2 || n_out != 1 || prim_len < 4) {
+			return KFRPC_AEE_EBADPARM;
+		}
+		const char *dname = kfrpc_cstr(&in[1]);
+		if (dname == NULL || in[1].s != kfrpc_rd32(prim)) {
+			return KFRPC_AEE_EBADPARM;
+		}
+		uint64_t dhdl = 0;
+		uint32_t rc = kfrpc_opendir(dname, &dhdl);
+		if (rc != 0) {
+			return rc;
+		}
+		struct kfrpc_slice outs[1] = { { (uint8_t *)&dhdl, sizeof(dhdl) } };
+		return kfrpc_pack_slices(outs, 1, out_len) == 0 ? 0 : KFRPC_AEE_ENOMEMORY;
+	}
+	case 27: { /* closedir(u64 h) */
+		if (n_in != 1 || n_out != 0 || prim_len < 8) {
+			return KFRPC_AEE_EBADPARM;
+		}
+		struct kfrpc_dir *d = kfrpc_get_dir(kfrpc_rd64(prim));
+		if (d == NULL) {
+			return KFRPC_AEE_EBADPARM;
+		}
+		if (d->ent != NULL) {
+			kfree_data(d->ent, (size_t)d->count * sizeof(struct kfrpc_dent));
+			d->ent = NULL;
+		}
+		d->count = -1;
+		d->idx = 0;
+		return 0;
+	}
+	case 28: { /* readdir(u64 h) -> { u32 ino, char name[256], u32 eof } */
+		if (n_in != 1 || n_out != 1 || prim_len < 8) {
+			return KFRPC_AEE_EBADPARM;
+		}
+		struct kfrpc_dir *d = kfrpc_get_dir(kfrpc_rd64(prim));
+		if (d == NULL) {
+			return KFRPC_AEE_EBADPARM;
+		}
+		struct {
+			uint32_t ino;
+			char name[256];
+			uint32_t eof;
+		} out_de;
+		bzero(&out_de, sizeof(out_de));
+		if (d->idx >= d->count) {
+			out_de.eof = 1u;
+		} else {
+			const struct kfrpc_dent *e = &d->ent[d->idx++];
+			out_de.ino = e->ino;
+			memcpy(out_de.name, e->name, sizeof(out_de.name));
+		}
+		struct kfrpc_slice outs[1] = { { (uint8_t *)&out_de, sizeof(out_de) } };
+		return kfrpc_pack_slices(outs, 1, out_len) == 0 ? 0 : KFRPC_AEE_ENOMEMORY;
+	}
+	case 29: { /* mkdir(name, mode) */
+		if (n_in != 2 || n_out != 0 || prim_len < 8) {
+			return KFRPC_AEE_EBADPARM;
+		}
+		const char *dname = kfrpc_cstr(&in[1]);
+		if (dname == NULL || in[1].s != kfrpc_rd32(prim)) {
+			return KFRPC_AEE_EBADPARM;
+		}
+		char host[512];
+		if (kfrpc_map_path(dname, true, host, sizeof(host)) != 0) {
+			printf("SWEET FASTRPC: mkdir %s: REFUSED\n", dname);
+			return (uint32_t)EACCES;
+		}
+		int err = sweet_vfs_mkdir(host, 0755);
+		if (err != 0 && err != EEXIST) {
+			return kfrpc_err(err, true);
+		}
+		return 0;
+	}
+	case 30: { /* rmdir(name) */
+		if (n_in != 2 || n_out != 0 || prim_len < 4) {
+			return KFRPC_AEE_EBADPARM;
+		}
+		const char *dname = kfrpc_cstr(&in[1]);
+		if (dname == NULL || in[1].s != kfrpc_rd32(prim)) {
+			return KFRPC_AEE_EBADPARM;
+		}
+		char host[512];
+		if (kfrpc_map_path(dname, true, host, sizeof(host)) != 0) {
+			printf("SWEET FASTRPC: rmdir %s: REFUSED\n", dname);
+			return (uint32_t)EACCES;
+		}
+		int err = sweet_vfs_rmdir(host);
+		return err == 0 ? 0 : kfrpc_err(err, true);
+	}
+	case 31: { /* stat(name) -> kfrpc_stat_out (96 B) */
+		if (n_in != 2 || n_out != 1 || prim_len < 4) {
+			return KFRPC_AEE_EBADPARM;
+		}
+		const char *fname = kfrpc_cstr(&in[1]);
+		if (fname == NULL || in[1].s != kfrpc_rd32(prim)) {
+			return KFRPC_AEE_EBADPARM;
+		}
+		char host[512];
+		if (kfrpc_map_path(fname, false, host, sizeof(host)) != 0) {
+			printf("SWEET FASTRPC: stat %s: REFUSED\n", fname);
+			return (uint32_t)ENOENT;
+		}
+		vnode_t vp = NULLVP;
+		int err = vnode_open(host, FREAD | O_NOFOLLOW_ANY, 0, 0, &vp, ctx);
+		if (err != 0) {
+			return kfrpc_err(err, false);
+		}
+		struct vnode_attr va;
+		VATTR_INIT(&va);
+		VATTR_WANTED(&va, va_fsid);
+		VATTR_WANTED(&va, va_fileid);
+		VATTR_WANTED(&va, va_mode);
+		VATTR_WANTED(&va, va_nlink);
+		VATTR_WANTED(&va, va_rdev);
+		VATTR_WANTED(&va, va_data_size);
+		VATTR_WANTED(&va, va_access_time);
+		VATTR_WANTED(&va, va_modify_time);
+		VATTR_WANTED(&va, va_change_time);
+		err = vnode_getattr(vp, &va, ctx);
+		enum vtype vt = vp->v_type;
+		(void)vnode_close(vp, FREAD, ctx);
+		if (err != 0) {
+			return kfrpc_err(err, false);
+		}
+		struct kfrpc_stat_out st;
+		bzero(&st, sizeof(st));
+		st.dev = (uint64_t)va.va_fsid;
+		st.ino = va.va_fileid;
+		uint32_t mode = (uint32_t)(va.va_mode & ~S_IFMT);
+		if (vt == VDIR) {
+			mode |= S_IFDIR;
+		} else if (vt == VREG) {
+			mode |= S_IFREG;
+		} else if (vt == VLNK) {
+			mode |= S_IFLNK;
+		}
+		st.mode = mode;
+		st.nlink = VATTR_IS_SUPPORTED(&va, va_nlink) ? (uint32_t)va.va_nlink : 1u;
+		st.rdev = (uint64_t)va.va_rdev;
+		st.size = va.va_data_size;
+		st.atime = va.va_access_time.tv_sec;
+		st.atimensec = va.va_access_time.tv_nsec;
+		st.mtime = va.va_modify_time.tv_sec;
+		st.mtimensec = va.va_modify_time.tv_nsec;
+		st.ctime = va.va_change_time.tv_sec;
+		st.ctimensec = va.va_change_time.tv_nsec;
+		kfrpc.stats++;
+		if (sweet_fastrpc_verbose) {
+			printf("SWEET FASTRPC: stat %s -> mode %#o size %llu\n", fname, mode, (unsigned long long)st.size);
+		}
+		struct kfrpc_slice outs[1] = { { (uint8_t *)&st, sizeof(st) } };
+		return kfrpc_pack_slices(outs, 1, out_len) == 0 ? 0 : KFRPC_AEE_ENOMEMORY;
+	}
+	case 32: { /* ftrunc(h, len) */
+		if (n_in != 1 || n_out != 0 || prim_len < 8) {
+			return KFRPC_AEE_EBADPARM;
+		}
+		struct kfrpc_file *f = kfrpc_get_file(kfrpc_rd32(prim));
+		uint32_t nlen = kfrpc_rd32(prim + 4);
+		if (f == NULL || !(f->fmode & FWRITE)) {
+			return KFRPC_AEE_EBADPARM;
+		}
+		int err = vnode_setsize(f->vp, (off_t)nlen, 0, ctx);
+		return err == 0 ? 0 : kfrpc_err(err, true);
+	}
+	case 33: { /* frename(from, to) */
+		if (n_in != 3 || n_out != 0 || prim_len < 8) {
+			return KFRPC_AEE_EBADPARM;
+		}
+		const char *src_n = kfrpc_cstr(&in[1]);
+		const char *dst_n = kfrpc_cstr(&in[2]);
+		if (src_n == NULL || dst_n == NULL || in[1].s != kfrpc_rd32(prim) || in[2].s != kfrpc_rd32(prim + 4)) {
+			return KFRPC_AEE_EBADPARM;
+		}
+		char hsrc[512], hdst[512];
+		if (kfrpc_map_path(src_n, true, hsrc, sizeof(hsrc)) != 0 ||
+		    kfrpc_map_path(dst_n, true, hdst, sizeof(hdst)) != 0) {
+			printf("SWEET FASTRPC: frename %s -> %s: REFUSED\n", src_n, dst_n);
+			return (uint32_t)EACCES;
+		}
+		int err = sweet_vfs_rename(hsrc, hdst);
+		if (err != 0) {
+			return kfrpc_err(err, true);
+		}
+		kfrpc.renames++;
+		if (sweet_fastrpc_verbose) {
+			printf("SWEET FASTRPC: frename %s -> %s\n", src_n, dst_n);
+		}
+		return 0;
+	}
+	default:
+		printf("SWEET FASTRPC: apps_std method %u unsupported\n", mid);
+		return KFRPC_AEE_EUNSUPPORTED;
+	}
+}
+
+static uint32_t
+kfrpc_handle_request(uint32_t lhdl, uint32_t lsc, const uint8_t *raw, uint32_t raw_len, uint32_t *out_len)
+{
+	unsigned n_in = (lsc >> 16) & 0xffu;
+	unsigned n_out = (lsc >> 8) & 0xffu;
+	uint32_t raw_mid = (lsc >> 24) & 0x1fu;
+	struct kfrpc_slice in[KFRPC_MAX_ARGS];
+
+	*out_len = 0;
+	if ((lsc & 0xffu) != 0 || n_in > KFRPC_MAX_ARGS || n_out > KFRPC_MAX_ARGS) {
+		return KFRPC_AEE_EBADPARM;
+	}
+	size_t pos = 0;
+	for (unsigned i = 0; i < n_in; i++) {
+		if (pos + 4u > raw_len) {
+			return KFRPC_AEE_EBADPARM;
+		}
+		uint32_t sz = kfrpc_rd32(raw + pos);
+		pos += 4u;
+		if (sz > 0) {
+			pos = (pos + 7u) & ~(size_t)7u;
+			if (sz > raw_len || pos > raw_len - sz) {
+				return KFRPC_AEE_EBADPARM;
+			}
+			in[i].p = __DECONST(uint8_t *, raw + pos);
+			in[i].s = sz;
+			pos += sz;
+		} else {
+			in[i].p = NULL;
+			in[i].s = 0;
+		}
+	}
+
+	uint32_t mid = raw_mid;
+	const uint8_t *prim = n_in > 0 ? in[0].p : NULL;
+	uint32_t prim_len = n_in > 0 ? in[0].s : 0;
+	if (raw_mid == 31u) {
+		if (n_in == 0 || prim_len < 4u) {
+			return KFRPC_AEE_EBADPARM;
+		}
+		mid = kfrpc_rd32(prim);
+		prim += 4u;
+		prim_len -= 4u;
+	}
+
+	kfrpc.calls++;
+	kfrpc.last_hdl = lhdl;
+	kfrpc.last_mid = mid;
+
+	uint32_t res;
+	if (lhdl == 0u) {
+		res = kfrpc_dispatch_localctl(mid, in, n_in, n_out, out_len);
+	} else if (lhdl == 1u) {
+		res = kfrpc_dispatch_apps_std(mid, prim, prim_len, in, n_in, n_out, out_len);
+	} else {
+		printf("SWEET FASTRPC: listener handle %u method %u unsupported\n", lhdl, mid);
+		res = KFRPC_AEE_EUNSUPPORTED;
+	}
+	if (res != 0) {
+		*out_len = 0;
+		if (res != (uint32_t)ENOENT) {
+			kfrpc.errors++;
+			kfrpc.last_err = res;
+		}
+	}
+	return res;
+}
+
+static int
+kfrpc_register_default_listener(void)
+{
+	static const char dl_name[] = "adsp_default_listener";
+	struct { uint32_t nlen, ecap; } open_in = { (uint32_t)sizeof(dl_name), 256u };
+	struct { uint32_t hdl, dlerr; } open_out = { 0, 0 };
+	char err_str[256];
+	struct kfrpc_arg oa[4] = {
+		{ &open_in, sizeof(open_in) },
+		{ __DECONST(char *, dl_name), (uint32_t)sizeof(dl_name) },
+		{ &open_out, sizeof(open_out) },
+		{ err_str, sizeof(err_str) },
+	};
+	int32_t dsp_res = 0;
+
+	bzero(err_str, sizeof(err_str));
+	int err = kfrpc_invoke(KFRPC_HDL_REMOTECTL, KFRPC_SC(0, 2, 2), oa, &dsp_res);
+	if (err != 0 || dsp_res != 0 || open_out.dlerr != 0) {
+		printf("SWEET FASTRPC: remotectl open adsp_default_listener failed (err=%d res=%d dlerr=%u %s)\n",
+		    err, dsp_res, open_out.dlerr, err_str);
+		return EIO;
+	}
+
+	int32_t reg_res = 0;
+	err = kfrpc_invoke(open_out.hdl, KFRPC_SC(0, 0, 0), NULL, &reg_res);
+
+	struct { uint32_t hdl, ecap; } close_in = { open_out.hdl, 0 };
+	uint32_t close_dlerr = 0;
+	struct kfrpc_arg ca[3] = {
+		{ &close_in, sizeof(close_in) },
+		{ &close_dlerr, sizeof(close_dlerr) },
+		{ NULL, 0 },
+	};
+	int32_t close_res = 0;
+	(void)kfrpc_invoke(KFRPC_HDL_REMOTECTL, KFRPC_SC(1, 1, 2), ca, &close_res);
+
+	if (err != 0 || reg_res != 0) {
+		printf("SWEET FASTRPC: adsp_default_listener (%#x) register failed (err=%d res=%d)\n",
+		    open_out.hdl, err, reg_res);
+		return EIO;
+	}
+	printf("SWEET FASTRPC: adsp_default_listener (%#x) registered\n", open_out.hdl);
+	return 0;
+}
+
+static void
+kfrpc_thread(__unused void *param, __unused wait_result_t wr_unused)
+{
+	kfrpc_reset_handles();
+
+	for (;;) {
+		while (rootvnode == NULLVP) {
+			sleep_ms(200);
+		}
+		if (!sweet_fastrpc_kernel) {
+			sleep_ms(500);
+			continue;
+		}
+		if (!glink.channel[CHANNEL_FASTRPC].open || fastrpc_dsp_gone || fastrpc.open) {
+			sleep_ms(100);
+			continue;
+		}
+
+		vnode_t rvp = NULLVP;
+		if (vnode_lookup(KFRPC_ROOT, 0, &rvp, vfs_context_kernel()) != 0) {
+			printf("SWEET FASTRPC: %s missing; retrying in 5 s\n", KFRPC_ROOT);
+			sleep_ms(5000);
+			continue;
+		}
+		bool is_dir = vnode_isdir(rvp);
+		vnode_put(rvp);
+		if (!is_dir) {
+			sleep_ms(5000);
+			continue;
+		}
+
+		if (fastrpc_smmu_identity(FASTRPC_SID_FIRST) != 0 ||
+		    kfrpc_ensure_dma(KFRPC_INIT_DMA) != 0 ||
+		    kfrpc_ensure_buf(&kfrpc.req_buf, &kfrpc.req_cap, KFRPC_INIT_BUF, false) != 0 ||
+		    kfrpc_ensure_buf(&kfrpc.rsp_buf, &kfrpc.rsp_cap, KFRPC_INIT_BUF, false) != 0) {
+			sleep_ms(2000);
+			continue;
+		}
+
+		kfrpc_reset_handles();
+
+		int32_t attach_tgid = 1;
+		struct kfrpc_arg aa[1] = { { &attach_tgid, sizeof(attach_tgid) } };
+		int32_t dsp_res = -1;
+		int err = EIO;
+		unsigned tries = 0;
+		for (; tries < 40 && sweet_fastrpc_kernel && !fastrpc_dsp_gone; tries++) {
+			err = kfrpc_invoke(KFRPC_HDL_INIT, KFRPC_SC(0, 1, 0), aa, &dsp_res);
+			if (err == 0 && dsp_res == 0) {
+				break;
+			}
+			sleep_ms(250);
+		}
+		if (err != 0 || dsp_res != 0) {
+			printf("SWEET FASTRPC: INIT_ATTACH_SNS failed after %u tries (err=%d res=%d)\n", tries, err, dsp_res);
+			sleep_ms(1000);
+			continue;
+		}
+		kfrpc.attaches++;
+		printf("SWEET FASTRPC: INIT_ATTACH_SNS (pd %u) -> 0 (after %u tries)\n", KFRPC_PD_SENSORS, tries + 1u);
+
+		if (kfrpc_register_default_listener() != 0) {
+			sleep_ms(1000);
+			continue;
+		}
+
+		dsp_res = 0;
+		err = kfrpc_invoke(KFRPC_HDL_LISTENER, KFRPC_SC(3, 0, 0), NULL, &dsp_res);
+		if (err != 0 || dsp_res != 0) {
+			printf("SWEET FASTRPC: adsp_listener init2 failed (err=%d res=%d)\n", err, dsp_res);
+			sleep_ms(1000);
+			continue;
+		}
+		kfrpc.active = true;
+		printf("SWEET FASTRPC: in-kernel apps_std listener ready (tree %s)\n", KFRPC_ROOT);
+
+		uint32_t prev_rctx = 0;
+		uint32_t prev_res = 0xffffffffu;
+		uint32_t prev_out_len = 0;
+		bool logged_burst_done = false;
+		uint32_t calls_at_attach = kfrpc.calls;
+
+		while (sweet_fastrpc_kernel && !fastrpc_dsp_gone) {
+			struct {
+				uint32_t rctx, res, out_len, in_cap;
+			} n2_in = { prev_rctx, prev_res, prev_out_len, KFRPC_NEXT2_CAP };
+			struct {
+				uint32_t rctx, hdl, sc, in_len;
+			} n2_out = { 0, 0, 0, 0 };
+			struct kfrpc_arg na[4] = {
+				{ &n2_in, sizeof(n2_in) },
+				{ prev_out_len ? kfrpc.rsp_buf : NULL, prev_out_len },
+				{ &n2_out, sizeof(n2_out) },
+				{ kfrpc.req_buf, KFRPC_NEXT2_CAP },
+			};
+
+			dsp_res = 0;
+			err = kfrpc_invoke(KFRPC_HDL_LISTENER, KFRPC_SC(4, 2, 2), na, &dsp_res);
+			if (err != 0 || dsp_res != 0) {
+				printf("SWEET FASTRPC: adsp_listener next2 ended (err=%d res=%d, served=%u)\n",
+				    err, dsp_res, kfrpc.calls - calls_at_attach);
+				break;
+			}
+
+			if (n2_out.in_len > KFRPC_MAX_IO) {
+				printf("SWEET FASTRPC: request ctx %#x input %u B > max\n", n2_out.rctx, n2_out.in_len);
+				prev_rctx = n2_out.rctx;
+				prev_res = KFRPC_AEE_ENOMEMORY;
+				prev_out_len = 0;
+				continue;
+			}
+			if (n2_out.in_len > KFRPC_NEXT2_CAP) {
+				if (kfrpc_ensure_buf(&kfrpc.req_buf, &kfrpc.req_cap, n2_out.in_len, true) != 0) {
+					prev_rctx = n2_out.rctx;
+					prev_res = KFRPC_AEE_ENOMEMORY;
+					prev_out_len = 0;
+					continue;
+				}
+				uint32_t rem = n2_out.in_len - KFRPC_NEXT2_CAP;
+				struct { uint32_t rctx, off, cap; } gb_in = { n2_out.rctx, KFRPC_NEXT2_CAP, rem };
+				uint32_t req_tot = 0;
+				struct kfrpc_arg ga[3] = {
+					{ &gb_in, sizeof(gb_in) },
+					{ &req_tot, sizeof(req_tot) },
+					{ kfrpc.req_buf + KFRPC_NEXT2_CAP, rem },
+				};
+				dsp_res = 0;
+				err = kfrpc_invoke(KFRPC_HDL_LISTENER, KFRPC_SC(5, 1, 2), ga, &dsp_res);
+				if (err != 0 || dsp_res != 0) {
+					printf("SWEET FASTRPC: get_in_bufs2 failed (err=%d res=%d)\n", err, dsp_res);
+					prev_rctx = n2_out.rctx;
+					prev_res = KFRPC_AEE_EFAILED;
+					prev_out_len = 0;
+					continue;
+				}
+			}
+
+			prev_out_len = 0;
+			prev_res = kfrpc_handle_request(n2_out.hdl, n2_out.sc, kfrpc.req_buf, n2_out.in_len, &prev_out_len);
+			prev_rctx = n2_out.rctx;
+
+			if (!logged_burst_done && (kfrpc.calls - calls_at_attach) >= 850) {
+				logged_burst_done = true;
+				printf("SWEET FASTRPC: boot registry served (%u calls: %u opens, %u reads, %u writes, %u renames, %u stats, %u dirs, %u err)\n",
+				    kfrpc.calls - calls_at_attach, kfrpc.opens, kfrpc.reads, kfrpc.writes,
+				    kfrpc.renames, kfrpc.stats, kfrpc.dirs, kfrpc.errors);
+			}
+		}
+
+		kfrpc.active = false;
+		kfrpc_reset_handles();
+		while (sweet_fastrpc_kernel && glink.channel[CHANNEL_FASTRPC].open && !fastrpc_dsp_gone) {
+			sleep_ms(500);
+		}
+	}
+}
+
+static void
+kfrpc_start_thread(void)
+{
+	thread_t th;
+
+	lck_mtx_lock(&fastrpc_lock);
+	if (kfrpc.thread_started) {
+		lck_mtx_unlock(&fastrpc_lock);
+		return;
+	}
+	kfrpc.thread_started = true;
+	lck_mtx_unlock(&fastrpc_lock);
+
+	if (kernel_thread_start(kfrpc_thread, NULL, &th) != KERN_SUCCESS) {
+		lck_mtx_lock(&fastrpc_lock);
+		kfrpc.thread_started = false;
+		lck_mtx_unlock(&fastrpc_lock);
+		printf("SWEET FASTRPC: failed to start kernel listener thread\n");
+		return;
+	}
+	thread_deallocate(th);
+}
+
+static int
+sysctl_sweet_fastrpc_kernel SYSCTL_HANDLER_ARGS
+{
+#pragma unused(oidp, arg1, arg2)
+	int val = sweet_fastrpc_kernel;
+	int changed = 0;
+	int err = sysctl_io_number(req, val, sizeof(val), &val, &changed);
+	if (err != 0 || !changed) {
+		return err;
+	}
+	int nval = val ? 1 : 0;
+	bool start_dsp = false;
+	lck_mtx_lock(&fastrpc_lock);
+	if (nval && fastrpc.open) {
+		lck_mtx_unlock(&fastrpc_lock);
+		return EBUSY;
+	}
+	sweet_fastrpc_kernel = nval;
+	if (!nval) {
+		wakeup(&kfrpc.call_done);
+	} else if (fastrpc_start_on_open && !fastrpc_started_by_open) {
+		fastrpc_started_by_open = true;
+		fastrpc_dsp_gone = false;
+		start_dsp = true;
+	}
+	lck_mtx_unlock(&fastrpc_lock);
+	if (nval) {
+		kfrpc_start_thread();
+		if (start_dsp) {
+			fastrpc_start_dsp();
+		}
+	}
+	return 0;
+}
+SYSCTL_PROC(_kern, OID_AUTO, sweet_fastrpc_kernel, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED,
+    NULL, 0, sysctl_sweet_fastrpc_kernel, "I",
+    "KMV-03: in-kernel ADSP FastRPC apps_std VFS listener (1=kernel, 0=userland /dev/redwood-fastrpc)");
+
+SYSCTL_INT(_kern, OID_AUTO, sweet_fastrpc_verbose, CTLFLAG_RW | CTLFLAG_LOCKED,
+    &sweet_fastrpc_verbose, 0, "KMV-03: log every in-kernel FastRPC apps_std call");
+
+static int
+sysctl_sweet_fastrpc_stats SYSCTL_HANDLER_ARGS
+{
+#pragma unused(oidp, arg1, arg2)
+	char buf[384];
+	int n = snprintf(buf, sizeof(buf),
+	    "kernel=%d active=%d attaches=%u calls=%u err=%u opens=%u reads=%u writes=%u stats=%u dirs=%u renames=%u unlinks=%u stray=%u last=%u:%u(%u) dma=%zuKB",
+	    sweet_fastrpc_kernel, kfrpc.active ? 1 : 0, kfrpc.attaches, kfrpc.calls, kfrpc.errors,
+	    kfrpc.opens, kfrpc.reads, kfrpc.writes, kfrpc.stats, kfrpc.dirs, kfrpc.renames, kfrpc.unlinks,
+	    kfrpc.stray, kfrpc.last_hdl, kfrpc.last_mid, kfrpc.last_err, kfrpc.dma_cap >> 10);
+	return SYSCTL_OUT(req, buf, (size_t)n + 1);
+}
+SYSCTL_PROC(_kern, OID_AUTO, sweet_fastrpc_stats, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED,
+    NULL, 0, sysctl_sweet_fastrpc_stats, "A", "KMV-03: in-kernel FastRPC apps_std listener stats");
+
 static void
 fastrpc_init(void)
 {
 	PE_parse_boot_argn("adsp_fastrpc", &fastrpc_mode, sizeof(fastrpc_mode));
+	PE_parse_boot_argn("sweetfastrpck", &sweet_fastrpc_kernel, sizeof(sweet_fastrpc_kernel));
+	PE_parse_boot_argn("sweetfastrpcv", &sweet_fastrpc_verbose, sizeof(sweet_fastrpc_verbose));
+	sweet_fastrpc_kernel = sweet_fastrpc_kernel ? 1 : 0;
 	if (fastrpc_mode == 0) {
 		printf("SWEET FASTRPC: off (adsp_fastrpc=0): fastrpcglink-apps-dsp and glink_ssr are left unanswered\n");
 		return;
@@ -3880,8 +5649,11 @@ fastrpc_init(void)
 		return;
 	}
 	void *node = devfs_make_node(makedev(fastrpc_major, 0), DEVFS_CHAR, UID_ROOT, GID_WHEEL, 0600, "redwood-fastrpc");
-	printf("SWEET FASTRPC: /dev/redwood-fastrpc %s (major %d, adsp_fastrpc=%u)\n", node ? "ready" : "FAILED", fastrpc_major,
-	    fastrpc_mode);
+	printf("SWEET FASTRPC: /dev/redwood-fastrpc %s (major %d, adsp_fastrpc=%u, kernel=%d)\n", node ? "ready" : "FAILED",
+	    fastrpc_major, fastrpc_mode, sweet_fastrpc_kernel);
+	if (sweet_fastrpc_kernel) {
+		kfrpc_start_thread();
+	}
 }
 
 /* What arrives on glink_ssr (nothing is expected: the DSP answers there what we never ask). */
@@ -4249,11 +6021,12 @@ sweet_adsp_poke(unsigned what, __unused uint64_t a, __unused uint64_t b)
 			services += qrtr_servers[i].there;
 		}
 		printf("SWEET FASTRPC: status: DSP %s%s, link %s; channels: IPCRTR %s, apr %s, fastrpc %s, glink_ssr %s; device %s (pid %d); "
-		    "%u sent, %u answers (%u waiting), %u dropped, %u refused; SMMU CB%d, sessions %d%d%d; QRTR node %u, %u services\n",
+		    "kernel=%d (active=%d, calls=%u, err=%u); %u sent, %u answers (%u waiting), %u dropped, %u refused; SMMU CB%d, sessions %d%d%d; QRTR node %u, %u services\n",
 		    dsp_started ? "started" : "NOT STARTED", fastrpc_dsp_gone ? " BUT GONE" : "", link_runs ? "up" : "down",
 		    glink.channel[CHANNEL_QRTR].open ? "open" : "-", glink.channel[CHANNEL_APR].open ? "open" : "-",
 		    glink.channel[CHANNEL_FASTRPC].open ? "open" : "-", glink.channel[CHANNEL_SSR].open ? "open" : "-",
-		    fastrpc.open ? "open" : "closed", fastrpc.pid, fastrpc.sent, fastrpc.answered, fastrpc.head - fastrpc.tail,
+		    fastrpc.open ? "open" : "closed", fastrpc.pid, sweet_fastrpc_kernel, kfrpc.active ? 1 : 0, kfrpc.calls, kfrpc.errors,
+		    fastrpc.sent, fastrpc.answered, fastrpc.head - fastrpc.tail,
 		    fastrpc.dropped, fastrpc.refused, (int)fastrpc.cb - 1, fastrpc.identity[0], fastrpc.identity[1], fastrpc.identity[2],
 		    qrtr_peer, services);
 		return 0;
@@ -4717,7 +6490,7 @@ redwood_adsp_init(void)
 		pause_ms = 0;
 		listen_seconds = 1;
 		new_from = STEPS + 1;
-		if (on == 2 && fastrpc_mode != 0) {
+		if (on == 2 && fastrpc_mode != 0 && !sweet_fastrpc_kernel) {
 			/* adsp=2: when fastrpcd first opens /dev/redwood-fastrpc (fastrpc_open), so the sensors PD finds its files */
 			fastrpc_start_on_open = true;
 			tell("adsp: the audio DSP will be brought up when /dev/redwood-fastrpc is first opened (adsp=2)\n");
