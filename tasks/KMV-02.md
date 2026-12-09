@@ -2,8 +2,8 @@
 
 | | |
 |---|---|
-| State | todo |
-| Owner | unassigned |
+| State | doing |
+| Owner | KMV-02/gemini |
 | Branch | `task/KMV-02` (worktree `~/wt/KMV-02`) |
 | Priority | tier 3 of 4 (2026-11-26 ranking) |
 | Category | Userland -> kernel |
@@ -40,3 +40,4 @@ All Touch ID checks pass with sweetfpcd absent; wakeups measured.
 Any TA error that could corrupt RPMB/SFS state: stop.
 
 ## Result log
+- 2026-12-09 18:25 KMV-02/gemini [rtr-0014 (CD376B41)]: rtr-0014 (0edbc06a) verified: in-kernel QSEECOM+FPC TA online (appid=4, catacomb fids=1 loaded, sweetfpcd absent, 0.0 SMCs/s & 0.0 IRQs/s idle); pending owner hands-on Touch ID test before retiring launchd job and merging
