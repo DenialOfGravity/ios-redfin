@@ -23,7 +23,7 @@ The task file is the truth. Live view with activity and STALE flags: `pa tasks` 
 | [MED-02](MED-02.md) | Camera: Time-lapse crash loop | unassigned | tier 3 of 4 | 2/5 / 3/5 | light | no | nothing |
 | [TEL-06b](TEL-06b.md) | Bluetooth HFP call audio | unassigned | tier 4 of 4 | 3/5 / 5/5 | heavy | Several calls with a BT headset. | TEL-06a |
 
-## todo (25)
+## todo (24)
 
 | Task | Title | Owner | Priority | Value / complexity | Phone | Owner needed | Depends on |
 |---|---|---|---|---|---|---|---|
@@ -39,7 +39,6 @@ The task file is the truth. Live view with activity and STALE flags: `pa tasks` 
 | [MED-08](MED-08.md) | QuickLook video scrubber thumbnails: ThumbnailExtension killed at its memory limit | unassigned | tier 3 of 4 | 3/5 (thumbnails in the QuickLook scrubber and Files) / 3/5 | light | yes (confirm thumbnails) | nothing |
 | [NET-01](NET-01.md) | NFC: tag reading and long writes | unassigned | tier 3 of 4 | 2/5 / 2/5 | light | Owner taps an NFC tag (needs one). | nothing |
 | [NET-03](NET-03.md) | Wi-Fi: interrupt-driven CE path and WMI power save | unassigned | tier 3 of 4 | 3/5 / 4/5 | heavy | no | nothing |
-| [SEN-04](SEN-04.md) | Torch: UI state sync + shared SPMI lock | unassigned | tier 3 of 4 | 2/5 / 2/5 | light | no | nothing |
 | [SEN-05](SEN-05.md) | Research & design: AppleSPU / AppleSPUTimesync offload backed by ADSP SEE | unassigned | tier 3 of 4 | 3/5 (hardware-timestamped sensor sync, FIFO batching, low-power motion/wake gestures via ADSP SEE) / 4/5 | none for Phase 1 (research & design); light/heavy for Phase 2 (kernel driver + power/wakeup tests) | no (motion/raise-to-wake eyeball test in Phase 2) | LOC-03 (gyroscope + compass validation on `sweet_sensors`) |
 | [SYS-04](SYS-04.md) | Siri: re-test on the native Metal path | unassigned | tier 3 of 4 | 2/5 / 2/5 | light | no | nothing |
 | [SYS-06](SYS-06.md) | Give iOS all 8 GB of RAM | unassigned | tier 3 of 4 | 3/5 / 4/5 | heavy (boots) | no | nothing |
@@ -53,7 +52,7 @@ The task file is the truth. Live view with activity and STALE flags: `pa tasks` 
 | [SYS-07](SYS-07.md) | Research & design: Hardware-backed AppleKeyStore (SEP replacement) via QSEE / Titan M | unassigned | tier 4 of 4 | 3/5 (real hardware-sealed Keychain / Data Protection keys instead of stub keystore) / 5/5 | none for Phase 1 (research & security design); heavy for Phase 2 (QSEE/Titan M integration + boot/lock tests) | yes (sign-off on any key-wrapping / data-protection migration before touching persisted keychain data) | KMV-02 (kernel QSEECOM path makes QSEE Keymaster/Gatekeeper access much cleaner; helpful, not required for Phase 1) |
 | [TEL-10](TEL-10.md) | VoLTE / Wi-Fi calling research | unassigned | tier 4 of 4 | 2/5 / 5/5 | none | no | nothing |
 
-## done (79)
+## done (80)
 
 | Task | Title | Owner | Priority | Value / complexity | Phone | Owner needed | Depends on |
 |---|---|---|---|---|---|---|---|
@@ -117,6 +116,7 @@ The task file is the truth. Live view with activity and STALE flags: `pa tasks` 
 | [MED-04d](MED-04d.md) | Camera back end M3: IPE hardware IQ & live camera pipeline | MED-04d/antigravity | tier 3 of 4 | 4/5 / 5/5 | heavy | yes (visual photo/video quality A/B sign-off) | MED-04c (done) |
 | [MED-06](MED-06.md) | Speaker sound quality (tuning / CS35L41 DSP) | antigravity | tier 3 of 4 | 3/5 / 4/5 | light | Owner listening tests (Phase 1 A/B sweep + Phase 3/4 sign-off). | nothing |
 | [SEN-02](SEN-02.md) | True Tone feasibility | unassigned | tier 3 of 4 | 2/5 / 3/5 | light | no | SEN-01 |
+| [SEN-04](SEN-04.md) | Torch: UI state sync + shared SPMI lock | unassigned | tier 3 of 4 | 2/5 / 2/5 | light | no | nothing |
 | [SYS-05](SYS-05.md) | Design: booting the kernel without the PC | unassigned | tier 3 of 4 | 4/5 / 4/5 | none | Owner decision required before ANY implementation (safety rule: boot images RAM-only). | nothing |
 | [DSP-11](DSP-11.md) | SweetControl UI toggles for Display Zoom canvas presets and DMA2 hardware rounded corners | DSP-11/mcp | tier 4 of 4 | 3/5 (on-device UI in SweetControl.app for DSP-09 Display Zoom 320/360/375/390 pt presets and DMA2 HW rounded corners) / 2/5 | light (deploy updated `SweetControl.app` + live toggle verification) | optional (eyeball check of SweetControl UI & switching presets on-device) | DSP-09 (merged `0ddcacd4`, `rdsp09a`) |
 | [GPU-15](GPU-15.md) | Owner decision on `GPU-03` `HM_PREFIX_CACHE` policy & residual `Measure` depth-clear store action | unassigned | tier 4 of 4 | 2/5 / 2/5 | light | yes (decision on `GPU-03` `HM_PREFIX_CACHE` stale-pixel / parallax policy) | GPU-14 |
