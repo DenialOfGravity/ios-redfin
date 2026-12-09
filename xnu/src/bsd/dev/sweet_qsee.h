@@ -62,7 +62,7 @@ struct fpc_hal_cb {
 	long edge_ms;
 	int (*stop)(void *ctx);
 	void (*wake)(void *ctx, long wake_ms);
-	int (*idle)(void *ctx, long quiet_ms); /* returns 1 while finger is still down (short wait slice), 0 when idle */
+	int (*idle)(void *ctx, long quiet_ms, int in_cmd2); /* returns 1 while finger is still down, 0 when idle */
 	void (*retry)(void *ctx, int32_t st4);
 	void (*lock)(void *ctx);
 	void (*unlock)(void *ctx);

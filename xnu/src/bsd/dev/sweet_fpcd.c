@@ -466,10 +466,11 @@ static int cap_stop(void *c) { return cancelled(((struct capctx *)c)->gen); }
 static void cap_lock(void *c) { (void)c; lck_mtx_lock(&ta_mx); }
 static void cap_unlock(void *c) { (void)c; lck_mtx_unlock(&ta_mx); }
 static void cap_wake(void *c, long ms) { (void)c; if (ms > FPC_EARLY_WAKE_MS) finger_set(1); }
-static int cap_idle(void *c, long ms)
+static int cap_idle(void *c, long ms, int in_cmd2)
 {
 	(void)c;
-	if (ms >= 90) {
+	long thresh = in_cmd2 ? FPC_EARLY_WAKE_MS : 150;
+	if (ms >= thresh) {
 		finger_set(0);
 	}
 	lck_mtx_lock(&st_mx);
@@ -570,6 +571,7 @@ run_enrol(uint32_t gen)
 		if (est == 0 || est == 1) samples++;
 		uint32_t pct = (est == 0) ? 100 : (samples + rem ? (samples * 100) / (samples + rem) : 0);
 		if (pct > 100) pct = 100;
+		FSAY("enrol: est=%d rem=%u samples=%u pct=%u", est, rem, samples, pct);
 		if (est == 0) {
 			ev_send2(FPCD_EV_ENROL_PROGRESS, 0, 0, 0, 0, samples, 0, OP_ENROL, 100, 0);
 			uint8_t ed[FPC_SENSOR_LEN] = { 0 };
@@ -659,7 +661,7 @@ run_match(uint32_t gen)
 			io_retries = 0;
 		}
 		if (same_touch) {
-			sleep_ms(40);
+			FSAY("match: same_touch drop (up=%u ext=%d)", up_now, ext);
 			continue;
 		}
 
@@ -679,6 +681,8 @@ run_match(uint32_t gen)
 			lck_mtx_unlock(&ta_mx);
 
 			if (r) { ev_send(FPCD_EV_ERROR, r, 0, 0, 0, attempts, 0); return; }
+			FSAY("identify: ist=%d fid=%#x score=%d cov=%u qual=%u tres=%u ext=%d",
+			    ist, fid, score, rd_u32(d + 0x10), rd_u32(d + 0x14), tres, ext);
 			if (ist == -6 && reident_left > 0 && !cancelled(gen)) {
 				reident_left--;
 				continue;
