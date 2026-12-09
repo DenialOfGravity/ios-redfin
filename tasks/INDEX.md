@@ -3,11 +3,10 @@
 Generated from the task files by `pa tasks` tooling (track.py index) on every state change: do not edit it.
 The task file is the truth. Live view with activity and STALE flags: `pa tasks` (`--all` for done ones).
 
-## doing (2)
+## doing (1)
 
 | Task | Title | Owner | Priority | Value / complexity | Phone | Owner needed | Depends on |
 |---|---|---|---|---|---|---|---|
-| [KMV-02](KMV-02.md) | Move the fingerprint / QSEECOM path into the kernel | KMV-02/claude | tier 3 of 4 | 3/5 / 4/5 | heavy | Re-enrol a finger at the end if the template store has to move. | nothing |
 | [SYS-07](SYS-07.md) | Research & design: Hardware-backed AppleKeyStore (SEP replacement) via QSEE / Titan M | SYS-07/gemini | tier 4 of 4 | 3/5 (real hardware-sealed Keychain / Data Protection keys instead of stub keystore) / 5/5 | none for Phase 1 (research & security design); heavy for Phase 2 (QSEE/Titan M integration + boot/lock tests) | yes (sign-off on any key-wrapping / data-protection migration before touching persisted keychain data) | KMV-02 (kernel QSEECOM path makes QSEE Keymaster/Gatekeeper access much cleaner; helpful, not required for Phase 1) |
 
 ## blocked (2)
@@ -50,7 +49,7 @@ The task file is the truth. Live view with activity and STALE flags: `pa tasks` 
 | [NET-06](NET-06.md) | Research & design: native Bluetooth host transport (Skywalk and stock BlueTool) | unassigned | tier 4 of 4 | 2/5 (eliminates the last 2 Bluetooth userland plist overrides: custom bluetool stub and BT_HCI_TRANSPORT env var) / 4/5 | none for Phase 1 (desk research); light for Phase 2 if Go | no | NET-04 (validate current kernel BT bridge first) |
 | [TEL-10](TEL-10.md) | VoLTE / Wi-Fi calling research | unassigned | tier 4 of 4 | 2/5 / 5/5 | none | no | nothing |
 
-## done (90)
+## done (91)
 
 | Task | Title | Owner | Priority | Value / complexity | Phone | Owner needed | Depends on |
 |---|---|---|---|---|---|---|---|
@@ -112,6 +111,7 @@ The task file is the truth. Live view with activity and STALE flags: `pa tasks` 
 | [GPU-14](GPU-14.md) | Integer framebuffer fetch (Spotify/Rive PLS), optional unbound buffer tolerance (`HM_ZERO_UNBOUND`), and A620 `W5`/`W8` colour-shader root cause | antigravity | tier 3 of 4 | 4/5 / 3/5 | medium | no (remaining `GPU-03` `HM_PREFIX_CACHE` owner decision moved to `tasks/GPU-15.md`) | GPU-13 |
 | [GPU-17](GPU-17.md) | Apple-GPU assumptions audit: half precision, preamble, pushed constants, framebuffer fetch, ballot width, robustness | antigravity | tier 3 of 4 | 3/5 (finds where Apple-tuned shaders lose occupancy or reload per-draw values on the A620) / 2/5 | light (step 4 only; steps 0-3, 5, 6 are WSL host-only) | no | GPU-09 (ir3sweep), GPU-14 (framebuffer-fetch pipelines) |
 | [GPU-19](GPU-19.md) | Live triage of GPU-17 sweep: 30 compiler aborts, failing and spilling shaders that real apps reach | unassigned | tier 3 of 4 | 3/5 (turns GPU-17's 1,716 failures / 3,324 spills into the short list that real apps hit; finds compiler aborts) / 2/5 | light (pull current HakiosMetal logs, cache entries and traces; optional klog greps while opening Maps / Notes / passcode UI) | no | GPU-17 (sweep data in `$P/research/gpu17/`) |
+| [KMV-02](KMV-02.md) | Move the fingerprint / QSEECOM path into the kernel | KMV-02/claude | tier 3 of 4 | 3/5 / 4/5 | heavy | Re-enrol a finger at the end if the template store has to move. | nothing |
 | [KMV-03](KMV-03.md) | fastrpcd audit (ADSP FastRPC) | KMV-03/mcp | tier 3 of 4 | 2/5 / 2/5 | light | no | nothing |
 | [KMV-10](KMV-10.md) | Remove dead SweetFPS.dylib hooks (SweetCell/SweetCT/SweetPIN, SweetHUD boot-apply spawn) | KMV-10/antigravity | tier 3 of 4 | 2/5 (less code injected into SpringBoard, one useless process spawn per boot) / 1/5 | light (SweetFPS overlay + SpringBoard restart, cellular / SIM PIN / HUD check) | no | KMV-08 (merged: boot sysctls are kernel defaults) |
 | [MED-01](MED-01.md) | Camera: 4K30 recording runs at ~14 fps | unassigned | tier 3 of 4 | 2/5 / 3/5 | heavy | no | nothing |
