@@ -465,19 +465,8 @@ finger_set(int on)
 static int cap_stop(void *c) { return cancelled(((struct capctx *)c)->gen); }
 static void cap_lock(void *c) { (void)c; lck_mtx_lock(&ta_mx); }
 static void cap_unlock(void *c) { (void)c; lck_mtx_unlock(&ta_mx); }
-static void cap_wake(void *c, long ms) { (void)c; if (ms > FPC_EARLY_WAKE_MS) finger_set(1); }
-static int cap_idle(void *c, long ms, int in_cmd2)
-{
-	(void)c;
-	long thresh = in_cmd2 ? FPC_EARLY_WAKE_MS : 150;
-	if (ms >= thresh) {
-		finger_set(0);
-	}
-	lck_mtx_lock(&st_mx);
-	int on = S.finger_on;
-	lck_mtx_unlock(&st_mx);
-	return on;
-}
+static void cap_finger_up(void *c) { (void)c; finger_set(0); }
+static void cap_finger_down(void *c) { (void)c; finger_set(1); }
 static void cap_retry(void *c, int32_t st4) {
 	(void)c;
 	lck_mtx_lock(&st_mx);
@@ -505,8 +494,8 @@ capture_once(uint32_t gen, int32_t *st4, long deadline_ms)
 	}
 	lck_mtx_unlock(&st_mx);
 	cb.stop = cap_stop;
-	cb.wake = cap_wake;
-	cb.idle = cap_idle;
+	cb.finger_up = cap_finger_up;
+	cb.finger_down = cap_finger_down;
 	cb.retry = cap_retry;
 	cb.lock = cap_lock;
 	cb.unlock = cap_unlock;
@@ -568,7 +557,7 @@ run_enrol(uint32_t gen)
 		if (r) { ev_send(FPCD_EV_ERROR, r, 0, 0, 0, samples, 0); return; }
 
 		uint32_t rem = rd_u32(d + 0xc);
-		if (est == 0 || est == 1) samples++;
+		if (est == 0 || est == 1 || est == 5) samples++;
 		uint32_t pct = (est == 0) ? 100 : (samples + rem ? (samples * 100) / (samples + rem) : 0);
 		if (pct > 100) pct = 100;
 		FSAY("enrol: est=%d rem=%u samples=%u pct=%u", est, rem, samples, pct);

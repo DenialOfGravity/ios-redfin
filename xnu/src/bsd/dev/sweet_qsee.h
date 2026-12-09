@@ -61,8 +61,8 @@ struct fpc_hal_cb {
 	long cap3_ms;
 	long edge_ms;
 	int (*stop)(void *ctx);
-	void (*wake)(void *ctx, long wake_ms);
-	int (*idle)(void *ctx, long quiet_ms, int in_cmd2); /* returns 1 while finger is still down, 0 when idle */
+	void (*finger_up)(void *ctx);   /* cmd 2 (wait_finger_up) + cmd 1 completed: finger is off sensor */
+	void (*finger_down)(void *ctx); /* cmd 3 (wait_finger_down) + cmd 4 completed: finger is on sensor */
 	void (*retry)(void *ctx, int32_t st4);
 	void (*lock)(void *ctx);
 	void (*unlock)(void *ctx);

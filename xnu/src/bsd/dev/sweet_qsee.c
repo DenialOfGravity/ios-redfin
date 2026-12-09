@@ -1622,13 +1622,13 @@ irq_storm(void)
 }
 
 /*
- * idle_mode:
- *   2 = cmd 2 (armed, idle waiting for finger): edge-wait + cb->idle(..., in_cmd2=1)
- *   1 = cmd 3 after early wake (no finger yet, idle): edge-wait + cb->idle(..., in_cmd2=0)
- *   0 = cmd 3 after real finger wake (actively capturing): level+irq 20 ms wait, NO cb->idle
+ * Interrupt-driven GPIO112 wait (0 Hz idle polling).
+ * Both g10/2 (wait_for_finger_up) and g10/3 (wait_for_finger_down) fire their internal SPI IRQ
+ * synchronously inside hal_cmd() before returning, so any subsequent level-high or rising edge
+ * is a genuine hardware finger-up or finger-down event -- no 60 ms discard window needed.
  */
 static int
-hal_wait(const struct fpc_hal_cb *cb, uint64_t t0_ms, long deadline_ms, long cap_ms, uint64_t armed_ms, int idle_mode)
+hal_wait(const struct fpc_hal_cb *cb, uint64_t t0_ms, long deadline_ms, long cap_ms)
 {
 	uint64_t tw = qsee_now_ms();
 	uint32_t c0 = sweet_fpc_irq_count_kern();
@@ -1637,6 +1637,7 @@ hal_wait(const struct fpc_hal_cb *cb, uint64_t t0_ms, long deadline_ms, long cap
 		if (cb && cb->stop && cb->stop(cb->ctx)) {
 			return sweet_fpc_level_kern() ? 1 : -2;
 		}
+		if (sweet_fpc_irq_count_kern() != c0) return 1;
 		long left = deadline_ms ? (deadline_ms - (long)(qsee_now_ms() - t0_ms)) : 0x7fffffff;
 		if (cap_ms > 0 && cap_ms - (long)(qsee_now_ms() - tw) < left) {
 			left = cap_ms - (long)(qsee_now_ms() - tw);
@@ -1644,32 +1645,11 @@ hal_wait(const struct fpc_hal_cb *cb, uint64_t t0_ms, long deadline_ms, long cap
 		if (left <= 0) {
 			return sweet_fpc_level_kern() ? 1 : 0;
 		}
-		long since_pre = (long)(qsee_now_ms() - tw);
-		int fast = 0;
-		if (idle_mode && cb && cb->idle) {
-			fast = cb->idle(cb->ctx, idle_mode == 2 ? (long)(qsee_now_ms() - armed_ms) : since_pre, idle_mode == 2);
-		}
-		int hit;
-		long edge_sl = fast ? 30 : ((cb && cb->edge_ms > 0) ? cb->edge_ms : 500);
-		if (idle_mode && since_pre >= FPC_EARLY_WAKE_MS) {
-			hit = sweet_fpc_wait_edge_kern(left < edge_sl ? (int)left : (int)edge_sl);
-			if (hit == 1 || hit == 2) return 1;
-			hit = 0;
-		} else {
-			int sl = 20;
-			hit = sweet_fpc_wait_kern(left < sl ? (int)left : sl);
-		}
-		if (hit) return hit;
-		uint32_t c = sweet_fpc_irq_count_kern();
-		long since = (long)(qsee_now_ms() - tw);
-		if (since < FPC_EARLY_WAKE_MS) {
-			c0 = c;
-		} else if (c != c0) {
-			return 1;
-		}
-		if (idle_mode && cb && cb->idle) {
-			(void)cb->idle(cb->ctx, idle_mode == 2 ? (long)(qsee_now_ms() - armed_ms) : since, idle_mode == 2);
-		}
+		long edge_sl = (cb && cb->edge_ms > 0) ? cb->edge_ms : 500;
+		int hit = sweet_fpc_wait_edge_kern(left < edge_sl ? (int)left : (int)edge_sl);
+		if (hit == 1 || hit == 2) return 1;
+		if (hit < 0) return -1;
+		if (sweet_fpc_irq_count_kern() != c0) return 1;
 	}
 }
 
@@ -1696,8 +1676,8 @@ sweet_qsee_fpc_capture_hal(uint32_t appid, long deadline_ms, const struct fpc_ha
 		int r = hal_cmd(cb, appid, d, 2, &st);
 		if (r) { *st4 = st; return FPC_HAL_ERR; }
 		uint64_t ta = qsee_now_ms();
-		int hit = hal_wait(cb, t0, deadline_ms, 0, ta, 2);
-		long wake = (long)(qsee_now_ms() - ta);
+		int hit = hal_wait(cb, t0, deadline_ms, 0);
+		long up_ms = (long)(qsee_now_ms() - ta);
 		if (hit == -3) {
 			if (sweet_fpc_level_kern()) hal_cmd(cb, appid, d, 1, &st);
 			hal_cmd(cb, appid, d, 5, &st5);
@@ -1709,27 +1689,27 @@ sweet_qsee_fpc_capture_hal(uint32_t appid, long deadline_ms, const struct fpc_ha
 			return hit == -2 ? FPC_HAL_CANCEL : FPC_HAL_TIMEOUT;
 		}
 		r = hal_cmd(cb, appid, d, 1, &st);
-		if (cb && cb->wake) cb->wake(cb->ctx, wake);
+		if (cb && cb->finger_up) cb->finger_up(cb->ctx);
 		if (r && r != 5) { *st4 = st; hal_cmd(cb, appid, d, 5, &st5); return FPC_HAL_ERR; }
 		if (cb && cb->stop && cb->stop(cb->ctx)) { hal_cmd(cb, appid, d, 5, &st5); return FPC_HAL_CANCEL; }
-		int early = (wake <= FPC_EARLY_WAKE_MS);
+		uint64_t t_down = qsee_now_ms();
 		int tries, why = 0;
 		for (tries = 1; tries <= 4; tries++) {
 			r = hal_cmd(cb, appid, d, 3, &st);
 			if (r && r != 5) { why = 3; break; }
-			hit = hal_wait(cb, t0, deadline_ms, cb ? cb->cap3_ms : 0, 0, (early && tries == 1) ? 1 : 0);
+			hit = hal_wait(cb, t0, deadline_ms, cb ? cb->cap3_ms : 0);
 			if (hit <= 0) {
 				why = hit == -3 ? 4 : hit == -2 ? 2 : hit == -1 ? 3 : 1;
 				break;
 			}
 			int r4 = hal_cmd(cb, appid, d, 4, st4);
 			if (r4 && r4 != 5) { why = 3; break; }
-			if (cb && cb->wake) cb->wake(cb->ctx, (long)(qsee_now_ms() - ta));
+			if (cb && cb->finger_down) cb->finger_down(cb->ctx);
 			if (*st4 != 3 || (cb && cb->stop && cb->stop(cb->ctx))) break;
 		}
 		if (why != 2) {
-			QSAY("capture r%d: wake=%ldms early=%d tries=%d why=%d st4=%d total=%ldms",
-			    round, wake, early, tries > 4 ? 4 : tries, why, *st4, (long)(qsee_now_ms() - ta));
+			QSAY("capture r%d: up=%ldms down=%ldms tries=%d why=%d st4=%d",
+			    round, up_ms, (long)(qsee_now_ms() - t_down), tries > 4 ? 4 : tries, why, *st4);
 		}
 		if (!why && *st4 == 0) return FPC_HAL_GOOD;
 		if (why == 4 && sweet_fpc_level_kern()) hal_cmd(cb, appid, d, 4, &st5);

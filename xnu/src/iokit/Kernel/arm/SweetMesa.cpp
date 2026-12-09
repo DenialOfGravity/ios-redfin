@@ -1302,7 +1302,7 @@ fpcd_translate_ex(const uint8_t *d, uint32_t len, bool replay)
 	case FEV_IMAGE:
 		return mesa_status(ST_IMAGE_REJECTED);
 	case FEV_ENROL_PROGRESS:
-		if (st != 0 && st != 1) {       /* 4 partial, 5 too similar, 6 dirty: sample not taken */
+		if (st != 0 && st != 1 && st != 5) {    /* 4 partial, 6 dirty: sample not taken; 5 = progress + vendor 1000 */
 			SAY("enrol progress: FPC code %d (sample not taken) -> ImageRejected\n", st);
 			return mesa_status(ST_IMAGE_REJECTED);
 		}
