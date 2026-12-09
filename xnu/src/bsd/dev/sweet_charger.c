@@ -255,6 +255,7 @@ static LCK_GRP_DECLARE(k9_grp, "sweet_chg");
 static LCK_MTX_DECLARE(k9_mtx, &k9_grp);
 static int k9_on = 1;
 static int k9_sdp_ma = 900;
+static int k9_rp3_ma = 2000;            /* PWR-04: Type-C Rp 3.0 A input limit (1500..3000 mA, default 2000; AICL stays on) */
 static bool k9_saved;
 static unsigned k9_ticks;
 static const uint16_t k9_regs[] = { 0x1370, 0x1366, 0x1342, 0x1365, 0x1061 };
@@ -383,17 +384,23 @@ k9_tick(void)
 		k9.icl = 0;
 		goto out;
 	}
-	if (!(apsd_st & 0x01)) {
-		goto out;               /* APSD not done: hardware */
+	if (!(apsd_st & 0x01) && !(snk & 0x06)) {
+		goto out;               /* APSD not done and no Type-C Rp 1.5/3.0 A: hardware */
 	}
 	unsigned icl = 0;               /* 0 = hardware (ABL's mode) */
-	if (apsd & 0x6c) {
+	if ((apsd_st & 0x01) && (apsd & 0x6c)) {
 		icl = 1500;             /* DCP, CDP, QC2/QC3 (a DCP) */
 	}
-	if (snk & 0x06) {
-		icl = 1500;             /* Type-C Rp 1.5 A / 3.0 A, capped at 1.5 A */
+	if ((snk & 0x04) && icl < 1500) {
+		icl = 1500;             /* Type-C Rp 1.5 A */
 	}
-	if (!icl && (apsd & 0x01) && k9_sdp_ma > 500) {
+	if (snk & 0x02) {
+		unsigned rp3 = (unsigned)k9_rp3_ma;
+		if (rp3 > icl) {
+			icl = rp3;      /* Type-C Rp 3.0 A (default 2000 mA, configurable up to 3000 mA; AICL stays on) */
+		}
+	}
+	if (!icl && (apsd_st & 0x01) && (apsd & 0x01) && k9_sdp_ma > 500) {
 		icl = (unsigned)k9_sdp_ma;
 	}
 	bool hot = (st7 & 0x30) || (die & 0x0e) || (range & 0x18);
@@ -489,6 +496,106 @@ sysctl_sweet_chg_sdp_ma SYSCTL_HANDLER_ARGS
 }
 SYSCTL_PROC(_kern, OID_AUTO, sweet_chg_sdp_ma, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, 0, 0, sysctl_sweet_chg_sdp_ma,
     "I", "1123: SDP (PC port) input limit with kern.sweet_chg=1: 500 (hardware) .. 900 mA (default 900)");
+
+static int
+sysctl_sweet_chg_rp3_ma SYSCTL_HANDLER_ARGS
+{
+#pragma unused(oidp, arg1, arg2)
+	int value = k9_rp3_ma, changed = 0;
+	int error = sysctl_io_number(req, value, sizeof(value), &value, &changed);
+	if (error || !changed) {
+		return error;
+	}
+	if (value < 1500 || value > 3000 || (value % 50) != 0) {
+		return EINVAL;
+	}
+	k9_rp3_ma = value;
+	printf("SWEET CHG: PWR-04 Type-C Rp 3.0 A input limit %d mA (AICL stays on)\n", value);
+	return 0;
+}
+SYSCTL_PROC(_kern, OID_AUTO, sweet_chg_rp3_ma, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, 0, 0, sysctl_sweet_chg_rp3_ma,
+    "I", "PWR-04: Type-C Rp 3.0 A input limit with kern.sweet_chg=1: 1500..3000 mA (default 2000)");
+
+/* PWR-04: live adapter summary for SweetBattery (iOS AdapterDetails). */
+int
+sweet_charger_get_adapter(unsigned *icl_ma, unsigned *vbus_mv, const char **desc)
+{
+	if (sweet_spmi_init() != 0) {
+		return -1;
+	}
+	uint8_t usbin = 0, apsd = 0, snk = 0, iclst = 0;
+	if (!chg_rd(0x1310, &usbin) || !chg_rd(0x1308, &apsd) || !chg_rd(0x1506, &snk) || !chg_rd(0x1107, &iclst)) {
+		return -1;
+	}
+	if (!(usbin & 0x10)) {
+		if (icl_ma) {
+			*icl_ma = 0;
+		}
+		if (vbus_mv) {
+			*vbus_mv = 0;
+		}
+		if (desc) {
+			*desc = "none";
+		}
+		return 0;
+	}
+	if (icl_ma) {
+		*icl_ma = (unsigned)iclst * 50u;
+	}
+	if (vbus_mv) {
+		*vbus_mv = 5000u; /* 5V USB / Type-C (9V USB-PD not negotiated yet) */
+	}
+	if (desc) {
+		if (snk & 0x02) {
+			*desc = "USB-C 3A";
+		} else if (snk & 0x04) {
+			*desc = "USB-C 1.5A";
+		} else {
+			*desc = chg_apsd_name(apsd);
+		}
+	}
+	return 1;
+}
+
+static int
+sysctl_sweet_chg_state SYSCTL_HANDLER_ARGS
+{
+#pragma unused(oidp, arg1, arg2)
+	if (sweet_spmi_init() != 0) {
+		return ENXIO;
+	}
+	uint8_t st1 = 0, fcc = 0, fv = 0, st7 = 0, icfg = 0, iclst = 0, aicl = 0;
+	uint8_t usbin = 0, apsd = 0, snk = 0, misc = 0, tlo = 0, thi = 0, sub = 0;
+	uint8_t pd_type = 0, pd_sub = 0;
+	int vraw = 0, iraw = 0, mv = 0, ma = 0;
+	if (!chg_rd(0x1006, &st1) || !chg_rd(0x1061, &fcc) || !chg_rd(0x1070, &fv) ||
+	    !chg_rd(0x100d, &st7) || !chg_rd(0x1370, &icfg) || !chg_rd(0x1107, &iclst) ||
+	    !chg_rd(0x1108, &aicl) || !chg_rd(0x1310, &usbin) || !chg_rd(0x1308, &apsd) ||
+	    !chg_rd(0x1506, &snk) || !chg_rd(0x150b, &misc) || !chg_rd(0xb148, &tlo) ||
+	    !chg_rd(0xb149, &thi)) {
+		return EIO;
+	}
+	(void)chg_rd(0x1704, &pd_type);
+	(void)chg_rd(0x1705, &pd_sub);
+	if (!chg_word(0x48c0, &vraw) && !chg_word(0x48c2, &iraw) && chg_rd(0x4805, &sub)) {
+		mv = (int)((int64_t)(uint16_t)vraw * 194637 / 1000000);
+		ma = (int)(-((int64_t)iraw * (sub == 3 ? 152588 : 305176)) / 1000000);
+	}
+	static const char *states[] = { "inhibit", "trickle", "pre", "fast", "taper", "terminate", "pause", "disabled" };
+	int sdt = (int)(int16_t)((unsigned)tlo | ((unsigned)thi << 8));
+	const char *zone = (st7 & 0x08) ? "too-hot" : (st7 & 0x04) ? "too-cold" :
+	    (st7 & 0x20) ? "soft-hot" : (st7 & 0x10) ? "soft-cold" : "normal";
+	char buf[256];
+	snprintf(buf, sizeof(buf),
+	    "plugged=%d port=%s rp=%s cc=%s state=%s icl=%u/%u/%umA fcc=%umA fv=%umV batt=%dmV(%+dmA) "
+	    "temp=%d.%dC zone=%s pdphy=%02x:%02x",
+	    (usbin & 0x10) ? 1 : 0, chg_apsd_name(apsd), chg_rp_name(snk), (misc & 1) ? "CC2" : "CC1",
+	    states[st1 & 7], icfg * 50u, iclst * 50u, aicl * 50u, fcc * 50u, 3600u + fv * 10u,
+	    mv, ma, sdt / 10, (sdt < 0 ? -sdt : sdt) % 10, zone, pd_type, pd_sub);
+	return sysctl_io_string(req, buf, sizeof(buf), 0, NULL);
+}
+SYSCTL_PROC(_kern, OID_AUTO, sweet_chg_state, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, 0, 0,
+    sysctl_sweet_chg_state, "A", "PWR-04: PM7250B charger, Type-C, battery, and PD PHY status");
 
 static int
 sysctl_sweet_chg_dump SYSCTL_HANDLER_ARGS
