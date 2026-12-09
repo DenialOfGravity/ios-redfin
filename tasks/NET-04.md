@@ -37,3 +37,4 @@ Result table.
 Calls with BT: no (TEL-06a).
 
 ## Result log
+- 2026-12-09 19:46 scan/claude [rtr-0014 (CD376B41)]: Upstream scan 2026-12-09: our kernel has no IOHIDResource, so a Bluetooth keyboard, mouse or game controller can pair but deliver no input (bluetoothd makes an IOHIDUserDevice through it). Filed NET-07 for that; if an LE keyboard is used for this validation, expect no keystrokes until NET-07.
