@@ -34,3 +34,7 @@ Evidence: 2026-12-06: rtr-0006 (DSP-07 only) replaced rtr-0005 (KMV-07+08) at 13
 ### L8 · 2026-12-06 16:00 · KMV-08/claude · rtr-0009 (4C0FD015) · observed
 pa overlay add --manifest diffs the task manifest against current main: a task branch behind main installs main's newer files back at their old version (it re-installed an old /var/local/bin/pmemsnap). Merge main into the task branch before overlay add. Overlay deltas also cannot remove [sysctl] keys, and an empty composed [sysctl] does not re-render sweet-sysctl.conf: put the conf explicitly (pa overlay put) to test an empty one.
 Evidence: KMV-08 2026-12-06 15:50 overlay add printed install /var/local/bin/pmemsnap; state.py overlay delta (sysctls only for task keys != base) and sync step 3 (composed.get(sysctl) guard)
+
+### L9 · 2026-12-09 09:04 · HK-07/antigravity · rsv05c (68A93C14) · observed
+WSL has xtool 1.24 (/usr/local/bin/xtool) + Darwin SDK (~/.swiftpm/swift-sdks/darwin.artifactbundle) for iOS app builds, but no xcrun: Apple metal compiler and xctrace in the bundle are arm64 Mach-O and cannot run on Linux; compile Metal shaders at runtime (device.makeLibrary(source:options:)) and enable validation/HUD in-app.
+Evidence: Observed 2026-11-30 on WSL x86_64; migrated from Claude-only memory so Gemini/MCP sessions see it too

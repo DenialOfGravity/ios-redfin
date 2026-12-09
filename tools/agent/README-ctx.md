@@ -23,6 +23,6 @@ Default: run + hm + xnu. Files under phone/hmetal are read from `hm` first.
 | `ctx notes [TOPIC] [--file F]` | headings of docs/boot.md, docs/build-and-test.md and the old docs/history/NOTES.md and HANDOFF.md, or only the matching sections |
 | `ctx fetch` | git fetch origin |
 
-Output over CTX_MAX (60) lines is cut with the full text in logs/ctx-out/; CTX_FULL=1 turns that off.
+Output over CTX_MAX (200) lines is cut with the full text in logs/ctx-out/; CTX_FULL=1 turns that off.
 Typical flow: `ctx find X` -> `ctx show FILE:X` (one function) instead of opening the file; `ctx outline FILE` before
 reading any big file; `ctx sysctl RE` before grepping for a switch.
