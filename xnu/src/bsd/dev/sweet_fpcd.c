@@ -70,6 +70,7 @@ int sweet_fpcd_is_active(void);
 #define FPCD_CMD_WAKEDET        0x120
 
 #define FPCD_WD_PREMATCH        1u
+#define FPCD_MM_EXTEND          1u
 #define FPCD_MM_PREMATCHED      2u
 #define FPCD_CAT_LOAD_MAGIC     0x4c435753u
 #define FPCD_CAT_MAX            (1024 * 1024)
@@ -216,7 +217,8 @@ static int g_ta_resident, g_sensor_ok;
 static struct {
 	int op, running;
 	uint32_t gen, evseq, gid;
-	int finger_on, wakedet, fdet, prematch, prematched;
+	int finger_on, wakedet, fdet, prematch, prematched, extend;
+	uint32_t up_seq, pm_up;
 	int held_image;
 	uint64_t held_at;
 	uint32_t ids[5], nids;
@@ -444,6 +446,9 @@ finger_set(int on)
 	lck_mtx_lock(&st_mx);
 	int prev = S.finger_on;
 	S.finger_on = on;
+	if (!on && prev) {
+		S.up_seq++;
+	}
 	lck_mtx_unlock(&st_mx);
 	if (on != prev) {
 		ev_send(on ? FPCD_EV_FINGER_DOWN : FPCD_EV_FINGER_UP, 0, 0, 0, 0, 0, 0);
@@ -468,7 +473,7 @@ capture_once(uint32_t gen, int32_t *st4, long deadline_ms)
 	cb.cap3_ms = 0;
 	lck_mtx_lock(&st_mx);
 	if (S.wakedet && S.op == OP_DETECT && S.gen == gen) {
-		cb.edge_ms = 2000;
+		cb.edge_ms = S.finger_on ? 300 : 2000;
 	}
 	lck_mtx_unlock(&st_mx);
 	cb.stop = cap_stop;
@@ -568,32 +573,39 @@ run_enrol(uint32_t gen)
 static void
 run_match(uint32_t gen)
 {
-	uint32_t attempts = 0;
+	uint32_t attempts = 0, last_up = 0;
+	int have_last = 0;
+
+	lck_mtx_lock(&st_mx);
+	int ext = S.extend;
+	int use_held = (!ext && S.held_image && now_ms() - S.held_at <= 1500);
+	S.held_image = 0;
+	int pm = S.prematched && !ext;
+	if (pm) {
+		have_last = 1;
+		last_up = S.pm_up;
+		use_held = 0;
+	}
+	S.prematched = 0;
+	lck_mtx_unlock(&st_mx);
+
 	while (!cancelled(gen)) {
-		int use_held = 0;
-		lck_mtx_lock(&st_mx);
-		if (S.held_image && now_ms() - S.held_at <= 1500) {
-			use_held = 1;
-			S.held_image = 0;
+		if (use_held) {
+			use_held = 0;
+			finger_set(1);
 		} else {
-			S.held_image = 0;
-		}
-		int pm = S.prematched;
-		S.prematched = 0;
-		lck_mtx_unlock(&st_mx);
-
-		if (pm) {
-			/* Kernel already delivered the stored pre-match: wait for finger lift before next capture */
-			sleep_ms(300);
-			continue;
-		}
-
-		if (!use_held) {
 			int32_t st4 = 0;
 			int cr = capture_once(gen, &st4, 120000);
 			if (cr == FPC_HAL_CANCEL) return;
 			if (cr == FPC_HAL_TIMEOUT) { ev_send(FPCD_EV_OP_TIMEOUT, 0, 0, 0, 0, attempts, 0); return; }
 			if (cr != FPC_HAL_GOOD) { ev_send(FPCD_EV_ERROR, st4, 0, 0, 0, attempts, 0); return; }
+		}
+
+		lck_mtx_lock(&st_mx);
+		int same_touch = have_last && S.up_seq == last_up;
+		lck_mtx_unlock(&st_mx);
+		if (same_touch) {
+			continue;
 		}
 
 		int reident_left = 1;
@@ -604,8 +616,10 @@ run_match(uint32_t gen)
 			auth_challenge_set();
 			int r = sweet_qsee_fpc_bio(g_appid, d, 3, &ist);
 			uint32_t fid = rd_u32(d + 0xc);
+			uint32_t tres = rd_u32(d + 0x1c);
 			int32_t score = (int32_t)rd_u32(d + 0x20);
-			int32_t hat = (!r && !ist) ? fpcd_verify_hat() : FPCD_HAT_NONE;
+			int is_match = (!r && ist == 0 && (tres != 0 || fid != 0));
+			int32_t hat = is_match ? fpcd_verify_hat() : FPCD_HAT_NONE;
 			int tpl_upd = (!r && ist >= 0) ? bio_update_template() : 0;
 			lck_mtx_unlock(&ta_mx);
 
@@ -615,12 +629,33 @@ run_match(uint32_t gen)
 				continue;
 			}
 			attempts++;
+			if (ist == 0 && tres == 0 && fid == 0 && !ext) {
+				/* TA no-match (status 0, result 0, fid 0): keep MatchMode running for next touch after lift */
+				lck_mtx_lock(&st_mx);
+				S.nomatches++;
+				last_up = S.up_seq;
+				lck_mtx_unlock(&st_mx);
+				have_last = 1;
+				if (tpl_upd) ev_send(FPCD_EV_TEMPLATES, 0, 0, 0, 0, 0, 0);
+				ev_send2(FPCD_EV_NOMATCH, 0, 0, score, 0, attempts, 0, OP_MATCH, 0, 0);
+				break;
+			}
 			if (ist == 0) {
 				if (tpl_upd) ev_send(FPCD_EV_TEMPLATES, 0, fid, 0, 0, 0, 0);
 				match_deliver_as(FPCD_EV_MATCH, 0, fid, score, attempts, hat);
-				return;
+				if (!ext) return;
+				/* Extend-enrolment (Settings phase 2): keep matching one result per touch until Cancel */
+				lck_mtx_lock(&st_mx);
+				last_up = S.up_seq;
+				lck_mtx_unlock(&st_mx);
+				have_last = 1;
+				break;
 			}
-			lck_mtx_lock(&st_mx); S.nomatches++; lck_mtx_unlock(&st_mx);
+			lck_mtx_lock(&st_mx);
+			S.nomatches++;
+			last_up = S.up_seq;
+			lck_mtx_unlock(&st_mx);
+			have_last = 1;
 			ev_send2(FPCD_EV_NOMATCH, ist, fid, score, 0, attempts, 0, OP_MATCH, 0, 0);
 			break;
 		}
@@ -637,12 +672,15 @@ prematch_attempt(uint32_t gen)
 	int r = sweet_qsee_fpc_bio(g_appid, d, 3, &ist);
 	uint32_t fid = rd_u32(d + 0xc);
 	uint32_t cov = rd_u32(d + 0x10);
+	uint32_t tres = rd_u32(d + 0x1c);
 	int32_t score = (int32_t)rd_u32(d + 0x20);
-	int32_t hat = (!r && !ist) ? fpcd_verify_hat() : FPCD_HAT_NONE;
+	int is_match = (!r && ist == 0 && (tres != 0 || fid != 0));
+	int32_t hat = is_match ? fpcd_verify_hat() : FPCD_HAT_NONE;
 	int tpl_upd = (!r && ist >= 0) ? bio_update_template() : 0;
 	lck_mtx_unlock(&ta_mx);
 	if (r || cancelled(gen)) return;
-	if (ist == 0) {
+	if (is_match) {
+		lck_mtx_lock(&st_mx); S.pm_up = S.up_seq; lck_mtx_unlock(&st_mx);
 		if (tpl_upd) ev_send(FPCD_EV_TEMPLATES, 0, fid, 0, 0, 0, 0);
 		match_deliver_as(FPCD_EV_PREMATCH, 0, fid, score, 1, hat);
 	} else if (cov >= 50) {
@@ -982,6 +1020,7 @@ dispatch_cmd(uint32_t cmd, const uint8_t *in, uint32_t in_len, uint8_t *out, uin
 		if (!g_appid) return FPCD_E_NOTREADY;
 		uint32_t fl = in_len >= 4 ? rd_u32(in) : 0;
 		lck_mtx_lock(&st_mx);
+		S.extend = (fl & FPCD_MM_EXTEND) != 0;
 		S.prematched = (fl & FPCD_MM_PREMATCHED) != 0;
 		lck_mtx_unlock(&st_mx);
 		op_set_nowait(OP_MATCH);

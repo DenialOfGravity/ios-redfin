@@ -37,6 +37,7 @@ extern void flush_dcache64(addr64_t addr, unsigned count, int phys);
 extern ppnum_t pmap_find_phys(pmap_t pmap, addr64_t va);
 
 extern int sweet_rpmb_mode_kern(void);
+extern int sweet_rpmb_set_mode_kern(int mode);
 extern int sweet_rpmb_info_kern(uint32_t *size_half, uint32_t *rw_size);
 extern int sweet_rpmb_xfer_kern(uint32_t op, uint32_t nf, uint32_t rwc, const uint8_t *in_frames,
     uint8_t *out_frames, uint32_t *out_nframes, int32_t *err_out, uint32_t *scsi_status, uint8_t sense[18]);
@@ -1441,9 +1442,13 @@ gk_verify_locked(uint32_t km_id, uint64_t challenge, const char *pw, uint8_t hat
 	memcpy(req + 0x20 + hl, pw, plen);
 	kfree_data(handle, hl);
 
+	int prev_rpmb = sweet_rpmb_set_mode_kern(2);
 	g_gk_writes_allowed = 1;
 	int rc = km_send_locked(km_id, req, req_len, 0xa000, rsp_off, 0xa000 - rsp_off, rsp, sizeof(rsp), QSEE_GK_UID);
 	g_gk_writes_allowed = 0;
+	if (prev_rpmb >= 0) {
+		(void)sweet_rpmb_set_mode_kern(prev_rpmb);
+	}
 	bzero(req, 0x400);
 	kfree_data(req, 0x400);
 

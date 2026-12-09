@@ -1134,6 +1134,7 @@ SYSCTL_PROC(_kern, OID_AUTO, sweet_rpmb_xfer, CTLTYPE_OPAQUE | CTLFLAG_RW | CTLF
 
 /* KMV-02: in-kernel RPMB helpers for sweet_qsee.c (same filter, mode checks, and sweet_ufs_lock as sysctl) */
 int sweet_rpmb_mode_kern(void);
+int sweet_rpmb_set_mode_kern(int mode);
 int sweet_rpmb_info_kern(uint32_t *size_half, uint32_t *rw_size);
 int sweet_rpmb_xfer_kern(uint32_t op, uint32_t nf, uint32_t rwc, const uint8_t *in_frames,
     uint8_t *out_frames, uint32_t *out_nframes, int32_t *err_out, uint32_t *scsi_status, uint8_t sense[18]);
@@ -1142,6 +1143,21 @@ int
 sweet_rpmb_mode_kern(void)
 {
 	return sweet_rpmb;
+}
+
+int
+sweet_rpmb_set_mode_kern(int mode)
+{
+	if (mode < 1 || mode > 2) {
+		return -1;
+	}
+	lck_mtx_lock(&sweet_ufs_lock);
+	int prev = sweet_rpmb;
+	if (prev >= 1) {
+		sweet_rpmb = mode;
+	}
+	lck_mtx_unlock(&sweet_ufs_lock);
+	return prev >= 1 ? prev : -1;
 }
 
 int
