@@ -2303,6 +2303,14 @@ int main(int argc, char **argv)
 			return 1;
 		}
 	}
+	{
+		int kqsee = 0;
+		size_t klen = sizeof(kqsee);
+		if (!self && sysctlbyname("kern.sweet_qsee_kernel", &kqsee, &klen, NULL, 0) == 0 && kqsee != 0) {
+			fprintf(stderr, "sweetfpcd: kern.sweet_qsee_kernel=%d (in-kernel backend active); exiting 0\n", kqsee);
+			return 0;
+		}
+	}
 	const char *e;
 	if ((e = getenv("FPCD_TA_DIR")) && *e)
 		ta_dir = e;

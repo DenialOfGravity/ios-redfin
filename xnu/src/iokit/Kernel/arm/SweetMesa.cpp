@@ -162,6 +162,8 @@ extern "C" {
 #define SAY(fmt, ...) IOLog("SWEET MESA: " fmt, ##__VA_ARGS__)
 
 extern "C" void sweet_touchid_init(void);
+extern "C" void sweet_fpcd_boot_start(void);
+extern "C" int sweet_fpcd_is_active(void);
 
 /* ---- bridge interface (phone/fpc/sweetmesa_bridge.h, part 1) ---- */
 #define SMB_DATA_MAX            16376
@@ -1300,7 +1302,7 @@ fpcd_translate_ex(const uint8_t *d, uint32_t len, bool replay)
 	case FEV_IMAGE:
 		return mesa_status(ST_IMAGE_REJECTED);
 	case FEV_ENROL_PROGRESS:
-		if (st != 0 && st != 1) {       /* 4 partial, 5 too similar, 6 dirty: sample not taken */
+		if (st != 0 && st != 1 && st != 5) {    /* 4 partial, 6 dirty: sample not taken; 5 = progress + vendor 1000 */
 			SAY("enrol progress: FPC code %d (sample not taken) -> ImageRejected\n", st);
 			return mesa_status(ST_IMAGE_REJECTED);
 		}
@@ -2631,6 +2633,10 @@ SweetMesaBridgeUserClient::initWithTask(task_t owningTask, void *securityID, UIn
 		return false;
 	}
 	proc_selfname(pn, (int)sizeof(pn));
+	if (sweet_fpcd_is_active()) {
+		SAY("%s bridge open refused (kern.sweet_qsee_kernel=1)\n", pn);
+		return false;
+	}
 	if (type != 0 || clientHasPrivilege(securityID, kIOClientPrivilegeAdministrator) != kIOReturnSuccess) {
 		SAY("%s bridge open refused (type %u; root only, type 0)\n", pn, (unsigned)type);
 		return false;
@@ -2863,6 +2869,190 @@ SweetMesaBridgeUserClient::externalMethod(uint32_t selector, IOExternalMethodArg
 	default:
 		return kIOReturnUnsupported;
 	}
+}
+
+/* ---- KMV-02: direct in-kernel backend hooks for sweet_fpcd.c (bypasses SweetMesaBridge IOUserClient) ---- */
+extern "C" {
+void sweet_mesa_kbackend_attach(void);
+void sweet_mesa_kbackend_detach(void);
+void sweet_mesa_kbackend_wake(void);
+int sweet_mesa_kbackend_wait(uint32_t *seq, uint32_t *cmd, uint8_t *data, uint32_t *len, uint32_t cap, uint32_t timeout_ms);
+int sweet_mesa_kbackend_reply(uint32_t seq, int32_t status, const uint8_t *data, uint32_t len);
+int sweet_mesa_kbackend_event(uint32_t subtype, const uint8_t *data, uint32_t len);
+uint32_t sweet_mesa_kbackend_flags(void);
+}
+
+static bool gKBackendWake = false;
+
+void
+sweet_mesa_kbackend_attach(void)
+{
+	IOLockLock(gM);
+	gKBackendWake = false;
+	gBridgeClients++;
+	bool first = gBridgeClients == 1;
+	IOLockWakeup(gM, &gEvBridge, false);
+	IOLockUnlock(gM);
+	if (first && (gOffHonest || (gReload & 1)) && gReinitTC != NULL) {
+		uint64_t dl;
+		clock_interval_to_deadline(REINIT_DELAY_MS, kMillisecondScale, &dl);
+		thread_call_enter_delayed(gReinitTC, dl);
+	}
+	SAY("kfpcd attached in-kernel backend (bridge_clients=%d)\n", gBridgeClients);
+}
+
+void
+sweet_mesa_kbackend_wake(void)
+{
+	IOLockLock(gM);
+	gKBackendWake = true;
+	IOLockWakeup(gM, &gEvQueued, false);
+	IOLockUnlock(gM);
+}
+
+void
+sweet_mesa_kbackend_detach(void)
+{
+	IOLockLock(gM);
+	gKBackendWake = false;
+	if (gBridgeClients == 1) {
+		gPHead = gPCount = 0;
+	}
+	if (gBridgeClients > 0 && --gBridgeClients == 0 && (slot.state == SLOT_QUEUED || slot.state == SLOT_SENT)) {
+		slot.status = -57;
+		slot.rlen = 0;
+		slot.state = SLOT_DONE;
+		IOLockWakeup(gM, &gEvDone, false);
+	}
+	IOLockUnlock(gM);
+	SAY("kfpcd detached in-kernel backend (bridge_clients=%d)\n", gBridgeClients);
+}
+
+int
+sweet_mesa_kbackend_wait(uint32_t *seq, uint32_t *cmd, uint8_t *data, uint32_t *len, uint32_t cap, uint32_t timeout_ms)
+{
+	uint64_t dl = deadline_ms(timeout_ms > 60000 ? 60000 : timeout_ms);
+	IOLockLock(gM);
+	while (slot.state != SLOT_QUEUED && gPCount == 0) {
+		if (gKBackendWake) {
+			gKBackendWake = false;
+			IOLockUnlock(gM);
+			return EINTR;
+		}
+		if (timeout_ms == 0) {
+			IOLockUnlock(gM);
+			return ETIMEDOUT;
+		}
+		wait_result_t wr = IOLockSleepDeadline(gM, &gEvQueued, dl, THREAD_ABORTSAFE);
+		if (gKBackendWake) {
+			gKBackendWake = false;
+			IOLockUnlock(gM);
+			return EINTR;
+		}
+		if (wr != THREAD_AWAKENED && slot.state != SLOT_QUEUED && gPCount == 0) {
+			IOLockUnlock(gM);
+			return wr == THREAD_INTERRUPTED ? EINTR : ETIMEDOUT;
+		}
+	}
+	if (slot.state != SLOT_QUEUED) {
+		uint32_t plen = gP[gPHead].len;
+		if (cap < plen) {
+			IOLockUnlock(gM);
+			return ENOSPC;
+		}
+		*seq = gP[gPHead].seq;
+		*cmd = gP[gPHead].cmd;
+		*len = plen;
+		if (plen && data) {
+			bcopy(gP[gPHead].data, data, plen);
+		}
+		gPHead = (gPHead + 1) % MESA_POSTQ;
+		gPCount--;
+		IOLockUnlock(gM);
+		return 0;
+	}
+	uint32_t slen = slot.len;
+	if (cap < slen) {
+		IOLockUnlock(gM);
+		return ENOSPC;
+	}
+	*seq = slot.seq;
+	*cmd = slot.cmd;
+	*len = slen;
+	if (slen && data && slot.req) {
+		bcopy(slot.req, data, slen);
+	}
+	slot.state = SLOT_SENT;
+	IOLockUnlock(gM);
+	return 0;
+}
+
+int
+sweet_mesa_kbackend_reply(uint32_t seq, int32_t status, const uint8_t *data, uint32_t len)
+{
+	if (len > SMB_DATA_MAX) {
+		return EINVAL;
+	}
+	IOLockLock(gM);
+	if (slot.state == SLOT_SENT && slot.seq == seq) {
+		slot.status = status;
+		slot.rlen = len;
+		if (len && data && slot.rep) {
+			bcopy(data, slot.rep, len);
+		}
+		slot.state = SLOT_DONE;
+		IOLockWakeup(gM, &gEvDone, false);
+	} else {
+		bool posted = false;
+		for (int i = 0; i < 16; i++) {
+			posted |= seq != 0 && gPostedSeq[i] == seq;
+		}
+		if (posted) {
+			SAY("kfpcd REPLY seq %u (posted) status %d len %u: logged only\n", seq, status, len);
+		} else if (seq != 0 && seq <= gSeq) {
+			SAY("kfpcd REPLY seq %u status %d len %u came late: dropped\n", seq, status, len);
+		}
+	}
+	IOLockUnlock(gM);
+	return 0;
+}
+
+int
+sweet_mesa_kbackend_event(uint32_t subtype, const uint8_t *data, uint32_t len)
+{
+	uint32_t idx = subtype & 0xff, value = subtype >> 8;
+	OSIncrementAtomic(&nEvents);
+	if (len > SMB_DATA_MAX || idx == 0 || idx > 0xd) {
+		return EINVAL;
+	}
+	bool fpcd = len >= FEV_V1_SIZE && le32(data) == FPCD_MAGIC;
+	if (fpcd) {
+		uint32_t code = le16(data + FEV_CODE);
+		OSIncrementAtomic(&nFpcdEv);
+		cat_note_event(code, (int32_t)le32(data + FEV_STATUS), le32(data + FEV_FID));
+		if (!(gMesa & 2)) {
+			if (code == FPCD_EV_MATCH) {
+				OSIncrementAtomic(&nMatchDropped);
+			}
+			return 0;
+		}
+		return fpcd_translate(data, len) == kIOReturnSuccess ? 0 : EIO;
+	}
+	if (idx == MIDX_MATCH_RESULT || idx == MIDX_MATCH_EVENT || len >= MESA_MATCH_RESULT_MIN) {
+		OSIncrementAtomic(&nMatchDropped);
+		return EPERM;
+	}
+	return mesa_deliver(idx, 1, value, data, len) == kIOReturnSuccess ? 0 : EIO;
+}
+
+uint32_t
+sweet_mesa_kbackend_flags(void)
+{
+	IOLockLock(gM);
+	uint32_t fl = (gDrv ? SMB_SF_PUBLISHED : 0) | (gMatch ? SMB_SF_MATCH_GATE : 0) |
+	    ((gMesa & 2) ? SMB_SF_FPCD_RAW : 0) | (gBridgeClients ? SMB_SF_BRIDGE_OPEN : 0);
+	IOLockUnlock(gM);
+	return fl;
 }
 
 /* ---- publish / withdraw ---- */
@@ -4059,6 +4249,7 @@ tid_boot_tc(__unused thread_call_param_t p0, __unused thread_call_param_t p1)
 	tid_set("kern.sweet_mesa_fwd_wait_ms", sweet_mesa_fwd_wait_ms_kset, 15000);
 	tid_set("kern.sweet_mesa_reload", sweet_mesa_reload_kset, 1);
 	tid_set("kern.sweet_mesa", sweet_mesa_kset, 3);        /* last: publishes the persona; launchd starts biometrickitd on it */
+	sweet_fpcd_boot_start();                                /* KMV-02: start in-kernel QSEECOM/FPC backend */
 	gTidState = 3;
 	SAY("sweettouchid: done: %d ok, %d FAILED, %d skipped (%s)\n", gTidOk, gTidFail, gTidSkip, gTidBootLog);
 }

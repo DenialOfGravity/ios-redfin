@@ -1132,6 +1132,159 @@ sysctl_sweet_rpmb_xfer SYSCTL_HANDLER_ARGS
 SYSCTL_PROC(_kern, OID_AUTO, sweet_rpmb_xfer, CTLTYPE_OPAQUE | CTLFLAG_RW | CTLFLAG_LOCKED, 0, 0, sysctl_sweet_rpmb_xfer,
     "S", "redfin 1191: RPMB frame pass-through (root, kern.sweet_rpmb >= 1)");
 
+/* KMV-02: in-kernel RPMB helpers for sweet_qsee.c (same filter, mode checks, and sweet_ufs_lock as sysctl) */
+int sweet_rpmb_mode_kern(void);
+int sweet_rpmb_set_mode_kern(int mode);
+int sweet_rpmb_info_kern(uint32_t *size_half, uint32_t *rw_size);
+int sweet_rpmb_xfer_kern(uint32_t op, uint32_t nf, uint32_t rwc, const uint8_t *in_frames,
+    uint8_t *out_frames, uint32_t *out_nframes, int32_t *err_out, uint32_t *scsi_status, uint8_t sense[18]);
+
+int
+sweet_rpmb_mode_kern(void)
+{
+	return sweet_rpmb;
+}
+
+int
+sweet_rpmb_set_mode_kern(int mode)
+{
+	if (mode < 1 || mode > 2) {
+		return -1;
+	}
+	lck_mtx_lock(&sweet_ufs_lock);
+	int prev = sweet_rpmb;
+	if (prev >= 1) {
+		sweet_rpmb = mode;
+	}
+	lck_mtx_unlock(&sweet_ufs_lock);
+	return prev >= 1 ? prev : -1;
+}
+
+int
+sweet_rpmb_info_kern(uint32_t *size_half, uint32_t *rw_size)
+{
+	if (!su.ready) {
+		return ENXIO;
+	}
+	if (rpmb.query_err == 1) {
+		lck_mtx_lock(&sweet_ufs_lock);
+		if (rpmb.query_err == 1) {
+			rpmb_query_locked();
+		}
+		lck_mtx_unlock(&sweet_ufs_lock);
+	}
+	if (rpmb.query_err != 0) {
+		return rpmb.query_err;
+	}
+	if (size_half) {
+		*size_half = (uint32_t)rpmb.blocks >> 1;
+	}
+	if (rw_size) {
+		*rw_size = rpmb.rw_size;
+	}
+	return 0;
+}
+
+int
+sweet_rpmb_xfer_kern(uint32_t op, uint32_t nf, uint32_t rwc, const uint8_t *in_frames,
+    uint8_t *out_frames, uint32_t *out_nframes, int32_t *err_out, uint32_t *scsi_status, uint8_t sense[18])
+{
+	if (sweet_rpmb == 0) {
+		return ENOTSUP;
+	}
+	uint32_t in_cnt = op == 2 ? nf : 1;
+	if ((op != 1 && op != 2) || nf < 1 || nf > RPMB_MAX_FRAMES || !in_frames || !out_frames) {
+		return EINVAL;
+	}
+	uint16_t t0 = rpmb_be16(in_frames + 510);
+	const char *refuse = NULL;
+	for (uint32_t i = 0; !refuse && i < in_cnt; i++) {
+		uint16_t t = rpmb_be16(in_frames + i * RPMB_FRAME + 510);
+		if (t == 1) {
+			refuse = "key programming is never relayed";
+		} else if (op == 1 && t != 2 && t != 4) {
+			refuse = "read op with a non-read request";
+		} else if (op == 1 && t == 2 && nf != 1) {
+			refuse = "counter read must return 1 frame";
+		} else if (op == 2 && sweet_rpmb < 2) {
+			refuse = "write refused in read-only mode";
+		} else if (op == 2 && t != 3) {
+			refuse = "write op with a non-write frame";
+		} else if (op == 2 && rwc && nf > rwc) {
+			refuse = "more frames than rel_wr_count";
+		}
+	}
+	if (refuse) {
+		rpmb.refused++;
+		printf("SWEET RPMB: REFUSED op %s type 0x%04x (%s) n %u from sweet_qsee: %s\n",
+		    op == 2 ? "write" : "read", t0, rpmb_type_name(t0), nf, refuse);
+		return EPERM;
+	}
+	if (!su.ready) {
+		return ENXIO;
+	}
+	uint8_t *bounce = (uint8_t *)(su.dma + DMA_BOUNCE);
+	uint32_t out_cnt = op == 1 ? nf : 1;
+	int e;
+	lck_mtx_lock(&sweet_ufs_lock);
+	ufs_lun_ovr = RPMB_WLUN_UPIU;
+	ufs_quiet = true;
+	memcpy(bounce, in_frames, (size_t)in_cnt * RPMB_FRAME);
+	e = rpmb_sec(true, in_cnt * RPMB_FRAME);
+	if (e == EIO && rpmb_unit_attention()) {
+		printf("SWEET RPMB: unit attention on the first OUT, sent once more\n");
+		memcpy(bounce, in_frames, (size_t)in_cnt * RPMB_FRAME);
+		e = rpmb_sec(true, in_cnt * RPMB_FRAME);
+	}
+	if (!e && op == 2) {
+		bzero(bounce, RPMB_FRAME);
+		bounce[511] = 0x05;
+		e = rpmb_sec(true, RPMB_FRAME);
+	}
+	if (!e) {
+		e = rpmb_sec(false, out_cnt * RPMB_FRAME);
+	}
+	if (err_out) {
+		*err_out = e;
+	}
+	if (scsi_status) {
+		*scsi_status = ufs_last_status;
+	}
+	if (sense) {
+		memcpy(sense, ufs_last_sense, 18);
+	}
+	uint32_t got = 0;
+	if (!e) {
+		got = out_cnt;
+		memcpy(out_frames, bounce, (size_t)out_cnt * RPMB_FRAME);
+	}
+	if (out_nframes) {
+		*out_nframes = got;
+	}
+	ufs_lun_ovr = 0;
+	ufs_quiet = false;
+
+	rpmb.ops++;
+	if (op == 1) {
+		rpmb.reads++;
+	} else {
+		rpmb.writes++;
+	}
+	if (e) {
+		rpmb.errors++;
+	}
+	const uint8_t *last = out_frames + (size_t)(got ? got - 1 : 0) * RPMB_FRAME;
+	uint16_t rtype = got ? rpmb_be16(last + 510) : 0;
+	uint16_t rresult = got ? rpmb_be16(last + 508) : 0;
+	uint32_t wc = got ? rpmb_be32(last + 500) : 0;
+	if (!e && rtype == 0x0200 && (rresult & 0x7f) == 0) {
+		rpmb.last_counter = wc;
+		rpmb.have_counter = true;
+	}
+	lck_mtx_unlock(&sweet_ufs_lock);
+	return 0;
+}
+
 static int
 sysctl_sweet_ufs_recover SYSCTL_HANDLER_ARGS
 {
