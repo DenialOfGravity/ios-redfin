@@ -83,3 +83,7 @@ Evidence: task/GPU-20 (0dff22cd), 3x interleaved Spotify A/B in $P/research/gpu2
 ### L20 · 2026-12-09 16:05 · GPU-21/mcp · rsys10b-cold (4CDD48C0) · observed
 SPIRV-Cross / Filament shaders (e.g. Google Maps main0+main0) assign explicit [[user(locnN)]] attribute IDs and omit unused VS outputs from the FS signature; positional VAR0+ordinal linkage shifts FS bary.f inputs (including flat int instance_index) onto the wrong VS registers. Matching air.vertex_output and air.fragment_input operand key+1 strings in linkProgram fixes the linkage while keeping Stage binary-compatible.
 Evidence: task/GPU-21 7b7804b2: 24 pulled Maps format-5 stages (VS 2dfe86a3 8 vo locn0,4..10 -> FS d3cb2365 7 fi locn4..10; FS 6b23cbe0 locn5,9), 444/444 CA pipelinelib pairs 0 mismatches, host 430+17+220 A620/A635 PASS, mosaic 16/16 PASS
+
+### L21 · 2026-12-09 17:23 · GPU-21/mcp · rsys10b-cold (4CDD48C0) · observed
+SPIRV-Cross / Filament AIR v2.4 shaders emit pointer bitcasts on runtime pointer selects (AIR_VAL_PTR_SELECT) and Apple Metal emits value-struct phis ({ <4 x half>, i8 }) across conditional texture sample branches; air_to_nir must recurse bitcast_ptr over AIR_VAL_PTR_SELECT and decompose value-only aggregate AIR_OP_PHI to per-leaf NIR registers.
+Evidence: GPU-21 2026-12-09: sweeping all 1,017 Google Maps MTLBs (1,066 functions) found 8 Filament main0 VS refusals (mtlb_0760..0772, SIGABRT in maps[4313]) and 1 GMSShaders breadcrumbFragmentShader FS refusal; task/GPU-21 5f6d6784 brought corpus to 1,066/1,066 ok and 0 runtime refusals.
