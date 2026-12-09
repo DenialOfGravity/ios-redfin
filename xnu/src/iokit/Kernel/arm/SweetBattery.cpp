@@ -32,9 +32,10 @@
 static const unsigned kCapacityMah = 4000;
 static const unsigned kPollMs = 5000;
 
-/* bsd/dev/sweet_spmi.c */
+/* bsd/dev/sweet_spmi.c & sweet_charger.c */
 extern "C" int sweet_spmi_init(void);
 extern "C" int sweet_spmi_read(unsigned sid, unsigned addr, uint8_t *out);
+extern "C" int sweet_charger_get_adapter(unsigned *icl_ma, unsigned *vbus_mv, const char **desc);
 
 class SweetBattery : public IOPMPowerSource {
 	OSDeclareDefaultStructors(SweetBattery);
@@ -52,7 +53,8 @@ private:
 	unsigned fEmaMv, fPolls;
 	int64_t fCharge;	/* 0966: coulomb count, uAh; -1 until seeded */
 	uint64_t fLastAbs;	/* time of the last counted sample */
-	unsigned fTempC10;	/* 0966: published temperature, centi-degC */
+	unsigned fTempC10;	/* 0966/PWR-04: published temperature, centi-degC */
+	bool fTempReal;		/* PWR-04: true when fTempC10 came from QG SDAM thermistor */
 	void putNumber(const char *key, UInt32 value);
 	void putBool(const char *key, bool value);
 	void publish(unsigned percent, unsigned mv, int ma, bool external,
@@ -103,6 +105,7 @@ SweetBattery::init(OSDictionary *dictionary)
 	fCharge = -1;
 	fLastAbs = 0;
 	fTempC10 = 2500;
+	fTempReal = false;
 	return true;
 }
 
@@ -153,14 +156,52 @@ SweetBattery::publish(unsigned percent, unsigned mv, int ma, bool external,
 	putNumber("AppleRawMaxCapacity", kCapacityMah);
 	putNumber("DesignCapacity", kCapacityMah);
 	putNumber("InstantAmperage", (UInt32)ma);
-	/* iOS battery convention: centidegrees C; 0966: from the charger's JEITA zone, not a thermistor reading. */
+	/* iOS battery convention: centidegrees C (PWR-04: QG SDAM thermistor, JEITA fallback). */
 	putNumber("Temperature", fTempC10);
 	putBool("SweetBatteryHardwareSampleValid", measured);
 	putBool("SweetBatteryCurrentValid", currentValid);
 	putBool("SweetBatterySOCEstimated", measured);
-	putBool("SweetBatteryTemperatureEstimated", true);
+	putBool("SweetBatteryTemperatureEstimated", !fTempReal);
 	putBool("SweetBatteryFallback", !measured);
 	putNumber("SweetBatteryPercent", percent);
+
+	/* PWR-04: AdapterDetails for iOS Settings -> Battery & IOPSCopyExternalPowerAdapterDetails. */
+	const OSSymbol *adKey = OSSymbol::withCString("AdapterDetails");
+	if (adKey) {
+		if (external && measured) {
+			unsigned iclMa = 500, vbusMv = 5000;
+			const char *desc = "USB";
+			if (sweet_charger_get_adapter(&iclMa, &vbusMv, &desc) == 1 && iclMa > 0) {
+				unsigned watts = (vbusMv * iclMa + 500000u) / 1000000u;
+				if (watts == 0) {
+					watts = 1;
+				}
+				OSDictionary *ad = OSDictionary::withCapacity(6);
+				if (ad) {
+					OSNumber *nWatts = OSNumber::withNumber((UInt32)watts, 32);
+					OSNumber *nCur = OSNumber::withNumber((UInt32)iclMa, 32);
+					OSNumber *nVolt = OSNumber::withNumber((UInt32)vbusMv, 32);
+					OSNumber *nFam = OSNumber::withNumber((UInt32)0xe000400aU, 32); /* kIOPSPowerAdapterFamilyUSB */
+					OSString *sDesc = OSString::withCString(desc ? desc : "USB");
+					if (nWatts) { ad->setObject("Watts", nWatts); nWatts->release(); }
+					if (nCur) { ad->setObject("Current", nCur); nCur->release(); }
+					if (nVolt) { ad->setObject("Voltage", nVolt); nVolt->release(); }
+					if (nFam) { ad->setObject("FamilyCode", nFam); nFam->release(); }
+					if (sDesc) { ad->setObject("Description", sDesc); sDesc->release(); }
+					ad->setObject("IsWireless", kOSBooleanFalse);
+					setPSProperty(adKey, ad);
+					ad->release();
+				}
+			}
+		} else {
+			OSDictionary *empty = OSDictionary::withCapacity(1);
+			if (empty) {
+				setPSProperty(adKey, empty);
+				empty->release();
+			}
+		}
+		adKey->release();
+	}
 
 	/* IOPMCopyBatteryInfo's per-source compatibility dictionary. */
 	OSDictionary *legacy = OSDictionary::withCapacity(7);
@@ -266,9 +307,21 @@ SweetBattery::poll(void)
 	    !(error & 2u) && !(temperature & 0x0cu);
 	/* Inhibit (0) does not by itself establish full capacity. */
 	bool full = external && state == 5 && !(error & 2u);
-	/* JEITA zone (smb5-reg.h BAT_TEMP_STATUS_*): hard 3:2, soft 5:4 */
-	fTempC10 = (temperature & 0x08u) ? 5000 : (temperature & 0x04u) ? 0 :
-	    (temperature & 0x20u) ? 4500 : (temperature & 0x10u) ? 1000 : 2500;
+	/* PWR-04: real battery temperature from QG SDAM (0xb148/0xb149, 0.1 C), JEITA fallback. */
+	uint8_t tlo = 0, thi = 0;
+	int sdt = 0;
+	if (!sweet_spmi_read(BATT_SID, 0xb148, &tlo) && !sweet_spmi_read(BATT_SID, 0xb149, &thi)) {
+		sdt = (int)(int16_t)((unsigned)tlo | ((unsigned)thi << 8));
+	}
+	if (sdt >= -200 && sdt <= 800 && (tlo != 0 || thi != 0)) {
+		fTempC10 = (unsigned)(sdt > 0 ? sdt * 10 : 0);
+		fTempReal = true;
+	} else {
+		/* JEITA zone (smb5-reg.h BAT_TEMP_STATUS_*): hard 3:2, soft 5:4 */
+		fTempC10 = (temperature & 0x08u) ? 5000 : (temperature & 0x04u) ? 0 :
+		    (temperature & 0x20u) ? 4500 : (temperature & 0x10u) ? 1000 : 2500;
+		fTempReal = false;
+	}
 	int ma = 0;
 	uint8_t subtype;
 	uint16_t rawCurrent;
