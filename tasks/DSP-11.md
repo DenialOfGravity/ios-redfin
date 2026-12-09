@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| State | doing |
+| State | done |
 | Owner | DSP-11/mcp |
 | Branch | `task/DSP-11` (worktree `~/wt/DSP-11`) |
 | Priority | tier 4 of 4 |
@@ -47,3 +47,4 @@ Add a Display section (or controls under the existing Display section) in `Sweet
 
 ## Result log
 - 2026-12-08 21:58 DSP-11/mcp [rsv05c (68A93C14)]: starting: inspecting SweetControl.app, sweetctl, and AppleCLCD canvas/corners hooks
+- 2026-12-09 07:44 DSP-11/mcp [rsv05c (68A93C14)]: merged: task/DSP-11 (e4d0a44f, f0c42266; builds/userland/task_DSP-11-e4d0a44f04) into main; promoted /var/local/bin/sweetctl (4755, sha 300f47f3184f), /var/local/sweetctl/knobs.json (644, sha 4eb73f53c6c1), and /Applications/SweetControl.app in state/redfin.toml (0 DSP-11 drift, overlay dropped cleanly). Added `sweetctl canvas [320|360|375|390 | W H] [--render]` (IOMobileFramebuffer sel 8/53 + atomic intent-marked backboardd restart) and `sweetctl corners [0|1]` (loopback UDP 5141 `p scanout corners` + /var/tmp/sweetctl.corners boot-scoped readback), plus SweetControl.app Display Zoom picker (with confirmation alert) and DMA2 Hardware Rounded Corners live switch. Verified live on rsv05c (68A93C14, up 9h50m, panic 0, cs_invalid_page 0, metal: all on hm): DMA2 corners 0->1->0 (pmemsnap dma0 + dma2 + dma2_rec1 3-layer stage, 0 us CPU, 148/148 hw frames) and Display Zoom 375->360->375 pt (1080x2340 ds=0 <-> 1125x2436 ds=1, HTTPS 200). Left on phone: none.

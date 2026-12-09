@@ -3,12 +3,6 @@
 Generated from the task files by `pa tasks` tooling (track.py index) on every state change: do not edit it.
 The task file is the truth. Live view with activity and STALE flags: `pa tasks` (`--all` for done ones).
 
-## doing (1)
-
-| Task | Title | Owner | Priority | Value / complexity | Phone | Owner needed | Depends on |
-|---|---|---|---|---|---|---|---|
-| [DSP-11](DSP-11.md) | SweetControl UI toggles for Display Zoom canvas presets and DMA2 hardware rounded corners | DSP-11/mcp | tier 4 of 4 | 3/5 (on-device UI in SweetControl.app for DSP-09 Display Zoom 320/360/375/390 pt presets and DMA2 HW rounded corners) / 2/5 | light (deploy updated `SweetControl.app` + live toggle verification) | optional (eyeball check of SweetControl UI & switching presets on-device) | DSP-09 (merged `0ddcacd4`, `rdsp09a`) |
-
 ## blocked (1)
 
 | Task | Title | Owner | Priority | Value / complexity | Phone | Owner needed | Depends on |
@@ -54,7 +48,7 @@ The task file is the truth. Live view with activity and STALE flags: `pa tasks` 
 | [SYS-07](SYS-07.md) | Research & design: Hardware-backed AppleKeyStore (SEP replacement) via QSEE / Titan M | unassigned | tier 4 of 4 | 3/5 (real hardware-sealed Keychain / Data Protection keys instead of stub keystore) / 5/5 | none for Phase 1 (research & security design); heavy for Phase 2 (QSEE/Titan M integration + boot/lock tests) | yes (sign-off on any key-wrapping / data-protection migration before touching persisted keychain data) | KMV-02 (kernel QSEECOM path makes QSEE Keymaster/Gatekeeper access much cleaner; helpful, not required for Phase 1) |
 | [TEL-10](TEL-10.md) | VoLTE / Wi-Fi calling research | unassigned | tier 4 of 4 | 2/5 / 5/5 | none | no | nothing |
 
-## done (78)
+## done (79)
 
 | Task | Title | Owner | Priority | Value / complexity | Phone | Owner needed | Depends on |
 |---|---|---|---|---|---|---|---|
@@ -119,6 +113,7 @@ The task file is the truth. Live view with activity and STALE flags: `pa tasks` 
 | [MED-06](MED-06.md) | Speaker sound quality (tuning / CS35L41 DSP) | antigravity | tier 3 of 4 | 3/5 / 4/5 | light | Owner listening tests (Phase 1 A/B sweep + Phase 3/4 sign-off). | nothing |
 | [SEN-02](SEN-02.md) | True Tone feasibility | unassigned | tier 3 of 4 | 2/5 / 3/5 | light | no | SEN-01 |
 | [SYS-05](SYS-05.md) | Design: booting the kernel without the PC | unassigned | tier 3 of 4 | 4/5 / 4/5 | none | Owner decision required before ANY implementation (safety rule: boot images RAM-only). | nothing |
+| [DSP-11](DSP-11.md) | SweetControl UI toggles for Display Zoom canvas presets and DMA2 hardware rounded corners | DSP-11/mcp | tier 4 of 4 | 3/5 (on-device UI in SweetControl.app for DSP-09 Display Zoom 320/360/375/390 pt presets and DMA2 HW rounded corners) / 2/5 | light (deploy updated `SweetControl.app` + live toggle verification) | optional (eyeball check of SweetControl UI & switching presets on-device) | DSP-09 (merged `0ddcacd4`, `rdsp09a`) |
 | [GPU-15](GPU-15.md) | Owner decision on `GPU-03` `HM_PREFIX_CACHE` policy & residual `Measure` depth-clear store action | unassigned | tier 4 of 4 | 2/5 / 2/5 | light | yes (decision on `GPU-03` `HM_PREFIX_CACHE` stale-pixel / parallax policy) | GPU-14 |
 | [GPU-20](GPU-20.md) | Integer framebuffer fetch (Rive PLS) in GMEM with binning and memoryless scratch, gated on profiling | unassigned | tier 4 of 4 | 2/5 (only if Rive passes cost real frame time) / 3/5 | medium (Spotify/Rive profiling, then A/B runs of the GMEM path) | no | GPU-17 (step 4 measurements), GPU-14 (integer framebuffer fetch) |
 | [TEL-09](TEL-09.md) | Visual Voicemail revisit | unassigned | tier 4 of 4 | 1/5 / 2/5 | light | no | nothing |
