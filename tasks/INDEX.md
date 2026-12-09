@@ -3,11 +3,10 @@
 Generated from the task files by `pa tasks` tooling (track.py index) on every state change: do not edit it.
 The task file is the truth. Live view with activity and STALE flags: `pa tasks` (`--all` for done ones).
 
-## blocked (3)
+## blocked (2)
 
 | Task | Title | Owner | Priority | Value / complexity | Phone | Owner needed | Depends on |
 |---|---|---|---|---|---|---|---|
-| [GPU-21](GPU-21.md) | Google Maps: map tiles not displayed (rendering or tile-load investigation) | GPU-21/mcp | tier 2 of 4 | 3/5 (restores Google Maps tile/vector display) / 3/5 | medium (Google Maps launch, `maps.log` / oslog / screenshot inspection, HakiosMetal or network/subsystem diagnosis) | optional (final eyeball check of Google Maps panning/zooming once fixed) | nothing |
 | [LOC-03](LOC-03.md) | Gyroscope and compass | unassigned | tier 2 of 4 | 3/5 / 3/5 | light | no | nothing |
 | [PWR-04](PWR-04.md) | Charging: charger detection and fast-charge policy | unassigned | tier 2 of 4 | 3/5 / 3/5 | light | Owner plugs a wall charger (and USB-PD charger if available). | nothing |
 
@@ -43,7 +42,7 @@ The task file is the truth. Live view with activity and STALE flags: `pa tasks` 
 | [SYS-07](SYS-07.md) | Research & design: Hardware-backed AppleKeyStore (SEP replacement) via QSEE / Titan M | unassigned | tier 4 of 4 | 3/5 (real hardware-sealed Keychain / Data Protection keys instead of stub keystore) / 5/5 | none for Phase 1 (research & security design); heavy for Phase 2 (QSEE/Titan M integration + boot/lock tests) | yes (sign-off on any key-wrapping / data-protection migration before touching persisted keychain data) | KMV-02 (kernel QSEECOM path makes QSEE Keymaster/Gatekeeper access much cleaner; helpful, not required for Phase 1) |
 | [TEL-10](TEL-10.md) | VoLTE / Wi-Fi calling research | unassigned | tier 4 of 4 | 2/5 / 5/5 | none | no | nothing |
 
-## done (87)
+## done (88)
 
 | Task | Title | Owner | Priority | Value / complexity | Phone | Owner needed | Depends on |
 |---|---|---|---|---|---|---|---|
@@ -74,6 +73,7 @@ The task file is the truth. Live view with activity and STALE flags: `pa tasks` 
 | [GPU-05](GPU-05.md) | Why CoreAnimation's full-screen image layers cost 2-3 ms: texture size/format and the UBWC target (hmbench) | GPU-05/claude | tier 2 of 4 | 4/5 (image layers are the heaviest draws left after GPU-03's cull fix) / 2/5 (a microbenchmark first) | light (hmbench runs in `/var/local/scratch`, GPU counters) | no | GPU-04 merged (hmbench W8-W12, `tools/agent/prof/perfrun.sh`, `stagedis.cpp`) |
 | [GPU-06](GPU-06.md) | Fix graphical artefacts on app launch and app switcher preview edges | GPU-06/gemini | tier 2 of 4 | 4/5 (eliminates two long-standing visible UI artefacts + removes ~40 ms app-close GPU stall) / 2/5 | light (snapshot inspection, repro tools, v4 bench, smoke test) | no | GPU-05 merged (`HakiosMetal` `f7f37f0357`, `HM_UBWC_MEMLESS=1`) |
 | [GPU-18](GPU-18.md) | Photos media playback & thumbnail glitch, >360p Safari video, and Google Maps blank vector canvas | GPU-18/antigravity | tier 2 of 4 | 4/5 (fixes remaining everyday media/app rendering regressions in Photos, Safari & Google Maps after GPU-16) / 3/5 | medium (oslog + sweettrace + RAM boot / HakiosMetal hot-reload + Photos/Safari/Google Maps eyeball) | light (eyeball Google Maps vector map, Photos grid scrolling, Photos video playback, and Safari YouTube >360p) | GPU-16 (merged `a37e3c35`, `rgpu16c`), DSP-06 (merged `5301f322`) |
+| [GPU-21](GPU-21.md) | Google Maps: map tiles not displayed (rendering or tile-load investigation) | GPU-21/mcp | tier 2 of 4 | 3/5 (restores Google Maps tile/vector display) / 3/5 | medium (Google Maps launch, `maps.log` / oslog / screenshot inspection, HakiosMetal or network/subsystem diagnosis) | optional (final eyeball check of Google Maps panning/zooming once fixed) | nothing |
 | [HK-04](HK-04.md) | Manifest: [boot] (baseline) and [flashed] (boot slot) as separate sections | HK-04/claude | tier 2 of 4 | 3/5 / 2/5 | light (state diff reads) | no | nothing |
 | [HK-05](HK-05.md) | Multi-agent phone CI/CD pipeline (resource locks, overlays, kernel trains, test runner) | HK-05/antigravity | tier 2 of 4 | 5/5 / 4/5 | light (validation of overlays, train boots, and fast verify after host unit tests pass) | yes (spec review before implementation; `build-apt` / `ccache` install once; final review before merge to `main`) | nothing |
 | [HK-06](HK-06.md) | Full HK-05 multi-agent support in redfin-mcp and sticky kernel-train co-residency | HK-06/antigravity | tier 2 of 4 | 4/5 / 2/5 | none (host MCP E2E + unit tests) | no (launch `Launch-Redfin-MCP.cmd` when ready) | HK-05 |

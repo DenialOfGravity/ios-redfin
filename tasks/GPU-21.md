@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| State | blocked |
+| State | done |
 | Owner | GPU-21/mcp |
 | Branch | `task/GPU-21` (worktree `~/wt/GPU-21`) |
 | Priority | tier 2 of 4 |
@@ -49,3 +49,4 @@ Determine whether the missing map tiles in Google Maps are caused by a rendering
 - 2026-12-08 RES-02/antigravity: Split out from `RES-02` after owner hands-on testing confirmed Google Maps still displays no map tiles despite `GPU-18` (`5b3c2dee`) eliminating `maps.log` draw refusals.
 - 2026-12-09 11:45 GPU-21/mcp [rsys10b-cold (4CDD48C0)]: starting: launch Google Maps, capture screenshot/maps.log/oslog to determine tile fetch vs HakiosMetal rendering root cause
 - 2026-12-09 16:05 GPU-21/mcp [rsys10b-cold (4CDD48C0)]: OWNER ACTION: Root-caused blank Google Maps canvas to positional VAR0+ordinal VS->FS varying linkage when SPIRV-Cross/Filament FS omits earlier VS [[user(locnN)]] outputs (e.g. VS 2dfe86a3 locn0,4..10 -> FS d3cb2365 locn4..10 shifting all 6 bary inputs incl. flat int instance_index). Fixed by-name [[user(...)]]/generated(...) linkage in air_to_nir.c + compiler.cpp (task/GPU-21 7b7804b2..7399db46, cache format 6, mesa 25.0.7+354795c98661). Verified: A620+A635 MESA=1 430/430+17/17+220/220 PASS, 59/59 A635 fixtures identical, 444/444 CA pipelinelib pairs 0 mismatches, on-device mosaic.sh 16/16 exact across default/HM_GMEM=0/HM_GMEM=2, HakiosMetal.bundle mounted via GPU-21 overlay (sha 5ec5d1a5, no backboardd restart). Phone is passcode-locked: please unlock, open Google Maps, pan/zoom to confirm map tiles/roads/labels render cleanly, then I will run the 10-min smoke check, merge task/GPU-21 into main, apply state, and close GPU-21.
+- 2026-12-09 17:23 GPU-21/mcp [rsys10b-cold (4CDD48C0)]: merged: task/GPU-21 (7b7804b2..22b0454a) into main; promoted HakiosMetal.bundle builds/hmetal-mesa/task_GPU-21-5f6d6784ff (sha 4b781cd3b515, mesa 25.0.7+f205b00b8960, cache format 6). Fixed blank Google Maps canvas and post-render Filament SIGABRT via (1) by-name [[user(...)]]/generated(...) VS->FS varying linkage in air_to_nir.c + compiler.cpp, (2) recursive AIR_VAL_PTR_SELECT pointer bitcast in air_to_nir.c, and (3) per-leaf NIR register lowering for value-only aggregate AIR_OP_PHI in air_to_nir.c. Verified: 1066/1066 Google Maps shaders compile (1017 MTLBs), A620+A635 MESA=1 431/431+17/17+220/220 PASS, 59/59 A635 fixtures identical, mosaic.sh 16/16 PASS (auto/GMEM=0/2), >12m live Google Maps foreground smoke on rsys10b-cold (4CDD48C0) with 7 linked main0+main0 pipelines, 0 refusals, 0 crashes, 0 A6xx faults; GPU-21 overlay dropped and state applied (0 HakiosMetal binary hash drift).
