@@ -9,3 +9,7 @@ Evidence: rmed06e owner listening sign-off; sweet_cs35l41.c + sweet_sound.c
 ### L2 · 2026-12-04 17:42 · MED-06/antigravity · rmed06e (3668B21C) · observed
 CS35L41 Halo DSP (opt-in kern.sweet_amp_dsp=1): both redfin amps are REVID 0xb2; WMFW + per-transducer WMDR (.bin) + /persist audio.cal load cleanly (HALO_STATE=0x2, 48 kHz, CAL_SET_STATUS=2, T ~31-34 C, zero BDLOG/VPBR/VBBR/STRMARB faults), and CAL_SET_STATUS is readback-only (1=default, 2=applied). However ASPRX1->DSP1->DSP1TX1 outputs ~18-20 dB quieter than ASPRX1->DAC even with CSPL_ENABLE=0; CSPL_OVERSIGHT_GAIN=0x100000 is read-only Q20 1.0.
 Evidence: rmed06c/rmed06d live register A/B (0x41 DAC_PCM1_SRC=0x08 vs 0x40=0x32)
+
+### L3 · 2026-12-09 09:57 · KMV-03/mcp · rkmv03a (93D988E4) · observed
+ADSP sensors PD FastRPC apps_std (pd=2) makes 0 INIT_MMAP/apps_mem calls and 0 runtime calls after its ~1.8s boot burst (~1504 RPCs), but is NOT read-only at boot: it writes temp.json and frenames ~108 registry items under /mnt/vendor/persist/sensors/registry, and requires tcs3701*/lsm6dsr*/sns_* sorted first in opendir so CHRE sar.cc does not fatal-timeout. Now served in-kernel by sweet_adsp.c (kern.sweet_fastrpc_kernel=1).
+Evidence: KMV-03 2026-12-09: 169-boot fastrpcd.log audit + rkmv03a (93D988E4) kern.sweet_fastrpc_stats calls=1504 err=0 opens=266 reads=360 writes=132 stats=163 dirs=3 renames=108, 6/6 SEE sensors online
