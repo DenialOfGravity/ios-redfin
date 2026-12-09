@@ -9,3 +9,7 @@ Evidence: pa status 2026-11-30 22:36 (Connected list without 1209:0001); pa klog
 ### L2 · 2026-11-30 22:48 · HK-tools/claude · rtel06b (67268D98) · observed
 Cause of L1: on a normal (non-fastboot) boot ABL leaves the DWC3 USB controller off, and sweet_usb.c only restarts a controller ABL left powered in device mode (comment at the top of its step 2). So boots of the flashed slot have no USB networking, replugging does not help; iOS is on Wi-Fi. To get USB: pa to-fastboot (uses sweetctl reboot over Wi-Fi when USB is down), then pa boot IMAGE.
 Evidence: kern.sweet_usb_irqs/rx_frames/tx_frames = 0 on the flashed boot; bsd/dev/sweet_usb.c:147-158; sweetctl reboot -> fastboot -> pa boot rtel06b -> USB attached (journal 2026-11-30 22:41-22:47)
+
+### L3 · 2026-12-09 09:24 · SYS-08/gemini · rsys08b (8CA1BDE7) · observed
+SM7250 cold-boot DWC3 bring-up without QMP SS PHY requires QSCRATCH_GENERAL_CFG UTMI clock selection (PIPE_UTMI_CLK_DIS -> PIPE_UTMI_CLK_SEL|PIPE3_PHYSTATUS_SW -> clear DIS) after femto HS PHY init (hsphy@88e3000, L5A/L12A/L2A, GCC_QUSB2PHY_PRIM_BCR at GCC+0x12000, not sunfish 0x126000), or DCTL.CSFTRST hangs waiting for PIPE clock.
+Evidence: rsys08b-cold (sweetusb=3, kern.uuid 8CA1BDE7-4FE9-3619-B92F-001E682163CE): GDSC 0x5022f001->0xf822f000 in 10 us, GENERAL_CFG 0x0000000d, CSFTRST 1 ms, ue0 192.168.7.2 up on first boot
