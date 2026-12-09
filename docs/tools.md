@@ -90,7 +90,7 @@ Default refs: run + hm + xnu (unresolvable ones fall back to int). --ref R (repe
   ctx patch N|NAME                 one patch: header, description, files with +/- counts, functions touched
   ctx notes [TOPIC] [--file F]     headings of docs/boot.md, build-and-test.md and the old NOTES/HANDOFF, or the matching sections
   ctx fetch                        git fetch origin (refreshes int/xnu)
-Output over CTX_MAX (60) lines is cut; the full text goes to logs/ctx-out/ (path printed). CTX_FULL=1: no cut.
+Output over CTX_MAX (200) lines is cut; the full text goes to logs/ctx-out/ (path printed). CTX_FULL=1: no cut.
 ```
 
 ## MCP server (tools/mcp): what Gemini web and other MCP clients get

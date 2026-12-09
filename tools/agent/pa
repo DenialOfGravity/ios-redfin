@@ -1,10 +1,10 @@
 #!/bin/bash
 # pa: the phone agent as a direct command (WSL). Same actions, checks and logs as phone-agent.sh, without the
 # inbox/outbox queue: Claude (wsl__run), subagents and the user call `pa ACTION ARGS` and get the answer at once.
-# Docs: tools/agent/README-pa.md (project doc claude/redfin-pa-2026-11-16.md).
+# Docs: tools/agent/README-pa.md.
 #
 #   pa help [ACTION|--brief]  this text, the agent's line(s) for ACTION, or one line per action (--brief)
-#   Output cap: when Claude calls pa through the WSL bridge, output over PA_MAX_LINES (40) is cut to head + tail
+#   Output cap: when Claude calls pa through the WSL bridge, output over PA_MAX_LINES (200) is cut to head + tail
 #                             and saved in full to logs/pa-out/ (path printed). PA_FULL=1 turns it off. Pipes and
 #                             redirects inside scripts are never cut.
 #   pa ACTION ARGS            any phone-agent action (status, phone, pull, files, poke, klog, boot, cycle-status, mon,
@@ -860,7 +860,7 @@ to_bridge() {	# 0 when stdout goes straight back to the WSL bridge (Claude's wsl
 CAP_PID=
 case $act in session|session-stop|help|-h|--help) ;; *)
 	if [ "${PA_FULL:-0}" != 1 ] && [ "${PA_CAP_SKIP:-0}" != 1 ] && to_bridge; then
-		exec 3>&1 > >(python3 "$T/pa-cap.py" "$P/logs/pa-out/$act-$(date +%m%d-%H%M%S)-$$.txt" "${PA_MAX_LINES:-40}" >&3) 2>&1
+		exec 3>&1 > >(python3 "$T/pa-cap.py" "$P/logs/pa-out/$act-$(date +%m%d-%H%M%S)-$$.txt" "${PA_MAX_LINES:-200}" >&3) 2>&1
 		CAP_PID=$!
 	fi;;
 esac

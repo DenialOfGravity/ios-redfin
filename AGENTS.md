@@ -1,7 +1,8 @@
 # Working on ios-redfin (Pixel 5; forked from ios-flame, the Pixel 4 port)
 
-- Read in this order: `README.md` (where everything is), `docs/devices/redfin.md` (what works), `docs/boot.md` and
-  `docs/build-and-test.md` (how to boot, build, install and check), `docs/phone-env.md` (phone shell binaries, missing tools, `pa` & UBWC caveats), `docs/tools.md` (every tool, generated). Old logs
+- Docs (look up what your task needs; no need to read all upfront): `README.md` (layout), `docs/devices/redfin.md`
+  (subsystem status), `docs/boot.md` & `docs/build-and-test.md` (boot, build, install, smoke/perf checks),
+  `docs/phone-env.md` (on-device binaries, `pa` & UBWC caveats), `docs/tools.md` (generated tool index). Old logs
   and plans are in `docs/history/`: background only, never current truth.
 - Work is tracked in `tasks/` only (`tasks/README.md`): one file per task, `pa tasks`, `pa newtask`, `pa checkpoint` for
   milestones (exact results and what is still open; observations apart from guesses).
@@ -31,21 +32,21 @@
   shaders), Google and Qualcomm images and firmware, and Wi-Fi credentials (`/var/local/wlan.conf` lives on
   the phone only), and personal Apple ID info (emails, `altDSID`, numeric `DSID`). Run `python3 tools/agent/secret-scan.py --staged` before committing docs/tools (`pa checkpoint` and `pa learn` enforce it automatically).
 
-## Every phone session (since 2026-11-30)
+## Phone sessions (when touching or inspecting the phone; skip for host-only code/docs work)
 
-- Start: `pa log 20` (what happened before you: actions, boots seen, owner notes), then `pa start <TASK> --agent <you>`
-  (registers your concurrent session without locking out other agents; pass `--exclusive` only when owner-assisted manual
-  debugging genuinely requires exclusive phone control) and `pa snap --short`. Its first line is the truth about the boot:
+- Start: `pa start <TASK> --agent <you>` (registers a concurrent session without locking out other agents; pass
+  `--exclusive` only when owner-assisted debugging genuinely needs exclusive control) and `pa snap --short` (check
+  `pa log 20` if recent phone activity or owner notes matter). `pa snap --short`'s first line is the truth about the boot:
   `verified`, `NOT VERIFIED yet`, `MISMATCH`, `NOT REBOOTED` or `UNEXPECTED` (plus `[TASK@sha+...]` train constituents
   and `overlays: ...` when co-resident patches are mounted). Do not trust a boot that is not `verified`.
 - Set `PA_ACTOR=<TASK>/<you>` so the journal (`logs/journal.jsonl` in the workspace) names you. pa journals every action
   that changes the phone by itself; write down what it cannot see with `pa note TEXT`.
-- Learnings (targeted lookup, do not read all files): before digging into an area, check `pa learnings` (or
+- Learnings (targeted lookup, do not read all files): before digging into an unfamiliar area, check `pa learnings` (or
   `docs/learnings/INDEX.md`) and query only the relevant topic (`pa learnings TOPIC` or `pa learnings --grep RE`).
   Hints are not facts — verify the evidence. Whenever you uncover a non-obvious port quirk, dead end, or root cause,
   record it with `pa learn TOPIC "..." --evidence "..."` (or `--confirm N` / `--contradict N "why"`).
-- Context hygiene: prefer `pa oslog PROC SECS` over raw `oslog`, filter verbose greps/logs in WSL (excluding
-  `xnu/patches/`), and delegate broad read-only sweeps to a subagent so raw dumps stay out of the main thread.
+- Log/search hygiene: prefer `pa oslog PROC SECS` over raw `oslog` (which streams unbounded) and filter verbose
+  greps/logs in WSL (excluding `xnu/patches/`).
 - Checkpoint as you go: commit work in progress on `task/<ID>` and run `pa checkpoint <ID> "what is done, what is next"`
   at every milestone. A session can stop at any moment (tokens); the next one must be able to continue from that.
 - `pa tasks` shows every task; `STALE` means doing but quiet for 2 h (its session probably died). Leave a stale task
@@ -75,12 +76,10 @@
   (or `pa overlay put <ID> LOCAL REMOTE` / `pa overlay set <ID> KEY VAL`, then `pa overlay drop <ID>`). Overlays diff
   against `main`, compose KV flag files by key, reject cross-task path/key collisions (`exit 75`), and survive kernel
   train reboots (`sync-post-boot`). Use full `state apply` once merged to `main` (or when resetting the whole phone).
-- Never write a file on the phone in place, least of all a Mach-O, dylib, bundle file, plist or `_CodeSignature`
-  file, and also not for rollbacks: put it as `NAME.st-new` in the same directory and `mv` it over the target (a new
-  vnode). Writing over a mapped binary keeps the vnode's cached code-signature blob of the OLD file, new pages fail
-  the hash check ("CODE SIGNING: cs_invalid_page ... allowing (remove VALID)"), every process that loads the file
-  loses CS_VALID and tccd refuses its entitled requests (the 2026-11-14 SpringBoard crash loop). `state apply` does
-  this itself and fails if new cs_invalid_page lines show in the live kernel log.
+- Never write a file on the phone in place (especially Mach-Os, dylibs, plists, or `_CodeSignature` files, including
+  rollbacks): stage as `NAME.st-new` in the same directory and `mv` over the target for a fresh vnode. Overwriting a
+  mapped binary keeps the stale cached code-signature blob and triggers `cs_invalid_page` / lost `CS_VALID` (see
+  `state/README.md`). `state apply` / `pa overlay` do this automatically.
 - No ad-hoc `files put`, `phone cp/mv`, hand-edited flags, env or conf files on the phone. The one exception is
   `/var/local/scratch/` (ignored by `state diff`, wiped at boot).
 - Experiments flip values with `state set KEY VALUE --temp` (recorded in `PF/state/temp-overrides.json`), then

@@ -87,7 +87,7 @@ userdata/metadata, never wipe/format/decrypt, never write a partition. Backups: 
 
 ## 2026-11-26: low-context output (backup: pa.pre-ctx)
 - **Output cap**: when pa's stdout goes straight back to the WSL bridge (Claude's wsl__run), output over
-  PA_MAX_LINES (40) is cut to head 20 + tail 20, lines to 300 chars, and saved in full to logs/pa-out/ACT-*.txt (path
+  PA_MAX_LINES (200) is cut to head 100 + tail 100, lines to 300 chars, and saved in full to logs/pa-out/ACT-*.txt (path
   printed). Pipes and redirects in scripts are never cut (the cap compares pa's stdout with the bridge shell's).
   PA_FULL=1 turns it off. `help`, `session` are exempt. Implementation: tools/agent/pa-cap.py.
 - **pa digest klog|FILE [--last S] [--after RE] [--grep RE] [--lines N] [--max N]** (tools/agent/logdigest.py): any

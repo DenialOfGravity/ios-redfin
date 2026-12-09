@@ -869,7 +869,7 @@ def redfin_guide() -> str:
             "  Scratch: use root='scratch' (fast ext4), not /tmp or git worktrees.",
             "  Logs: avoid recursive grep over logs/; use pa_run(['klog'|'digest',...]) or fs_search on one file.",
             "Safety:",
-            "  Session: pa_run(['start','TASK','--agent','gemini'], task='TASK') + ['snap','--short']; finish: ['overlay','drop','TASK'] + ['end','TASK'].",
+            "  Session: pa_run(['start','TASK','--agent','<you>'], task='TASK') + ['snap','--short']; finish: ['overlay','drop','TASK'] + ['end','TASK'].",
             "  Never flash ABL/XBL/TZ/modem/firmware or relock bootloader. Pushes checked by tools/hooks/pre-push.",
             "  Flash only via pa_run(['flash-boot',NAME]) after owner runs `pa approve flash-boot NAME`; never fastboot flash.",
         ]

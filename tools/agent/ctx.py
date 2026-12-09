@@ -23,7 +23,7 @@ Default refs: run + hm + xnu (unresolvable ones fall back to int). --ref R (repe
   ctx patch N|NAME                 one patch: header, description, files with +/- counts, functions touched
   ctx notes [TOPIC] [--file F]     headings of docs/boot.md, build-and-test.md and the old NOTES/HANDOFF, or the matching sections
   ctx fetch                        git fetch origin (refreshes int/xnu)
-Output over CTX_MAX (60) lines is cut; the full text goes to logs/ctx-out/ (path printed). CTX_FULL=1: no cut.
+Output over CTX_MAX (200) lines is cut; the full text goes to logs/ctx-out/ (path printed). CTX_FULL=1: no cut.
 """
 import os, re, subprocess, sys, hashlib, json, fnmatch, time
 
@@ -32,7 +32,7 @@ import os as _os, sys as _sys; _sys.path.insert(0, _os.path.dirname(_os.path.rea
 from pf_env import get_pf
 PF = get_pf()
 CACHE = os.path.expanduser('~/.cache/ctx')
-MAXL = int(os.environ.get('CTX_MAX', '60'))
+MAXL = int(os.environ.get('CTX_MAX', '200'))
 ALIASES = {'int': 'origin/redfin-int', 'xnu': 'origin/xnu-main'}
 SRC_EXT = ('.c', '.h', '.m', '.mm', '.cpp', '.cc', '.hpp', '.s', '.S', '.py', '.sh', '.patch', '.swift', '.mk', '.md',
            '.txt', '.toml', '.plist', '.json', '.y', '.l', '.defs', '.iig', '.exports', '.cxx')
