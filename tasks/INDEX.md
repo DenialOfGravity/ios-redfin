@@ -29,6 +29,7 @@ The task file is the truth. Live view with activity and STALE flags: `pa tasks` 
 |---|---|---|---|---|---|---|---|
 | [NET-04](NET-04.md) | Bluetooth on the kernel bridge: validation incl. LE | unassigned | tier 1 of 4 | 3/5 / 2/5 | light | Owner pairs headphones and an LE device (watch/tracker/keyboard) if available. | nothing |
 | [RES-01](RES-01.md) | Never-tried feature sweep | unassigned | tier 1 of 4 | 3/5 / 1/5 | heavy (interactive) | Some items need the owner (USB-C audio adapter, USB stick, BT LE device). | nothing |
+| [GPU-23](GPU-23.md) | IOSurface parity with iPhone: native YCbCr sampling, purgeable and ownership, shared events, release traps | unassigned | tier 2 of 4 | 4/5 (no decode copy for every video frame and its 96 MB cache; reclaimable surface memory; surfaces behaving as iOS expects) / 4/5 | heavy (A/B benches, video playback, memory checks) | One glance at video colours (Photos, Safari, Camera) after part 2. | nothing |
 | [PWR-09](PWR-09.md) | System sleep: suspend the AP when powerd asks, wake on power key, alarms and the modem | unassigned | tier 2 of 4 | 5/5 (screen-off drain is 282-550 mA against 10-25 mA on stock Android) / 4/5 | heavy (sleep/wake cycles, one unplugged drain run) | One incoming call and one SMS while the phone sleeps; optionally one unplugged screen-off run (30-60 min) for the drain number. | nothing (builds on PWR-02's RPMh sleep sets and `kern.sweet_idle`) |
 | [TEL-05](TEL-05.md) | Proximity: on during calls, off otherwise | unassigned | tier 2 of 4 | 3/5 / 3/5 | heavy (calls) | One test call. | nothing |
 | [GPU-22](GPU-22.md) | IOSurface release traps: trap 4 detaches, trap 5 releases (lookup race) | unassigned | tier 3 of 4 | 2/5 (removes a rare unmapped-surface crash path in multithreaded IOSurface users: backboardd, WebKit, mediaserverd) / 1/5 | light | no | nothing |
@@ -48,7 +49,6 @@ The task file is the truth. Live view with activity and STALE flags: `pa tasks` 
 | [NET-05](NET-05.md) | AirDrop / AWDL research | unassigned | tier 4 of 4 | 2/5 / 5/5 | none | no | nothing |
 | [NET-06](NET-06.md) | Research & design: native Bluetooth host transport (Skywalk and stock BlueTool) | unassigned | tier 4 of 4 | 2/5 (eliminates the last 2 Bluetooth userland plist overrides: custom bluetool stub and BT_HCI_TRANSPORT env var) / 4/5 | none for Phase 1 (desk research); light for Phase 2 if Go | no | NET-04 (validate current kernel BT bridge first) |
 | [TEL-10](TEL-10.md) | VoLTE / Wi-Fi calling research | unassigned | tier 4 of 4 | 2/5 / 5/5 | none | no | nothing |
-| [GPU-23](GPU-23.md) | IOSurface parity with iPhone: native YCbCr sampling, purgeable and ownership, shared events, release traps | unassigned | - | ?/5 / ?/5 | none / light / heavy | no | nothing |
 
 ## done (90)
 
