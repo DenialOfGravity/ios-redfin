@@ -469,10 +469,12 @@ split:
 	if (lines + f->margin > floor_lines || isp->min_frame_lines > f->frame_lines_min) {
 		frame_lines = lines + f->margin > floor_lines ? lines + f->margin : floor_lines;
 	}
-	if (isp->manual && f->exposure_lines + 1 >= lines && f->exposure_lines <= lines + 1 &&
-	    fabs(f->gain / unity - analog) < 0.01 * analog && fabsf(isp->digital - (float)digital) < 0.01f) {
+	if (f->exposure_lines + 1 >= lines && f->exposure_lines <= lines + 1 &&
+	    fabs(f->gain / unity - analog) < 0.01 * analog &&
+	    (digital_max <= 1 || fabsf(isp->sensor_digital - (float)sensor_digital) < 0.02f * (float)sensor_digital) &&
+	    fabsf(isp->digital - (float)digital) < 0.02f * (float)digital) {
 		isp->ae_stable = true;
-		return false;           /* (the custom exposure is there already) */
+		return false;           /* (already at the target, or clamped at min/max exposure/gain) */
 	}
 	/*
 	 * redfin (2026-10-30): the processor's gain with the exposure it goes with: taken (above) when the frames have that
