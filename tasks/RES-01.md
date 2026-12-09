@@ -42,3 +42,4 @@ Fixes.
 
 ## Result log
 - 2026-12-08 RES-01/antigravity: Marked 5 GHz Wi-Fi closed/PASS per owner confirmation (phone is constantly connected on 5 GHz; also confirmed in NET-02).
+- 2026-12-09 19:46 scan/claude [rtr-0014 (CD376B41)]: Upstream scan 2026-12-09, context for step 4 (memory pressure): the kernel is built with CONFIG_MEMORYSTATUS and XNU_TARGET_OS_OSX but without CONFIG_JETSAM or CONFIG_FREEZE (DEVELOPMENT_ARM64_SWEET bsd .CFLAGS), so iOS's band-based background-app kills and freezing do not exist here. Step 4 (open 10-15 apps, watch kills, hangs and compressor size) is the test that shows whether that matters. UniXNU's macOS VM patches (pageout balance gated on CONFIG_JETSAM, idle compressor for 4 KiB pages) do not apply.
