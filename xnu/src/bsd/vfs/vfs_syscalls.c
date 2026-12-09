@@ -14698,6 +14698,8 @@ fs_snapshot(__unused proc_t p, struct fs_snapshot_args *uap,
 int sweet_vfs_mkdir(const char *path, int mode);
 int sweet_vfs_symlink(const char *target, const char *link);
 int sweet_vfs_unlink(const char *path);
+int sweet_vfs_rename(const char *from, const char *to);
+int sweet_vfs_rmdir(const char *path);
 
 int
 sweet_vfs_mkdir(const char *path, int mode)
@@ -14719,5 +14721,19 @@ int
 sweet_vfs_unlink(const char *path)
 {
 	return unlink1(vfs_context_kernel(), NULLVP, CAST_USER_ADDR_T(path), UIO_SYSSPACE, 0);
+}
+
+int
+sweet_vfs_rename(const char *from, const char *to)
+{
+	return renameat_internal(vfs_context_kernel(), AT_FDCWD, CAST_USER_ADDR_T(from),
+	           AT_FDCWD, CAST_USER_ADDR_T(to), UIO_SYSSPACE, RENAME_NOFOLLOW_ANY);
+}
+
+int
+sweet_vfs_rmdir(const char *path)
+{
+	return rmdirat_internal(vfs_context_kernel(), AT_FDCWD, CAST_USER_ADDR_T(path),
+	           UIO_SYSSPACE, 0);
 }
 #endif /* ARM64_BOARD_CONFIG_SWEET */

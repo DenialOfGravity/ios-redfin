@@ -31,7 +31,7 @@ Made by `tools/docs-gen.py redfin` from [devices/redfin/device.conf](../../devic
 | backlight | works | panel brightness in nits for CoreBrightness |
 | torch | works | camera flash LED as the torch, Control Center button with auto-off UI sync; shared SPMI lock |
 | haptics | works | TI DRV2624 on QUP I2C SE3 |
-| audio | works | speakers (two CS35L41 amps, MED-06 tuned: -6 dB below, 0 dB pre-gain, HPF off, top Surface -12 dB balance; opt-in Halo DSP via kern.sweet_amp_dsp) and microphones through the ADSP (RedwoodAudio.driver, FastRPC) |
+| audio | works | speakers (two CS35L41 amps, MED-06 tuned: -6 dB below, 0 dB pre-gain, HPF off, top Surface -12 dB balance; opt-in Halo DSP via kern.sweet_amp_dsp) and microphones through the ADSP (RedwoodAudio.driver; in-kernel FastRPC apps_std VFS listener under kern.sweet_fastrpc_kernel=1, fastrpcd retired, KMV-03) |
 | usb | works | USB 3.0 SuperSpeed (5 Gbps, `kern.sweet_usb_ss=1` with automatic HS fallback, BOS + SS endpoint companions + 1024 B bulk / 4-packet bursts, SYS-09) and USB 2.0 HS CDC Ethernet + live kernel log; cold-boot DWC3/GCC/femto-PHY power-on (L5A/L12A/L2A + USB30_PRIM GDSC + RCG/CBCR + QSCRATCH UTMI clock), remote soft-reattach (`kern.sweet_usb_reattach` 1/2/3), and link/suspend/disconnect diagnostics (`kern.sweet_usb_state`, SYS-08) |
 | wifi | works | WCN3990 in the kernel; Settings > Wi-Fi scans, joins and reports RSSI; scan stall, firmware reset and 5 GHz fixed (NET-02) |
 | gps | works | GNSS in the kernel driven by locationd: 1 Hz 3D fixes, the Maps blue dot (LOC-01), XTRA auto-refresh (LOC-02) |

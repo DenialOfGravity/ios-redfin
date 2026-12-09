@@ -24,6 +24,9 @@
 #include <string.h>
 #include <unistd.h>
 #include <sys/stat.h>
+#ifdef __APPLE__
+#include <sys/sysctl.h>
+#endif
 
 #include <libhexagonrpc/error.h>
 #include <libhexagonrpc/handle.h>
@@ -106,6 +109,17 @@ int main(int argc, char **argv)
 			usage();
 	}
 	signal(SIGPIPE, SIG_IGN);
+#ifdef __APPLE__
+	{
+		int kf = 0;
+		size_t kfs = sizeof(kf);
+
+		if (sysctlbyname("kern.sweet_fastrpc_kernel", &kf, &kfs, NULL, 0) == 0 && kf != 0) {
+			flog("kernel FastRPC listener active (kern.sweet_fastrpc_kernel=%d): not starting", kf);
+			return EXIT_OFF;
+		}
+	}
+#endif
 	frpc_boost_thread();	/* every call of the DSP's waits for us: run before SpringBoard's start-up storm */
 	flog("starting (pid %d): tree %s, device %s, INIT_MMAP method %d", (int)getpid(), root, device, frpc_mmap_method);
 	if (off()) {
