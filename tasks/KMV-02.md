@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | State | doing |
-| Owner | KMV-02/gemini |
+| Owner | KMV-02/claude |
 | Branch | `task/KMV-02` (worktree `~/wt/KMV-02`) |
 | Priority | tier 3 of 4 (2026-11-26 ranking) |
 | Category | Userland -> kernel |
@@ -115,3 +115,4 @@ Move **QSEECOM + Listeners + FPC TA engine** completely into XNU (retiring `swee
 - 2026-12-09 20:43 KMV-02/gemini [rtr-0018 (9B9B6A68)]: rtr-0018 (b7d7aea0, kern.uuid 9B9B6A68) verified: removed redundant same_touch gate in run_enrol (matching userland) and tightened finger-up detection from 120ms/50ms (~180ms actual) to 90ms/30ms (~95ms actual) for snappy enrolment; pending owner quick re-check before retiring launchd job & merging
 - 2026-12-09 21:10 local [rtr-0019 (28205962)]: rtr-0019 (03917020, kern.uuid 28205962) verified: disabled mid-scan cb->idle and wait_edge during active cmd 3 captures (only enabled in cmd 2 or idle early-wake cmd 3), aligned cmd 2 FingerOff to 60ms (eliminating 60-103ms same_touch dead zone), removed 40ms sleep on same_touch drop, and added touch-only capture/enrol/identify diagnostics. Confirmed 0.0 SMCs/s (43->43) & 0.0 IRQs/s (19->19) screen-off idle, ids=4, errs=0, op=2 on wake. Awaiting owner registration feel test.
 - 2026-12-09 21:29 local [rtr-0020 (6D1EDF17)]: rtr-0020 (71c90958, kern.uuid 6D1EDF17) verified: fixed hardware g10/2=wait_for_finger_up and g10/3=wait_for_finger_down semantics (hardware-true FINGER_OFF on cmd 2+1 and FINGER_ON on cmd 3+4, removed fake cap_idle timer and 60ms IRQ discard window so fast release+repress after long holds captures immediately), and counted FPC enrol code 5 (progress + vendor 1000, remaining decremented) as ENROL_PROGRESS instead of ImageRejected. Confirmed 0.0 SMCs/s (43->43) & 0.0 IRQs/s (19->19) screen-off idle, ids=3, errs=0, op=2 on wake. Awaiting owner test.
+- 2026-12-09 21:40 KMV-02/claude [rtr-0020 (6D1EDF17)]: merged into main as WORK IN PROGRESS (a4081668, task/KMV-02@ae96d065; rtr-0020 verified, smoke ok): in-kernel QSEECOM+FPC backend is now main default. Task stays doing: enrolment/finger-up fix continues on task/KMV-02, owner Touch ID checks (screen-off, lock screen, 5x lockout, reboot) still open, then retire launchd job and close.
