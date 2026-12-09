@@ -1267,9 +1267,12 @@ static OSStatus create_instance(FourCharCode codec, CFAllocatorRef alloc, CMBase
 }
 
 /* registration: 'avc1' (+ 'hvc1' with VTVENC_HEVC=1) as hardware encoders; the number registered */
+static int vtvenc_registered;
 __attribute__((visibility("default"))) int VTVenusEncRegister(void)
 {
 	struct stat sb;
+	if (__atomic_exchange_n(&vtvenc_registered, 1, __ATOMIC_ACQ_REL))
+		return 0;
 	pthread_once(&cfg_once, cfg_load);
 	if (!stat(OFF_FILE, &sb) || !venus_on()) {
 		say("not registered: %s", !stat(OFF_FILE, &sb) ? OFF_FILE " exists" : "kern.sweet_venus_on=0 and no " ON_FILE);
@@ -1303,4 +1306,11 @@ __attribute__((visibility("default"))) int VTVenusEncRegister(void)
 		n += !st;
 	}
 	return n;
+}
+
+/* MED-02: VideoToolbox _VTLoadVideoEncoders slot (/System/Library/VideoEncoders/ExampleIPB.videoencoder),
+ * matching ExampleIPB.videodecoder so non-mediaserverd processes (e.g. nebulad time-lapse) get hardware H.264/HEVC encode */
+__attribute__((visibility("default"))) void ExampleIPBEncoderRegister(void)
+{
+	(void)VTVenusEncRegister();
 }
