@@ -10,6 +10,9 @@
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef __ARM_NEON
+#include <arm_neon.h>
+#endif
 #include <unistd.h>
 #include <sys/stat.h>
 #include "camera_isp.h"
@@ -1790,21 +1793,25 @@ nv12_crop(const struct isp *isp, const struct redwood_camera_frame *f, uint32_t 
 	*y0 = ((h - *ch) / 2) & ~1u;
 }
 
-/* a source position for each of n output places over a span of src from first (16.16), clamped for its neighbour */
+/* a source position for each of n output places over a span of src from first (16.16), relative to first */
 static void
-nv12_steps(uint32_t first, uint32_t span, uint32_t n, uint32_t limit, bool turned, uint32_t *at, uint16_t *frac)
+nv12_steps_rel(uint32_t span, uint32_t n, uint32_t max_rel, bool turned, uint16_t *at, uint8_t *frac)
 {
-	for (uint32_t i = 0; i < n; i++) {
-		uint32_t o = turned ? n - 1 - i : i;
-		int64_t p = (int64_t)first * 65536 + (((int64_t)o * 2 + 1) * span * 65536) / (2 * (int64_t)n) - 32768;
+	int64_t step = ((int64_t)span << 16) / (int64_t)n;
+	int64_t p = (step >> 1) - 32768;
 
-		p = p < 0 ? 0 : p;
-		at[i] = (uint32_t)(p >> 16);
-		frac[i] = (uint16_t)(p & 0xffff) >> 8;
-		if (at[i] + 1 >= limit) {
-			at[i] = limit - 1;
-			frac[i] = 0;
+	for (uint32_t i = 0; i < n; i++, p += step) {
+		uint32_t dst = turned ? n - 1 - i : i;
+		int64_t q = p < 0 ? 0 : p;
+		uint32_t a = (uint32_t)(q >> 16);
+		uint8_t f = (uint8_t)((q & 0xffff) >> 8);
+
+		if (a >= max_rel) {
+			a = max_rel;
+			f = 0;
 		}
+		at[dst] = (uint16_t)a;
+		frac[dst] = f;
 	}
 }
 
@@ -1820,13 +1827,60 @@ video_c(int32_t c)
 	return (uint8_t)(128 + ((c - 128) * 224 + (c >= 128 ? 127 : -127)) / 255);
 }
 
+/* MED-01: fast full->video range conversion (420f -> 420v) and vertical bilinear row blend using ARM64 NEON */
+static void
+nv12_video_range_row(uint8_t *dst, const uint8_t *src, uint32_t n, uint8_t coeff)
+{
+	uint32_t x = 0;
+#ifdef __ARM_NEON
+	uint8x8_t vc = vdup_n_u8(coeff);
+	uint16x8_t vbias = vdupq_n_u16(64);
+	uint8x16_t v16 = vdupq_n_u8(16);
+
+	for (; x + 16 <= n; x += 16) {
+		uint8x16_t v = vld1q_u8(src + x);
+		uint16x8_t lo = vmlal_u8(vbias, vget_low_u8(v), vc);
+		uint16x8_t hi = vmlal_u8(vbias, vget_high_u8(v), vc);
+		uint8x16_t out = vaddq_u8(vcombine_u8(vshrn_n_u16(lo, 8), vshrn_n_u16(hi, 8)), v16);
+		vst1q_u8(dst + x, out);
+	}
+#endif
+	for (; x < n; x++) {
+		dst[x] = (uint8_t)(16 + (((uint32_t)src[x] * coeff + 64) >> 8));
+	}
+}
+
+static void
+nv12_vblend_row(uint8_t *dst, const uint8_t *s0, const uint8_t *s1, uint32_t n, uint8_t yf)
+{
+	uint32_t x = 0;
+	uint8_t w0 = (uint8_t)(256 - yf);
+#ifdef __ARM_NEON
+	uint8x8_t vw0 = vdup_n_u8(w0);
+	uint8x8_t vw1 = vdup_n_u8(yf);
+
+	for (; x + 16 <= n; x += 16) {
+		uint8x16_t a = vld1q_u8(s0 + x);
+		uint8x16_t b = vld1q_u8(s1 + x);
+		uint16x8_t lo = vmlal_u8(vmull_u8(vget_low_u8(a), vw0), vget_low_u8(b), vw1);
+		uint16x8_t hi = vmlal_u8(vmull_u8(vget_high_u8(a), vw0), vget_high_u8(b), vw1);
+		vst1q_u8(dst + x, vcombine_u8(vrshrn_n_u16(lo, 8), vrshrn_n_u16(hi, 8)));
+	}
+#endif
+	for (; x < n; x++) {
+		dst[x] = (uint8_t)(((uint32_t)s0[x] * w0 + (uint32_t)s1[x] * yf + 128) >> 8);
+	}
+}
+
 void
 isp_render_from_nv12(const struct isp *isp, const struct redwood_camera_frame *f, const struct isp_nv12 *v, uint8_t *y, size_t y_stride,
     uint8_t *uv, size_t uv_stride, uint32_t width, uint32_t height, uint32_t first_row, uint32_t end_row, bool video_range)
 {
 	enum { MAX = 8192 };
-	uint32_t x0, y0, cw, ch, xa[MAX], ya;
-	uint16_t xf[MAX], yf;
+	uint32_t x0, y0, cw, ch, ya;
+	uint16_t xa[MAX];
+	uint8_t xf[MAX], vrow[MAX + 16];
+	uint8_t yf;
 	bool turned = isp->turned;
 
 	if (width > MAX || width < 2 || height < 2) {
@@ -1835,69 +1889,118 @@ isp_render_from_nv12(const struct isp *isp, const struct redwood_camera_frame *f
 	nv12_crop(isp, f, width, height, &x0, &y0, &cw, &ch);
 	end_row = end_row > height ? height : end_row;
 	first_row &= ~1u;
-	/* luma */
-	if (cw == width && ch == height && !turned && !video_range) {
-		for (uint32_t row = first_row; row < end_row; row++) {
-			memcpy(y + (size_t)row * y_stride, v->y + (size_t)(y0 + row) * v->y_stride + x0, width);
-		}
-		for (uint32_t row = first_row / 2; row < (end_row + 1) / 2; row++) {
-			memcpy(uv + (size_t)row * uv_stride, v->uv + (size_t)(y0 / 2 + row) * v->uv_stride + x0, width & ~1u);
+	/* 1:1 fast path (also handles 420f -> 420v with NEON, e.g. 2016x1134 preview during 4K30) */
+	if (cw == width && ch == height && !turned) {
+		if (!video_range) {
+			for (uint32_t row = first_row; row < end_row; row++) {
+				memcpy(y + (size_t)row * y_stride, v->y + (size_t)(y0 + row) * v->y_stride + x0, width);
+			}
+			for (uint32_t row = first_row / 2; row < (end_row + 1) / 2; row++) {
+				memcpy(uv + (size_t)row * uv_stride, v->uv + (size_t)(y0 / 2 + row) * v->uv_stride + x0, width & ~1u);
+			}
+		} else {
+			for (uint32_t row = first_row; row < end_row; row++) {
+				nv12_video_range_row(y + (size_t)row * y_stride, v->y + (size_t)(y0 + row) * v->y_stride + x0, width, 220);
+			}
+			for (uint32_t row = first_row / 2; row < (end_row + 1) / 2; row++) {
+				nv12_video_range_row(uv + (size_t)row * uv_stride, v->uv + (size_t)(y0 / 2 + row) * v->uv_stride + x0, width & ~1u, 225);
+			}
 		}
 		return;
 	}
-	nv12_steps(x0, cw, width, f->width, turned, xa, xf);
+	/* luma: separable vertical NEON blend into L1 vrow + branchless horizontal lerp (+ optional NEON video range) */
+	uint32_t y_src_avail = f->width > x0 ? f->width - x0 : 1;
+	uint32_t y_blend_w = cw + 1 <= y_src_avail ? cw + 1 : y_src_avail;
+
+	nv12_steps_rel(cw, width, y_blend_w > 1 ? y_blend_w - 2 : 0, turned, xa, xf);
+	int64_t y_step = ((int64_t)ch << 16) / (int64_t)height;
+
 	for (uint32_t row = first_row; row < end_row; row++) {
 		uint8_t *o = y + (size_t)row * y_stride;
+		uint32_t r = turned ? height - 1 - row : row;
+		int64_t p = ((int64_t)y0 << 16) + r * y_step + (y_step >> 1) - 32768;
 
-		{
-			uint32_t r = turned ? height - 1 - row : row;
-			int64_t p = (int64_t)y0 * 65536 + (((int64_t)r * 2 + 1) * ch * 65536) / (2 * (int64_t)height) - 32768;
-
-			p = p < 0 ? 0 : p;
-			ya = (uint32_t)(p >> 16);
-			yf = (uint16_t)((p & 0xffff) >> 8);
-			if (ya + 1 >= f->height) {
-				ya = f->height - 1;
-				yf = 0;
-			}
+		p = p < 0 ? 0 : p;
+		ya = (uint32_t)(p >> 16);
+		yf = (uint8_t)((p & 0xffff) >> 8);
+		if (ya + 1 >= f->height) {
+			ya = f->height - 1;
+			yf = 0;
 		}
-		const uint8_t *s0 = v->y + (size_t)ya * v->y_stride, *s1 = yf ? s0 + v->y_stride : s0;
+		const uint8_t *s0 = v->y + (size_t)ya * v->y_stride + x0;
+		const uint8_t *vr;
 
-		for (uint32_t x = 0; x < width; x++) {
+		if (yf == 0) {
+			vr = s0;
+		} else {
+			nv12_vblend_row(vrow, s0, s0 + v->y_stride, y_blend_w, yf);
+			vrow[y_blend_w] = vrow[y_blend_w - 1];
+			vr = vrow;
+		}
+		uint32_t x = 0;
+
+		for (; x + 4 <= width; x += 4) {
+			uint32_t a0 = xa[x], t0 = xf[x], a1 = xa[x + 1], t1 = xf[x + 1];
+			uint32_t a2 = xa[x + 2], t2 = xf[x + 2], a3 = xa[x + 3], t3 = xf[x + 3];
+			int32_t p0 = vr[a0], p1 = vr[a1], p2 = vr[a2], p3 = vr[a3];
+
+			o[x + 0] = (uint8_t)(p0 + ((((int32_t)vr[a0 + 1] - p0) * (int32_t)t0 + 128) >> 8));
+			o[x + 1] = (uint8_t)(p1 + ((((int32_t)vr[a1 + 1] - p1) * (int32_t)t1 + 128) >> 8));
+			o[x + 2] = (uint8_t)(p2 + ((((int32_t)vr[a2 + 1] - p2) * (int32_t)t2 + 128) >> 8));
+			o[x + 3] = (uint8_t)(p3 + ((((int32_t)vr[a3 + 1] - p3) * (int32_t)t3 + 128) >> 8));
+		}
+		for (; x < width; x++) {
 			uint32_t a = xa[x], t = xf[x];
-			uint32_t top = s0[a] * (256 - t) + s0[a + (t ? 1 : 0)] * t, bot = s1[a] * (256 - t) + s1[a + (t ? 1 : 0)] * t;
-			uint32_t val = (top * (256 - yf) + bot * yf + 32768) >> 16;
+			int32_t p0 = vr[a];
 
-			o[x] = video_range ? video_y(val) : (uint8_t)val;
+			o[x] = (uint8_t)(p0 + ((((int32_t)vr[a + 1] - p0) * (int32_t)t + 128) >> 8));
+		}
+		if (video_range) {
+			nv12_video_range_row(o, o, width, 220);
 		}
 	}
-	/* chroma: the same over the half-size plane */
+	/* chroma: the same over the half-size interleaved UV plane */
 	uint32_t cwid = width / 2, chgt = height / 2, csrc_w = f->width / 2, csrc_h = f->height / 2;
+	uint32_t cx0 = x0 / 2, ccw = cw / 2;
+	uint32_t c_src_avail = csrc_w > cx0 ? csrc_w - cx0 : 1;
+	uint32_t c_blend_pairs = ccw + 1 <= c_src_avail ? ccw + 1 : c_src_avail;
 
-	nv12_steps(x0 / 2, cw / 2, cwid, csrc_w, turned, xa, xf);
+	nv12_steps_rel(ccw, cwid, c_blend_pairs > 1 ? c_blend_pairs - 2 : 0, turned, xa, xf);
+	int64_t c_step = ((int64_t)(ch / 2) << 16) / (int64_t)chgt;
+
 	for (uint32_t row = first_row / 2; row < (end_row + 1) / 2 && row < chgt; row++) {
 		uint32_t r = turned ? chgt - 1 - row : row;
-		int64_t p = (int64_t)(y0 / 2) * 65536 + (((int64_t)r * 2 + 1) * (ch / 2) * 65536) / (2 * (int64_t)chgt) - 32768;
+		int64_t p = ((int64_t)(y0 / 2) << 16) + r * c_step + (c_step >> 1) - 32768;
 		uint8_t *o = uv + (size_t)row * uv_stride;
 
 		p = p < 0 ? 0 : p;
 		ya = (uint32_t)(p >> 16);
-		yf = (uint16_t)((p & 0xffff) >> 8);
+		yf = (uint8_t)((p & 0xffff) >> 8);
 		if (ya + 1 >= csrc_h) {
 			ya = csrc_h - 1;
 			yf = 0;
 		}
-		const uint8_t *s0 = v->uv + (size_t)ya * v->uv_stride, *s1 = yf ? s0 + v->uv_stride : s0;
+		const uint8_t *s0 = v->uv + (size_t)ya * v->uv_stride + cx0 * 2;
+		const uint8_t *vr;
 
+		if (yf == 0) {
+			vr = s0;
+		} else {
+			nv12_vblend_row(vrow, s0, s0 + v->uv_stride, c_blend_pairs * 2, yf);
+			vrow[c_blend_pairs * 2 + 0] = vrow[c_blend_pairs * 2 - 2];
+			vrow[c_blend_pairs * 2 + 1] = vrow[c_blend_pairs * 2 - 1];
+			vr = vrow;
+		}
 		for (uint32_t x = 0; x < cwid; x++) {
-			uint32_t a = xa[x] * 2, t = xf[x], b = a + (t ? 2 : 0);
+			uint32_t a = (uint32_t)xa[x] * 2;
+			int32_t t = xf[x];
+			int32_t u0 = vr[a + 0], v0 = vr[a + 1];
 
-			for (int k = 0; k < 2; k++) {
-				uint32_t top = s0[a + k] * (256 - t) + s0[b + k] * t, bot = s1[a + k] * (256 - t) + s1[b + k] * t;
-				uint32_t val = (top * (256 - yf) + bot * yf + 32768) >> 16;
-
-				o[2 * x + k] = video_range ? video_c((int32_t)val) : (uint8_t)val;
-			}
+			o[2 * x + 0] = (uint8_t)(u0 + (((int32_t)vr[a + 2] - u0) * t + 128 >> 8));
+			o[2 * x + 1] = (uint8_t)(v0 + (((int32_t)vr[a + 3] - v0) * t + 128 >> 8));
+		}
+		if (video_range) {
+			nv12_video_range_row(o, o, cwid * 2, 225);
 		}
 	}
 }
