@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| State | paused |
+| State | done |
 | Owner | unassigned |
 | Branch | `task/PWR-07` (worktree `~/wt/PWR-07`) |
 | Priority | tier 4 of 4 |
@@ -71,3 +71,4 @@ Research what iOS 16.7 (`thermalmonitord`, `powerd`, `BatteryHealth`) actually e
     - **Full `ApplePPM` IOKit service / dynamic budgeting -> NO-GO:** Zero runtime benefit (no polling/crash penalty when absent) and high risk of false CPU/GPU/modem throttling because `SweetBattery` SOC/impedance is uncalibrated. Hardware PMIC UVLO/BCL protection operates independently of `ApplePPM`.
     - **Optional minimal read-only BCL telemetry -> LOW-COST OPTIONAL:** If needed for `SYS-02` brownout triage, reading `2:1d08`/`1d46`/`1d76`/`1d86` in `kern.sweet_chg_state` or `sweet_chg_dump` is ~10 lines of read-only SPMI code with zero throttling risk.
 - 2026-12-09 11:41 PWR-07/gemini [rsys10b-cold (4CDD48C0)]: Phase 1 research & Go/No-Go complete (stopped at gate): ApplePPM is only looked up at boot by backboardd (1x) and CommCenter (2x) with 0 retries/crashes and thermalmonitord ignores it; PM7250B BCL is at 2:1d00 (vbat 3200/3100/3000mV, ibat 5500/6000mA). Recommendation: NO-GO on full ApplePPM (false-throttle risk on uncalibrated SOC); optional read-only BCL status in sweet_chg_state only if needed for SYS-02.
+- 2026-12-09 11:50 PWR-07/gemini [rsys10b-cold (4CDD48C0)]: closed (No-Go on Phase 2 ApplePPM; battery OCV/impedance calibration + optional read-only BCL telemetry split to PWR-08)
