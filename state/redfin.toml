@@ -44,6 +44,7 @@ note_dsp11 = "2026-12-08 (DSP-11): SweetControl.app + sweetctl (task_DSP-11-e4d0
 note_kmv03 = "2026-12-09 (KMV-03): In-kernel ADSP FastRPC reverse-tunnel and apps_std VFS listener in xnu/src/bsd/dev/sweet_adsp.c (kern.sweet_fastrpc_kernel=1 default, boot-arg sweetfastrpck=0 fallback, kern.sweet_fastrpc_stats, direct adsp=2 bring-up, 64 KiB GPU-pool DMA buffer below 4 GiB with zero /dev/pmem usage, /private/var/local/hexagon confinement + /persist-only writes + CHRE tcs3701/lsm6dsr/sns_ priority readdir sort); org.iosonpixel.fastrpcd pruned from launchd.plist (state/files/kmv03/launchd.plist) and /var/local/bin/fastrpcd replaced by reproducible early-exit fallback binary (task_KMV-03-4a4bf002d9)."
 
 note_gpu21 = "2026-12-09 (GPU-21): HakiosMetal task_GPU-21-5f6d6784ff fixes blank Google Maps canvas and post-render Filament pipeline crash: (1) links VS->FS varyings by [[user(...)]]/generated(...) linkage ID (cache format 5->6), (2) handles pointer bitcast on AIR_VAL_PTR_SELECT, and (3) lowers value-only aggregate AIR_OP_PHI to per-leaf NIR registers (mesa 25.0.7+f205b00b8960, 1066/1066 Maps shaders compile)."
+note_kmv02 = "2026-12-09 (KMV-02, in progress): in-kernel QSEECOM + RPMB/FS/TIME listeners + FPC TA engine (xnu/src/bsd/dev/sweet_qsee.c, sweet_fpcd.c, SweetMesa.cpp kbackend hooks; kern.sweet_qsee_kernel=1 default, boot-arg sweetqseekernel=0 falls back to userland sweetfpcd). sweetfpcd exits 0 at start and is no longer an expected process; 0.0 SMCs/s and 0.0 GPIO112 IRQs/s screen-off idle. Enrolment/finger-up fixes still continuing on task/KMV-02."
 
 # What runs: image/kernel/cmdline. Never applied by state.py (no reboots): `cycle` / `boot` do that; diff checks kern.uuid and kern.bootargs.
 [boot]
@@ -390,9 +391,6 @@ name = "locationd"
 name = "dropbearmulti"
 restart = "-"
 note = "ssh: never restarted by state.py"
-
-[[process]]
-name = "sweetfpcd"
 
 [[process]]
 name = "biometrickitd"
@@ -978,15 +976,14 @@ note = "2026-12-08 (DSP-11): unified with phone/sweetctl/app/Knobs.json (Display
 
 [[file]]
 path = "/var/local/bin/sweetfpcd"
-source = "builds/userland/privr-pm-6cf7951afc/sweetfpcd"
-sha256 = "9607d265676f98329d0986d60a7637ce2980276e2b8f005658b6abbbf3ccfaa4"
+source = "builds/userland/task_KMV-02-40c3b48f3c/sweetfpcd"
+sha256 = "efa607b88684b20b04e3357c0dcef483a2ba9e611c13b6731ea7b2ab42bad3d1"
 mode = "755"
 owner = "0:0"
 target = "userland"
-ref = "privr-pm"
-sha = "6cf7951afc"
-restart = "sweetfpcd"
-note = "2026-11-25 (6fe11097): eliminate idle polling wakeups in watchdog and qsee hal_wait; launchd job com.redfin.sweetfpcd (KeepAlive SuccessfulExit=false). Previous a2e9e189."
+ref = "task/KMV-02"
+sha = "40c3b48f3c"
+note = "2026-12-09 (KMV-02): fallback only. Exits 0 at start while kern.sweet_qsee_kernel != 0 (in-kernel QSEECOM + FPC TA backend, the default); launchd KeepAlive SuccessfulExit=false keeps it down. Boot-arg sweetqseekernel=0 brings the userland path back. Previous privr-pm 6cf7951afc (6fe11097 idle fix)."
 
 [[file]]
 path = "/var/local/bin/pvm"
