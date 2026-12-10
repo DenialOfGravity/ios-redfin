@@ -58,6 +58,7 @@ extern void thread_deallocate(thread_t);
 int sweet_cpufreq_gov(int on, unsigned period_ms);
 void sweet_cpufreq_manual(unsigned dom);
 int sweet_cpufreq_cap(unsigned dom, uint32_t max_khz);
+int sweet_cpufreq_bcl_cap(unsigned dom, uint32_t max_khz);
 void sweet_cpufreq_init(void);
 void sweet_cpufreq_log(void);
 int sweet_cpufreq_set(unsigned dom, unsigned idx, const char *why);
@@ -98,8 +99,9 @@ struct cf_dom {
 	unsigned down, wish;    /* consecutive "lower" ticks, highest lower wish (position) */
 	bool manual;            /* "w freq" took it out of the governor */
 	unsigned changes;
-	/* 0964 thermal cap */
-	uint32_t cap_khz;       /* 0 = none */
+	/* 0964 thermal cap + PWR-10 BCL cap (effective ceiling = min of non-zero caps) */
+	uint32_t cap_khz;       /* 0 = none (thermal) */
+	uint32_t bcl_cap_khz;   /* 0 = none (PM7250B BCL) */
 	bool capped;            /* not governed: req was lowered from pin */
 	unsigned pin;           /* the index before the cap */
 	/* 0970 big-core policy */
@@ -201,10 +203,20 @@ sweet_cpufreq_cur_khz(unsigned dom)
 }
 
 uint32_t sweet_cpufreq_cap_khz(unsigned dom);
+static uint32_t
+cf_eff_cap_khz(const struct cf_dom *d)
+{
+	uint32_t cap = d->cap_khz;
+	if (d->bcl_cap_khz && (!cap || d->bcl_cap_khz < cap)) {
+		cap = d->bcl_cap_khz;
+	}
+	return cap;
+}
+
 uint32_t
 sweet_cpufreq_cap_khz(unsigned dom)
 {
-	return (cf_ready && dom < CF_NDOM) ? cf[dom].cap_khz : 0;
+	return (cf_ready && dom < CF_NDOM) ? cf_eff_cap_khz(&cf[dom]) : 0;
 }
 
 void sweet_cpufreq_kick(void);
@@ -550,8 +562,9 @@ cf_build_choices(struct cf_dom *d)
 static unsigned
 cf_ceiling(const struct cf_dom *d)
 {
+	uint32_t eff = cf_eff_cap_khz(d);
 	unsigned c = d->nch ? d->nch - 1 : 0;
-	while (c > 0 && d->cap_khz && d->khz[d->ch[c]] > d->cap_khz) {
+	while (c > 0 && eff && d->khz[d->ch[c]] > eff) {
 		c--;
 	}
 	return c;
@@ -897,32 +910,50 @@ sweet_cpufreq_gov(int on, unsigned period_ms)
  * its next tick; otherwise (pinned, kept, "w freq") the request is lowered here
  * and put back when the cap goes.
  */
+static int
+cf_apply_cap(unsigned dom, const char *why)
+{
+	struct cf_dom *d = &cf[dom];
+	uint32_t eff = cf_eff_cap_khz(d);
+	if (cf_gov_on && !d->manual) {
+		d->capped = false;
+		sweet_cpufreq_kick();
+		return 0;
+	}
+	uint32_t cur = d->req < d->n ? d->khz[d->req] : 0;
+	if (eff && cur > eff) {
+		if (!d->capped) {
+			d->pin = d->req;
+			d->capped = true;
+		}
+		(void)sweet_cpufreq_set(dom, d->ch[cf_ceiling(d)], why);
+	} else if (d->capped && (!eff || d->khz[d->pin] <= eff)) {
+		d->capped = false;
+		(void)sweet_cpufreq_set(dom, d->pin, "cap released");
+	} else if (d->capped && d->khz[d->ch[cf_ceiling(d)]] > cur) {
+		(void)sweet_cpufreq_set(dom, d->ch[cf_ceiling(d)], "cap eased");
+	}
+	return 0;
+}
+
 int
 sweet_cpufreq_cap(unsigned dom, uint32_t max_khz)
 {
 	if (!cf_ready || dom >= CF_NDOM || !cf[dom].base || cf[dom].nch == 0) {
 		return -1;
 	}
-	struct cf_dom *d = &cf[dom];
-	d->cap_khz = max_khz;
-	if (cf_gov_on && !d->manual) {
-		d->capped = false;
-		return 0;
+	cf[dom].cap_khz = max_khz;
+	return cf_apply_cap(dom, "thermal cap");
+}
+
+int
+sweet_cpufreq_bcl_cap(unsigned dom, uint32_t max_khz)
+{
+	if (!cf_ready || dom >= CF_NDOM || !cf[dom].base || cf[dom].nch == 0) {
+		return -1;
 	}
-	uint32_t cur = d->req < d->n ? d->khz[d->req] : 0;
-	if (max_khz && cur > max_khz) {
-		if (!d->capped) {
-			d->pin = d->req;
-			d->capped = true;
-		}
-		(void)sweet_cpufreq_set(dom, d->ch[cf_ceiling(d)], "thermal cap");
-	} else if (d->capped && (!max_khz || d->khz[d->pin] <= max_khz)) {
-		d->capped = false;
-		(void)sweet_cpufreq_set(dom, d->pin, "thermal cap released");
-	} else if (d->capped && d->khz[d->ch[cf_ceiling(d)]] > cur) {
-		(void)sweet_cpufreq_set(dom, d->ch[cf_ceiling(d)], "thermal cap eased");
-	}
-	return 0;
+	cf[dom].bcl_cap_khz = max_khz;
+	return cf_apply_cap(dom, "bcl cap");
 }
 
 /* 0970: "w boost 0|1" (sweetgov's thresholds, or 40/60). */

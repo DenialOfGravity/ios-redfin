@@ -102,9 +102,170 @@ chg_rp_name(uint8_t snk)
 
 static bool k9_tick(void);     /* 1123 */
 
+/*
+ * PWR-10: PM7250B BCL (SID 2, 0x1d00, qcom,bcl-v5) active CPU frequency throttling.
+ * Reads VBAT/IBAT once per second in ts_thread and caps silver/gold/prime via
+ * sweet_cpufreq_bcl_cap() (orthogonal to thermal cap) with hysteresis.
+ */
+extern int sweet_cpufreq_bcl_cap(unsigned dom, uint32_t max_khz);
+extern boolean_t PE_parse_boot_argn(const char *arg_string, void *arg_ptr, int max_arg);
+
+static const uint32_t bcl_cap_khz[3][3] = {
+	{ 0,       0,       0       },  /* level 0: normal */
+	{ 0,       1800000, 1800000 },  /* level 1: low-voltage (<3400 mV) or high-discharge (>4500 mA) */
+	{ 1500000, 1200000, 1200000 },  /* level 2: critical (<3200 mV) or extreme-discharge (>5500 mA) */
+};
+static int bcl_throttle = -1;   /* -1 = init from boot-arg sweetbcl (default 1) */
+static int bcl_test_lvl = 0;    /* synthetic test level 0..2 via kern.sweet_bcl_test */
+static int bcl_level = 0;
+static uint32_t bcl_trips = 0;
+static uint32_t bcl_cool_ticks = 0;
+static uint8_t bcl_last_en = 0, bcl_last_irq = 0;
+static int bcl_last_mv = -1, bcl_last_ma = 0;
+
+static void
+bcl_apply_level(int nlvl, const char *why)
+{
+	if (nlvl == bcl_level) {
+		return;
+	}
+	if (nlvl > bcl_level) {
+		bcl_trips++;
+	}
+	printf("SWEET BCL: level %d -> %d (v=%dmV i=%+dmA %s): cap %u/%u/%u MHz\n",
+	    bcl_level, nlvl, bcl_last_mv, bcl_last_ma, why,
+	    bcl_cap_khz[nlvl][0] / 1000, bcl_cap_khz[nlvl][1] / 1000, bcl_cap_khz[nlvl][2] / 1000);
+	bcl_level = nlvl;
+	for (unsigned d = 0; d < 3; d++) {
+		(void)sweet_cpufreq_bcl_cap(d, bcl_cap_khz[nlvl][d]);
+	}
+}
+
+static void
+bcl_tick(void)
+{
+	if (bcl_throttle < 0) {
+		int v = 1;
+		PE_parse_boot_argn("sweetbcl", &v, sizeof(v));
+		bcl_throttle = v ? 1 : 0;
+	}
+	uint8_t en = 0, irq = 0, vr = 0x7f, ir = 0, sub = 0;
+	bool ok = chg_rd(0x1d46, &en) && chg_rd(0x1d08, &irq) &&
+	    chg_rd(0x1d76, &vr) && chg_rd(0x1d86, &ir) && chg_rd(0x4805, &sub);
+	if (ok) {
+		bcl_last_en = en;
+		bcl_last_irq = irq;
+		bcl_last_ma = (int)(((int64_t)(int8_t)ir * (sub == 3 ? 39063 : 78127)) / 1000);
+		bcl_last_mv = (vr == 0x7f) ? -1 : (int)(((unsigned)vr * 49827u) / 1000u);
+	}
+	if (!bcl_throttle) {
+		bcl_cool_ticks = 0;
+		bcl_apply_level(0, "disabled");
+		return;
+	}
+	if (bcl_test_lvl > 0) {
+		bcl_cool_ticks = 0;
+		bcl_apply_level(bcl_test_lvl, "test");
+		return;
+	}
+	if (!ok || !(en & 0x80) || bcl_last_mv < 0) {
+		return;
+	}
+	int disch_ma = bcl_last_ma > 0 ? bcl_last_ma : 0;
+	int want = bcl_level;
+	if (bcl_last_mv < 3200 || disch_ma > 5500) {
+		want = 2;
+		bcl_cool_ticks = 0;
+	} else if (bcl_last_mv < 3400 || disch_ma > 4500) {
+		if (bcl_level < 1) {
+			want = 1;
+			bcl_cool_ticks = 0;
+		} else if (bcl_level == 2 && bcl_last_mv >= 3350 && disch_ma <= 4800) {
+			if (++bcl_cool_ticks >= 3) {
+				want = 1;
+				bcl_cool_ticks = 0;
+			}
+		} else {
+			bcl_cool_ticks = 0;
+		}
+	} else if (bcl_level > 0) {
+		bool can_drop = (bcl_level == 2) ? (bcl_last_mv >= 3350 && disch_ma <= 4800)
+		                                 : (bcl_last_mv >= 3550 && disch_ma <= 3800);
+		if (can_drop) {
+			if (++bcl_cool_ticks >= 3) {
+				want = bcl_level - 1;
+				bcl_cool_ticks = 0;
+			}
+		} else {
+			bcl_cool_ticks = 0;
+		}
+	} else {
+		bcl_cool_ticks = 0;
+	}
+	bcl_apply_level(want, want > bcl_level ? "trip" : "recovered");
+}
+
+static int
+sysctl_sweet_bcl_throttle SYSCTL_HANDLER_ARGS
+{
+#pragma unused(oidp, arg1, arg2)
+	int val = bcl_throttle < 0 ? 1 : bcl_throttle, changed = 0;
+	int err = sysctl_io_number(req, val, sizeof(val), &val, &changed);
+	if (err || !changed) {
+		return err;
+	}
+	if (val != 0 && val != 1) {
+		return EINVAL;
+	}
+	bcl_throttle = val;
+	if (!val) {
+		bcl_test_lvl = 0;
+		bcl_apply_level(0, "sysctl-off");
+	}
+	return 0;
+}
+SYSCTL_PROC(_kern, OID_AUTO, sweet_bcl_throttle, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, 0, 0,
+    sysctl_sweet_bcl_throttle, "I", "PWR-10: PM7250B BCL active CPU frequency capping (1=on, 0=off)");
+
+static int
+sysctl_sweet_bcl_test SYSCTL_HANDLER_ARGS
+{
+#pragma unused(oidp, arg1, arg2)
+	int val = bcl_test_lvl, changed = 0;
+	int err = sysctl_io_number(req, val, sizeof(val), &val, &changed);
+	if (err || !changed) {
+		return err;
+	}
+	if (val < 0 || val > 2) {
+		return EINVAL;
+	}
+	bcl_test_lvl = val;
+	if (bcl_throttle != 0) {
+		bcl_apply_level(val, val ? "sysctl-test" : "sysctl-test-clear");
+	}
+	return 0;
+}
+SYSCTL_PROC(_kern, OID_AUTO, sweet_bcl_test, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, 0, 0,
+    sysctl_sweet_bcl_test, "I", "PWR-10: force synthetic BCL throttle level (0=live, 1=warn, 2=crit)");
+
+static int
+sysctl_sweet_bcl_state SYSCTL_HANDLER_ARGS
+{
+#pragma unused(oidp, arg1, arg2)
+	char buf[160];
+	snprintf(buf, sizeof(buf), "on=%d level=%d test=%d trips=%u v=%dmV i=%+dmA en=%02x irq=%02x cap=%u/%u/%uMHz",
+	    bcl_throttle < 0 ? 1 : bcl_throttle, bcl_level, bcl_test_lvl, bcl_trips,
+	    bcl_last_mv, bcl_last_ma, bcl_last_en, bcl_last_irq,
+	    bcl_cap_khz[bcl_level][0] / 1000, bcl_cap_khz[bcl_level][1] / 1000, bcl_cap_khz[bcl_level][2] / 1000);
+	return sysctl_io_string(req, buf, sizeof(buf), 0, NULL);
+}
+SYSCTL_PROC(_kern, OID_AUTO, sweet_bcl_state, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, 0, 0,
+    sysctl_sweet_bcl_state, "A", "PWR-10: PM7250B BCL throttling state and counters");
+
 void
 sweet_charger_tick(void)
 {
+	bcl_tick();
 	if (k9_tick()) {
 		return;                 /* 1123: kern.sweet_chg=1 owns the charger */
 	}
