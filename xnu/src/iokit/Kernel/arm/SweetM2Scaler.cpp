@@ -1313,6 +1313,9 @@ m2_cpu_fallback(SweetSurface *src, const struct m2_surf_geom *sg,
 		}
 		m2_flush_surface_poc(dst);
 		__atomic_store_n(&dst->cohClean, 1, __ATOMIC_RELEASE);
+		if (__atomic_load_n(&src->edrLayer, __ATOMIC_ACQUIRE) == 1) {
+			__atomic_store_n(&dst->edrLayer, 1, __ATOMIC_RELEASE);     /* the turned HDR frame stays HDR for the display */
+		}
 		uint64_t ns = 0;
 		absolutetime_to_nanoseconds(mach_absolute_time() - t0, &ns);
 		__atomic_fetch_add(&m2_st.cpu_calls, 1, __ATOMIC_RELAXED);

@@ -1517,6 +1517,150 @@ sweet_bl_fix_changed(void)
 	sweet_hid_als_fix_changed();
 }
 
+/* brightness-nits (16.16) -> panel level, the 500-nit scale 0906/0973 assume */
+static uint32_t
+sweet_bl_level_for_nits(uint64_t nits_q16)
+{
+	uint64_t max_q16 = (uint64_t)SWEET_BL_MAX_NITS << 16;
+	if (nits_q16 == 0) {
+		return 0;
+	}
+	if (nits_q16 >= max_q16) {
+		return SWEET_BL_MAX;
+	}
+	return SWEET_BL_MIN + (uint32_t)((nits_q16 * (SWEET_BL_MAX - SWEET_BL_MIN)) / max_q16);
+}
+
+/*
+ * ---- GPU-23: EDR on a display without a display-side EDR factor (kern.sweet_edr, default 1) ----
+ * For HDR video CoreBrightness ramps the panel from its SDR level to near the maximum (35 -> 485 nits in a dim room,
+ * DisplayBrightness Nits = NitsPhysical), and CoreAnimation's HDR pass ('CA Forward DM', a 'w30r' surface) renders
+ * the video for that boost: its SDR white sits at SDR / boost. On an iPhone the display engine then dims everything
+ * else by the same factor (IOMobileFramebuffer SwapSetDisplayEdr; here "brightness control is not enabled", so the
+ * factor never arrives), and the panel boost only lifts the video. The DPU here has no per-layer linear dimming for
+ * the DMA (UI) pipes, so the driver does the other half of the same arithmetic: while an EDR layer is on a VIG pipe
+ * the panel is held at the SDR level and the VIG pipe's RGB matrix multiplies that layer by the boost it was drawn
+ * for (in the gamma domain, ^(1/2.2); highlights above the panel's range clip, as on a display with no headroom).
+ * The UI keeps its brightness, the video its levels. When the layer leaves, the hold lasts until CoreBrightness has
+ * ramped back to the SDR level (or 3 s). 0: the panel follows CoreBrightness as before (UI blown out, video dark).
+ */
+extern "C" {
+uint32_t sweet_edr = 1;
+}
+/* x^(1/2.2) for x = 1 + i/8 (i = 0..120, x up to 16), 1.0 = 512 */
+static const uint16_t sweet_edr_g22[121] = {
+	512, 540, 567, 592, 616, 638, 660, 681, 702, 721, 740, 759, 777, 794, 811, 827, 844, 859, 875, 890, 905, 919,
+	934, 948, 961, 975, 988, 1001, 1014, 1027, 1040, 1052, 1064, 1076, 1088, 1100, 1111, 1123, 1134, 1145, 1156,
+	1167, 1178, 1188, 1199, 1209, 1220, 1230, 1240, 1250, 1260, 1270, 1279, 1289, 1299, 1308, 1318, 1327, 1336,
+	1345, 1354, 1363, 1372, 1381, 1390, 1399, 1407, 1416, 1425, 1433, 1442, 1450, 1458, 1466, 1475, 1483, 1491,
+	1499, 1507, 1515, 1523, 1531, 1538, 1546, 1554, 1561, 1569, 1577, 1584, 1592, 1599, 1607, 1614, 1621, 1628,
+	1636, 1643, 1650, 1657, 1664, 1671, 1678, 1685, 1692, 1699, 1706, 1713, 1720, 1726, 1733, 1740, 1747, 1753,
+	1760, 1767, 1773, 1780, 1786, 1793, 1799, 1805,
+};
+static struct {
+	volatile uint64_t seenAbs;      /* the last flip with an EDR layer on a VIG pipe */
+	volatile uint64_t reqQ16;       /* CoreBrightness's latest brightness-nits */
+	volatile uint64_t sdrQ16;       /* the panel's level while held */
+	volatile bool     active;
+	volatile uint16_t gainQ9;       /* the EDR layer's gamma-domain gain, 512 = 1 */
+	struct { uint64_t abs, q16; } hist[16];  /* recent requests: the SDR level is the lowest before a ramp */
+	uint32_t          hpos;
+	uint32_t          holds, releases;
+} sweet_edr_st = { 0, 0, 0, false, 512, {}, 0, 0, 0 };
+
+static uint16_t
+sweet_edr_gain_q9(uint64_t req, uint64_t sdr)
+{
+	if (sdr == 0 || req <= sdr) {
+		return 512;
+	}
+	uint64_t i = (req * 8u) / sdr;          /* boost in eighths */
+	i = i < 8u ? 0u : i - 8u;
+	return sweet_edr_g22[i > 120u ? 120u : i];
+}
+
+/* The hold ends once the EDR layer has been gone 300 ms and the request is back near the SDR level, or after 3 s */
+static void
+sweet_edr_maybe_release(uint64_t now)
+{
+	if (!sweet_edr_st.active) {
+		return;
+	}
+	uint64_t gone = 0;
+	absolutetime_to_nanoseconds(now - sweet_edr_st.seenAbs, &gone);
+	if (sweet_edr != 0 && gone < 300000000ULL) {
+		return;
+	}
+	if (sweet_edr != 0 && sweet_edr_st.reqQ16 > sweet_edr_st.sdrQ16 * 105u / 100u && gone < 3000000000ULL) {
+		return;
+	}
+	sweet_edr_st.active = false;
+	sweet_edr_st.gainQ9 = 512;
+	sweet_edr_st.releases++;
+	IOLog("SWEET EDR: released (layer gone %llu ms): panel follows CoreBrightness again (%llu nits)\n",
+	    gone / 1000000ULL, sweet_edr_st.reqQ16 >> 16);
+	if (sweet_bl_service != NULL && sweet_bl_service->fFB != NULL) {
+		uint32_t level = sweet_bl_level_for_nits(sweet_edr_st.reqQ16);
+		sweet_bl_service->fFB->blSet(level);
+		sweet_bl_service->publish(level);
+	}
+}
+
+/* From the backlight's brightness-nits write: what the panel gets */
+static uint64_t
+sweet_edr_applied_nits(uint64_t reqQ16)
+{
+	uint64_t now = mach_absolute_time();
+	sweet_edr_st.reqQ16 = reqQ16;
+	sweet_edr_st.hist[sweet_edr_st.hpos++ % 16u] = { now, reqQ16 };
+	sweet_edr_maybe_release(now);
+	if (!sweet_edr_st.active) {
+		return reqQ16;
+	}
+	sweet_edr_st.gainQ9 = sweet_edr_gain_q9(reqQ16, sweet_edr_st.sdrQ16);
+	return reqQ16 < sweet_edr_st.sdrQ16 ? reqQ16 : sweet_edr_st.sdrQ16;
+}
+
+/* From a flip with an EDR layer on a VIG pipe (fLock held): start the hold */
+static void
+sweet_edr_seen(uint64_t now)
+{
+	sweet_edr_st.seenAbs = now;
+	if (sweet_edr == 0 || sweet_edr_st.active || sweet_edr_st.reqQ16 == 0) {
+		return;
+	}
+	/* the SDR level: the lowest request of the last 1.5 s (the ramp only goes up from it) */
+	uint64_t sdr = sweet_edr_st.reqQ16, win = 0;
+	nanoseconds_to_absolutetime(1500000000ULL, &win);
+	for (uint32_t i = 0; i < 16u; i++) {
+		if (sweet_edr_st.hist[i].abs != 0 && now - sweet_edr_st.hist[i].abs < win && sweet_edr_st.hist[i].q16 != 0 &&
+		    sweet_edr_st.hist[i].q16 < sdr) {
+			sdr = sweet_edr_st.hist[i].q16;
+		}
+	}
+	sweet_edr_st.sdrQ16 = sdr;
+	sweet_edr_st.gainQ9 = sweet_edr_gain_q9(sweet_edr_st.reqQ16, sdr);
+	sweet_edr_st.active = true;
+	sweet_edr_st.holds++;
+	IOLog("SWEET EDR: hold: an EDR layer is on screen; panel held at %llu nits (CoreBrightness asks %llu), layer gain %u/512\n",
+	    sdr >> 16, sweet_edr_st.reqQ16 >> 16, sweet_edr_st.gainQ9);
+	if (sweet_bl_service != NULL && sweet_bl_service->fFB != NULL) {
+		uint32_t level = sweet_bl_level_for_nits(sdr);
+		sweet_bl_service->fFB->blSet(level);
+		sweet_bl_service->publish(level);
+	}
+}
+
+/* The VIG matrix gain for a layer over S (512 = 1) */
+static uint16_t
+sweet_edr_layer_gain(const SweetSurface *s)
+{
+	if (sweet_edr == 0 || s == NULL || !sweet_edr_st.active || __atomic_load_n(&s->edrLayer, __ATOMIC_ACQUIRE) != 1) {
+		return 512;
+	}
+	return sweet_edr_st.gainQ9;
+}
+
 IOReturn
 AppleARMBacklight::setProperties(OSObject *properties)
 {
@@ -1526,16 +1670,8 @@ AppleARMBacklight::setProperties(OSObject *properties)
 	if (b == NULL) {
 		OSNumber *bn = (d && sweet_bl_nits) ? OSDynamicCast(OSNumber, d->getObject("brightness-nits")) : NULL;
 		if (bn != NULL) {
-			uint64_t nits_q16 = bn->unsigned64BitValue();
-			uint64_t max_q16 = (uint64_t)SWEET_BL_MAX_NITS << 16;
-			uint32_t level;
-			if (nits_q16 == 0) {
-				level = 0;
-			} else if (nits_q16 >= max_q16) {
-				level = SWEET_BL_MAX;
-			} else {
-				level = SWEET_BL_MIN + (uint32_t)((nits_q16 * (SWEET_BL_MAX - SWEET_BL_MIN)) / max_q16);
-			}
+			uint64_t nits_q16 = sweet_edr_applied_nits(bn->unsigned64BitValue());     /* GPU-23: the EDR hold */
+			uint32_t level = sweet_bl_level_for_nits(nits_q16);
 			static uint32_t nlogs;
 			if (nlogs++ < 8 || (sweet_bl_trace & 1)) {
 				IOLog("SWEET BL: backlight brightness-nits %llu.%02llu -> level %u\n",
@@ -3522,6 +3658,7 @@ static struct {
 	bool                pipe_ubwc[MDP_PIPE_COUNT];  /* DSP-01/02: per-pipe UBWC state (VIG0..1, DMA0..2) */
 	struct {
 		bool     valid, ubwc, alpha, isYuv, isP010, isW30r, yuvFull;
+		uint16_t edrGain;       /* GPU-23: the w30r EDR layer's gain the pipe was set for */
 		uint8_t  yuvStd;        /* 0=BT.601, 1=BT.709, 2=BT.2020 */
 		uint32_t sx, sy, sw, sh, dx, dy, dw, dh, surf_w, surf_h, stride, uvStride, meta;
 	}                   pipe_cfg[MDP_PIPE_COUNT];   /* DSP-02/05/09: fast steady-state SRC0/1/2-only flip cache */
@@ -4808,12 +4945,14 @@ sweet_mdp_vig_csc10(uint32_t b, bool enable, bool full_range, uint8_t csc_std)
 
 /* DSP-13: program VIG CSC_10BIT (+0x1a00) in RGB->RGB mode for Apple 'w30r' (BGR10_XR: 0.0=384, 1.0=894 -> [0..1023]). */
 static void
-sweet_mdp_vig_csc10_w30r(uint32_t b)
+sweet_mdp_vig_csc10_w30r(uint32_t b, uint16_t gainQ9)
 {
 	uint32_t c = b + VIG_CSC_10_BASE;
-	/* Diagonal S4.9 matrix: 1027 / 512 = 2.005859 vs exact 1023 / 510 = 2.005882 (<0.01 LSB error) */
-	static const uint32_t m_xr10[5] = {
-		0x0403u, 0x0000u, 0x0403u, 0x0000u, 0x0403u,
+	/* Diagonal S4.9 matrix: 1027 / 512 = 2.005859 vs exact 1023 / 510 = 2.005882 (<0.01 LSB error); GPU-23: times the
+	 * EDR layer's gamma-domain gain (512 = 1, at most 1805 = 3.5: 7.07 in S4.9), the post-clamp clips above 1.0 */
+	uint32_t k = (1027u * gainQ9 + 256u) / 512u;
+	const uint32_t m_xr10[5] = {
+		k, 0x0000u, k, 0x0000u, k,
 	};
 	for (uint32_t i = 0; i < 5; i++) {
 		sweet_mdp_wr(c + 0x04u + 4u * i, m_xr10[i]);
@@ -4862,8 +5001,9 @@ sweet_mdp_pipe_cfg(uint32_t p, const sweet_scan_ly *ly, bool alpha)
 	uint32_t uvStride = yuv ? ly->uvStride : 0u;
 	uint32_t meta = ubwc ? s->ubwcMetaPitch : 0u;
 	auto &pc = sweet_mdp.pipe_cfg[p];
+	uint16_t edrGain = w30r ? sweet_edr_layer_gain(s) : 512u;      /* GPU-23 */
 	if (pc.valid && pc.ubwc == ubwc && pc.alpha == alpha && pc.isYuv == yuv && pc.isP010 == p010 &&
-	    pc.isW30r == w30r && pc.yuvFull == ly->yuvFull && pc.yuvStd == ly->yuvStd &&
+	    pc.isW30r == w30r && pc.edrGain == edrGain && pc.yuvFull == ly->yuvFull && pc.yuvStd == ly->yuvStd &&
 	    pc.sx == ly->sx && pc.sy == ly->sy && pc.sw == ly->sw && pc.sh == ly->sh &&
 	    pc.dx == ly->dx && pc.dy == ly->dy && pc.dw == ly->dw && pc.dh == ly->dh &&
 	    pc.surf_w == s->width && pc.surf_h == s->height && pc.stride == stride &&
@@ -4886,6 +5026,7 @@ sweet_mdp_pipe_cfg(uint32_t p, const sweet_scan_ly *ly, bool alpha)
 	pc.isYuv = yuv;
 	pc.isP010 = p010;
 	pc.isW30r = w30r;
+	pc.edrGain = edrGain;
 	pc.yuvFull = ly->yuvFull;
 	pc.yuvStd = ly->yuvStd;
 	pc.sx = ly->sx; pc.sy = ly->sy; pc.sw = ly->sw; pc.sh = ly->sh;
@@ -4917,7 +5058,7 @@ sweet_mdp_pipe_cfg(uint32_t p, const sweet_scan_ly *ly, bool alpha)
 		sweet_mdp_wr(b + SSPP_UBWC_STATIC, sweet_mdp.uold[ref][5]);
 		sweet_mdp_wr(b + SSPP_FETCH_CONFIG, sweet_mdp.uold[ref][6]);
 		sweet_mdp.pipe_ubwc[p] = false;
-		sweet_mdp_vig_csc10_w30r(b);
+		sweet_mdp_vig_csc10_w30r(b, edrGain);
 	} else if (ubwc) {
 		uint32_t ver = 0, st = sweet_ubwc_sspp_static(base_fmt, &ver);
 		if (!sweet_mdp.pipe_ubwc[p]) {
@@ -6797,6 +6938,9 @@ sweet_mdp_stage_layers(AppleCLCD *fb, SweetSurface *s, const sweet_scan_aux *aux
 			} else if (aux->ly[i].isW30r) {
 				sweet_scan.stVigP010++;
 				has_p010 = true;
+				if (aux->ly[i].s != NULL && __atomic_load_n(&aux->ly[i].s->edrLayer, __ATOMIC_ACQUIRE) == 1) {
+					sweet_edr_seen(mach_absolute_time());   /* GPU-23: CoreAnimation's HDR output on a VIG pipe */
+				}
 				if (aux->ly[i].sw != aux->ly[i].dw || aux->ly[i].sh != aux->ly[i].dh) {
 					sweet_scan.stVigScale++;
 				}

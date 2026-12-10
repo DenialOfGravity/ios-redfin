@@ -3911,6 +3911,9 @@ SYSCTL_UINT(_kern, OID_AUTO, sweet_touch_trace, CTLFLAG_RW | CTLFLAG_LOCKED, &sw
  */
 extern uint32_t sweet_cm_trace, sweet_cm;
 extern void sweet_cm_ctl(uint32_t what);
+extern uint32_t sweet_edr;
+SYSCTL_UINT(_kern, OID_AUTO, sweet_edr, CTLFLAG_RW | CTLFLAG_LOCKED, &sweet_edr, 0,
+    "GPU-23: 1 (default) while CoreAnimation's HDR layer is on a VIG pipe, hold the panel at the SDR level and give that layer the EDR boost as gain; 0 the panel follows CoreBrightness's EDR ramp");
 extern uint32_t sweet_fb_recdiff;
 SYSCTL_UINT(_kern, OID_AUTO, sweet_fb_recdiff, CTLFLAG_RW | CTLFLAG_LOCKED, &sweet_fb_recdiff, 0,
     "GPU-23: log the next N swaps' changed swap-record words (SWEET FBREC; EDR factor hunt), default 0");

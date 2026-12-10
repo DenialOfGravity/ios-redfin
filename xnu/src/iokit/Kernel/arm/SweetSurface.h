@@ -72,6 +72,7 @@ public:
 	volatile uint8_t          ycbcrMatrix;      /* 0=unset, 1=709, 5/6=601, 7=240M, 9=2020 */
 	volatile uint8_t          colorPrimaries;   /* 0=unset, 1=709, 9=2020, 12=P3_D65 */
 	volatile uint8_t          transferFunction; /* 0=unset, 1=709, 13=sRGB, 16=PQ, 18=HLG */
+	volatile uint8_t          edrLayer;         /* GPU-23: 1 = CoreAnimation's HDR output ('CA Forward DM') or its scaler copy */
 	/* IOSurface values dictionary (sel 9 SetValue, sel 10 CopyValue/SyncValues, sel 11 RemoveValue) */
 	OSDictionary             *values;           /* key/value attachments (e.g. CVPixelBuffer ExtendedPixels) */
 	OSData                   *valuesBin;        /* cached OSSerializeBinary of values */

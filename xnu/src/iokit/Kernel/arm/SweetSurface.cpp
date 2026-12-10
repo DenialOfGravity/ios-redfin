@@ -144,6 +144,16 @@ static struct {
 static void sweet_owner_ensure_lock(void);
 static void sweet_surface_owner_clear(SweetSurface *s);
 
+/* GPU-23: CoreAnimation's HDR output surfaces ('CA Forward DM'): the display gives them the EDR gain (SweetFramebuffer) */
+static void
+sweet_surface_note_name(SweetSurface *s, OSString *name)
+{
+	const char *n = name != NULL ? name->getCStringNoCopy() : NULL;
+	if (s != NULL && n != NULL && strncmp(n, "CA Forward DM", 13) == 0) {
+		__atomic_store_n(&s->edrLayer, 1, __ATOMIC_RELEASE);
+	}
+}
+
 OSDefineMetaClassAndStructors(SweetSurface, OSObject);
 
 /*
@@ -861,6 +871,7 @@ sweet_surface_layout(SweetSurface *s, OSDictionary *props)
 	 * and set shared-state +0x28 non-zero so IOSurfaceClientCopyAllValues materializes bulk attachments from +0x30. */
 	uint8_t *init_st = (s->state != NULL) ? (uint8_t *)s->state->getBytesNoCopy() : NULL;
 	bool init_attached = false;
+	sweet_surface_note_name(s, OSDynamicCast(OSString, props->getObject("IOSurfaceName")));
 	if (OSString *ym = OSDynamicCast(OSString, props->getObject("IOSurfaceYCbCrMatrix"))) {
 		const char *ms = ym->getCStringNoCopy();
 		if (ms != NULL) {
@@ -2623,6 +2634,9 @@ IOSurfaceRootUserClient::externalMethod(uint32_t selector, IOExternalMethodArgum
 					OSString *key = OSDynamicCast(OSString, arr->getObject(1));
 					if (key != NULL && val != NULL) {
 						s->values->setObject(key, val);
+						if (key->isEqualTo("IOSurfaceName")) {
+							sweet_surface_note_name(s, OSDynamicCast(OSString, val));
+						}
 					}
 				} else if (arr != NULL && arr->getCount() == 1) {
 					/* IOSurfaceClientSetValues packs [dict] */

@@ -1057,15 +1057,15 @@ note = "AirFair moved aside (FairPlay off; KNOWN-GOOD rk3a notes)"
 
 [[bundle]]
 path = "/var/local/hmetal/lib/HakiosMetal.bundle"
-source = "builds/hmetal-mesa/task_GPU-21-5f6d6784ff/bench/HakiosMetal.bundle"
+source = "builds/hmetal-mesa/task_GPU-23-11990eb9e3/bench/HakiosMetal.bundle"
 target = "hmetal-mesa"
-ref = "task/GPU-21"
-sha = "5f6d6784ff"
-note = "2026-12-09 (GPU-21): task/GPU-21 5f6d6784ff = DSP-15 589fdf4578 + (1) by-name [[user(...)]]/generated(...) VS->FS varying linkage in air_to_nir.c + compiler.cpp (stage cache format 5->6), (2) recursive AIR_VAL_PTR_SELECT pointer bitcast in air_to_nir.c, and (3) leaf-decomposed value-aggregate AIR_OP_PHI in air_to_nir.c (mesa 25.0.7+f205b00b8960); 1066/1066 Google Maps functions compile, A620 431/431+17/17+220/220 PASS, mosaic 16/16 PASS. Previous 589fdf4578 (DSP-15)."
+ref = "task/GPU-23"
+sha = "11990eb9e3"
+note = "2026-12-10 (GPU-23 part 2): task/GPU-23 11990eb9e3 = main's GPU-21 5f6d6784ff + 540 (RGB8_420_2P) textures read by the TP in place (Texture::wrapSurface540, HM_YCBCR_TP=1; host 432/432, e2e 221/0). Before: 2026-12-09 (GPU-21): task/GPU-21 5f6d6784ff = DSP-15 589fdf4578 + (1) by-name [[user(...)]]/generated(...) VS->FS varying linkage in air_to_nir.c + compiler.cpp (stage cache format 5->6), (2) recursive AIR_VAL_PTR_SELECT pointer bitcast in air_to_nir.c, and (3) leaf-decomposed value-aggregate AIR_OP_PHI in air_to_nir.c (mesa 25.0.7+f205b00b8960); 1066/1066 Google Maps functions compile, A620 431/431+17/17+220/220 PASS, mosaic 16/16 PASS. Previous 589fdf4578 (DSP-15)."
 restart = "backboardd"
 CFBundleIdentifier = "org.redfin.hakios-metal-bench"
 CFBundleVersion = "1"
-files = { HakiosMetal = "4b781cd3b5157d9b56cd05d57da782707a24038481024f9bd9030857443b0b1a", "Info.plist" = "4e5e31dbeee1dddbe8cee3b74cbe495dd24ffeb0849aeca21fc9b0405417aebe", "_CodeSignature/CodeResources" = "070ee173db39b8f6fe8c433fb1ef8b888659e27726e3320eb8b9762f82c0900c" }
+files = { HakiosMetal = "2b09c62fe938b5af6b3409cfa515a0282a4b19e8b6a6ddedad963a50ae7264e2", "Info.plist" = "4e5e31dbeee1dddbe8cee3b74cbe495dd24ffeb0849aeca21fc9b0405417aebe", "_CodeSignature/CodeResources" = "351d5c74f3489e3707ab0b2257365f5ebb0c4442ea5184771ebf1f99c7733f66" }
 [[bundle]]
 path = "/var/local/hmetal/lib/SweetMetal2.bundle"
 source = "builds/metal2/da1d8a3bf8542d5db1e29ae6c70b7816cd3fde87-da1d8a3bf8/SweetMetal2.bundle"
