@@ -2,8 +2,8 @@
 
 | | |
 |---|---|
-| State | todo |
-| Owner | unassigned |
+| State | doing |
+| Owner | NET-06/pi |
 | Branch | `task/NET-06` (worktree `~/wt/NET-06`) |
 | Priority | tier 4 of 4 |
 | Category | Userland -> kernel |
@@ -43,3 +43,4 @@ Phase 1 Go/No-Go report committed to `tasks/NET-06.md` covering both stock `Blue
 Phase 1 finishes (stop at Go/No-Go gate before changing `SweetBTNub`, `RedwoodWLAN`, or `launchd.plist`).
 
 ## Result log
+- 2026-12-10 02:09 NET-06/pi [rtr-0025 (6606E940)]: starting Phase 1 research: stock BlueTool requirements and BT_HCI_TRANSPORT / Skywalk options
