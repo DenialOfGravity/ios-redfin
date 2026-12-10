@@ -52,8 +52,28 @@ int sweet_motion_index(uint32_t type);
 uint32_t sweet_milli_to_f32(int64_t milli);
 int64_t sweet_f32_to_milli(uint32_t u);
 void sweet_sensors_wake(void);
+/* SEN-05: FIFO batching properties propagated from SweetHIDSensor -> sweet_sensors.c */
+struct sweet_motion_batch {
+	uint32_t batch_us[8];
+	uint32_t max_fifo[8];
+};
+void sweet_hid_sensor_batch(struct sweet_motion_batch *b);
+
+/* SEN-05: telemetry for AppleSPUTimesync & SEE QTimer->abstime conversion */
+struct sweet_spu_stats {
+	uint64_t timesync_reads;
+	uint64_t ts_hw_ok;
+	uint64_t ts_fallback;
+	uint64_t ts_nonmono;
+	uint64_t ts_last_lag_us;
+	uint64_t ts_max_lag_us;
+	uint64_t ts_last_sleep_us;
+};
+void sweet_spu_get_stats(struct sweet_spu_stats *out);
+
 /* 1511: AppleVendorMotion (0xff0c) DeviceMotion {4} / DeviceMotion10 {8} HID services */
 int sweet_hid_devmotion_want(uint32_t *interval_us_out);
+int sweet_hid_devmotion_want_ex(uint32_t *interval_us_out, uint32_t *batch_us_out);
 void sweet_hid_devmotion_post(uint64_t ts, const uint8_t *report, uint32_t len);
 
 #ifdef __cplusplus

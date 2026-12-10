@@ -34,6 +34,7 @@
 #include "../SweetTrace.h"   /* 0994 */
 
 extern "C" uint64_t mach_absolute_time(void);
+extern "C" uint64_t mach_continuous_time(void);
 
 /* One open client: the user client and its event callback. */
 class IOHIDEventServiceClient : public OSObject {
@@ -1055,6 +1056,7 @@ public:
 	void publishALSProps(void);     /* 1298: crgb, ALSSensorType, Placement, Orientation */
 	int status(char *buf, int len);
 	void want(struct sweet_motion_want *w);
+	void batch(struct sweet_motion_batch *b);
 	void relog();
 protected:
 	virtual int sensorIndex() { return SWEET_SENSOR_ACCEL; }
@@ -1076,6 +1078,8 @@ private:
 	OSDictionary   *fSeen;          /* key -> last logged value text */
 	uint32_t        fLogged, fCopyTypes, fClients;
 	uint32_t        fInterval, fIntervalSet;
+	uint32_t        fBatchInterval, fMaxFIFOEvents;
+	uint64_t        fLastTs;
 	uint64_t        fEvents;
 	uint64_t        fReal;          /* 1099: samples from user space (sensd, poke m) */
 	uint64_t        fKeep;          /* 1099: keep-alive samples sent */
@@ -1289,7 +1293,7 @@ SweetHIDSensor::setProperties(OSObject *properties)
 	if (!it) {
 		return kIOReturnNoMemory;
 	}
-	bool armKeep = false, wakeArm = false;
+	bool armKeep = false, wakeArm = false, batchChanged = false;
 	IOLockLock(fLock);
 	while (const OSSymbol *key = OSDynamicCast(OSSymbol, it->getNextObject())) {
 		OSObject *value = dict->getObject(key);
@@ -1307,6 +1311,18 @@ SweetHIDSensor::setProperties(OSObject *properties)
 				fWakePending = true;
 				wakeArm = true;
 			}
+		} else if (n && key->isEqualTo(kIOHIDBatchIntervalKey)) {
+			uint32_t newBatch = n->unsigned32BitValue();
+			if (newBatch != fBatchInterval) {
+				fBatchInterval = newBatch;
+				batchChanged = true;
+			}
+		} else if (n && key->isEqualTo(kIOHIDSensorPropertyMaxFIFOEventsKey)) {
+			uint32_t newFifo = n->unsigned32BitValue();
+			if (newFifo != fMaxFIFOEvents) {
+				fMaxFIFOEvents = newFifo;
+				batchChanged = true;
+			}
 		}
 		/* Keep the sensor settings visible in the registry, as IOHIDEventService does. */
 		if (n && (key->isEqualTo(kIOHIDReportIntervalKey) || key->isEqualTo(kIOHIDBatchIntervalKey) ||
@@ -1322,7 +1338,7 @@ SweetHIDSensor::setProperties(OSObject *properties)
 	} else if (armKeep) {
 		keepAliveArm();         /* 1099 */
 	}
-	if (armKeep || wakeArm) {
+	if (armKeep || wakeArm || batchChanged) {
 		sweet_sensors_wake();
 	}
 	return kIOReturnSuccess;
@@ -1561,18 +1577,81 @@ sweetOrientationOf(int64_t x, int64_t y, int64_t z)  /* 16.16 m/s² */
 	return 0;
 }
 
+/* SEN-05: SPU/QTimer telemetry and sleep-safe QTimer (CNTVCT/continuous) -> mach_absolute_time conversion. */
+static struct sweet_spu_stats gSweetSpuStats;
+
+static uint64_t
+sweet_qtimer_to_abstime(uint64_t ts_qt)
+{
+	uint64_t abs1 = 0, abs2 = 0, cont = 0;
+	for (int attempt = 0; attempt < 4; attempt++) {
+		abs1 = mach_absolute_time();
+		cont = mach_continuous_time();
+		abs2 = mach_absolute_time();
+		if (abs2 >= abs1 && (abs2 - abs1) < 1000ULL) {
+			break;
+		}
+	}
+	uint64_t now = abs1;
+	uint64_t sleep_delta = (cont > now) ? (cont - now) : 0;
+	uint64_t sleep_ns = 0;
+	absolutetime_to_nanoseconds(sleep_delta, &sleep_ns);
+	gSweetSpuStats.ts_last_sleep_us = sleep_ns / 1000ULL;
+
+	if (ts_qt == 0) {
+		return now;
+	}
+	uint64_t ts = (ts_qt > sleep_delta) ? (ts_qt - sleep_delta) : 0;
+	uint64_t max_age = 0, small_skew = 0;
+	nanoseconds_to_absolutetime(60ULL * NSEC_PER_SEC, &max_age);
+	nanoseconds_to_absolutetime(NSEC_PER_MSEC, &small_skew);
+	if (ts > now && (ts - now) <= small_skew) {
+		ts = now;
+	}
+	if (ts == 0 || ts > now || (now - ts) > max_age) {
+		OSIncrementAtomic64((volatile SInt64 *)&gSweetSpuStats.ts_fallback);
+		return now;
+	}
+	OSIncrementAtomic64((volatile SInt64 *)&gSweetSpuStats.ts_hw_ok);
+	uint64_t lag_ns = 0;
+	absolutetime_to_nanoseconds(now - ts, &lag_ns);
+	uint64_t lag_us = lag_ns / 1000ULL;
+	gSweetSpuStats.ts_last_lag_us = lag_us;
+	if (lag_us > gSweetSpuStats.ts_max_lag_us) {
+		gSweetSpuStats.ts_max_lag_us = lag_us;
+	}
+	return ts;
+}
+
+extern "C" void
+sweet_spu_get_stats(struct sweet_spu_stats *out)
+{
+	if (out) {
+		*out = gSweetSpuStats;
+	}
+}
+
 int
 SweetHIDSensor::post(const struct sweet_motion_sample *s, IOHIDEvent **built)
 {
 	int i = sensorIndex();
-	uint64_t now = mach_absolute_time(), ts = s->ts_mach, sec;
+	uint64_t now = mach_absolute_time(), ts = s->ts_mach, max_age;
 	IOHIDEvent *event = NULL;
 	char line[160];
 	bool synthetic = (s->flags & SWEET_MOTION_SYNTHETIC) != 0;
 
-	nanoseconds_to_absolutetime(NSEC_PER_SEC, &sec);
-	if (ts == 0 || ts > now || now - ts > sec) {
+	nanoseconds_to_absolutetime(60ULL * NSEC_PER_SEC, &max_age);
+	if (ts == 0 || ts > now || now - ts > max_age) {
 		ts = now;
+	}
+	if (!built) {
+		IOLockLock(fLock);
+		if (fLastTs != 0 && ts < fLastTs && fLastTs <= now) {
+			OSIncrementAtomic64((volatile SInt64 *)&gSweetSpuStats.ts_nonmono);
+			ts = fLastTs;
+		}
+		fLastTs = ts;
+		IOLockUnlock(fLock);
 	}
 	line[0] = 0;
 	switch (i) {
@@ -1736,9 +1815,10 @@ int
 SweetHIDSensor::status(char *buf, int len)
 {
 	const SweetSensorInfo *info = &gSweetSensorInfo[sensorIndex()];
-	return snprintf(buf, len, "%-11s page 0x%04x usage 0x%02x clients %u ReportInterval %u us%s events %llu%s\n",
+	return snprintf(buf, len, "%-11s page 0x%04x usage 0x%02x clients %u ReportInterval %u us%s Batch %u us FIFO %u events %llu%s\n",
 	    info->name, (unsigned)info->page, (unsigned)info->usage, fClients, fInterval,
-	    fIntervalSet ? " (set by iOS)" : " (default)", fEvents, fLast ? "" : " (none yet)");
+	    fIntervalSet ? " (set by iOS)" : " (default)", fBatchInterval, fMaxFIFOEvents,
+	    fEvents, fLast ? "" : " (none yet)");
 }
 
 void
@@ -1751,6 +1831,16 @@ SweetHIDSensor::want(struct sweet_motion_want *w)
 	w->interval_set[i] = fIntervalSet;
 }
 
+void
+SweetHIDSensor::batch(struct sweet_motion_batch *b)
+{
+	int i = sensorIndex();
+	IOLockLock(fLock);
+	b->batch_us[i] = fBatchInterval;
+	b->max_fifo[i] = fMaxFIFOEvents;
+	IOLockUnlock(fLock);
+}
+
 extern "C" int
 sweet_hid_sensor(const struct sweet_motion_sample *s)
 {
@@ -1761,8 +1851,12 @@ sweet_hid_sensor(const struct sweet_motion_sample *s)
 	if (!gSweetSensors[i]) {
 		return ENODEV;
 	}
+	struct sweet_motion_sample adj = *s;
+	if (adj.ts_mach != 0) {
+		adj.ts_mach = sweet_qtimer_to_abstime(adj.ts_mach);
+	}
 	gSweetSensors[i]->noteReal();   /* 1099: ends the ALS keep-alive */
-	return gSweetSensors[i]->post(s);
+	return gSweetSensors[i]->post(&adj);
 }
 
 extern "C" int
@@ -1788,6 +1882,17 @@ sweet_hid_sensor_want(struct sweet_motion_want *w)
 	for (int i = 0; i < SWEET_SENSOR_COUNT; i++) {
 		if (gSweetSensors[i]) {
 			gSweetSensors[i]->want(w);
+		}
+	}
+}
+
+extern "C" void
+sweet_hid_sensor_batch(struct sweet_motion_batch *b)
+{
+	bzero(b, sizeof(*b));
+	for (int i = 0; i < SWEET_SENSOR_COUNT; i++) {
+		if (gSweetSensors[i]) {
+			gSweetSensors[i]->batch(b);
 		}
 	}
 }
@@ -1863,7 +1968,7 @@ public:
 	virtual UInt32 getPrimaryUsagePage() APPLE_KEXT_OVERRIDE { return kHIDPage_AppleVendorMotion; }
 	virtual UInt32 getPrimaryUsage() APPLE_KEXT_OVERRIDE { return dmUsage(); }
 
-	bool isWanted(uint32_t *ivl_out);
+	bool isWanted(uint32_t *ivl_out, uint32_t *batch_out = NULL);
 	void postReport(uint64_t ts, const uint8_t *report, uint32_t len);
 protected:
 	virtual int dmSlot() { return 0; }
@@ -1877,6 +1982,8 @@ private:
 	IOLock     *fLock;
 	IOHIDEvent *fLast;
 	uint32_t    fClients, fInterval, fIntervalSet;
+	uint32_t    fBatchInterval, fMaxFIFOEvents;
+	uint64_t    fLastTs;
 	uint64_t    fEvents;
 };
 OSDefineMetaClassAndStructors(SweetHIDDeviceMotionBase, IOHIDEventService);
@@ -1967,6 +2074,18 @@ SweetHIDDeviceMotionBase::setProperties(OSObject *properties)
 			fInterval = n->unsigned32BitValue();
 			fIntervalSet = 1;
 			wake = true;
+		} else if (n && key->isEqualTo(kIOHIDBatchIntervalKey)) {
+			uint32_t nb = n->unsigned32BitValue();
+			if (nb != fBatchInterval) {
+				fBatchInterval = nb;
+				wake = true;
+			}
+		} else if (n && key->isEqualTo(kIOHIDSensorPropertyMaxFIFOEventsKey)) {
+			uint32_t nf = n->unsigned32BitValue();
+			if (nf != fMaxFIFOEvents) {
+				fMaxFIFOEvents = nf;
+				wake = true;
+			}
 		}
 		if (n && (key->isEqualTo(kIOHIDReportIntervalKey) || key->isEqualTo(kIOHIDBatchIntervalKey) ||
 		    key->isEqualTo(kIOHIDSensorPropertySampleIntervalKey) ||
@@ -1996,16 +2115,22 @@ SweetHIDDeviceMotionBase::copyEvent(IOHIDEventType type, IOHIDEvent *matching __
 }
 
 bool
-SweetHIDDeviceMotionBase::isWanted(uint32_t *ivl_out)
+SweetHIDDeviceMotionBase::isWanted(uint32_t *ivl_out, uint32_t *batch_out)
 {
 	bool on = false;
 	uint32_t ivl = 20000u;
+	uint32_t bus = 0;
 	IOLockLock(fLock);
 	if (fClients > 0) {
 		if (fIntervalSet) {
 			on = (fInterval != 0);
 			if (on) {
 				ivl = fInterval;
+				bus = fBatchInterval;
+				if (bus == 0 && fMaxFIFOEvents > 0 && ivl > 0) {
+					uint64_t est = (uint64_t)fMaxFIFOEvents * (uint64_t)ivl;
+					bus = (est > 10000000ULL) ? 10000000u : (uint32_t)est;
+				}
 			}
 		} else {
 			on = false;
@@ -2015,12 +2140,23 @@ SweetHIDDeviceMotionBase::isWanted(uint32_t *ivl_out)
 	if (on && ivl_out) {
 		*ivl_out = ivl;
 	}
+	if (on && batch_out) {
+		*batch_out = bus;
+	}
 	return on;
 }
 
 void
 SweetHIDDeviceMotionBase::postReport(uint64_t ts, const uint8_t *report, uint32_t len)
 {
+	uint64_t now = mach_absolute_time();
+	IOLockLock(fLock);
+	if (fLastTs != 0 && ts < fLastTs && fLastTs <= now) {
+		OSIncrementAtomic64((volatile SInt64 *)&gSweetSpuStats.ts_nonmono);
+		ts = fLastTs;
+	}
+	fLastTs = ts;
+	IOLockUnlock(fLock);
 	IOHIDEvent *ev = IOHIDEvent::vendorDefinedEvent(ts, kHIDPage_AppleVendorMotion, dmUsage(), 0,
 	    const_cast<UInt8 *>(report), len, 0);
 	if (!ev) {
@@ -2037,31 +2173,149 @@ SweetHIDDeviceMotionBase::postReport(uint64_t ts, const uint8_t *report, uint32_
 }
 
 extern "C" int
-sweet_hid_devmotion_want(uint32_t *interval_us_out)
+sweet_hid_devmotion_want_ex(uint32_t *interval_us_out, uint32_t *batch_us_out)
 {
 	int mask = 0;
 	uint32_t best = 0;
+	uint32_t best_batch = 0;
+	bool any_unbatched = false;
 	for (int i = 0; i < 2; i++) {
-		uint32_t ivl = 20000u;
-		if (gSweetDM[i] && gSweetDM[i]->isWanted(&ivl)) {
+		uint32_t ivl = 20000u, bus = 0;
+		if (gSweetDM[i] && gSweetDM[i]->isWanted(&ivl, &bus)) {
 			mask |= (1 << i);
 			if (best == 0 || ivl < best) {
 				best = ivl;
+			}
+			if (bus == 0) {
+				any_unbatched = true;
+			} else if (best_batch == 0 || bus < best_batch) {
+				best_batch = bus;
 			}
 		}
 	}
 	if (interval_us_out) {
 		*interval_us_out = best ? best : 20000u;
 	}
+	if (batch_us_out) {
+		*batch_us_out = any_unbatched ? 0u : best_batch;
+	}
 	return mask;
+}
+
+extern "C" int
+sweet_hid_devmotion_want(uint32_t *interval_us_out)
+{
+	return sweet_hid_devmotion_want_ex(interval_us_out, NULL);
 }
 
 extern "C" void
 sweet_hid_devmotion_post(uint64_t ts, const uint8_t *report, uint32_t len)
 {
+	uint64_t abs_ts = sweet_qtimer_to_abstime(ts);
 	for (int i = 0; i < 2; i++) {
 		if (gSweetDM[i] && gSweetDM[i]->isWanted(NULL)) {
-			gSweetDM[i]->postReport(ts, report, len);
+			gSweetDM[i]->postReport(abs_ts, report, len);
 		}
 	}
+}
+
+/* ---- SEN-05: AppleSPUTimesync IOService (iOS 16.7 SBWakeLogger / AppleSPULib timesync bridge) ---- */
+
+class AppleSPUTimesync : public IOService {
+	OSDeclareDefaultStructors(AppleSPUTimesync);
+public:
+	using IOService::copyProperty;
+	virtual bool start(IOService *provider) APPLE_KEXT_OVERRIDE;
+	virtual OSPtr<OSObject> copyProperty(const char *aKey) const APPLE_KEXT_OVERRIDE;
+	virtual OSPtr<OSObject> copyProperty(const OSSymbol *aKey) const APPLE_KEXT_OVERRIDE;
+	virtual OSPtr<OSObject> copyProperty(const OSString *aKey) const APPLE_KEXT_OVERRIDE;
+private:
+	OSPtr<OSObject> copyTimesyncDict(void) const;
+};
+OSDefineMetaClassAndStructors(AppleSPUTimesync, IOService);
+
+bool
+AppleSPUTimesync::start(IOService *provider)
+{
+	if (!IOService::start(provider)) {
+		return false;
+	}
+	registerService();
+	IOLog("SWEET SPU: AppleSPUTimesync registered\n");
+	return true;
+}
+
+OSPtr<OSObject>
+AppleSPUTimesync::copyTimesyncDict(void) const
+{
+	clock_sec_t sec = 0;
+	clock_nsec_t nsec = 0;
+	uint64_t ap1 = 0, ap2 = 0, cont = 0;
+
+	for (int attempt = 0; attempt < 4; attempt++) {
+		ap1 = mach_absolute_time();
+		cont = mach_continuous_time();
+		clock_get_calendar_nanotime(&sec, &nsec);
+		ap2 = mach_absolute_time();
+		if (ap2 >= ap1 && (ap2 - ap1) < 1000ULL) {
+			break;
+		}
+	}
+	if (cont < ap1) {
+		cont = ap1;
+	}
+	uint64_t ap_ns = 0, ap_cont_ns = 0;
+	absolutetime_to_nanoseconds(ap1, &ap_ns);
+	absolutetime_to_nanoseconds(cont, &ap_cont_ns);
+	uint64_t cal_ns = (uint64_t)sec * NSEC_PER_SEC + (uint64_t)nsec;
+
+	OSDictionary *dict = OSDictionary::withCapacity(4);
+	if (!dict) {
+		return NULL;
+	}
+	const char *keys[4] = { "ap", "ap-cont", "spu", "calendar" };
+	uint64_t vals[4] = { ap_ns, ap_cont_ns, ap_cont_ns, cal_ns };
+	for (int i = 0; i < 4; i++) {
+		OSNumber *n = OSNumber::withNumber((unsigned long long)vals[i], 64);
+		if (n) {
+			dict->setObject(keys[i], n);
+			n->release();
+		}
+	}
+	uint64_t r = OSIncrementAtomic64((volatile SInt64 *)&gSweetSpuStats.timesync_reads) + 1;
+	if (r <= 5) {
+		char who[32] = "?";
+		proc_selfname(who, sizeof(who));
+		IOLog("SWEET SPU: AppleSPUTimesync read #%llu by pid %d (%s): ap=%llu ap-cont=%llu cal=%llu\n",
+		    (unsigned long long)r, proc_selfpid(), who,
+		    (unsigned long long)ap_ns, (unsigned long long)ap_cont_ns, (unsigned long long)cal_ns);
+	}
+	return dict;
+}
+
+OSPtr<OSObject>
+AppleSPUTimesync::copyProperty(const char *aKey) const
+{
+	if (aKey && strcmp(aKey, "timesync") == 0) {
+		return copyTimesyncDict();
+	}
+	return IOService::copyProperty(aKey);
+}
+
+OSPtr<OSObject>
+AppleSPUTimesync::copyProperty(const OSSymbol *aKey) const
+{
+	if (aKey && aKey->isEqualTo("timesync")) {
+		return copyTimesyncDict();
+	}
+	return IOService::copyProperty(aKey);
+}
+
+OSPtr<OSObject>
+AppleSPUTimesync::copyProperty(const OSString *aKey) const
+{
+	if (aKey && aKey->isEqualTo("timesync")) {
+		return copyTimesyncDict();
+	}
+	return IOService::copyProperty(aKey);
 }

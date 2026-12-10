@@ -32,6 +32,7 @@ extern int redwood_qrtr_send(uint32_t type, uint32_t from_port, uint32_t to_node
 extern bool redwood_qrtr_server(uint32_t service, uint32_t instance, uint32_t *node, uint32_t *port, uint32_t *version);
 extern bool redwood_qrtr_connected(uint32_t *peer_node);
 extern void redwood_qrtr_del_client(uint32_t port);
+extern volatile int sweet_display_off;
 
 void sweet_sensors_init(void);
 void sweet_sensors_wake(void);
@@ -75,6 +76,7 @@ bool sweet_sensors_qrtr_deliver(uint32_t from_node, uint32_t from_port, uint32_t
 
 #define SNS_PROC_APSS           1u
 #define SNS_DELIVERY_WAKEUP     0u
+#define SNS_DELIVERY_NO_WAKEUP  1u
 
 #define SNS_ATTR_STREAM_TYPE    16
 #define SNS_STREAM_ON_CHANGE    1
@@ -125,6 +127,7 @@ struct sns_stream {
 	bool have_stream_type, have_attrs;
 	bool active, orient_only;
 	int64_t hz_mhz;
+	uint32_t batch_us, delivery;
 	uint64_t samples, last_data_ms;
 	int last_error;
 };
@@ -138,6 +141,7 @@ static int ss_gyro_deg = 1;     /* 1510: default deg/s for CoreMotion */
 static int ss_cal_mask = 3;     /* 1510: bit 0 mag_cal, bit 1 gyro_cal */
 static int ss_devmotion_en = 1; /* 1511: synthesize {0xff0c,4/8} from live gyro+accel+mag */
 static int ss_mag_zflip = 1;    /* 1511: negate LIS2MDL Z-axis for right-handed NWU */
+static int ss_spu_en = 1;       /* SEN-05: 1 = ADSP SEE FIFO batching + NO_WAKEUP delivery */
 struct sns_cal_state {
 	int64_t bias_milli[3];
 	int status;
@@ -164,7 +168,8 @@ static struct {
 	uint64_t orient_cand_ts;
 	bool orient_clients_seen;
 	uint64_t total_posted, orient_posted, errors;
-	uint32_t resets;
+	uint64_t qrtr_rx, events_rx, flush_events;
+	uint32_t resets, batch_fallbacks;
 } ss;
 
 static uint64_t
@@ -275,25 +280,62 @@ SYSCTL_PROC(_kern, OID_AUTO, sweet_mag_zflip, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG
     sysctl_mag_zflip, "I", "redfin 1511: 1 = negate LIS2MDL Z axis for right-handed frame (default 1)");
 
 static int
+sysctl_sweet_spu SYSCTL_HANDLER_ARGS
+{
+#pragma unused(oidp, arg1, arg2)
+	int v = ss_spu_en, changed = 0;
+	int e = sysctl_io_number(req, v, sizeof(v), &v, &changed);
+	if (e == 0 && changed) {
+		if (proc_suser(req->p) != 0) {
+			return EPERM;
+		}
+		ss_spu_en = v ? 1 : 0;
+		sweet_sensors_wake();
+	}
+	return e;
+}
+SYSCTL_PROC(_kern, OID_AUTO, sweet_spu, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0,
+    sysctl_sweet_spu, "I", "SEN-05: 1 = ADSP SEE FIFO batching + SNS_DELIVERY_NO_WAKEUP (default 1), 0 = legacy");
+
+static int
 sysctl_sns_stats SYSCTL_HANDLER_ARGS
 {
 #pragma unused(oidp, arg1, arg2)
-	char buf[512];
+	char buf[768];
+	struct sweet_spu_stats spu;
+	sweet_spu_get_stats(&spu);
 	int at = snprintf(buf, sizeof(buf), "online %d posted %llu orient %llu drops %u resets %u |",
 	    ss_ready_cnt, (unsigned long long)ss.total_posted, (unsigned long long)ss.orient_posted,
 	    ss.rx_drops, ss.resets);
-	for (unsigned i = 0; i < SNS_NSENSORS && at < (int)sizeof(buf) - 96; i++) {
-		at += snprintf(buf + at, sizeof(buf) - (size_t)at, " %s=%s:%llu",
-		    sns_kinds[i].alias, ss.st[i].active ? "on" : "off",
-		    (unsigned long long)ss.st[i].samples);
+	for (unsigned i = 0; i < SNS_NSENSORS && at < (int)sizeof(buf) - 240; i++) {
+		if (ss.st[i].active && (ss.st[i].batch_us > 0 || ss.st[i].delivery == SNS_DELIVERY_NO_WAKEUP)) {
+			at += snprintf(buf + at, sizeof(buf) - (size_t)at, " %s=on(%ums,%s):%llu",
+			    sns_kinds[i].alias, ss.st[i].batch_us / 1000u,
+			    ss.st[i].delivery == SNS_DELIVERY_NO_WAKEUP ? "nw" : "wk",
+			    (unsigned long long)ss.st[i].samples);
+		} else {
+			at += snprintf(buf + at, sizeof(buf) - (size_t)at, " %s=%s:%llu",
+			    sns_kinds[i].alias, ss.st[i].active ? "on" : "off",
+			    (unsigned long long)ss.st[i].samples);
+		}
 	}
-	if (at < (int)sizeof(buf) - 160) {
+	if (at < (int)sizeof(buf) - 180) {
 		at += snprintf(buf + at, sizeof(buf) - (size_t)at,
 		    " | zf=%d dm=%d:%llu hdg=%d fit=%u bias=(%lld,%lld,%lld)",
 		    ss_mag_zflip, ss_devmotion_en, (unsigned long long)ss.dm_posted, (int)(ss.last_hdg_mdeg / 1000),
 		    ss.mag_fit_n,
 		    (long long)(ss.mag_bias_m[0] / 1000), (long long)(ss.mag_bias_m[1] / 1000),
 		    (long long)(ss.mag_bias_m[2] / 1000));
+	}
+	if (at < (int)sizeof(buf) - 120) {
+		at += snprintf(buf + at, sizeof(buf) - (size_t)at,
+		    " | spu=%d qrtr=%llu ev=%llu fl=%llu bfb=%u tsync=%llu ts=%llu/%llu nm=%llu lag=%llu/%lluus slp=%lluus",
+		    ss_spu_en, (unsigned long long)ss.qrtr_rx, (unsigned long long)ss.events_rx, (unsigned long long)ss.flush_events,
+		    ss.batch_fallbacks, (unsigned long long)spu.timesync_reads,
+		    (unsigned long long)spu.ts_hw_ok, (unsigned long long)spu.ts_fallback,
+		    (unsigned long long)spu.ts_nonmono,
+		    (unsigned long long)spu.ts_last_lag_us, (unsigned long long)spu.ts_max_lag_us,
+		    (unsigned long long)spu.ts_last_sleep_us);
 	}
 	return SYSCTL_OUT(req, buf, (size_t)at + 1);
 }
@@ -496,16 +538,42 @@ pb_f32_bits(const struct pb_field *f, uint32_t *out, int count, int max)
 
 /* ---- QMI + SNS encode/decode ---- */
 
+struct sns_batch_cfg {
+	uint32_t batch_period_us;
+	uint32_t flush_period_us;
+	bool flush_only;
+	bool max_batch;
+	uint32_t delivery;
+};
+
 static size_t
 sns_build_qmi_req(uint8_t *out, size_t cap, uint16_t txn, const struct sns_suid *suid,
-    uint32_t msg_id, const uint8_t *pl, size_t plen)
+    uint32_t msg_id, const uint8_t *pl, size_t plen, const struct sns_batch_cfg *bcfg)
 {
-	uint8_t scb[16], rqb[1024], pb[1060];
-	struct pb_buf sc, rq, w;
+	uint8_t scb[16], bsb[40], rqb[1024], pb[1060];
+	struct pb_buf sc, bs, rq, w;
+	uint32_t delivery = bcfg ? bcfg->delivery : SNS_DELIVERY_WAKEUP;
 	pb_init(&sc, scb, sizeof(scb));
 	pb_varint(&sc, 1, SNS_PROC_APSS);
-	pb_varint(&sc, 2, SNS_DELIVERY_WAKEUP);
+	pb_varint(&sc, 2, delivery);
 	pb_init(&rq, rqb, sizeof(rqb));
+	if (bcfg && (bcfg->batch_period_us > 0 || bcfg->flush_period_us > 0 ||
+	    bcfg->flush_only || bcfg->max_batch)) {
+		pb_init(&bs, bsb, sizeof(bsb));
+		pb_varint(&bs, 1, bcfg->batch_period_us);
+		if (bcfg->flush_period_us > bcfg->batch_period_us) {
+			pb_varint(&bs, 2, bcfg->flush_period_us);
+		}
+		if (bcfg->flush_only) {
+			pb_varint(&bs, 3, 1);
+		}
+		if (bcfg->max_batch) {
+			pb_varint(&bs, 4, 1);
+		}
+		if (!bs.err) {
+			pb_bytes(&rq, 1, bsb, bs.n);
+		}
+	}
 	if (plen) {
 		pb_bytes(&rq, 2, pl, plen);
 	}
@@ -1082,7 +1150,8 @@ sns_post_sample(struct sns_stream *s, uint32_t msg_id, uint64_t ts, const uint8_
 					gm[i] = sweet_f32_to_milli(v[i]);
 				}
 				ss.have_gyro = true;
-				sns_gyro_integrate(gm[0], gm[1], gm[2], ss_now_ms());
+				uint64_t g_ms = ts ? (ts / (TICKS_PER_S / 1000ULL)) : ss_now_ms();
+				sns_gyro_integrate(gm[0], gm[1], gm[2], g_ms);
 			}
 		}
 	}
@@ -1090,23 +1159,24 @@ sns_post_sample(struct sns_stream *s, uint32_t msg_id, uint64_t ts, const uint8_
 	(void)nv;
 	s->samples++;
 	s->last_data_ms = ss_now_ms();
-	uint64_t use_ts = ts ? ts : mach_absolute_time();
+	/* Raw 19.2 MHz QTimer ticks (continuous domain); 0 lets SweetHID stamp mach_absolute_time. */
+	uint64_t orient_ts = ts ? ts : mach_continuous_time();
 
 	if (!(s->orient_only && msg_id != 10u)) {
 		struct sweet_motion_sample m;
 		memset(&m, 0, sizeof(m));
 		m.type = s->k->motion_type;
 		m.flags = ((uint32_t)status & 3u) | extra_flags;
-		m.ts_mach = use_ts;
+		m.ts_mach = ts;
 		memcpy(m.v, v, sizeof(m.v));
 		if (sweet_hid_sensor(&m) == 0) {
 			ss.total_posted++;
 		}
 	}
 	if (s->k->motion_index == SWEET_SENSOR_ACCEL) {
-		sns_orient_filter(use_ts, v);
+		sns_orient_filter(orient_ts, v);
 	} else if (s->k->motion_index == SWEET_SENSOR_COMPASS) {
-		sns_emit_devmotion(use_ts);
+		sns_emit_devmotion(ts);
 	}
 }
 
@@ -1229,7 +1299,11 @@ sns_ev_cb(struct sns_stream *s, const struct sns_suid *suid, uint32_t msg_id,
 		ss.errors++;
 		return;
 	}
-	if (msg_id == SNS_MSG_FLUSH_EVENT || msg_id == SNS_MSG_PHYS_CFG_EVENT) {
+	if (msg_id == SNS_MSG_FLUSH_EVENT) {
+		ss.flush_events++;
+		return;
+	}
+	if (msg_id == SNS_MSG_PHYS_CFG_EVENT) {
 		return;
 	}
 	if (msg_id == SNS_MSG_CAL_EVENT && s->k->motion_index < 0) {
@@ -1298,6 +1372,7 @@ sns_handle_qmi(struct sns_stream *s, const uint8_t *d, size_t n)
 				eplen = g.len;
 			}
 		}
+		ss.events_rx++;
 		sns_ev_cb(s, &suid, msg_id, ts, ep ? ep : (const uint8_t *)"", eplen);
 	}
 }
@@ -1333,6 +1408,7 @@ sweet_sensors_qrtr_deliver(uint32_t from_node __unused, uint32_t from_port __unu
 	}
 	ss.rx_tail = it;
 	ss.rx_bytes += length;
+	ss.qrtr_rx++;
 	wakeup(&ss.chan);
 	lck_mtx_unlock(&ss_mtx);
 	return true;
@@ -1395,12 +1471,13 @@ ss_drain(int wait_idx, uint16_t wait_txn, bool *got_resp)
 }
 
 static int
-ss_request(struct sns_stream *s, uint32_t msg_id, const uint8_t *pl, size_t plen)
+ss_request_ex(struct sns_stream *s, uint32_t msg_id, const uint8_t *pl, size_t plen,
+    const struct sns_batch_cfg *bcfg)
 {
 	uint8_t qmi[1100];
 	uint16_t txn = s->txn++;
 	const struct sns_suid *dst = (msg_id == SNS_MSG_SUID_REQ) ? &sns_suid_lookup : &s->suid;
-	size_t ql = sns_build_qmi_req(qmi, sizeof(qmi), txn, dst, msg_id, pl, plen);
+	size_t ql = sns_build_qmi_req(qmi, sizeof(qmi), txn, dst, msg_id, pl, plen, bcfg);
 	if (!ql) {
 		return -1;
 	}
@@ -1431,6 +1508,12 @@ ss_request(struct sns_stream *s, uint32_t msg_id, const uint8_t *pl, size_t plen
 			(void)clear_wait(current_thread(), THREAD_AWAKENED);
 		}
 	}
+}
+
+static int
+ss_request(struct sns_stream *s, uint32_t msg_id, const uint8_t *pl, size_t plen)
+{
+	return ss_request_ex(s, msg_id, pl, plen, NULL);
 }
 
 static int
@@ -1508,12 +1591,29 @@ ss_setup_sensor(struct sns_stream *s, unsigned idx, uint32_t node, uint32_t port
 }
 
 static int
-ss_start_sensor(struct sns_stream *s, int64_t hz_mhz)
+ss_start_sensor(struct sns_stream *s, int64_t hz_mhz, const struct sns_batch_cfg *bcfg)
 {
 	bool on_change = s->k->on_change || (s->have_stream_type && s->stream_type == SNS_STREAM_ON_CHANGE);
+	struct sns_batch_cfg eff;
+	memset(&eff, 0, sizeof(eff));
+	if (bcfg) {
+		eff = *bcfg;
+	} else {
+		eff.delivery = SNS_DELIVERY_WAKEUP;
+	}
 	if (on_change) {
-		if (ss_request(s, SNS_MSG_ONCHANGE_CONFIG, NULL, 0) != 0) {
-			return -1;
+		if (ss_request_ex(s, SNS_MSG_ONCHANGE_CONFIG, NULL, 0, &eff) != 0) {
+			if (eff.batch_period_us > 0 || eff.delivery != SNS_DELIVERY_WAKEUP) {
+				ss.batch_fallbacks++;
+				SNS_SAY("%s batch/nw rejected, falling back to legacy\n", s->k->alias);
+				memset(&eff, 0, sizeof(eff));
+				eff.delivery = SNS_DELIVERY_WAKEUP;
+				if (ss_request_ex(s, SNS_MSG_ONCHANGE_CONFIG, NULL, 0, &eff) != 0) {
+					return -1;
+				}
+			} else {
+				return -1;
+			}
 		}
 		s->hz_mhz = 0;
 	} else {
@@ -1524,12 +1624,28 @@ ss_start_sensor(struct sns_stream *s, int64_t hz_mhz)
 		struct pb_buf w;
 		pb_init(&w, pl, sizeof(pl));
 		pb_fixed32(&w, 1, sweet_milli_to_f32(hz_mhz));
-		if (w.err || ss_request(s, SNS_MSG_SENSOR_CONFIG, pl, w.n) != 0) {
+		if (w.err) {
 			return -1;
+		}
+		if (ss_request_ex(s, SNS_MSG_SENSOR_CONFIG, pl, w.n, &eff) != 0) {
+			if (eff.batch_period_us > 0 || eff.delivery != SNS_DELIVERY_WAKEUP) {
+				ss.batch_fallbacks++;
+				SNS_SAY("%s batch/nw (%u us) rejected, falling back to legacy\n",
+				    s->k->alias, eff.batch_period_us);
+				memset(&eff, 0, sizeof(eff));
+				eff.delivery = SNS_DELIVERY_WAKEUP;
+				if (ss_request_ex(s, SNS_MSG_SENSOR_CONFIG, pl, w.n, &eff) != 0) {
+					return -1;
+				}
+			} else {
+				return -1;
+			}
 		}
 		s->hz_mhz = hz_mhz;
 	}
 	s->active = true;
+	s->batch_us = eff.batch_period_us;
+	s->delivery = eff.delivery;
 	s->last_data_ms = ss_now_ms();
 	return 0;
 }
@@ -1541,6 +1657,8 @@ ss_stop_sensor(struct sns_stream *s)
 		return 0;
 	}
 	s->active = false;
+	s->batch_us = 0;
+	s->delivery = SNS_DELIVERY_WAKEUP;
 	return ss_request(s, SNS_MSG_DISABLE, NULL, 0);
 }
 
@@ -1548,11 +1666,13 @@ static int
 ss_apply_demand(void)
 {
 	struct sweet_motion_want w;
+	struct sweet_motion_batch b;
 	sweet_hid_sensor_want(&w);
+	sweet_hid_sensor_batch(&b);
 	bool orient_want = (w.present & (1u << SWEET_SENSOR_ORIENT)) != 0 &&
 	    w.clients[SWEET_SENSOR_ORIENT] > 0;
-	uint32_t dm_ivl = 20000u;
-	bool dm_want = ss_devmotion_en && (sweet_hid_devmotion_want(&dm_ivl) != 0);
+	uint32_t dm_ivl = 20000u, dm_batch_us = 0;
+	bool dm_want = ss_devmotion_en && (sweet_hid_devmotion_want_ex(&dm_ivl, &dm_batch_us) != 0);
 	if (orient_want && !ss.orient_clients_seen) {
 		ss.orient_cur = ss.orient_cand = 0;
 	}
@@ -1595,15 +1715,71 @@ ss_apply_demand(void)
 			hz_mhz = 15000; /* 15 Hz */
 		}
 		s->orient_only = orient_only;
+
+		struct sns_batch_cfg bcfg;
+		memset(&bcfg, 0, sizeof(bcfg));
+		bcfg.delivery = SNS_DELIVERY_WAKEUP;
+		if (on && ss_spu_en) {
+			uint32_t bus = b.batch_us[idx];
+			if (!s->k->on_change && hz_mhz > 0) {
+				if (bus == 0 && b.max_fifo[idx] > 0) {
+					uint64_t est = ((uint64_t)b.max_fifo[idx] * 1000000000ULL) / (uint64_t)hz_mhz;
+					if (est > 10000000ULL) {
+						est = 10000000ULL;
+					}
+					bus = (uint32_t)est;
+				}
+				if (dm_want && dm_batch_us > 0 &&
+				    (idx == SWEET_SENSOR_ACCEL || idx == SWEET_SENSOR_GYRO || idx == SWEET_SENSOR_COMPASS)) {
+					if (bus == 0 || dm_batch_us < bus) {
+						bus = dm_batch_us;
+					}
+				}
+				if (orient_only && bus < 200000u) {
+					bus = 200000u; /* 200 ms FIFO batching for background orientation */
+				}
+				if (sweet_display_off && idx != SWEET_SENSOR_PROX) {
+					bcfg.delivery = SNS_DELIVERY_NO_WAKEUP;
+					if (bus < 1000000u) {
+						bus = 1000000u;
+					}
+				} else if (bus >= 100000u && idx != SWEET_SENSOR_PROX) {
+					bcfg.delivery = SNS_DELIVERY_NO_WAKEUP;
+				}
+				uint64_t sp_us = 1000000000ULL / (uint64_t)hz_mhz;
+				if (bus <= sp_us) {
+					bus = 0; /* batch_period <= sample_period cannot group samples */
+				}
+				if (bus > 10000000u) {
+					bus = 10000000u;
+				}
+				if (bus > 0) {
+					bcfg.batch_period_us = bus;
+				}
+			} else if (idx != SWEET_SENSOR_PROX) {
+				if (sweet_display_off) {
+					bcfg.delivery = SNS_DELIVERY_NO_WAKEUP;
+				}
+				if (bus > 0) {
+					if (bus > 10000000u) {
+						bus = 10000000u;
+					}
+					bcfg.batch_period_us = bus;
+				}
+			}
+		}
+
 		bool need_reconf = false;
 		if (on && !s->active) {
 			need_reconf = true;
 		} else if (on && !s->k->on_change && s->hz_mhz > 0 &&
 		    (hz_mhz < s->hz_mhz * 9 / 10 || hz_mhz > s->hz_mhz * 11 / 10)) {
 			need_reconf = true;
+		} else if (on && (bcfg.batch_period_us != s->batch_us || bcfg.delivery != s->delivery)) {
+			need_reconf = true;
 		}
 		if (need_reconf) {
-			if (ss_start_sensor(s, hz_mhz) != 0) {
+			if (ss_start_sensor(s, hz_mhz, &bcfg) != 0) {
 				return -1;
 			}
 		} else if (!on && s->active) {
@@ -1623,8 +1799,11 @@ ss_apply_demand(void)
 			continue;
 		}
 		bool want_cal = (ss_cal_mask & cals[c].bit) != 0 && ss.st[cals[c].phys_idx].active;
-		if (want_cal && !cs->active) {
-			(void)ss_start_sensor(cs, 0);
+		struct sns_batch_cfg cbcfg;
+		memset(&cbcfg, 0, sizeof(cbcfg));
+		cbcfg.delivery = ss_spu_en ? SNS_DELIVERY_NO_WAKEUP : SNS_DELIVERY_WAKEUP;
+		if (want_cal && (!cs->active || cs->delivery != cbcfg.delivery)) {
+			(void)ss_start_sensor(cs, 0, &cbcfg);
 		} else if (!want_cal && cs->active) {
 			(void)ss_stop_sensor(cs);
 		}
@@ -1749,9 +1928,14 @@ ss_thread(__unused void *param, __unused wait_result_t wr)
 			bool stale = false;
 			for (unsigned i = 0; i < SNS_NSENSORS; i++) {
 				if (ss.st[i].node && ss.st[i].active && !ss.st[i].k->on_change && ss.st[i].hz_mhz > 0) {
+					if (ss.st[i].delivery == SNS_DELIVERY_NO_WAKEUP && sweet_display_off) {
+						continue; /* ADSP buffers in FIFO while display is off */
+					}
 					any_stream = true;
-					if (now - ss.st[i].last_data_ms > 15000ULL) {
-						SNS_SAY("%s stale (>15s), restarting SEE client\n", ss.st[i].k->alias);
+					uint64_t stale_ms = 15000ULL + ((uint64_t)ss.st[i].batch_us / 500ULL);
+					if (now - ss.st[i].last_data_ms > stale_ms) {
+						SNS_SAY("%s stale (>%llus), restarting SEE client\n",
+						    ss.st[i].k->alias, (unsigned long long)(stale_ms / 1000ULL));
 						stale = true;
 						break;
 					}
