@@ -2575,12 +2575,67 @@ static uint32_t sweet_fb_swaps_logged;
  * shows the latest frame every fFlushTicks ticks (boot-arg sweetfb_hz,
  * default 10 Hz).
  */
+/*
+ * GPU-23: kern.sweet_fb_recdiff N (default 0) logs the next N swaps' changed 32-bit words against the previous swap
+ * ("SWEET FBREC: +0xOFF old>new", words 0x50 (swap id) and 0x104 left out), to find which field carries the EDR factor
+ * QuartzCore hands the display while CoreBrightness boosts the panel for HDR. Each swap counts, logged or not.
+ */
+extern "C" {
+uint32_t sweet_fb_recdiff = 0;
+}
+static uint32_t sweet_fb_recprev[SWEET_FB_SWAP_REC_SIZE / 4];
+static bool sweet_fb_rechave;
+
+static void
+sweet_fb_recdiff_log(const uint8_t *rec)
+{
+	uint32_t left = __atomic_load_n(&sweet_fb_recdiff, __ATOMIC_RELAXED);
+	if (left == 0 || !__atomic_compare_exchange_n(&sweet_fb_recdiff, &left, left - 1, false, __ATOMIC_RELAXED, __ATOMIC_RELAXED)) {
+		return;
+	}
+	char line[240];
+	size_t at = (size_t)snprintf(line, sizeof(line), "SWEET FBREC: swap %u:", get32(rec, 0x50));
+	uint32_t n = 0;
+	for (uint32_t o = 0; o + 4 <= SWEET_FB_SWAP_REC_SIZE; o += 4) {
+		uint32_t v = get32(rec, o);
+		if (sweet_fb_rechave && v != sweet_fb_recprev[o / 4] && o != 0x50 && o != 0x104) {
+			if (at + 32 < sizeof(line)) {
+				at += (size_t)snprintf(line + at, sizeof(line) - at, " +%#x %#x>%#x", o, sweet_fb_recprev[o / 4], v);
+			}
+			n++;
+		}
+		sweet_fb_recprev[o / 4] = v;
+	}
+	if (!sweet_fb_rechave) {
+		/* the first one: its non-zero words, so the fields that never change are known too */
+		for (uint32_t o = 0; o + 4 <= SWEET_FB_SWAP_REC_SIZE; o += 4) {
+			uint32_t v = get32(rec, o);
+			if (v != 0 && at + 24 < sizeof(line)) {
+				at += (size_t)snprintf(line + at, sizeof(line) - at, " %#x=%#x", o, v);
+			} else if (v != 0 && at + 2 < sizeof(line)) {
+				IOLog("%s\n", line);
+				at = (size_t)snprintf(line, sizeof(line), "SWEET FBREC: (cont)");
+				at += (size_t)snprintf(line + at, sizeof(line) - at, " %#x=%#x", o, v);
+			}
+		}
+		sweet_fb_rechave = true;
+		IOLog("%s\n", line);
+		return;
+	}
+	if (n != 0) {
+		IOLog("%s%s\n", line, at + 32 >= sizeof(line) ? " ..." : "");
+	}
+}
+
 void
 AppleCLCD::swap(const uint8_t *rec)
 {
 	uint64_t now = mach_absolute_time();
 	uint32_t fence = sweet_gpu_fence_submitted();   /* 0949: CA's rendering of this frame is at or before it */
 	SWEET_TRACE_START(SWT_SWAP, get32(rec, 0x50), fence, get32(rec, 0x104), 0);      /* 0994 */
+	if (__improbable(sweet_fb_recdiff != 0)) {
+		sweet_fb_recdiff_log(rec);      /* GPU-23: which swap-record words change (EDR factor hunt) */
+	}
 	if (__improbable(sweet_scan_auto_armed)) {
 		sweet_scan_auto(this, rec);     /* 1046: before this frame's sweet_scan_live() check, so it already counts */
 	}

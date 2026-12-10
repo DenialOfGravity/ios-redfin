@@ -3911,6 +3911,9 @@ SYSCTL_UINT(_kern, OID_AUTO, sweet_touch_trace, CTLFLAG_RW | CTLFLAG_LOCKED, &sw
  */
 extern uint32_t sweet_cm_trace, sweet_cm;
 extern void sweet_cm_ctl(uint32_t what);
+extern uint32_t sweet_fb_recdiff;
+SYSCTL_UINT(_kern, OID_AUTO, sweet_fb_recdiff, CTLFLAG_RW | CTLFLAG_LOCKED, &sweet_fb_recdiff, 0,
+    "GPU-23: log the next N swaps' changed swap-record words (SWEET FBREC; EDR factor hunt), default 0");
 
 static int
 sysctl_sweet_cm_trace SYSCTL_HANDLER_ARGS

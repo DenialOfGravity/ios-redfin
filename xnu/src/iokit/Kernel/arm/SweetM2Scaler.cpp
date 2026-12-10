@@ -160,6 +160,7 @@ void proc_selfname(char *buf, int size);
 #define FOURCC_2VUY             0x32767579u     /* '2vuy' (UYVY) */
 #define FOURCC_YUVS             0x79757673u     /* 'yuvs' (YUY2) */
 #define FOURCC_L008             0x4c303038u     /* 'L008' */
+#define FOURCC_W30R             0x77333072u     /* 'w30r' (BGR10_XR, 32 bits a pixel; GPU-23: raw copies/rotations only) */
 #define FOURCC_422V             0x34323276u     /* '422v' */
 #define FOURCC_422F             0x34323266u     /* '422f' */
 
@@ -423,6 +424,7 @@ struct m2_surf_geom {
 	bool     isRgb32;
 	bool     isNv12;
 	bool     isP010;
+	bool     isRaw32;       /* GPU-23: 'w30r', moved bit for bit (same-format 1:1 copy, flip or 90-degree turn) */
 	uint32_t unpackPattern; /* for VIG1 / WB2 */
 };
 
@@ -457,6 +459,18 @@ m2_get_geom(SweetSurface *s, struct m2_surf_geom *g)
 			g->unpackPattern = M2_UNPACK_ARGB;
 		}
 		return ((uint64_t)g->off0 + (uint64_t)g->stride0 * g->h0) <= g->memLen;
+	}
+	if (g->fmt == FOURCC_W30R) {
+		/* GPU-23: CoreAnimation turns its HDR ('CA Forward DM') frames 90 degrees through the scaler for a portrait
+		 * panel; refused here before, it fell back to a GPU pass every frame (931 refusals in one playback, rtr-0023) */
+		g->isRaw32 = true;
+		g->off0 = (s->planeCount > 0) ? s->planes[0].offset : s->offset;
+		g->stride0 = (s->planeCount > 0 && s->planes[0].bytesPerRow) ? s->planes[0].bytesPerRow : s->bytesPerRow;
+		if (g->stride0 == 0) {
+			g->stride0 = g->w * 4u;
+		}
+		g->h0 = g->h;
+		return g->stride0 >= g->w * 4u && ((uint64_t)g->off0 + (uint64_t)g->stride0 * g->h0) <= g->memLen;
 	}
 	if (g->fmt == FOURCC_420V || g->fmt == FOURCC_420F || g->fmt == FOURCC_X420 || g->fmt == FOURCC_XF20) {
 		if (s->planeCount < 2) {
@@ -1267,6 +1281,44 @@ m2_cpu_fallback(SweetSurface *src, const struct m2_surf_geom *sg,
 	/* Fast lossless 16-bit direct plane copy/scale/transpose for P010 -> P010 */
 	uint32_t sxi = (uint32_t)(srcX16 >> 16), syi = (uint32_t)(srcY16 >> 16);
 	uint32_t swi = (uint32_t)(srcW16 >> 16), shi = (uint32_t)(srcH16 >> 16);
+
+	/* GPU-23: 'w30r' -> 'w30r' moved bit for bit: 1:1 copy, flips, 90-degree turns (16x16 tiles); nothing else */
+	if (sg->isRaw32 || dg->isRaw32) {
+		bool exact = sg->isRaw32 && dg->isRaw32 && sg->fmt == dg->fmt && !alphaOvr &&
+		    (srcX16 & 0xffffULL) == 0 && (srcY16 & 0xffffULL) == 0 &&
+		    (srcW16 & 0xffffULL) == 0 && (srcH16 & 0xffffULL) == 0 &&
+		    ((rot90 && swi == dstH && shi == dstW) || (!rot90 && swi == dstW && shi == dstH)) &&
+		    sxi + swi <= sg->w && syi + shi <= sg->h;
+		if (!exact) {
+			__atomic_fetch_add(&m2_st.fb_fmt, 1, __ATOMIC_RELAXED);
+			return kIOReturnUnsupported;
+		}
+		const uint8_t *s0 = srcBase + sg->off0;
+		uint8_t *d0 = dstBase + dg->off0;
+		for (uint32_t ty = 0; ty < dstH; ty += 16u) {
+			uint32_t ey = ty + 16u < dstH ? ty + 16u : dstH;
+			for (uint32_t tx = 0; tx < dstW; tx += 16u) {
+				uint32_t ex = tx + 16u < dstW ? tx + 16u : dstW;
+				for (uint32_t dy = ty; dy < ey; dy++) {
+					uint32_t uy = flipV ? (dstH - 1u - dy) : dy;
+					uint32_t *drow = (uint32_t *)(d0 + (uint64_t)(dstY + dy) * dg->stride0) + dstX;
+					for (uint32_t dx = tx; dx < ex; dx++) {
+						uint32_t ux = flipH ? (dstW - 1u - dx) : dx;
+						uint32_t sx = rot90 ? sxi + uy : sxi + ux;
+						uint32_t sy = rot90 ? syi + (dstW - 1u - ux) : syi + uy;
+						drow[dx] = *((const uint32_t *)(s0 + (uint64_t)sy * sg->stride0) + sx);
+					}
+				}
+			}
+		}
+		m2_flush_surface_poc(dst);
+		__atomic_store_n(&dst->cohClean, 1, __ATOMIC_RELEASE);
+		uint64_t ns = 0;
+		absolutetime_to_nanoseconds(mach_absolute_time() - t0, &ns);
+		__atomic_fetch_add(&m2_st.cpu_calls, 1, __ATOMIC_RELAXED);
+		__atomic_fetch_add(&m2_st.cpu_us_total, ns / 1000ULL, __ATOMIC_RELAXED);
+		return kIOReturnSuccess;
+	}
 	if (sg->isP010 && dg->isP010 && sg->fmt == dg->fmt) {
 		const uint8_t *sy0 = srcBase + sg->off0;
 		uint8_t *dy0 = dstBase + dg->off0;
@@ -1855,7 +1907,8 @@ AppleM2ScalerCSCUserClient::externalMethod(uint32_t selector, IOExternalMethodAr
 			dstH = dg.h - dstY;
 		}
 
-		bool usedHw = m2_try_hw(src, &sg, dst, &dg, &req, srcX16, srcY16, srcW16, srcH16, dstX, dstY, dstW, dstH);
+		bool usedHw = !sg.isRaw32 && !dg.isRaw32 &&     /* GPU-23: 'w30r' is the processor's alone */
+		    m2_try_hw(src, &sg, dst, &dg, &req, srcX16, srcY16, srcW16, srcH16, dstX, dstY, dstW, dstH);
 		IOReturn rc = kIOReturnSuccess;
 		if (!usedHw) {
 			rc = m2_cpu_fallback(src, &sg, dst, &dg, &req, srcX16, srcY16, srcW16, srcH16, dstX, dstY, dstW, dstH);
