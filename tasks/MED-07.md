@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| State | doing |
+| State | done |
 | Owner | MED-07/pi |
 | Branch | `task/MED-07` (worktree `~/wt/MED-07`) |
 | Priority | tier 4 of 4 |
@@ -94,3 +94,4 @@ Conduct a **Phase 1 feasibility & ROI study** to measure the real CPU JPEG basel
   1. Zero hardware JPEG decode acceleration for Photos, Safari, or thumbnails — and publishing `AppleJPEGDriver` forces `CMPhoto` to attempt kernel decode (`sel 1`/`5`) and fail over to software on every image decode because no "encode-only" capability key exists.
   2. High kernel maintenance cost (~1,000+ lines across Titan/CPAS/CDM/SMMU bank + `cam_jpeg_enc` quant/Huffman/restart-marker plumbing + 88 B / 4096 B `AppleJPEGDriver` struct parity) for marginal gain on 12 MP JPEG still bursts only.
 - **Recommendation: NO-GO on Phase 2** (meets the brief's explicit stop/No-Go criterion; keep `AppleJPEG` NEON software path and close `MED-07`).
+- 2026-12-10 02:09 MED-07/pi [rtr-0025 (6606E940)]: Phase 1 research & Go/No-Go complete (NO-GO on Phase 2; closing): SM7250 cam_jpeg (0x0ac4e000/0x0ac52000, TITAN_TOP_GDSC, Apps-SMMU SID 0x1280/0x12a0) is strictly encode-only with no HW JPEG decoder; AppleJPEGDriver (CMPhoto sels 0/1/4/5) has no encode-only registry flag so publishing it adds decode failover overhead across Photos/Safari; Kryo 475 NEON AppleJPEG is already fast enough (~25-45 ms for 12 MP).
