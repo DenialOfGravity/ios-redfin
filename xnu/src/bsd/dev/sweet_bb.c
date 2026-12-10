@@ -328,6 +328,14 @@ sweet_ipcc_irq_live(void)
 	return ipcc_irq_on && (sweet_pm_idle_flags & 8) && ipcc_irq_armed;
 }
 
+/* PWR-09: true if an IPCC IRQ fired right before sleep and has not been drained yet. */
+bool sweet_ipcc_pending_nosleep(void);
+bool
+sweet_ipcc_pending_nosleep(void)
+{
+	return ipcc_irq_on && !ipcc_irq_armed;
+}
+
 void
 sweet_ipcc_take_adsp(uint32_t *glink_cnt, uint32_t *smp2p_cnt)
 {

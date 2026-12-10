@@ -222,6 +222,10 @@ enum {
 };
 
 extern "C" {
+#if defined(SWEET)
+int sweet_syssleep_mode_get(void);
+bool sweet_keys_consume_rd_wake(void);
+#endif
 IOReturn OSKextSystemSleepOrWake( UInt32 );
 }
 extern "C" ppnum_t      pmap_find_phys(pmap_t pmap, addr64_t va);
@@ -2941,6 +2945,11 @@ IOPMrootDomain::powerChangeDone( unsigned long previousPowerState )
 
 		// The CPU(s) are off at this point,
 		// Code will resume execution here upon wake.
+#if defined(SWEET)
+		if (sweet_keys_consume_rd_wake()) {
+			reportUserInput();
+		}
+#endif
 
 		clock_get_uptime(&gIOLastWakeAbsTime);
 		IOLog("gIOLastWakeAbsTime: %lld\n", gIOLastWakeAbsTime);
@@ -3604,7 +3613,7 @@ IOPMrootDomain::systemDidNotSleep( void )
 
 	if (idleSleepEnabled) {
 		if (!wrangler) {
-#if defined(XNU_TARGET_OS_OSX) && !DISPLAY_WRANGLER_PRESENT
+#if defined(XNU_TARGET_OS_OSX) && !DISPLAY_WRANGLER_PRESENT && !defined(SWEET)
 			startIdleSleepTimer(kIdleSleepRetryInterval);
 #else
 			startIdleSleepTimer(idleMilliSeconds);
@@ -7384,6 +7393,12 @@ IOPMrootDomain::checkSystemSleepAllowed( IOOptionBits options,
 			err = kPMConfigPreventSystemSleep;
 			break;
 		}
+#if defined(SWEET)
+		if (sweet_syssleep_mode_get() == 0) {
+			err = kPMConfigPreventSystemSleep;
+			break;
+		}
+#endif
 
 		if (userDisabledAllSleep) {
 			err = kPMUserDisabledAllSleep; // 1. user-space sleep kill switch
@@ -8597,11 +8612,11 @@ IOPMrootDomain::evaluatePolicy( int stimulus, uint32_t arg )
 			flags.bit.idleSleepDisabled = true;
 			idleSleepEnabled = false;
 		}
-#if !defined(XNU_TARGET_OS_OSX)
+#if !defined(XNU_TARGET_OS_OSX) || defined(SWEET)
 		if (0x7fffffff == minutesToIdleSleep) {
 			minutesToIdleSleep = idleMilliSeconds / 1000;
 		}
-#endif /* !defined(XNU_TARGET_OS_OSX) */
+#endif /* !defined(XNU_TARGET_OS_OSX) || defined(SWEET) */
 
 		if (((minutesDelta != extraSleepDelay) ||
 		    (userActivityTime != userActivityTime_prev)) &&
@@ -8787,7 +8802,7 @@ IOPMrootDomain::evaluatePolicy( int stimulus, uint32_t arg )
 	if (flags.bit.idleSleepEnabled) {
 		DLOG("idle sleep timer enabled\n");
 		if (!wrangler) {
-#if defined(XNU_TARGET_OS_OSX) && !DISPLAY_WRANGLER_PRESENT
+#if defined(XNU_TARGET_OS_OSX) && !DISPLAY_WRANGLER_PRESENT && !defined(SWEET)
 			startIdleSleepTimer(getTimeToIdleSleep());
 #else
 			changePowerStateWithTagToPriv(getRUN_STATE(), kCPSReasonIdleSleepEnabled);
@@ -8818,7 +8833,7 @@ IOPMrootDomain::evaluatePolicy( int stimulus, uint32_t arg )
 			if (!wrangler) {
 				changePowerStateWithTagToPriv(getRUN_STATE(), kCPSReasonEvaluatePolicy);
 				if (idleSleepEnabled) {
-#if defined(XNU_TARGET_OS_OSX) && !DISPLAY_WRANGLER_PRESENT
+#if defined(XNU_TARGET_OS_OSX) && !DISPLAY_WRANGLER_PRESENT && !defined(SWEET)
 					if (!extraSleepDelay && !idleSleepTimerPending && !gNoIdleFlag) {
 						sleepASAP = true;
 					}
@@ -12729,3 +12744,15 @@ IOPMrootDomain::sleepWakeDebugSaveFile(const char *name, char *buf, int len)
 
 #endif /* defined(__i386__) || defined(__x86_64__) */
 
+
+#if defined(SWEET)
+extern "C" void sweet_pm_notify_syssleep_changed(void);
+extern "C" void
+sweet_pm_notify_syssleep_changed(void)
+{
+	IOPMrootDomain *rd = IOService::getPMRootDomain();
+	if (rd != NULL) {
+		rd->receivePowerNotification(kIOPMAllowSleep);
+	}
+}
+#endif /* SWEET */

@@ -52,6 +52,7 @@
 #define __ARM_16K_PG__            1
 
 #define HAS_GIC_V3                1
+#define HAS_CONTINUOUS_HWCLOCK    1 /* SM7250 19.2 MHz QTimer ticks across AP sleep */
 
 #ifndef ASSEMBLER
 #define PLATFORM_PANIC_LOG_DISABLED
