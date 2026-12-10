@@ -2,8 +2,8 @@
 
 | | |
 |---|---|
-| State | todo |
-| Owner | unassigned |
+| State | doing |
+| Owner | GPU-24/pi |
 | Branch | `task/GPU-24` (worktree `~/wt/GPU-24`) |
 | Priority | tier 3 of 4 |
 | Value / complexity | 3/5 (Live Text, Visual Look Up, Photos search and people/scene analysis faster and off the CPU; the GPU is the only ML accelerator iOS can use here) / 3/5 for part 1, unknown for part 2 until part 1 sizes it |
@@ -86,3 +86,4 @@ order of reach, with a measured gain and no UI regression.
 - Part 1 shows the CPU path is as fast as the GPU one for the features that matter: stop with the numbers.
 
 ## Result log
+- 2026-12-10 03:56 GPU-24/pi [rtr-0034 (680276C4)]: starting Part 1: measuring CoreML/Espresso/Vision/VisionKit engine choice, HakiosMetal compute pipelines, refusals, spills, and CPU vs GPU timings on Pixel 5
