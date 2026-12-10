@@ -2,8 +2,8 @@
 
 | | |
 |---|---|
-| State | todo |
-| Owner | unassigned |
+| State | doing |
+| Owner | KMV-09/pi |
 | Branch | `task/KMV-09` (worktree `~/wt/KMV-09`) |
 | Priority | tier 3 of 4 |
 | Category | Userland -> kernel |
@@ -48,3 +48,4 @@ From the 2026-12-06 kernel-completeness audit (`main` `82ba1b25`):
 - `VirtualAudio.plugin` enforces undocumented Apple-signed DSP/IOP contracts on `IOAudio2` that would break `MED-06` speaker tuning or `TEL-04` call routing.
 
 ## Result log
+- 2026-12-10 01:58 KMV-09/pi [rtr-0024 (4D4FF9BA)]: starting Phase 1 research: VideoToolbox encoder slot / AppleAVE2-AVD and IOAudio2 ABI
