@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| State | doing |
+| State | done |
 | Owner | GPU-24/pi |
 | Branch | `task/GPU-24` (worktree `~/wt/GPU-24`) |
 | Priority | tier 3 of 4 |
@@ -87,3 +87,4 @@ order of reach, with a measured gain and no UI regression.
 
 ## Result log
 - 2026-12-10 03:56 GPU-24/pi [rtr-0034 (680276C4)]: starting Part 1: measuring CoreML/Espresso/Vision/VisionKit engine choice, HakiosMetal compute pipelines, refusals, spills, and CPU vs GPU timings on Pixel 5
+- 2026-12-10 05:19 GPU-24/pi [rtr-0036 (680276C4)]: merged: task/GPU-24 (187955cb, b9c1ee54, doc/manifest) into main. Part 1 measurement table: (1) Live Text Fast (VNRecognizeTextRequest Fast): CPU path, 57.1 ms, 'HELLO PIXEL 5 | TEST TEXT'; (2) Live Text Accurate: GPU Espresso/MPS stage-1 detector (0 compiler refusals), stage-2 XPC language-model daemon hangs on both CPU and GPU; (3) Photos Scene (VNClassifyImageRequest, 305 dispatches): GPU had 0 compiler refusals but returned all 0.0000 -> after fix matches CPU reference (adult 0.996, people 0.996, structure 0.302 vs 0.311, wood_processed 0.273 vs 0.284) in 1160.4 ms vs 1432.9 ms CPU (-19% wall) and 177.7 ms vs 3632.2 ms CPU (20.4x less CPU); (4) Photos Face (VNDetectFaceRectanglesRequest, 130 dispatches): GPU returned 0 faces -> after fix detects 2 faces matching CPU at 328.3 ms vs 1759.0 ms CPU (5.4x less CPU); (5) mediaanalysisd-service.log had 0 air_to_nir refusals (49k ENOMEMs on 4 KB/slice 2DArray pool cap). Part 2 fixes: (a) air_to_nir.c resolve_pointer_phi preserves RPO loop back-edges (rpo_pos[pred] >= rpo_pos[my_block]) so loop-carried pointer phis advance across iterations (+loop_ptr_phi_cs.ll host test; MPS 3x3 conv 0/9->9/9 PASS); (b) HakiosMetalCA.m (plugin.py) syncs writable newBufferWithBytesNoCopy buffers CPU<->GPU across compute/blit CBs (guarded by vm_region_64 VM_PROT_WRITE & _gpuInflight). Verified: 432/432+17/17+220/220 host tests PASS, 16/16 mosaic exact, 1966/1966 prewarm 0 failed, rtr-0036 604.7 s (>10 min) clean smoke (0 panics, 0 new crashes), v4 fpsbench A/B (3 runs cold-boot, 0 dropped): main-v4 vs gpu24-v4 parity + CC win (78.6%->82.0%, stalls 33->16, p99 88.9->55.6 ms). Installed main HakiosMetal.bundle via state apply; overlay dropped; left on phone: none.

@@ -3,12 +3,11 @@
 Generated from the task files by `pa tasks` tooling (track.py index) on every state change: do not edit it.
 The task file is the truth. Live view with activity and STALE flags: `pa tasks` (`--all` for done ones).
 
-## doing (4)
+## doing (3)
 
 | Task | Title | Owner | Priority | Value / complexity | Phone | Owner needed | Depends on |
 |---|---|---|---|---|---|---|---|
 | [GPU-23](GPU-23.md) | IOSurface parity with iPhone: native YCbCr sampling, purgeable and ownership, shared events, release traps | GPU-23/mcp | tier 2 of 4 | 4/5 (no decode copy for every video frame and its 96 MB cache; reclaimable surface memory; surfaces behaving as iOS expects) / 4/5 | heavy (A/B benches, video playback, memory checks) | One glance at video colours (Photos, Safari, Camera) after part 2. | nothing |
-| [GPU-24](GPU-24.md) | CoreML and Vision on the GPU: measure where ML runs (no Neural Engine), then fix the MPS/Espresso refusals and spills that real features hit | GPU-24/pi | tier 3 of 4 | 3/5 (Live Text, Visual Look Up, Photos search and people/scene analysis faster and off the CPU; the GPU is the only ML accelerator iOS can use here) / 3/5 for part 1, unknown for part 2 until part 1 sizes it | medium (part 1: trigger ML features, collect hm logs, oslog and CPU profiles; part 2: A/B runs and v4 bench) | no (optional glance that Live Text and Photos search results look right after part 2) | nothing |
 | [MED-08](MED-08.md) | QuickLook video scrubber thumbnails: ThumbnailExtension killed at its memory limit | MED-08/claude | tier 3 of 4 | 3/5 (thumbnails in the QuickLook scrubber and Files) / 3/5 | light | yes (confirm thumbnails) | nothing |
 | [SYS-07](SYS-07.md) | Research & design: Hardware-backed AppleKeyStore (SEP replacement) via QSEE / Titan M | SYS-07/gemini | tier 4 of 4 | 3/5 (real hardware-sealed Keychain / Data Protection keys instead of stub keystore) / 5/5 | none for Phase 1 (research & security design); heavy for Phase 2 (QSEE/Titan M integration + boot/lock tests) | yes (sign-off on any key-wrapping / data-protection migration before touching persisted keychain data) | KMV-02 (kernel QSEECOM path makes QSEE Keymaster/Gatekeeper access much cleaner; helpful, not required for Phase 1) |
 
@@ -42,7 +41,7 @@ The task file is the truth. Live view with activity and STALE flags: `pa tasks` 
 | [TEL-07](TEL-07.md) | MMS send and receive | unassigned | tier 3 of 4 | 3/5 / 3/5 | heavy | Owner sends an MMS to the port and receives one (SFR data cap: tiny images). | nothing |
 | [TEL-08](TEL-08.md) | Personal Hotspot | unassigned | tier 3 of 4 | 3/5 / 4/5 | heavy | Owner connects a second device to the hotspot. | NET-02 (helps) |
 
-## done (99)
+## done (100)
 
 | Task | Title | Owner | Priority | Value / complexity | Phone | Owner needed | Depends on |
 |---|---|---|---|---|---|---|---|
@@ -105,6 +104,7 @@ The task file is the truth. Live view with activity and STALE flags: `pa tasks` 
 | [GPU-14](GPU-14.md) | Integer framebuffer fetch (Spotify/Rive PLS), optional unbound buffer tolerance (`HM_ZERO_UNBOUND`), and A620 `W5`/`W8` colour-shader root cause | antigravity | tier 3 of 4 | 4/5 / 3/5 | medium | no (remaining `GPU-03` `HM_PREFIX_CACHE` owner decision moved to `tasks/GPU-15.md`) | GPU-13 |
 | [GPU-17](GPU-17.md) | Apple-GPU assumptions audit: half precision, preamble, pushed constants, framebuffer fetch, ballot width, robustness | antigravity | tier 3 of 4 | 3/5 (finds where Apple-tuned shaders lose occupancy or reload per-draw values on the A620) / 2/5 | light (step 4 only; steps 0-3, 5, 6 are WSL host-only) | no | GPU-09 (ir3sweep), GPU-14 (framebuffer-fetch pipelines) |
 | [GPU-19](GPU-19.md) | Live triage of GPU-17 sweep: 30 compiler aborts, failing and spilling shaders that real apps reach | unassigned | tier 3 of 4 | 3/5 (turns GPU-17's 1,716 failures / 3,324 spills into the short list that real apps hit; finds compiler aborts) / 2/5 | light (pull current HakiosMetal logs, cache entries and traces; optional klog greps while opening Maps / Notes / passcode UI) | no | GPU-17 (sweep data in `$P/research/gpu17/`) |
+| [GPU-24](GPU-24.md) | CoreML and Vision on the GPU: measure where ML runs (no Neural Engine), then fix the MPS/Espresso refusals and spills that real features hit | GPU-24/pi | tier 3 of 4 | 3/5 (Live Text, Visual Look Up, Photos search and people/scene analysis faster and off the CPU; the GPU is the only ML accelerator iOS can use here) / 3/5 for part 1, unknown for part 2 until part 1 sizes it | medium (part 1: trigger ML features, collect hm logs, oslog and CPU profiles; part 2: A/B runs and v4 bench) | no (optional glance that Live Text and Photos search results look right after part 2) | nothing |
 | [KMV-02](KMV-02.md) | Move the fingerprint / QSEECOM path into the kernel | KMV-02/claude | tier 3 of 4 | 3/5 / 4/5 | heavy | Re-enrol a finger at the end if the template store has to move. | nothing |
 | [KMV-03](KMV-03.md) | fastrpcd audit (ADSP FastRPC) | KMV-03/mcp | tier 3 of 4 | 2/5 / 2/5 | light | no | nothing |
 | [KMV-10](KMV-10.md) | Remove dead SweetFPS.dylib hooks (SweetCell/SweetCT/SweetPIN, SweetHUD boot-apply spawn) | KMV-10/antigravity | tier 3 of 4 | 2/5 (less code injected into SpringBoard, one useless process spawn per boot) / 1/5 | light (SweetFPS overlay + SpringBoard restart, cellular / SIM PIN / HUD check) | no | KMV-08 (merged: boot sysctls are kernel defaults) |
