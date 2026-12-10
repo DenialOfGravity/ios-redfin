@@ -168,7 +168,7 @@ static struct {
 	uint64_t orient_cand_ts;
 	bool orient_clients_seen;
 	uint64_t total_posted, orient_posted, errors;
-	uint64_t qrtr_rx, events_rx;
+	uint64_t qrtr_rx, events_rx, flush_events;
 	uint32_t resets, batch_fallbacks;
 } ss;
 
@@ -329,8 +329,8 @@ sysctl_sns_stats SYSCTL_HANDLER_ARGS
 	}
 	if (at < (int)sizeof(buf) - 120) {
 		at += snprintf(buf + at, sizeof(buf) - (size_t)at,
-		    " | spu=%d qrtr=%llu ev=%llu bfb=%u tsync=%llu ts=%llu/%llu nm=%llu lag=%llu/%lluus slp=%lluus",
-		    ss_spu_en, (unsigned long long)ss.qrtr_rx, (unsigned long long)ss.events_rx,
+		    " | spu=%d qrtr=%llu ev=%llu fl=%llu bfb=%u tsync=%llu ts=%llu/%llu nm=%llu lag=%llu/%lluus slp=%lluus",
+		    ss_spu_en, (unsigned long long)ss.qrtr_rx, (unsigned long long)ss.events_rx, (unsigned long long)ss.flush_events,
 		    ss.batch_fallbacks, (unsigned long long)spu.timesync_reads,
 		    (unsigned long long)spu.ts_hw_ok, (unsigned long long)spu.ts_fallback,
 		    (unsigned long long)spu.ts_nonmono,
@@ -561,7 +561,7 @@ sns_build_qmi_req(uint8_t *out, size_t cap, uint16_t txn, const struct sns_suid 
 	    bcfg->flush_only || bcfg->max_batch)) {
 		pb_init(&bs, bsb, sizeof(bsb));
 		pb_varint(&bs, 1, bcfg->batch_period_us);
-		if (bcfg->flush_period_us > 0) {
+		if (bcfg->flush_period_us > bcfg->batch_period_us) {
 			pb_varint(&bs, 2, bcfg->flush_period_us);
 		}
 		if (bcfg->flush_only) {
@@ -1299,7 +1299,11 @@ sns_ev_cb(struct sns_stream *s, const struct sns_suid *suid, uint32_t msg_id,
 		ss.errors++;
 		return;
 	}
-	if (msg_id == SNS_MSG_FLUSH_EVENT || msg_id == SNS_MSG_PHYS_CFG_EVENT) {
+	if (msg_id == SNS_MSG_FLUSH_EVENT) {
+		ss.flush_events++;
+		return;
+	}
+	if (msg_id == SNS_MSG_PHYS_CFG_EVENT) {
 		return;
 	}
 	if (msg_id == SNS_MSG_CAL_EVENT && s->k->motion_index < 0) {
@@ -1742,12 +1746,15 @@ ss_apply_demand(void)
 				} else if (bus >= 100000u && idx != SWEET_SENSOR_PROX) {
 					bcfg.delivery = SNS_DELIVERY_NO_WAKEUP;
 				}
+				uint64_t sp_us = 1000000000ULL / (uint64_t)hz_mhz;
+				if (bus <= sp_us) {
+					bus = 0; /* batch_period <= sample_period cannot group samples */
+				}
 				if (bus > 10000000u) {
 					bus = 10000000u;
 				}
 				if (bus > 0) {
 					bcfg.batch_period_us = bus;
-					bcfg.flush_period_us = bus;
 				}
 			} else if (idx != SWEET_SENSOR_PROX) {
 				if (sweet_display_off) {
@@ -1758,7 +1765,6 @@ ss_apply_demand(void)
 						bus = 10000000u;
 					}
 					bcfg.batch_period_us = bus;
-					bcfg.flush_period_us = bus;
 				}
 			}
 		}
