@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| State | todo |
+| State | done |
 | Owner | NET-05/pi |
 | Branch | `task/NET-05` (worktree `~/wt/NET-05`) |
 | Priority | tier 4 of 4 (2026-11-26 ranking) |
@@ -120,3 +120,4 @@ All three hardware criteria fail empirically on production WCN3990 (`wlanmdsp.mb
 
 AWDL / AirDrop is **closed as NO-GO / Not Feasible** on stock Qualcomm-signed WCN3990 firmware.
 - 2026-12-10 12:22 NET-05/pi [rtr-0054 (C2B34BBA)]: Empirical WCN3990 hardware probe complete on task/NET-05 (8c2cffee, probed on rtr-0053/rtr-0054, temporary probe reverted from sweet_wlan.c): DEFINITIVE NO-GO for AWDL/AirDrop — (1) HTT raw-mode 802.11 data TX fatally crashes wlanmdsp.mbn (immediate WMI deadlock + WLFW timeout); (2) channel switching takes 7.5-12.8 ms (VDEV_RESTART), 18.1-20.6 ms (STOP+START), or 12.5-29.2 ms (WMI_START_SCAN) vs AWDL 16.384 ms AW / <2 ms guard; (3) concurrent monitor vdev delivers 0 raw HTT data frames and 0 frames on ch 149 (passive scan mgmt RX works on ch 6/44/149, 0 nearby AWDL emitters seen). Full report in tasks/NET-05.md on task/NET-05.
+- 2026-12-10 12:58 WAVE1-INT/pi [rtr-0055 (480D9DB8)]: merged: task/NET-05 (23f6f72c) empirical WCN3990 hardware probe report into main (definitive NO-GO: HTT raw TX deadlocks wlanmdsp.mbn, switch latency 7.5-29.2ms vs <2ms guard, 0 monitor HTT data frames; temporary probe reverted)
