@@ -2,8 +2,8 @@
 
 | | |
 |---|---|
-| State | todo |
-| Owner | unassigned |
+| State | doing |
+| Owner | NET-08/pi |
 | Branch | `task/NET-08` (worktree `~/wt/NET-08`) |
 | Priority | Tier 3 |
 | Value / complexity | 3/5 / 2/5 |
@@ -39,3 +39,4 @@ Measure and harden WCN3990 `irq=1` + `ps=1` across Display-OFF idle stability, i
 - Wi-Fi drops association during Display-OFF idle and requires an AP-side setting change.
 
 ## Result log
+- 2026-12-10 09:59 NET-08/pi [rtr-0047 (D63E98B6)]: starting: auditing WCN3990 WMI WoWLAN service bitmap and adding bmiss/WoW telemetry to sweet_wlan.c; Display-OFF ps=1 latency soak already measured (0 bmiss, listen=3 avg 162.9ms/max 280.0ms, TCP 6.2ms, burst 4.26 MB/s)
