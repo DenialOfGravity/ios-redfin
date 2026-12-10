@@ -3,13 +3,12 @@
 Generated from the task files by `pa tasks` tooling (track.py index) on every state change: do not edit it.
 The task file is the truth. Live view with activity and STALE flags: `pa tasks` (`--all` for done ones).
 
-## doing (3)
+## doing (2)
 
 | Task | Title | Owner | Priority | Value / complexity | Phone | Owner needed | Depends on |
 |---|---|---|---|---|---|---|---|
 | [MED-08](MED-08.md) | QuickLook video scrubber thumbnails: ThumbnailExtension killed at its memory limit | MED-08/claude | tier 3 of 4 | 3/5 (thumbnails in the QuickLook scrubber and Files) / 3/5 | light | yes (confirm thumbnails) | nothing |
 | [SYS-07](SYS-07.md) | Research & design: Hardware-backed AppleKeyStore (SEP replacement) via QSEE / Titan M | SYS-07/gemini | tier 4 of 4 | 3/5 (real hardware-sealed Keychain / Data Protection keys instead of stub keystore) / 5/5 | none for Phase 1 (research & security design); heavy for Phase 2 (QSEE/Titan M integration + boot/lock tests) | yes (sign-off on any key-wrapping / data-protection migration before touching persisted keychain data) | KMV-02 (kernel QSEECOM path makes QSEE Keymaster/Gatekeeper access much cleaner; helpful, not required for Phase 1) |
-| [SYS-12](SYS-12.md) | SWEET CMD non-blocking hardreboot/bounded sync and stuck-core SWEET STALL detection | SYS-12/pi | Tier 2 | 4/5 / 2/5 | light | no | nothing |
 
 ## blocked (4)
 
@@ -45,7 +44,7 @@ The task file is the truth. Live view with activity and STALE flags: `pa tasks` 
 | [PWR-10](PWR-10.md) | PM7250B BCL active voltage/current throttling hook into sweet_cpufreq | unassigned | Tier 3 | 3/5 / 2/5 | light | no | PWR-08 (done) |
 | [SYS-13](SYS-13.md) | Probe cdsp_sec 12 MB RAM reclaim and audit GPU pool peak usage | unassigned | Tier 3 | 3/5 / 2/5 | medium | no | SYS-06 (done) |
 
-## done (103)
+## done (104)
 
 | Task | Title | Owner | Priority | Value / complexity | Phone | Owner needed | Depends on |
 |---|---|---|---|---|---|---|---|
@@ -149,6 +148,7 @@ The task file is the truth. Live view with activity and STALE flags: `pa tasks` 
 | [HK-03](HK-03.md) | Agent tooling: cut shell bypass and context use (redfin-mcp fixes, Claude ctx nudges) | HK-03/claude | - | 3/5 / 2/5 | none | restart of the running MCP server after merge | nothing |
 | [INT-01](INT-01.md) | One integration pass onto the rtel06b baseline, kernel as a git tree, camera 1257 as private overlay | HK-tools/claude | - | 5 / 5 | heavy at the end (boot + smoke test), owner call test | yes: the call test before main moves | nothing |
 | [SYS-09](SYS-09.md) | USB 3.x SuperSpeed gadget (DWC3 SS + QMP PHY) | unassigned | - | ?/5 / ?/5 | none / light / heavy | no | nothing |
+| [SYS-12](SYS-12.md) | SWEET CMD non-blocking hardreboot/bounded sync and stuck-core SWEET STALL detection | SYS-12/pi | Tier 2 | 4/5 / 2/5 | light | no | nothing |
 | [TEL-11](TEL-11.md) | Mobile data activation retry storm (CommCenter ~290 % CPU, phone at 75-78 °C) | unassigned | - | 5 / 3 | light (read-only diagnosis first; one owner action) | yes: toggle Cellular Data off/on once (step 1); confirm the SIM's data plan still has allowance | nothing |
 | [TEL-12](TEL-12.md) | Eliminate in-kernel CommCenter binary patches (real ABM boot + native data-capable) | TEL-12/antigravity | P1 | 4/5 / 3/5 | heavy (CommCenter restarts + RAM-boots) | yes (SIM PIN unlock after RAM-boots; final call/SMS/data smoke confirmation if needed) | nothing |
 | [TEL-13](TEL-13.md) | Status bar missing cellular item (cellularRadioCapabilityEnabled = NO) | TEL-13/antigravity | - | 3/5 / 3/5 | light (oslog CommCenter + SpringBoard, possible kernel/DT/baseband check) | no | nothing |

@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| State | doing |
+| State | done |
 | Owner | SYS-12/pi |
 | Branch | `task/SYS-12` (worktree `~/wt/SYS-12`) |
 | Priority | Tier 2 |
@@ -49,3 +49,4 @@ On `rtr-0040` (when `cpu2`/`cpu6` bus-stalled on a TrustZone XPU-locked page whi
 
 ## Result log
 - 2026-12-10 09:00 SYS-12/pi [rtr-0044 (DAD9B870)]: starting: auditing SWEET CMD reboot/sync path in sweet_usb.c and SWEET STALL stuck-core detection
+- 2026-12-10 09:20 SYS-12/pi [rtr-0045 (5A231973)]: merged: task/SYS-12 (cb8306c6) into main. Changes: (1) sweet_usb.c: added kern.sweet_reboot_sync_ms (default 5000 ms) + one-shot ud_sync_bounded() worker thread so wedged VFS/HFS cannot block UDP 5141 reboot/sync forever, and added 'hardreboot' UDP 5141 verb (skips sync, flushes netlog, immediate PSCI SYSTEM_RESET); (2) sweet_stall.c + sweet_stall_ctl.c: added kern.sweet_stall_cpu (default 1, boot-arg sweetstallcpu) to IPI-probe CPUs busy >=15 s every 5 s and dump SWEET STALL if ping PENDING >=3 s even without overdue heartbeats, plus cpu_det/probes/stalls counters in kern.sweet_stall_stats. Verified on rtr-0045 (kern.uuid 5A231973): UDP 'sync' completed in 350 ms, UDP 'hardreboot' dropped straight to fastboot, kern.sweet_stall_test 4 dumped & recovered cleanly, 658.2 s clean smoke (checks=658, probes=18, stalls=0, 0 panics, temp 39.8 C, display/touch/Wi-Fi HTTPS 200/cellular link state 2 OK). Left on phone: none.
