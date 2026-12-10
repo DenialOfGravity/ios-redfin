@@ -364,7 +364,7 @@ camera_settings_check(void)
 		camera_ae_settle = settle;
 	}
 	{
-		bool afdone = cam_flag_bool("kern.sweet_cam_afdone", "/private/var/local/camera-afdone", false, 4);
+		bool afdone = cam_flag_bool("kern.sweet_cam_afdone", "/private/var/local/camera-afdone", true, 4);
 
 		if (afdone != camera_afdone) {
 			say("focus: %s", afdone ? "AFOperationCompleted posted when a focus asked for is done (camera-afdone)" :
@@ -1355,7 +1355,8 @@ focus_of(CFTypeRef value)
 	double p = -1;
 
 	if (value != NULL && CFGetTypeID(value) == CFDictionaryGetTypeID()) {
-		if (!dict_find(value, "LensPosition", &p, NULL) && !dict_find(value, "Position", &p, NULL)) {
+		if (!dict_find(value, "LensPosition", &p, NULL) && !dict_find(value, "FocusPosition", &p, NULL) &&
+		    !dict_find(value, "Position", &p, NULL)) {
 			return -1;
 		}
 	} else if (!number_of(value, &p)) {
@@ -2951,12 +2952,12 @@ af_frame(int device, struct af *af, const struct redwood_camera_frame *f, const 
 	af->measured = 0;
 	switch (af->state) {
 	case AF_WATCH:
-		if (locked || (af->sharpness > 0 && sharpness > af->sharpness * 0.6f && level > af->level * 0.7f &&
-		    level < af->level * 1.4f)) {
+		if (locked || (af->sharpness > 0 && sharpness > af->sharpness * 0.75f && level > af->level * 0.75f &&
+		    level < af->level * 1.35f)) {
 			af->unlike = 0;
 			return;
 		}
-		if (af->sharpness > 0 && ++af->unlike < 30) {
+		if (af->sharpness > 0 && ++af->unlike < 15) {
 			return;
 		}
 		af->state = AF_STEADY;

@@ -2416,9 +2416,13 @@ static const int8_t lens_of_sensor[3] = { 0, -1, -1 };
 static struct {
 	const struct lens_chip *chip;   /* the one found at the last power-up; NULL: none */
 	bool up, forced_none, args_read;
+	bool eeprom_tried, eeprom_ok;   /* KMV-06: cached LC898129 factory EEPROM AF calibration */
 	char forced[16];
 	uint32_t inf, mac;              /* codes of positions 0 and 1023 */
+	uint32_t raw_inf, raw_mac;      /* KMV-06: unmargined factory EEPROM DAC codes */
+	uint32_t cal_inf, cal_mac;      /* KMV-06: margined factory EEPROM DAC codes */
 	uint32_t pos;                   /* the position last written (kept between sessions: the next power-up goes back there) */
+	uint32_t moves;                 /* KMV-06: successful lens moves */
 	uint64_t moving_from, moving_until;     /* mach time: a frame exposed in between carries LENS_MOVING */
 } lens = { .pos = 0 };
 
@@ -2549,6 +2553,62 @@ lens_moving(uint32_t from, uint32_t to)
 	lens.moving_until = lens.moving_from + span;
 }
 
+/* KMV-06: read Pixel 5 LC898129DP factory AF infinity/macro DAC codes from on-chip EEPROM.
+ * Stock CamX metric_imx363_lito2 EEPROMDriverData: 0x3000 <- 0x84000, sequential 4-byte reads from 0x4000;
+ * infinity at byte offset 0x75a (word 470 low 16b), macro at byte offset 0x760 (word 472 high 16b),
+ * infinityMargin = 12%, macroMargin = 15%. Cached once per boot. */
+static void
+lens_read_eeprom(const struct lens_chip *c)
+{
+	if (lens.eeprom_tried || strcmp(c->name, "lc898129") != 0) {
+		return;
+	}
+	lens.eeprom_tried = true;
+	if (!lens_ready(c, 100) || !lens_put(c, 0x3000, 0x00084000u)) {
+		printf("SWEET CAM: lc898129 eeprom seek failed (using defaults %u..%u)\n", c->inf, c->mac);
+		return;
+	}
+	uint32_t w470 = 0, w471 = 0, w472 = 0, w473 = 0;
+	for (unsigned i = 0; i <= 473; i++) {
+		uint32_t w = 0;
+		if (!lens_get(c, 0x4000, &w)) {
+			printf("SWEET CAM: lc898129 eeprom read failed at word %u\n", i);
+			return;
+		}
+		if (i == 470) w470 = w;
+		else if (i == 471) w471 = w;
+		else if (i == 472) w472 = w;
+		else if (i == 473) w473 = w;
+	}
+	/* LC898129 0x4000 reads each 32-bit flash word MSB-first on I2C, while CamX stores each 32-bit word
+	 * little-endian in its byte buffer (byte[4*i+0] = w & 0xff, ..., byte[4*i+3] = w >> 24).
+	 * Thus EEPROM byte 0x75a..0x75b (BE16 infinity) is ((w470>>16)&0xff)<<8 | ((w470>>24)&0xff), and
+	 * byte 0x760..0x761 (BE16 macro) is ((w472&0xff)<<8) | ((w472>>8)&0xff). */
+	uint32_t inf = (((w470 >> 16) & 0xffu) << 8) | ((w470 >> 24) & 0xffu);
+	uint32_t mac = ((w472 & 0xffu) << 8) | ((w472 >> 8) & 0xffu);
+	printf("SWEET CAM: lc898129 eeprom 0x758..0x767: %08x %08x %08x %08x -> inf=%u mac=%u\n",
+	    w470, w471, w472, w473, inf, mac);
+	uint32_t span = mac > inf ? mac - inf : inf - mac;
+	if (inf > c->code_max || mac > c->code_max || span < 80u || span > 3500u) {
+		printf("SWEET CAM: lc898129 eeprom AF values implausible; keeping defaults %u..%u\n", c->inf, c->mac);
+		return;
+	}
+	int32_t delta = (int32_t)mac - (int32_t)inf;
+	int32_t ci = (int32_t)inf - (delta * 12) / 100;
+	int32_t cm = (int32_t)mac + (delta * 15) / 100;
+	if (ci < 0) ci = 0;
+	if (ci > (int32_t)c->code_max) ci = (int32_t)c->code_max;
+	if (cm < 0) cm = 0;
+	if (cm > (int32_t)c->code_max) cm = (int32_t)c->code_max;
+	lens.raw_inf = inf;
+	lens.raw_mac = mac;
+	lens.cal_inf = (uint32_t)ci;
+	lens.cal_mac = (uint32_t)cm;
+	lens.eeprom_ok = true;
+	printf("SWEET CAM: lc898129 calibrated from EEPROM: raw %u..%u -> margined %u..%u\n",
+	    lens.raw_inf, lens.raw_mac, lens.cal_inf, lens.cal_mac);
+}
+
 /* after the sensor's tables (the bus held, VAF on): find the sensor's lens chip, start it, the lens where it was */
 static void
 lens_up(unsigned si)
@@ -2583,7 +2643,9 @@ lens_up(unsigned si)
 	if (!c) {
 		return;
 	}
-	uint32_t inf = c->inf, mac = c->mac;
+	lens_read_eeprom(c);
+	uint32_t inf = lens.eeprom_ok ? lens.cal_inf : c->inf;
+	uint32_t mac = lens.eeprom_ok ? lens.cal_mac : c->mac;
 	(void)PE_parse_boot_argn("sweetcam_af_inf", &inf, sizeof(inf));
 	(void)PE_parse_boot_argn("sweetcam_af_mac", &mac, sizeof(mac));
 	lens.inf = inf > c->code_max ? c->code_max : inf;
@@ -2617,6 +2679,7 @@ lens_move(uint32_t pos)
 	}
 	lens_moving(lens.pos, pos);
 	lens.pos = pos;
+	lens.moves++;
 	return true;
 }
 
@@ -2957,6 +3020,47 @@ static volatile uint32_t ios_epoch;    /* 0934: +1 at each close and SENSOR: wai
 #define CLOSE_LINGER_MS         300
 static struct { uint32_t lines, gain, frame_lines, dgain; bool pending; } ios_ask;     /* 0931: dgain 0 = as it is */
 static struct { uint32_t lines, gain, frame_lines; uint64_t from; } ios_now, ios_next;
+#define CAM_EXP_PIPE 4
+static struct { uint32_t lines, gain, frame_lines; uint64_t from; bool valid; } ios_exp_pipe[CAM_EXP_PIPE];
+static unsigned ios_exp_head, ios_exp_tail;
+static int cam_sof3a = 1;               /* KMV-06: 1 = apply exposure/focus at RDI0_SOF (active frame), 0 = WM0_DONE */
+static int cam_exp_lag = 2;             /* KMV-06: frames from SOF group-hold apply to readout metadata (default 2) */
+static uint32_t cam_sof_exp_cnt, cam_sof_focus_cnt;
+static void
+exp_pipe_reset(void)
+{
+	bzero(ios_exp_pipe, sizeof(ios_exp_pipe));
+	ios_exp_head = ios_exp_tail = 0;
+}
+static void
+exp_pipe_push(uint32_t lines, uint32_t gain, uint32_t frame_lines, uint64_t from)
+{
+	unsigned idx = ios_exp_tail % CAM_EXP_PIPE;
+	ios_exp_pipe[idx].lines = lines;
+	ios_exp_pipe[idx].gain = gain;
+	ios_exp_pipe[idx].frame_lines = frame_lines;
+	ios_exp_pipe[idx].from = from;
+	ios_exp_pipe[idx].valid = true;
+	ios_exp_tail++;
+	if (ios_exp_tail - ios_exp_head > CAM_EXP_PIPE) {
+		ios_exp_head = ios_exp_tail - CAM_EXP_PIPE;
+	}
+}
+static void
+exp_pipe_advance(uint64_t seq)
+{
+	while (ios_exp_head < ios_exp_tail) {
+		unsigned idx = ios_exp_head % CAM_EXP_PIPE;
+		if (!ios_exp_pipe[idx].valid || ios_exp_pipe[idx].from > seq) {
+			break;
+		}
+		ios_now.lines = ios_exp_pipe[idx].lines;
+		ios_now.gain = ios_exp_pipe[idx].gain;
+		ios_now.frame_lines = ios_exp_pipe[idx].frame_lines;
+		ios_exp_pipe[idx].valid = false;
+		ios_exp_head++;
+	}
+}
 static uint32_t ios_dgain;      /* 0931: the digital gain last asked for (256 = 1x; 0 = never: the tables' own), kept for new sessions */
 static volatile unsigned ios_switch_to;        /* 1 + ours */
 static uint32_t ios_switch_mode = ~0u;
@@ -3277,6 +3381,7 @@ ios_warm_switch(uint32_t mode_n)
 	ios_now.gain = ios_next.gain = gain;
 	ios_now.frame_lines = ios_next.frame_lines = frame_lines;
 	ios_next.from = 0;
+	exp_pipe_reset();
 	lck_mtx_lock(&ios_lock);
 	place[0].state = PLACE_WRITING;
 	ios_streaming = true;
@@ -3370,6 +3475,7 @@ ios_session(void)
 	ios_now.gain = ios_next.gain = gain;
 	ios_now.frame_lines = ios_next.frame_lines = frame_lines;
 	ios_next.from = 0;
+	exp_pipe_reset();
 	printf("SWEET CAM: /dev/redwood-camera: streaming the %s, mode %u %ux%u; exposure %u lines, gain %u/256, frame %u lines\n",
 	    sensors[ios_sensor].name, ios_mode_n, ios_mode->width, ios_mode->height, lines, gain, frame_lines);
 	uint64_t last_frame = ios_ms(), closed_at = 0;
@@ -3439,6 +3545,7 @@ ios_session(void)
 		if (bus_st & WM0_DONE) {
 			last_frame = now;
 			ios_frames_done++;
+			exp_pipe_advance(ios_frames_done);
 			if (ios_next.from != 0 && ios_frames_done >= ios_next.from) {
 				ios_now = ios_next;
 				ios_next.from = 0;
@@ -3539,11 +3646,13 @@ ios_session(void)
 			}
 		}
 		uint64_t sof_now = place[writing].sof;
-		bool ask = (bus_st & WM0_DONE) && ios_ask.pending;
+		/* KMV-06: apply sensor exposure/gain (group hold) & focus at RDI0_SOF when cam_sof3a=1 so I2C writes
+		 * finish during the active frame (~15-30 ms before next VSYNC) instead of straddling the 155 us VBLANK. */
+		bool trig_3a = cam_sof3a ? ((top & RDI0_SOF) != 0) : ((bus_st & WM0_DONE) != 0);
+		bool ask = trig_3a && ios_ask.pending;
 		uint32_t al = ios_ask.lines, ag = ios_ask.gain, af = ios_ask.frame_lines, ad = ios_ask.dgain;
 		ios_ask.pending = ios_ask.pending && !ask;
-		/* 0929: a lens move, written at a frame's end like the exposure (on the same held bus) */
-		bool focus = (bus_st & WM0_DONE) && ios_focus.pending;
+		bool focus = trig_3a && ios_focus.pending;
 		uint32_t fpos = ios_focus.pos;
 		bool fpark = ios_focus.park;
 		ios_focus.pending = ios_focus.pending && !focus;
@@ -3584,7 +3693,9 @@ ios_session(void)
 					lck_mtx_unlock(&ios_lock);
 				}
 			} else {
-				(void)lens_move(fpos);
+				if (lens_move(fpos)) {
+					cam_sof_focus_cnt++;
+				}
 			}
 		}
 		if (bus_st & WM0_DONE) {
@@ -3603,10 +3714,11 @@ ios_session(void)
 				if (dchange) {
 					ios_dgain = dg;
 				}
-				ios_next.lines = al;
-				ios_next.gain = ag;
-				ios_next.frame_lines = af;
-				ios_next.from = ios_frames_done + 2;
+				uint64_t lag = (uint64_t)(cam_exp_lag >= 1 && cam_exp_lag <= 4 ? cam_exp_lag : 2);
+				lck_mtx_lock(&ios_lock);
+				exp_pipe_push(al, ag, af, ios_frames_done + lag);
+				lck_mtx_unlock(&ios_lock);
+				cam_sof_exp_cnt++;
 			}
 		}
 		if ((bus_st & WM0_DONE) && (ios_frames_done == 30 || ios_frames_done % 900 == 0)) {
@@ -4046,6 +4158,29 @@ out:
 	(void)thread_terminate(current_thread());
 	thread_block(THREAD_CONTINUE_NULL);
 }
+
+SYSCTL_INT(_kern, OID_AUTO, sweet_cam_sof3a, CTLFLAG_RW | CTLFLAG_LOCKED, &cam_sof3a, 0,
+    "KMV-06: 1 = apply sensor exposure/focus at RDI0_SOF with group hold (default 1), 0 = WM0_DONE");
+SYSCTL_INT(_kern, OID_AUTO, sweet_cam_exp_lag, CTLFLAG_RW | CTLFLAG_LOCKED, &cam_exp_lag, 0,
+    "KMV-06: sensor exposure pipeline lag in frames for metadata tagging (1..4, default 2)");
+
+static int
+sysctl_sweet_cam_af SYSCTL_HANDLER_ARGS
+{
+#pragma unused(oidp, arg1, arg2)
+	char buf[256];
+	int n = snprintf(buf, sizeof(buf),
+	    "chip=%s up=%d pos=%u code=%u range=%u..%u eeprom=%d raw=%u..%u moves=%u sof3a=%d exp_applies=%u focus_applies=%u",
+	    lens.chip ? lens.chip->name : "none", lens.up ? 1 : 0, lens.pos,
+	    lens.chip ? lens_code(lens.pos) : 0u, lens.inf, lens.mac,
+	    lens.eeprom_ok ? 1 : 0, lens.raw_inf, lens.raw_mac, lens.moves,
+	    cam_sof3a, cam_sof_exp_cnt, cam_sof_focus_cnt);
+	if (n < 0) return EINVAL;
+	if (n >= (int)sizeof(buf)) n = (int)sizeof(buf) - 1;
+	return SYSCTL_OUT(req, buf, (size_t)n + 1);
+}
+SYSCTL_PROC(_kern, OID_AUTO, sweet_cam_af, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, NULL, 0,
+    sysctl_sweet_cam_af, "A", "KMV-06: camera actuator calibration, focus position, and SOF 3A counters");
 
 void
 sweet_cam_init(void)
