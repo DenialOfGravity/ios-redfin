@@ -2,8 +2,8 @@
 
 | | |
 |---|---|
-| State | todo |
-| Owner | unassigned |
+| State | doing |
+| Owner | KMV-06/pi |
 | Branch | `task/KMV-06` (worktree `~/wt/KMV-06`) |
 | Priority | tier 3 of 4 (2026-11-26 ranking) |
 | Category | Userland -> kernel |
@@ -41,3 +41,4 @@ Working continuous AF and tap-to-focus verified on near/far subjects (userland +
 Full 3A in firmware, or replacing `phone/audio/{camera_device.c,inject_media.c}` by emulating Apple's closed `AppleH10CamIn` IOKit/ISP protocol (note: `KMV-09` tracks splitting audio/haptics and `vtvenc.dylib` loading out of `RedwoodAudio.driver` / `inject_media.c`).
 
 ## Result log
+- 2026-12-10 05:20 KMV-06/pi [rtr-0036 (680276C4)]: starting: auditing LC898129 VCM actuator in sweet_cam.c, userland AF in camera_device.c, and IFE SOF/EPOCH group-hold timing
