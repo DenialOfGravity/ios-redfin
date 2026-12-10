@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| State | doing |
+| State | blocked |
 | Owner | KMV-09/pi |
 | Branch | `task/KMV-09` (worktree `~/wt/KMV-09`) |
 | Priority | tier 3 of 4 |
@@ -97,3 +97,4 @@ From the 2026-12-06 kernel-completeness audit (`main` `82ba1b25`):
 1. **Decouple `vtvenc.dylib` from `inject_media.c` -> GO (immediate, tiny win):** Remove `register_venus_encoder()` `dlopen` (relying on `MED-02`'s native `/System/Library/VideoEncoders/ExampleIPB.videoencoder`), fix stale `venus_up()` (`venusd.sock` -> `kern.sweet_venus_on`), and retire `/var/local/lib/vtvenc.dylib`.
 2. **Kernel `AppleAVE2` / `AppleAVD` replacing VT plug-ins -> NO-GO:** Proprietary Apple silicon hardware descriptors; native `ExampleIPB` slots are cleaner and already work.
 3. **Kernel `IOAudio2Device` retiring `phone/audio/audio_plugin.c` -> CONDITIONAL GO (~3–5 agent-days, opt-in `kern.sweet_ioaudio2`):** The `IOAudio2` ABI is compact and fully compatible with `VirtualAudio.plugin`, eliminates `/dev/redwood-{audio,haptic,mic,voice}` double-copies and 93 KB of HAL boilerplate, and preserves `MED-06` and `TEL-04`. Note that `RedwoodAudio.driver` still stays loaded in `mediaserverd` to host `inject_media.c` / `camera_device.c`, so prioritize `IOAudio2` behind higher-impact tasks (like `PWR-09`) unless owner explicitly greenlights Phase 2.
+- 2026-12-10 02:04 KMV-09/pi [rtr-0025 (65B16E92)]: OWNER ACTION: Phase 1 report committed (stopped at Go/No-Go gate): (1) vtvenc.dylib decouple from inject_media.c = GO (ExampleIPB.videoencoder already deployed in MED-02; also fixes stale venusd.sock check in venus_up); (2) AppleAVE2/AppleAVD in kernel = NO-GO; (3) Kernel IOAudio2Device = CONDITIONAL GO (compact 12-selector + trap-0 ABI verified in CoreAudio, compatible with VirtualAudio.plugin, 3-5d). Approve Phase 2 scope to proceed.
