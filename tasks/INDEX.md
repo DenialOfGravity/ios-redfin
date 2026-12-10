@@ -32,6 +32,7 @@ The task file is the truth. Live view with activity and STALE flags: `pa tasks` 
 |---|---|---|---|---|---|---|---|
 | [NET-04](NET-04.md) | Bluetooth on the kernel bridge: validation incl. LE | unassigned | tier 1 of 4 | 3/5 / 2/5 | light | Owner pairs headphones and an LE device (watch/tracker/keyboard) if available. | nothing |
 | [RES-01](RES-01.md) | Never-tried feature sweep | unassigned | tier 1 of 4 | 3/5 / 1/5 | heavy (interactive) | Some items need the owner (USB-C audio adapter, USB stick, BT LE device). | nothing |
+| [GPU-26](GPU-26.md) | HDR10 video colours and native YCbCr sampling: tonemap input, CA format 500, P010 | unassigned | tier 2 of 4 | 4/5 (HDR10 video looks right; no decode copy for every video frame and its 96 MB cache) / 4/5 | heavy (HDR playback, surface dumps, A/B benches) | One look at HDR10 and SDR video colours and UI brightness during HDR (Files/QuickLook, Photos, Safari) | GPU-23 (done) |
 | [PWR-09](PWR-09.md) | System sleep: suspend the AP when powerd asks, wake on power key, alarms and the modem | unassigned | tier 2 of 4 | 5/5 (screen-off drain is 282-550 mA against 10-25 mA on stock Android) / 4/5 | heavy (sleep/wake cycles, one unplugged drain run) | One incoming call and one SMS while the phone sleeps; optionally one unplugged screen-off run (30-60 min) for the drain number. | nothing (builds on PWR-02's RPMh sleep sets and `kern.sweet_idle`) |
 | [TEL-05](TEL-05.md) | Proximity: on during calls, off otherwise | unassigned | tier 2 of 4 | 3/5 / 3/5 | heavy (calls) | One test call. | nothing |
 | [GPU-22](GPU-22.md) | IOSurface release traps: trap 4 detaches, trap 5 releases (lookup race) | unassigned | tier 3 of 4 | 2/5 (removes a rare unmapped-surface crash path in multithreaded IOSurface users: backboardd, WebKit, mediaserverd) / 1/5 | light | no | nothing |
@@ -40,7 +41,6 @@ The task file is the truth. Live view with activity and STALE flags: `pa tasks` 
 | [TEL-07](TEL-07.md) | MMS send and receive | unassigned | tier 3 of 4 | 3/5 / 3/5 | heavy | Owner sends an MMS to the port and receives one (SFR data cap: tiny images). | nothing |
 | [TEL-08](TEL-08.md) | Personal Hotspot | unassigned | tier 3 of 4 | 3/5 / 4/5 | heavy | Owner connects a second device to the hotspot. | NET-02 (helps) |
 | [GPU-25](GPU-25.md) | HakiosMetal zero-copy SMMU page-mapping for newBufferWithBytesNoCopy | unassigned | Tier 3 | 4/5 / 3/5 | medium | no | GPU-24 (done) |
-| [GPU-26](GPU-26.md) | HDR10 video colours and native YCbCr sampling: tonemap input, CA format 500, P010 | unassigned | - | ?/5 / ?/5 | none / light / heavy | no | nothing |
 | [KMV-11](KMV-11.md) | IMX363 PDAF / Titan 175 IFE BAF hardware focus stats for fast directional AF | unassigned | Tier 3 | 4/5 / 4/5 | heavy | no (final visual check optional) | KMV-06 (done) |
 | [NET-08](NET-08.md) | WCN3990 Wi-Fi IRQ + STA PS beacon-miss, push latency & WoWLAN validation | unassigned | Tier 3 | 3/5 / 2/5 | medium | no | NET-03 (done) |
 | [PWR-10](PWR-10.md) | PM7250B BCL active voltage/current throttling hook into sweet_cpufreq | unassigned | Tier 3 | 3/5 / 2/5 | light | no | PWR-08 (done) |
