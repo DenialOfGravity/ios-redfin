@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| State | doing |
+| State | done |
 | Owner | KMV-06/pi |
 | Branch | `task/KMV-06` (worktree `~/wt/KMV-06`) |
 | Priority | tier 3 of 4 (2026-11-26 ranking) |
@@ -44,3 +44,4 @@ Full 3A in firmware, or replacing `phone/audio/{camera_device.c,inject_media.c}`
 - 2026-12-10 05:20 KMV-06/pi [rtr-0036 (680276C4)]: starting: auditing LC898129 VCM actuator in sweet_cam.c, userland AF in camera_device.c, and IFE SOF/EPOCH group-hold timing
 - 2026-12-10 06:22 KMV-06/pi [rtr-0041 (958E05E7)]: OWNER ACTION: hold Power+Vol-Down to reboot wedged phone (rtr-0040, hit SYS-06 0xc8100000 ZAP XPU bug) into fastboot, then boot prebuilt task/KMV-06 (a36daf4f, rebased onto task/SYS-06-zapfix c3fb49de) to complete Camera.app + 10-min smoke + merge. Already verified on rtr-0040 via camaf_probe2: LC898129 factory EEPROM read (inf=204, mac=875 -> margined 124..975, eeprom=1), RDI0_SOF group-hold 3A (sof3a=1, exp_applies=2, focus_applies=1), 4-slot exposure pipeline metadata FIFO, LENS_MOVING flag, FocusPosition + HF Brenner NV12 contrast-AF in RedwoodAudio.driver (prebuilt builds/userland/task_KMV-06-a7f9cc8c35/RedwoodAudio.driver, staged in ~/wt/KMV-06/state/redfin.toml).
 - 2026-12-10 08:12 KMV-06/pi [rtr-0042 (D4768265)]: resuming on clean main (with SYS-06 ZAP fix c3fb49de merged); booting task/KMV-06 for Camera.app tap-to-focus + 10-min smoke + merge
+- 2026-12-10 08:24 KMV-06/pi [rtr-0043 (9CB0C4B5)]: merged: task/KMV-06 (dfcfcf09, da2a4d7f, state/redfin.toml) into main. Kernel (sweet_cam.c): LC898129 factory EEPROM AF calibration reader (word 470 hi inf=204, word 472 lo mac=875 -> 12%/15% margined 124..975, eeprom=1), kern.sweet_cam_sof3a=1 (RDI0_SOF group-hold exposure/gain + focus apply), 4-slot exposure pipeline metadata FIFO (kern.sweet_cam_exp_lag=2), kern.sweet_cam_af RO sysctl (kept disjoint from private/camera patches). Userland (phone/audio/camera_device.c, camera_isp.c -> RedwoodAudio.driver sha 257a11f0b0d5...): FocusPosition key, afdone=true default, snappier AF_WATCH (0.75, 15 frames), 2-px HF Brenner NV12 sharpness. Verified on rtr-0043 (kern.uuid 9CB0C4B5): >605 s clean smoke (0 panics, 0 stalls, 0 new crashes, temp 51.4 C); Camera.app live preview + tap-to-focus + shutter OK (moves=437, exp_applies=139, focus_applies=393, 618 done/616 given/0 overwritten, clean lens park); Wi-Fi HTTPS 200, cellular link state 2, display/touch OK. Installed RedwoodAudio.driver via pa state apply; overlay dropped. Left on phone: none (final visual focus glance optional for owner).
