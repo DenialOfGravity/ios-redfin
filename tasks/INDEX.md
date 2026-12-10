@@ -23,7 +23,7 @@ The task file is the truth. Live view with activity and STALE flags: `pa tasks` 
 | [TEL-06b](TEL-06b.md) | Bluetooth HFP call audio | unassigned | tier 4 of 4 | 3/5 / 5/5 | heavy | Several calls with a BT headset. | TEL-06a |
 | [TEL-10](TEL-10.md) | VoLTE / Wi-Fi calling research | TEL-10/pi | tier 4 of 4 | 2/5 / 5/5 | none | no | nothing |
 
-## todo (11)
+## todo (10)
 
 | Task | Title | Owner | Priority | Value / complexity | Phone | Owner needed | Depends on |
 |---|---|---|---|---|---|---|---|
@@ -37,9 +37,8 @@ The task file is the truth. Live view with activity and STALE flags: `pa tasks` 
 | [TEL-07](TEL-07.md) | MMS send and receive | unassigned | tier 3 of 4 | 3/5 / 3/5 | heavy | Owner sends an MMS to the port and receives one (SFR data cap: tiny images). | nothing |
 | [TEL-08](TEL-08.md) | Personal Hotspot | unassigned | tier 3 of 4 | 3/5 / 4/5 | heavy | Owner connects a second device to the hotspot. | NET-02 (helps) |
 | [NET-06](NET-06.md) | Research & design: native Bluetooth host transport (Skywalk and stock BlueTool) | NET-06/pi | tier 4 of 4 | 2/5 (eliminates the last 2 Bluetooth userland plist overrides: custom bluetool stub and BT_HCI_TRANSPORT env var) / 4/5 | none for Phase 1 (desk research); light for Phase 2 if Go | no | NET-04 (validate current kernel BT bridge first) |
-| [PWR-11](PWR-11.md) | AP system sleep: relative alarm from sleep entry, no PSCI bounce on pending non-wake SPIs | unassigned | - | ?/5 / ?/5 | none / light / heavy | no | nothing |
 
-## done (113)
+## done (114)
 
 | Task | Title | Owner | Priority | Value / complexity | Phone | Owner needed | Depends on |
 |---|---|---|---|---|---|---|---|
@@ -56,6 +55,7 @@ The task file is the truth. Live view with activity and STALE flags: `pa tasks` 
 | [KMV-05](KMV-05.md) | Flag files into kernel-owned settings | unassigned | tier 1 of 4 | 3/5 / 2/5 | light | no | KMV-04 (same pattern) |
 | [LOC-02](LOC-02.md) | GNSS: XTRA assistance auto-refresh | unassigned | tier 1 of 4 | 3/5 / 2/5 | light | no | nothing |
 | [PWR-01](PWR-01.md) | Promote the idle wakeup gates | unassigned | tier 1 of 4 | 3/5 / 1/5 | light | no | nothing |
+| [PWR-11](PWR-11.md) | AP system sleep: relative alarm from sleep entry, no PSCI bounce on pending non-wake SPIs | PWR-11/claude | tier 1 | 4/5 / 2/5 | light | no | nothing |
 | [RES-02](RES-02.md) | Owner hands-on eyeball validation for DSP-07 + GPU-18 (Maps, Photos, NV12, Night Shift, Safari >360p policy) | unassigned | tier 1 of 4 | 4/5 (closes human visual sign-off on merged DSP-07 + GPU-18 changes and decides Safari >360p policy) / 1/5 | light (interactive eyeball only, ~2–3 minutes; no builds or reboots) | yes (owner hands-on visual check on the phone + policy call on Safari YouTube >360p) | DSP-07 (merged `e3fb5cec`, `rtr-0007` / `3B9F4BAA`), GPU-18 (merged `5b3c2dee`, `task_GPU-18-7492924496`) |
 | [SEN-03](SEN-03.md) | Night Shift: validate the hardware matrix path | unassigned | tier 1 of 4 | 3/5 / 2/5 | light | Owner eyeballs the colour change. | nothing |
 | [SYS-01](SYS-01.md) | Crash record that survives a reset | unassigned | tier 1 of 4 | 4/5 / 3/5 | light | no | nothing |
