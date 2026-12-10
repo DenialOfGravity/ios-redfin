@@ -56,3 +56,4 @@ An undefined-instruction panic early in boot (UAO or CASA on a core), or any new
 
   `clang -dM -E -mcpu=cortex-a55+crypto`; atomics counted in the built kernel's `__TEXT_EXEC`).
 - 2026-12-10 02:21 SYS-11/pi [rtr-0025 (6606E940)]: starting: auditing __ARM_ARCH_8_2__ across xnu/src and adding -D__ARM_ARCH_8_2__=1 to MACHINE_FLAGS_ARM64_SWEET
+- 2026-12-10 02:29 SYS-11/pi [rtr-0025 (6606E940)]: built task/SYS-11 (92bd47f1 + d74bf870): added -D__ARM_ARCH_8_2__=1 to MACHINE_FLAGS_ARM64_SWEET and fixed xnu-clang-ccache to bypass ccache for .s/.S. Verified disassembly vs baseline: stxr 229->36, ldxr 243->119, cas 174->326 (incl. casa in _hw_lck_ticket_reserve_orig_allow_invalid), uao 0->6 (cswitch.s), ISA check ok. Next: RAM-boot, 10-min smoke, fpsbench A/B vs main.
