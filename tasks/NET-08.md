@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| State | doing |
+| State | done |
 | Owner | NET-08/pi |
 | Branch | `task/NET-08` (worktree `~/wt/NET-08`) |
 | Priority | Tier 3 |
@@ -40,3 +40,4 @@ Measure and harden WCN3990 `irq=1` + `ps=1` across Display-OFF idle stability, i
 
 ## Result log
 - 2026-12-10 09:59 NET-08/pi [rtr-0047 (D63E98B6)]: starting: auditing WCN3990 WMI WoWLAN service bitmap and adding bmiss/WoW telemetry to sweet_wlan.c; Display-OFF ps=1 latency soak already measured (0 bmiss, listen=3 avg 162.9ms/max 280.0ms, TCP 6.2ms, burst 4.26 MB/s)
+- 2026-12-10 10:12 NET-08/pi [rtr-0048 (341FEF44)]: merged: task/NET-08 (9fd58108, bcd17213) into main. Exposed WCN3990 WMI WoWLAN service bits (WOW=1, GTK_OFFLOAD=1, ARPNS_OFFLOAD=0, EXT_WOW=1) and bmiss/kickout counters in kern.sweet_wlan_stats (sweet_wlan.c) and updated docs/devices/redfin.md for PWR-09 readiness. Validated Display-OFF ps=1 across rtr-0047 & rtr-0048 (kern.uuid 341FEF44): 5-min continuous ps=1 soak + 4x rapid OFF<->ON cycles + 623.5 s clean smoke (0 panics, 0 stalls, 0 new crashes, temp 43.1 C, tx 8267/8267 fail 0, qdrop 0, rxdrop 0, bmiss 0/0, ps 1/1/9/3, wow 1/1/0/1); cold inbound wake from PS sleep listen=3 avg 162.9 ms / max 280.0 ms (follow-up TCP SYN-ACK avg 6.2 ms), listen=1 avg 147.2 ms / max 224.0 ms (TCP 7.1 ms), post-wake 10 MB Wi-Fi burst 4.26 MB/s, HTTPS 200, cellular link state 2, display/touch OK. Left on phone: none.
