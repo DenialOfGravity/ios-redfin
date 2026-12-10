@@ -44,6 +44,7 @@ note_dsp11 = "2026-12-08 (DSP-11): SweetControl.app + sweetctl (task_DSP-11-e4d0
 note_kmv03 = "2026-12-09 (KMV-03): In-kernel ADSP FastRPC reverse-tunnel and apps_std VFS listener in xnu/src/bsd/dev/sweet_adsp.c (kern.sweet_fastrpc_kernel=1 default, boot-arg sweetfastrpck=0 fallback, kern.sweet_fastrpc_stats, direct adsp=2 bring-up, 64 KiB GPU-pool DMA buffer below 4 GiB with zero /dev/pmem usage, /private/var/local/hexagon confinement + /persist-only writes + CHRE tcs3701/lsm6dsr/sns_ priority readdir sort); org.iosonpixel.fastrpcd pruned from launchd.plist (state/files/kmv03/launchd.plist) and /var/local/bin/fastrpcd replaced by reproducible early-exit fallback binary (task_KMV-03-4a4bf002d9)."
 
 note_gpu21 = "2026-12-09 (GPU-21): HakiosMetal task_GPU-21-5f6d6784ff fixes blank Google Maps canvas and post-render Filament pipeline crash: (1) links VS->FS varyings by [[user(...)]]/generated(...) linkage ID (cache format 5->6), (2) handles pointer bitcast on AIR_VAL_PTR_SELECT, and (3) lowers value-only aggregate AIR_OP_PHI to per-leaf NIR registers (mesa 25.0.7+f205b00b8960, 1066/1066 Maps shaders compile)."
+note_gpu24 = "2026-12-10 (GPU-24): HakiosMetal task_GPU-24-b9c1ee5432 fixes CoreML/Vision/Espresso GPU inference on Adreno 620: (1) air_to_nir.c resolve_pointer_phi preserves RPO loop back-edges (pred rpo_pos >= my_block) so loop-carried pointer phis advance across iterations instead of freezing at row 0 (MPS cnnConvArray 3x3 0/9->9/9 PASS; +loop_ptr_phi_cs.ll host test); (2) HakiosMetalCA.m (plugin.py) syncs writable newBufferWithBytesNoCopy buffers CPU<->GPU across compute/blit CBs (guarded by vm_region_64 VM_PROT_WRITE and _gpuInflight); VNClassifyImageRequest matches CPU (adult 0.996/people 0.996, 1160 vs 1433 ms wall, 20.4x less CPU) and VNDetectFaceRectanglesRequest matches CPU (2 faces, 5.4x less CPU); 432/432+17/17+220/220 host tests, 16/16 mosaic, 1966/1966 prewarm, no v4 regression."
 note_kmv02 = "2026-12-09 (KMV-02): in-kernel QSEECOM + RPMB/FS/TIME listeners + FPC TA engine (xnu/src/bsd/dev/sweet_qsee.c, sweet_fpcd.c, SweetMesa.cpp kbackend hooks; kern.sweet_qsee_kernel=1 default, boot-arg sweetqseekernel=0 falls back to userland sweetfpcd). sweetfpcd exits 0 at start and is no longer an expected process; 0.0 SMCs/s and 0.0 GPIO112 IRQs/s screen-off idle. Owner hands-on Touch ID test passed on rtr-0020."
 
 # What runs: image/kernel/cmdline. Never applied by state.py (no reboots): `cycle` / `boot` do that; diff checks kern.uuid and kern.bootargs.
@@ -1057,15 +1058,15 @@ note = "AirFair moved aside (FairPlay off; KNOWN-GOOD rk3a notes)"
 
 [[bundle]]
 path = "/var/local/hmetal/lib/HakiosMetal.bundle"
-source = "builds/hmetal-mesa/task_GPU-21-5f6d6784ff/bench/HakiosMetal.bundle"
+source = "builds/hmetal-mesa/task_GPU-24-b9c1ee5432/bench/HakiosMetal.bundle"
 target = "hmetal-mesa"
-ref = "task/GPU-21"
-sha = "5f6d6784ff"
-note = "2026-12-09 (GPU-21): task/GPU-21 5f6d6784ff = DSP-15 589fdf4578 + (1) by-name [[user(...)]]/generated(...) VS->FS varying linkage in air_to_nir.c + compiler.cpp (stage cache format 5->6), (2) recursive AIR_VAL_PTR_SELECT pointer bitcast in air_to_nir.c, and (3) leaf-decomposed value-aggregate AIR_OP_PHI in air_to_nir.c (mesa 25.0.7+f205b00b8960); 1066/1066 Google Maps functions compile, A620 431/431+17/17+220/220 PASS, mosaic 16/16 PASS. Previous 589fdf4578 (DSP-15)."
+ref = "task/GPU-24"
+sha = "b9c1ee5432"
+note = "2026-12-10 (GPU-24): task/GPU-24 b9c1ee5432 = GPU-21 5f6d6784ff + (1) coherent writable newBufferWithBytesNoCopy CPU<->GPU sync in HakiosMetalCA.m (plugin.py) and (2) loop-carried pointer phi over RPO back-edges in air_to_nir.c (fixing MPS cnnConvArray 3x3 row advance); 432/432+17/17+220/220 PASS. Previous 5f6d6784ff (GPU-21)."
 restart = "backboardd"
 CFBundleIdentifier = "org.redfin.hakios-metal-bench"
 CFBundleVersion = "1"
-files = { HakiosMetal = "4b781cd3b5157d9b56cd05d57da782707a24038481024f9bd9030857443b0b1a", "Info.plist" = "4e5e31dbeee1dddbe8cee3b74cbe495dd24ffeb0849aeca21fc9b0405417aebe", "_CodeSignature/CodeResources" = "070ee173db39b8f6fe8c433fb1ef8b888659e27726e3320eb8b9762f82c0900c" }
+files = { HakiosMetal = "9ee9bcecf98a8d7a5ec04761e8aa2222a23e9130639377a8b8fb612177d5cbe8", "Info.plist" = "4e5e31dbeee1dddbe8cee3b74cbe495dd24ffeb0849aeca21fc9b0405417aebe", "_CodeSignature/CodeResources" = "f926ed75cdf4c93d81469b803b05af9259a4a3e21780c198831554a4bf4736b2" }
 [[bundle]]
 path = "/var/local/hmetal/lib/SweetMetal2.bundle"
 source = "builds/metal2/da1d8a3bf8542d5db1e29ae6c70b7816cd3fde87-da1d8a3bf8/SweetMetal2.bundle"
