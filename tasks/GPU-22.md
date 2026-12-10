@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| State | todo |
+| State | done |
 | Owner | unassigned |
 | Branch | `task/GPU-22` (worktree `~/wt/GPU-22`) |
 | Priority | tier 3 of 4 |
@@ -65,3 +65,4 @@ Surface or mapping counts grow without bound, or backboardd crashes in `IOSurfac
 
   `MiniIOSurface.cpp`; pixel3-ios 0182).
 - 2026-12-09 19:58 scan/claude [rtr-0014 (CD376B41)]: Folded into GPU-23 as part 1a (same file, same pass): do it there; close this task when GPU-23 merges.
+- 2026-12-10 09:06 local [rtr-0045 (5A231973)]: closed: done as GPU-23 part 1a (release traps 4/5, merged to main 5795217f; surf_part1_test 16/16 on rtr-0023).
