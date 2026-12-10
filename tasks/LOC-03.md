@@ -69,3 +69,4 @@ Compass shows a heading that follows rotation; motion attitude in an app.
 - **OWNER ACTION**: When back at the phone, boot `builds/xnu/wq_LOC-03-4c1709cda8` (if rebooted), open **Compass**, check that the level crosshair moves naturally when tilting up/down/left/right without swinging heading, then rotate flat 360° (plus one slow figure-8 away from desk magnets) to confirm smooth dial rotation and North tracking.
 - **NEEDS GEMINI**: none.
 - 2026-12-08 17:36 LOC-03/mcp [rsv05c (68A93C14)]: Owner update: assessment ongoing — gyro might be fine, but compass is still a little buggy (TBC).
+- 2026-12-10 09:42 owner-sync/pi [rtr-0046 (32F582F7)]: Owner update (2026-12-10): gyro and accelerometer look OK; only compass still needs work.
