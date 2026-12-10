@@ -91,3 +91,7 @@ Evidence: GPU-21 2026-12-09: sweeping all 1,017 Google Maps MTLBs (1,066 functio
 ### L22 · 2026-12-10 05:18 · GPU-24/pi · rtr-0036 (680276C4) · observed
 air_to_nir.c resolve_pointer_phi skipped unvisited RPO loop back-edges (!live[pred]), freezing every loop-carried pointer phi (e.g. MPS cnnConvArray 3x3 weight row advance) at its entry offset and reading row 0 three times -> exponential activation blowup/NaN in all CoreML/Vision networks; fixed by checking rpo_pos[pred] >= rpo_pos[my_block]
 Evidence: GPU-24 2026-12-10: MPSCNNConvolution 3x3 all 9 positions 0/9->9/9 PASS; VNClassifyImageRequest & VNDetectFaceRectanglesRequest now match CPU reference to 3 decimals
+
+### L23 · 2026-12-10 05:18 · GPU-24/pi · rtr-0036 (680276C4) · observed
+Espresso/CoreML wraps writable CPU input/output tensors with newBufferWithBytesNoCopy (often deallocator:nil) and reads GPU results from its original CPU pointer; without CPU<->GPU sync on writable caller pages (probed once via vm_region_64 VM_PROT_WRITE to skip read-only weights), Vision networks read all zeros
+Evidence: GPU-24 2026-12-10: VNClassifyImageRequest 1303 classes went from all 0.0000 to real GPU probabilities matching CPU (adult 0.996, people 0.996, 20.4x less CPU)
