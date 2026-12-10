@@ -65,3 +65,4 @@ From the 2026-12-10 kernel-completeness audit (`main` `ff7f5559`), **0 active us
 - Part C Phase 1 finishes — **stop at the Go/No-Go gate** before writing any `AppleH10CamIn` kernel code (expecting a likely NO-GO unless the user-client ABI is unexpectedly small).
 
 ## Result log
+- 2026-12-10 11:48 KMV-12/pi [rtr-0050 (CAC565C8)]: Part C Phase 1 report ready on task/KMV-12: NO-GO (94 selectors, 499 ISP_SendCommand firmware RPC callers, proprietary h10_isp_fw.bin/SetFile/CISP ABI)
