@@ -1023,7 +1023,7 @@ static struct {
 
 static volatile int sw_recover_req;
 static const char *sw_recover_reason = "none";
-static uint32_t sw_recover_cnt;
+static uint32_t sw_recover_cnt, sw_bmiss_cnt, sw_kickout_cnt;
 static uint32_t sw_wd_scan_tmo, sw_wd_wmi_tmo, sw_wd_ce_tmo;
 static uint32_t sw_scan_consec_tmo;
 static uint64_t sw_last_recover_ms;
@@ -3430,9 +3430,11 @@ sta_wmi_event(uint32_t id, const uint8_t *t, uint32_t len)
 		s_start_status = (int32_t)v[3];
 		s_start_resp = 1;
 	} else if (id == EV_PEER_STA_KICKOUT && s_state == S_UP) {
+		sw_kickout_cnt++;
 		w_link_lost("peer kickout");
 	} else if (id == EV_ROAM && l >= 12) {
 		if (v[1] == 2 && s_state == S_UP) {
+			sw_bmiss_cnt++;
 			w_link_lost("beacon miss");
 		}
 	}
@@ -4282,7 +4284,7 @@ sysctl_sweet_wlan_stats SYSCTL_HANDLER_ARGS
 	char buf[640];
 	int n = snprintf(buf, sizeof(buf),
 	    "on %d smmu %d rails %d crypto %d wlfw %d/%d ce %d htc %d/%d wmi %d htt %u hello %d | state %u ht %d qos %d bss %u scans %u | tx %u/%u fail %u rx %u msdus %u qdrop %u rxdrop %u | sleep %u ms wakes %llu"
-	    " | kick %llu tmo %llu | bk busy %llu up %llu off %llu setup %llu | irq %d/%#x/%llu | ps %d/%d/%u/%d | rec %u wd %u/%u/%u",
+	    " | kick %llu tmo %llu | bk busy %llu up %llu off %llu setup %llu | irq %d/%#x/%llu | ps %d/%d/%u/%d | wow %d/%d/%d/%d bmiss %u/%u | rec %u wd %u/%u/%u",
 	    sweet_wlan_on() ? 1 : 0, sw_smmu_ok ? 1 : 0, sw_rails_ok ? 1 : 0, sw_crypto_ok ? 1 : 0,
 	    wlfw_up ? 1 : 0, wlfw_done ? 1 : 0, ce_up ? 1 : 0, htc_ready, htc_setup, wmi_ready, htt_state,
 	    sw_hello_sent ? 1 : 0, (unsigned)s_state, s_ht, s_qos, nbss, scans, tx_sent, tx_done, tx_fail,
@@ -4292,6 +4294,7 @@ sysctl_sweet_wlan_stats SYSCTL_HANDLER_ARGS
 	    (unsigned long long)sw_wake_bk[SW_BK_OFF], (unsigned long long)sw_wake_bk[SW_BK_SETUP],
 	    sw_irq_cfg, sw_irq_armed_mask, (unsigned long long)os_atomic_load(&sw_irq_count, relaxed),
 	    sw_ps_cur, sw_ps_cfg, sw_ps_toggles, sw_ps_listen,
+	    wmi_svc(6), wmi_svc(36), wmi_svc(43), wmi_svc(67), sw_bmiss_cnt, sw_kickout_cnt,
 	    sw_recover_cnt, sw_wd_scan_tmo, sw_wd_wmi_tmo, sw_wd_ce_tmo);
 	if (n < 0) {
 		return EINVAL;
