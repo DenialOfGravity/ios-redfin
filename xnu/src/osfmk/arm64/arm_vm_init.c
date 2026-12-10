@@ -399,16 +399,17 @@ SECURITY_READ_ONLY_LATE(static unsigned int) hakios_extra_ram_refused = 0;
  * cmdline with no room for sweetvenus= (Venus then switched on live with kern.sweet_venus).
  */
 /*
- * SYS-06: boot-arg xram_extra=<mask> reclaims individually-gated unused carve-outs (default 0x77):
+ * SYS-06: boot-arg xram_extra=<mask> reclaims individually-gated unused carve-outs (default 0x57 = +208 MB):
  *   bit 0 (0x01): pil_camera_region (0x86000000..0x86500000, 5 MB; unblocked by MED-04b sweet_icp)
  *   bit 1 (0x02): pil_npu_region minus 2 MB Venus guard (0x86500000..0x86800000, 3 MB; NPU never loaded)
  *   bit 2 (0x04): pil_cdsp_region (0x87400000..0x89200000, 30 MB; CDSP never loaded)
  *   bit 3 (0x08): cdsp_sec_regions (0x9f400000..0xa0000000, 12 MB; CDSP never loaded, test for XPU)
  *   bit 4 (0x10): retired venusd static buffer window (0xa2c00000..0xaca00000, 158 MB; KMV-01 uses sweet_vmmu)
- *   bit 5 (0x20): kregistry_mem tail slack (0xc8020000..0xc8400000, 3.88 MB; kregistry is 64 KB at 0xc8000000)
+ *   bit 5 (0x20): RESERVED/DO NOT RECLAIM — 0xc8000000..0xc8400000 holds kregistry (0xc8000000) AND Adreno 620
+ *                 ZAP shader firmware at 0xc8100000 (sweet_a6xx.c), which TrustZone XPU-locks at GPU init.
  *   bit 6 (0x40): rmtfs..GPU_TRAIL gap (0xe1400000..0xe2000000, 12 MB; rmtfs ends 0xe1281000, GPU_TRAIL 0xe2000000)
  */
-#define SWEET_XRAM_EXTRA_DEFAULT 0x77U
+#define SWEET_XRAM_EXTRA_DEFAULT 0x57U
 static const struct { uint64_t pa, end; unsigned int tier; bool venus; uint32_t extra_bit; } sweet_xram_ranges[] = {
 	{ 0x084400000ULL, 0x086000000ULL, 1, false, 0x00U }, /* 28 MB, between qtee_apps and pil_camera */
 	{ 0x086000000ULL, 0x086500000ULL, 9, false, 0x01U }, /* 5 MB, pil_camera (unblocked by MED-04b) */
@@ -558,10 +559,8 @@ hakios_extra_ram_init(void)
 			/* the pool gives up everything below floor (sweet_gpu.c), whether or not the VM took it all */
 			sweet_xram_gpool_floor = floor;
 		}
-		/* SYS-06: high-bank unused carve-out slack (outside the 920 MB GPU pool). */
-		if (extra & 0x20U) {
-			hakios_extra_ram_add(0x0c8020000ULL, 0x0c8400000ULL, first_pai); /* 3.88 MB after kregistry_mem */
-		}
+		/* SYS-06: high-bank unused carve-out slack (outside the 920 MB GPU pool).
+		 * Note: 0xc8000000..0xc8400000 is NEVER reclaimed (kregistry at 0xc8000000 + a620_zap at 0xc8100000). */
 		if (extra & 0x40U) {
 			hakios_extra_ram_add(0x0e1400000ULL, 0x0e2000000ULL, first_pai); /* 12 MB between rmtfs and GPU_TRAIL */
 		}
