@@ -535,7 +535,7 @@ extern vm_map_address_t phystokv_range(pmap_paddr_t pa, vm_size_t *max_len);
  * physical aperture (phystokv), and gives each page an index after the window's in the pmap's tables (pa_index); the
  * pages go to the VM in arm_vm_prot_finalize(), as vm_page_create() pages (ml_static_mfree's way).
  */
-#define HAKIOS_EXTRA_RAM_MAX 12
+#define HAKIOS_EXTRA_RAM_MAX 16
 typedef struct {
 	pmap_paddr_t pa;        /* the first byte, PAGE_SIZE aligned */
 	pmap_paddr_t end;       /* past the last byte, PAGE_SIZE aligned */
