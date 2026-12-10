@@ -1541,8 +1541,11 @@ sweet_bl_level_for_nits(uint64_t nits_q16)
  * the DMA (UI) pipes, so the driver does the other half of the same arithmetic: while an EDR layer is on a VIG pipe
  * the panel is held at the SDR level and the VIG pipe's RGB matrix multiplies that layer by the boost it was drawn
  * for (in the gamma domain, ^(1/2.2); highlights above the panel's range clip, as on a display with no headroom).
- * The UI keeps its brightness, the video its levels. When the layer leaves, the hold lasts until CoreBrightness has
- * ramped back to the SDR level (or 3 s). 0: the panel follows CoreBrightness as before (UI blown out, video dark).
+ * The UI keeps its brightness, the video its levels. The SDR level is the lowest request of the last 30 s (the ramp
+ * may finish while a paused HDR frame is still composited, before the layer reaches a VIG pipe). The hold lasts while
+ * the layer comes and goes (controls over the video send it back to composition) and ends once CoreBrightness has
+ * ramped back near the SDR level, or 10 s after the layer was last seen. 0: the panel follows CoreBrightness as before
+ * (UI blown out, video dark).
  */
 extern "C" {
 uint32_t sweet_edr = 1;
@@ -1563,10 +1566,11 @@ static struct {
 	volatile uint64_t sdrQ16;       /* the panel's level while held */
 	volatile bool     active;
 	volatile uint16_t gainQ9;       /* the EDR layer's gamma-domain gain, 512 = 1 */
-	struct { uint64_t abs, q16; } hist[16];  /* recent requests: the SDR level is the lowest before a ramp */
+	struct { uint64_t abs, q16; } hist[128]; /* requests, one per 250 ms (or a lower one sooner): about 30 s */
 	uint32_t          hpos;
+	uint64_t          histAbs;
 	uint32_t          holds, releases;
-} sweet_edr_st = { 0, 0, 0, false, 512, {}, 0, 0, 0 };
+} sweet_edr_st = { 0, 0, 0, false, 512, {}, 0, 0, 0, 0 };
 
 static uint16_t
 sweet_edr_gain_q9(uint64_t req, uint64_t sdr)
@@ -1591,7 +1595,7 @@ sweet_edr_maybe_release(uint64_t now)
 	if (sweet_edr != 0 && gone < 300000000ULL) {
 		return;
 	}
-	if (sweet_edr != 0 && sweet_edr_st.reqQ16 > sweet_edr_st.sdrQ16 * 105u / 100u && gone < 3000000000ULL) {
+	if (sweet_edr != 0 && sweet_edr_st.reqQ16 > sweet_edr_st.sdrQ16 * 105u / 100u && gone < 10000000000ULL) {
 		return;
 	}
 	sweet_edr_st.active = false;
@@ -1612,7 +1616,13 @@ sweet_edr_applied_nits(uint64_t reqQ16)
 {
 	uint64_t now = mach_absolute_time();
 	sweet_edr_st.reqQ16 = reqQ16;
-	sweet_edr_st.hist[sweet_edr_st.hpos++ % 16u] = { now, reqQ16 };
+	uint64_t q = 0;
+	nanoseconds_to_absolutetime(250000000ULL, &q);
+	uint32_t last = (sweet_edr_st.hpos + 127u) % 128u;
+	if (now - sweet_edr_st.histAbs >= q || reqQ16 < sweet_edr_st.hist[last].q16) {
+		sweet_edr_st.hist[sweet_edr_st.hpos++ % 128u] = { now, reqQ16 };
+		sweet_edr_st.histAbs = now;
+	}
 	sweet_edr_maybe_release(now);
 	if (!sweet_edr_st.active) {
 		return reqQ16;
@@ -1629,10 +1639,10 @@ sweet_edr_seen(uint64_t now)
 	if (sweet_edr == 0 || sweet_edr_st.active || sweet_edr_st.reqQ16 == 0) {
 		return;
 	}
-	/* the SDR level: the lowest request of the last 1.5 s (the ramp only goes up from it) */
+	/* the SDR level: the lowest request of the last 30 s (the ramp only goes up from it) */
 	uint64_t sdr = sweet_edr_st.reqQ16, win = 0;
-	nanoseconds_to_absolutetime(1500000000ULL, &win);
-	for (uint32_t i = 0; i < 16u; i++) {
+	nanoseconds_to_absolutetime(30000000000ULL, &win);
+	for (uint32_t i = 0; i < 128u; i++) {
 		if (sweet_edr_st.hist[i].abs != 0 && now - sweet_edr_st.hist[i].abs < win && sweet_edr_st.hist[i].q16 != 0 &&
 		    sweet_edr_st.hist[i].q16 < sdr) {
 			sdr = sweet_edr_st.hist[i].q16;
