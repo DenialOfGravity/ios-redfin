@@ -26,7 +26,7 @@ The task file is the truth. Live view with activity and STALE flags: `pa tasks` 
 |---|---|---|---|---|---|---|---|
 | [TEL-06b](TEL-06b.md) | Bluetooth HFP call audio | unassigned | tier 4 of 4 | 3/5 / 5/5 | heavy | Several calls with a BT headset. | TEL-06a |
 
-## todo (14)
+## todo (15)
 
 | Task | Title | Owner | Priority | Value / complexity | Phone | Owner needed | Depends on |
 |---|---|---|---|---|---|---|---|
@@ -41,6 +41,7 @@ The task file is the truth. Live view with activity and STALE flags: `pa tasks` 
 | [TEL-08](TEL-08.md) | Personal Hotspot | unassigned | tier 3 of 4 | 3/5 / 4/5 | heavy | Owner connects a second device to the hotspot. | NET-02 (helps) |
 | [GPU-25](GPU-25.md) | HakiosMetal zero-copy SMMU page-mapping for newBufferWithBytesNoCopy | unassigned | - | ?/5 / ?/5 | none / light / heavy | no | nothing |
 | [KMV-11](KMV-11.md) | IMX363 PDAF / Titan 175 IFE BAF hardware focus stats for fast directional AF | unassigned | - | ?/5 / ?/5 | none / light / heavy | no | nothing |
+| [NET-08](NET-08.md) | WCN3990 Wi-Fi IRQ + STA PS beacon-miss, push latency & WoWLAN validation | unassigned | - | ?/5 / ?/5 | none / light / heavy | no | nothing |
 | [PWR-10](PWR-10.md) | PM7250B BCL active voltage/current throttling hook into sweet_cpufreq | unassigned | - | ?/5 / ?/5 | none / light / heavy | no | nothing |
 | [SYS-12](SYS-12.md) | SWEET CMD non-blocking hardreboot/bounded sync and stuck-core SWEET STALL detection | unassigned | - | ?/5 / ?/5 | none / light / heavy | no | nothing |
 | [SYS-13](SYS-13.md) | Probe cdsp_sec 12 MB RAM reclaim and audit GPU pool peak usage | unassigned | - | ?/5 / ?/5 | none / light / heavy | no | nothing |
