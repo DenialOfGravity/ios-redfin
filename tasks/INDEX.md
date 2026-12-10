@@ -37,7 +37,7 @@ The task file is the truth. Live view with activity and STALE flags: `pa tasks` 
 | [TEL-07](TEL-07.md) | MMS send and receive | unassigned | tier 3 of 4 | 3/5 / 3/5 | heavy | Owner sends an MMS to the port and receives one (SFR data cap: tiny images). | nothing |
 | [TEL-08](TEL-08.md) | Personal Hotspot | unassigned | tier 3 of 4 | 3/5 / 4/5 | heavy | Owner connects a second device to the hotspot. | NET-02 (helps) |
 | [NET-06](NET-06.md) | Research & design: native Bluetooth host transport (Skywalk and stock BlueTool) | NET-06/pi | tier 4 of 4 | 2/5 (eliminates the last 2 Bluetooth userland plist overrides: custom bluetool stub and BT_HCI_TRANSPORT env var) / 4/5 | none for Phase 1 (desk research); light for Phase 2 if Go | no | NET-04 (validate current kernel BT bridge first) |
-| [PWR-12](PWR-12.md) | Rendering/rotation state broken after AP system sleep (PWR-09/PWR-11 resume) | unassigned | - | ?/5 / ?/5 | none / light / heavy | no | nothing |
+| [PWR-12](PWR-12.md) | Rendering/rotation state broken after AP system sleep (PWR-09/PWR-11 resume) | unassigned | tier 1 | 5/5 / 3/5 | heavy | final rotation check | PWR-09, PWR-11 |
 
 ## done (114)
 
