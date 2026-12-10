@@ -1027,15 +1027,15 @@ files = { "AppIcon60x60@2x.png" = "bafb34036ef3e903128e7e839af6f71074a1befc211a4
 
 [[bundle]]
 path = "/System/Library/Audio/Plug-Ins/HAL/RedwoodAudio.driver"
-source = "builds/userland/task_MED-01-6378535559/RedwoodAudio.driver"
+source = "builds/userland/task_KMV-06-a7f9cc8c35/RedwoodAudio.driver"
 target = "userland"
-ref = "task/MED-01"
-sha = "6378535559"
-note = "2026-12-09 (SEN-04): sync FigFlashlight internal state on torch auto-off via SetLevel(0) vtable call (fallback to CMNotificationCenter) and return error from TorchLevel when turning on fails. Previous cf5d592197."
+ref = "task/KMV-06"
+sha = "a7f9cc8c35"
+note = "2026-12-10 (KMV-06): FocusPosition key parsing in focus_of(), default camera_afdone=true (AFOperationCompleted), snappier AF_WATCH re-trigger, and high-frequency 2-px Brenner gradient in isp_sharpness_nv12()."
 restart = "mediaserverd"
 CFBundleIdentifier = "com.redwood.audio"
 CFBundleVersion = "1"
-files = { "Info.plist" = "8737f502b722742a6a37bce8c512220fabc18add88717f4eb8fae5524a08d6fd", RedwoodAudio = "52a78463ceabcc4b49141c6c065d3fcf5a4cf3ff713b65675c094e51d4fd02ad", "_CodeSignature/CodeResources" = "d2e2111153b1577826830721700db06230437bdd60d4373f633f81f227ab3155" }
+files = { "Info.plist" = "8737f502b722742a6a37bce8c512220fabc18add88717f4eb8fae5524a08d6fd", RedwoodAudio = "257a11f0b0d5c491cfa12c9a679cdc90e9ee4de73f127b363e2c2426cf79ab50", "_CodeSignature/CodeResources" = "d2e2111153b1577826830721700db06230437bdd60d4373f633f81f227ab3155" }
 
 [[bundle]]
 path = "/System/Library/Extensions/SweetMetal2.bundle"
