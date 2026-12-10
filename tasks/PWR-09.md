@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| State | doing |
+| State | done |
 | Owner | PWR-09/pi |
 | Branch | `task/PWR-09` (worktree `~/wt/PWR-09`) |
 | Priority | tier 2 of 4 |
@@ -91,3 +91,4 @@ powerd's idle sleep suspend the AP:
 
 ## Result log
 - 2026-12-10 14:02 PWR-09/pi [rtr-0057 (C0D7BE00)]: task/PWR-09 @ e2af32e5 (built ok, kern.sweet_syssleep default 0): found and fixed IOPMrootDomain 49.7-day idle timer overflow under XNU_TARGET_OS_OSX, implemented full AP system sleep (CPUs 1-7 PSCI CPU_OFF, CPU0 WFI/PSCI cluster/AOSS, GIC priority-masking + CPU0 wake SPI routing without disabling GICD_ISENABLER, HAS_CONTINUOUS_HWCLOCK, broadcast-timer resync, PMSettingController alarms, lock-free power-key poll). Verified Mode 1 (WFI) on rtr-0057 (c97533d9): 54 consecutive sleep/wake cycles, 57.1s asleep, 0 panics/barks/CPU errors, 0s clock drift, wakes verified on alarm(1)+USB(12)+WLAN(41), all 8 CPUs/Wi-Fi state 5/modem link 2/display/SEN-05 intact. Mode 2 (PSCI Cluster) hit reset_vector whitelist hang with WDT paused (phone needs physical Power+Vol-Down fastboot reset); fix (whitelist + dc cvac ctx + WDT kept armed during poll) committed & built at e2af32e5, ready to boot and verify Mode 2/3 + drain + deferred owner call/SMS wake test.
+- 2026-12-10 15:32 WAVE2-INT/antigravity [rtr-0057 (C0D7BE00)]: merged: task/PWR-09 (e2af32e5) into main (475e8f68) with kern.sweet_syssleep default 0; Mode 1 (WFI) verified 54/54 cycles on rtr-0057; post-reset Mode 2/3, drain, incoming call/SMS wake, and default-on flip spun off to RES-03
