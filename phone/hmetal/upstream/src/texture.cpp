@@ -1161,6 +1161,18 @@ bool Texture::plan(const TextureDesc& desc, const FormatInfo** infoOut, uint64_t
     }
     const uint32_t memoryWidth = desc.width * desc.samples;   // the width of its memory: a multisample texture's samples side by side
     uint64_t pitch = texturePitch(*info, memoryWidth);
+    // (GPU-27) Single-level non-render-target narrow 2DArray/3D textures (e.g. MPS/Espresso 1x14 RGBA32Float or
+    // 12x12 RGBA16Float): A6xx TP and IBO allow 64-byte linear pitch (PITCHALIGN=0, fd6_layout.c:180-182). When
+    // 64*cpp pitch pushes a slice across extra 4096-byte ARRAY_PITCH pages, drop to 64-byte alignment (2x-5x smaller).
+    if (!info->depth && !info->twoPlane && info->blockW == 1 && desc.samples == 1 && desc.mipLevels == 1 &&
+        (desc.usage & kTextureUsageRenderTarget) == 0 && (desc.type == TextureType::k2DArray || desc.type == TextureType::k3D)) {
+        const uint64_t tight = (uint64_t(desc.width) * info->bytesPerPixel + 63) / 64 * 64;
+        if (tight < pitch) {
+            const uint64_t wideSlice = (uint64_t(desc.height) * pitch + 4095) / 4096 * 4096;
+            const uint64_t tightSlice = (uint64_t(desc.height) * tight + 4095) / 4096 * 4096;
+            if (tightSlice < wideSlice) pitch = tight;
+        }
+    }
     const uint64_t layer = depthArray            ? depthBytes(*info, desc.width, desc.height)
                            : desc.mipLevels > 1 ? textureBytes(*info, desc.width, desc.height, desc.mipLevels)
                                                 : (uint64_t(blocksDown(*info, desc.height)) * pitch + 4095) / 4096 * 4096;
@@ -1317,7 +1329,13 @@ std::shared_ptr<Texture> Texture::make(Gpu& gpu, const TextureDesc& desc, std::s
     if (buffer == nullptr) {
         return nullptr;
     }
-    return adopt(new Texture(std::move(buffer), desc, info, pitch));
+    uint32_t pitchAlign = ~0u;
+    if (!info->depth && !info->twoPlane && info->blockW == 1 && desc.samples == 1 && desc.mipLevels == 1 &&
+        pitch < texturePitch(*info, desc.width)) {
+        pitchAlign = 0;
+        while (pitchAlign < log2u(info->bytesPerPixel) && pitch % (64u << (pitchAlign + 1)) == 0) pitchAlign++;
+    }
+    return adopt(new Texture(std::move(buffer), desc, info, pitch, 0, pitchAlign));
 }
 
 namespace {
