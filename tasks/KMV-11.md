@@ -2,8 +2,8 @@
 
 | | |
 |---|---|
-| State | todo |
-| Owner | unassigned |
+| State | doing |
+| Owner | KMV-11/pi |
 | Branch | `task/KMV-11` (worktree `~/wt/KMV-11`) |
 | Priority | Tier 3 |
 | Value / complexity | 4/5 / 4/5 |
@@ -41,3 +41,4 @@ Deliver at minimum a clean Phase 1 hardware audit + working prototype behind `ke
 - IMX363 mode 8 cannot emit PDAF VC without breaking IFE pixel path AND IFE BAF registers are undocumented/inaccessible without CamX blobs (checkpoint findings cleanly).
 
 ## Result log
+- 2026-12-10 10:12 KMV-11/pi [rtr-0048 (341FEF44)]: starting: probing IMX363 res8 2PD/PDAF CSI-2 stream (0x31a0=3, 0x30ea=9) + implementing fast hardware-calibrated parabolic/bidirectional multi-zone AF
