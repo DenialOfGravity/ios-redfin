@@ -11,12 +11,11 @@ The task file is the truth. Live view with activity and STALE flags: `pa tasks` 
 | [SYS-07](SYS-07.md) | Research & design: Hardware-backed AppleKeyStore (SEP replacement) via QSEE / Titan M | SYS-07/gemini | tier 4 of 4 | 3/5 (real hardware-sealed Keychain / Data Protection keys instead of stub keystore) / 5/5 | none for Phase 1 (research & security design); heavy for Phase 2 (QSEE/Titan M integration + boot/lock tests) | yes (sign-off on any key-wrapping / data-protection migration before touching persisted keychain data) | KMV-02 (kernel QSEECOM path makes QSEE Keymaster/Gatekeeper access much cleaner; helpful, not required for Phase 1) |
 | [PWR-10](PWR-10.md) | PM7250B BCL active voltage/current throttling hook into sweet_cpufreq | PWR-10/pi | Tier 3 | 3/5 / 2/5 | light | no | PWR-08 (done) |
 
-## blocked (4)
+## blocked (3)
 
 | Task | Title | Owner | Priority | Value / complexity | Phone | Owner needed | Depends on |
 |---|---|---|---|---|---|---|---|
 | [LOC-03](LOC-03.md) | Gyroscope and compass | unassigned | tier 2 of 4 | 3/5 / 3/5 | light | no | nothing |
-| [KMV-09](KMV-09.md) | Native kernel IOAudio2 driver and VideoToolbox encoder slot (retire RedwoodAudio audio/haptics and vtvenc injection) | KMV-09/pi | tier 3 of 4 | 3/5 (moves audio, haptics, and video encoder discovery to Apple-native kernel/plug-in boundaries inside mediaserverd) / 5/5 | none for Phase 1 (research & ABI spec); heavy for Phase 2 (audio/call/haptic/video-encode regression tests) | yes (Phase 2 audio/call/haptic listening check) | nothing (KMV-01 done; coordinates with KMV-06 / MED-06) |
 | [NET-05](NET-05.md) | AirDrop / AWDL research | NET-05/pi | tier 4 of 4 | 2/5 / 5/5 | none | no | nothing |
 | [NET-06](NET-06.md) | Research & design: native Bluetooth host transport (Skywalk and stock BlueTool) | NET-06/pi | tier 4 of 4 | 2/5 (eliminates the last 2 Bluetooth userland plist overrides: custom bluetool stub and BT_HCI_TRANSPORT env var) / 4/5 | none for Phase 1 (desk research); light for Phase 2 if Go | no | NET-04 (validate current kernel BT bridge first) |
 
@@ -27,7 +26,7 @@ The task file is the truth. Live view with activity and STALE flags: `pa tasks` 
 | [TEL-06b](TEL-06b.md) | Bluetooth HFP call audio | unassigned | tier 4 of 4 | 3/5 / 5/5 | heavy | Several calls with a BT headset. | TEL-06a |
 | [TEL-10](TEL-10.md) | VoLTE / Wi-Fi calling research | TEL-10/pi | tier 4 of 4 | 2/5 / 5/5 | none | no | nothing |
 
-## todo (12)
+## todo (13)
 
 | Task | Title | Owner | Priority | Value / complexity | Phone | Owner needed | Depends on |
 |---|---|---|---|---|---|---|---|
@@ -36,6 +35,7 @@ The task file is the truth. Live view with activity and STALE flags: `pa tasks` 
 | [GPU-26](GPU-26.md) | HDR10 video colours and native YCbCr sampling: tonemap input, CA format 500, P010 | unassigned | tier 2 of 4 | 4/5 (HDR10 video looks right; no decode copy for every video frame and its 96 MB cache) / 4/5 | heavy (HDR playback, surface dumps, A/B benches) | One look at HDR10 and SDR video colours and UI brightness during HDR (Files/QuickLook, Photos, Safari) | GPU-23 (done) |
 | [PWR-09](PWR-09.md) | System sleep: suspend the AP when powerd asks, wake on power key, alarms and the modem | unassigned | tier 2 of 4 | 5/5 (screen-off drain is 282-550 mA against 10-25 mA on stock Android) / 4/5 | heavy (sleep/wake cycles, one unplugged drain run) | One incoming call and one SMS while the phone sleeps; optionally one unplugged screen-off run (30-60 min) for the drain number. | nothing (builds on PWR-02's RPMh sleep sets and `kern.sweet_idle`) |
 | [TEL-05](TEL-05.md) | Proximity: on during calls, off otherwise | unassigned | tier 2 of 4 | 3/5 / 3/5 | heavy (calls) | One test call. | nothing |
+| [KMV-09](KMV-09.md) | Native kernel IOAudio2 driver and VideoToolbox encoder slot (retire RedwoodAudio audio/haptics and vtvenc injection) | KMV-09/pi | tier 3 of 4 | 3/5 (moves audio, haptics, and video encoder discovery to Apple-native kernel/plug-in boundaries inside mediaserverd) / 5/5 | none for Phase 1 (research & ABI spec); heavy for Phase 2 (audio/call/haptic/video-encode regression tests) | yes (Phase 2 audio/call/haptic listening check) | nothing (KMV-01 done; coordinates with KMV-06 / MED-06) |
 | [NET-01](NET-01.md) | NFC: tag reading and long writes | unassigned | tier 3 of 4 | 2/5 / 2/5 | light | Owner taps an NFC tag (needs one). | nothing |
 | [NET-07](NET-07.md) | Bluetooth HID devices: keyboards, mice and game controllers through IOHIDResource | unassigned | tier 3 of 4 | 3/5 (Bluetooth keyboards, mice and game controllers usable in iOS) / 3/5 | light | Owner pairs a Bluetooth keyboard and, if available, a game controller. | NET-04 (helps: Bluetooth on the kernel bridge validated) |
 | [SEN-05](SEN-05.md) | Research & design: AppleSPU / AppleSPUTimesync offload backed by ADSP SEE | SEN-05/pi | tier 3 of 4 | 3/5 (hardware-timestamped sensor sync, FIFO batching, low-power motion/wake gestures via ADSP SEE) / 4/5 | none for Phase 1 (research & design); light/heavy for Phase 2 (kernel driver + power/wakeup tests) | no (motion/raise-to-wake eyeball test in Phase 2) | LOC-03 (gyroscope + compass validation on `sweet_sensors`) |
