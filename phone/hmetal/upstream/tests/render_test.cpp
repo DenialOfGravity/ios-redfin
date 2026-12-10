@@ -4380,7 +4380,7 @@ TEST(a_two_plane_surface_is_one_ycbcr_texture) {
 // surface's rows, chroma where the caller says) seen through the swizzle that gives R Cr, G Y, B Cb, A one -- the TP's
 // WZYX NV12 read puts Y in x, Cb in y, Cr in z, so SWIZ_X..W are Z, X, Y, ONE; a luma plane that is not the surface's
 // own rows is refused (the caller then decodes as before)
-TEST(a_540_texture_reads_both_planes_in_place) {
+TEST(a_540_texture_reads_a_two_plane_surface_in_place) {
     using namespace a6xx;
     Rig r;
     const uint32_t k420v = 0x34323076u;
