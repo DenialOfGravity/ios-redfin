@@ -112,3 +112,4 @@ Emulating `AppleH10CamIn` on SM7250 is **not** a thin kernel HAL: it requires im
 - **Decision:** Close **Part C as NO-GO** (same disposition as `AppleAVE2`, `AppleJPEGDriver`, and stock `BlueTool`). Keep the userspace `FigCaptureDevice` camera shim (which shrinks significantly once Part B retires `camera_isp.c` onto kernel Titan IFE+IPE and `KMV-09` retires audio/haptics/`vtvenc` from `RedwoodAudio`). **Stopped at the Part C Go/No-Go gate; zero `AppleH10CamIn` code written.**
 
 - 2026-12-10 11:48 KMV-12/pi [rtr-0050 (CAC565C8)]: Part C Phase 1 report ready on task/KMV-12: NO-GO (94 selectors, 499 ISP_SendCommand firmware RPC callers, proprietary h10_isp_fw.bin/SetFile/CISP ABI)
+- 2026-12-10 12:58 WAVE1-INT/pi [rtr-0055 (480D9DB8)]: merged Part C Phase 1 report: task/KMV-12 (79320f1a) into main (bf6a9bc0) — AppleH10CamIn closed NO-GO (94 selectors, 499 ISP_SendCommand callers). Parts A (FPC/GK cleanup) and B (front/UW HW IFE+IPE) remain todo.
