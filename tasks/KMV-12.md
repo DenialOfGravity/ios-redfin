@@ -65,3 +65,48 @@ From the 2026-12-10 kernel-completeness audit (`main` `ff7f5559`), **0 active us
 - Part C Phase 1 finishes — **stop at the Go/No-Go gate** before writing any `AppleH10CamIn` kernel code (expecting a likely NO-GO unless the user-client ABI is unexpectedly small).
 
 ## Result log
+
+### Report: Part C Phase 1 Desk Research & Go/No-Go on `AppleH10CamIn` (2026-12-10)
+
+Inspected iOS 16.7 `d22ap` `CMCapture.framework/CMCapture` and `/System/Library/MediaCapture/H10ISP.mediacapture` (4.98 MB, 7,133 symbols) + `H10ISPServices.framework` from the reference dyld shared cache (`apple-ref/16.7/dsc`).
+
+#### 1. `CMCapture` Plugin Dispatch & `AppleH10CamIn` IORegistry Contract
+
+- **Plugin discovery (`CMCapture` `_FigCaptureGetCaptureDeviceCreateFunction` -> `_fcc_loadCaptureServiceNamed`):**
+  - Iterates a 4-entry table (`AppleH13CamIn` -> `H13ISP.mediacapture`, `AppleH10CamIn` -> `H10ISP.mediacapture`, `AppleH9CamIn` -> `H9ISP.mediacapture`, `AppleH6CamIn` -> `H6ISP.mediacapture`).
+  - Probes `IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching(service))`, then `dlopen`s the matching plugin and resolves `dlsym("H10ISPCaptureDeviceCreate")`. Only `H10ISP.mediacapture` ships in the `d22ap` iOS 16.7 DSC.
+- **IORegistry matching & properties (`H10ISP.mediacapture`):**
+  - `H10ISPDeviceController::SetupDeviceController()` registers `IOServiceAddMatchingNotification("IOServiceMatched", IOServiceMatching("AppleH10CamIn"))` and `IOServiceAddInterestNotification("IOGeneralInterest")` on arrival.
+  - `H10ISPDevice::H10ISPDeviceOpen()` opens the user client with `IOServiceOpen(service, mach_task_self(), /*type=*/0x2a, &conn)` followed by `sel 3` (open handshake) and `sel 38` (`ISP_GetVersion`).
+  - `H10ISPDevice::H10ISPDevice()` queries `IORegistryEntrySearchCFProperty(service, "IOService", CFSTR("sensor-type"), ..., kIORegistryIterateRecursively | kIORegistryIterateParents)` (1-byte platform index indexing a 33-entry `h10ispPlatformInfo` table of `0x378`-byte platform records).
+  - Additional IORegistry queries hit `AppleARMPE` (`IOPlatformSerialNumber`, `multi-camera-cal-wide`, `multi-camera-cal-swide`, Savage/Yonkers/Pearl/PDE/FDR calibration properties) plus strobe properties (`getCameraStrobeMaxLoad`, `getExternalStrobeAttached`).
+
+#### 2. `AppleH10CamInUserClient` External-Method Surface (94 Selectors, `0..93`)
+
+Full disassembly sweep across all `IOConnectCall*` sites in `H10ISP.mediacapture` found **94 distinct numeric selectors (`0..93`, 107 call sites)**:
+
+| Selector(s) | Call Type | Representative Methods / Semantics |
+|---|---|---|
+| `3`, `4`, `5` | Scalar | `H10ISPDeviceOpen`, `H10ISPDeviceClose`, `ISP_IsPowered` |
+| `6` | **Async** | `ISP_SendBuffers(H10ISPSendBufferArgsStruct*, count, ...)` (`0x38`-byte descriptor per buffer) |
+| `7`, `9`, `26`, `40`, `55`, `61`, `62`, `76`, `79` | Scalar | Firmware/data loading (`LoadFirmwareBinary`, `ISP_LoadFirmware`, `ISP_ForgetFirmware`, `ISP_IsFirmwareLoaded`, `ISP_LoadDataFile`, `ISP_EnableFirmwareChannels`, `ISP_SetFirmwareBootArg`) |
+| `8`, `11`, `12`, `21`, `52`, `53`, `58`, `59` | Scalar | Power & streaming lifecycle (`ISP_PowerOnCamera`, `ISP_PowerOffCamera`, `ISP_EnableSensorPower`, `ISP_ReserveChannel`, `ISP_ReleaseChannel`, `StartCamera`, `StopCamera`) |
+| **`10`** | **Scalar (4 in)** | **`ISP_SendCommand(bufPtr, size, channel, timeout)` — invoked from 499 unique functions across 573 call sites!** |
+| `13`, `14`, `15`, `31`, `38`, `39` | Struct / Method / Scalar | Introspection (`ISP_GetCameraTime`, `ISP_GetModuleParams` [`0x698` B], `ISP_GetCameraStatus`, `ISP_GetSensorConfigInfo` [`0xa0` B `sCIspCameraConfig`], `ISP_GetVersion`, `ISP_GetNumChannels`) |
+| `18`, `19`, `23`, `24`, `41`, `42` | Struct / Async | Offline ISP processing (`ISP_ProcessRawImagePrepare`/`Go`, `ISP_DetectFaces`, `ISP_OfflineDRC`, `ISP_GeneralProcess`/`Generic`) |
+| `20`, `60` | Scalar | SetFile access (`ISP_GetSetfileSize`, `ISP_CopySetfile`) |
+| `43`–`46`, `50` | Async | Bidirectional firmware work-processor RPC (`ISP_Register/Unregister/Get/Complete/ReleaseFirmwareWorkProcessor*`: `PDAFProcessX1..X4`, `BlurM`, `GMCProcessor`, `RPCFileInfo/Read/Write`) |
+| `25`, `28`–`30`, `32`, `35`, `37`, `47`–`49`, `56`, `57`, `63`, `64`, `77`, `78`, `89`, `91` | Scalar / Struct | Clocks, DART cache/flush, MIPI/charge-pump/pixclk frequency selection, PPM, multi-cam sessions, memory pool IDs |
+| `0`–`2`, `55`, `65`, `67`–`69`, `72`–`75`, `80`–`88`, `90`, `92`, `93` | Scalar / Method / Struct | Savage/Yonkers fusing, SPMI reg/device R/W, Pearl Face ID projector/stats, Jasper/LiDAR clock banks & stats, front-cam display offset |
+
+#### 3. Frame Transport & Proprietary ISPCPU Firmware / Calibration Contract
+
+- **Buffer & notification transport:** `H10ISP.mediacapture` imports **zero** `IOConnectMapMemory` or `IODataQueue` symbols. Instead, `H10ISPFrameReceiver::addIODispatcherToRunLoop()` creates a Mach receive port via `IOCreateReceivePort(0x39)` dispatched through `IODispatchCalloutFromMessage` on a `CFRunLoop`. `ISP_SendBuffers` (`sel 6`, `IOConnectCallAsyncMethod`) enqueues `IOSurface`-backed `0x38`-byte buffer descriptors (including Apple HTPC tile-compression plane metadata) mapped via kernel DART, and receives frame completions + embedded binary ISP metadata blocks (`ProcessFrameMetadata`) via Mach async notifications.
+- **Opaque ISPCPU firmware RPC (`sel 10`, `ISP_SendCommand`):** `AppleH10CamIn` is a thin DART/power/mailbox proxy in front of Apple's proprietary ARM64 ISPCPU coprocessor running `h10_isp_fw.bin`. Almost the entire camera control plane — AE, AF, AWB, LSC, OIS, PDAF, distortion tables, exposure/still bracketing, HDR, still/video/RAW tap setup, strobe, and per-frame metadata — travels as undocumented variable-layout binary `CISP` / `sCIspCmd*` structs passed by user virtual pointer through `sel 10` across **499 unique caller functions (573 call sites)**.
+- **Proprietary firmware, SetFile & calibration blobs:** `ISP_LoadFirmware()` / `LoadFirmwareBinary()` expect `/usr/local/share/firmware/isp/h10_isp_fw.bin` (and CTRR-locked kernel firmware state), sensor-specific binary SetFiles (`cam%dsetfile.dat` and 50+ `XXXX_XXXX.dat` tuning tables read back via `ISP_GetSetfileSize`/`ISP_CopySetfile`), `ISPUnitInfo.plist`, `ispane.afpp`, and FDR/NVM per-module calibration blobs (`FCCl`, Pearl/Jasper/Savage/Yonkers).
+
+#### 4. Go/No-Go Verdict: **NO-GO on Part C**
+
+Emulating `AppleH10CamIn` on SM7250 is **not** a thin kernel HAL: it requires implementing 94 external-method selectors, `0x698`-byte module / `0xa0`-byte sensor-config / `0x38`-byte buffer ABI structs, binary SetFile generation, bidirectional `H10ISPFirmwareWorkProcessor` RPC, and — decisively — **re-implementing an entire virtual Apple H10 ISPCPU firmware** covering 499 `ISP_SendCommand` (`sel 10`) binary command handlers and opaque per-frame binary metadata layouts parsed by `H10ISP.mediacapture`.
+
+- **Decision:** Close **Part C as NO-GO** (same disposition as `AppleAVE2`, `AppleJPEGDriver`, and stock `BlueTool`). Keep the userspace `FigCaptureDevice` camera shim (which shrinks significantly once Part B retires `camera_isp.c` onto kernel Titan IFE+IPE and `KMV-09` retires audio/haptics/`vtvenc` from `RedwoodAudio`). **Stopped at the Part C Go/No-Go gate; zero `AppleH10CamIn` code written.**
