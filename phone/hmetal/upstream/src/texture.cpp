@@ -2514,6 +2514,42 @@ bool Texture::ycbcrDecodeInto(Texture& copy) const {
     return true;
 }
 
+// (GPU-23 part 2) RGB8_420_2P (540): the caller wants the planes as they are (R Cr, G Y, B Cb) and applies the matrix
+// itself, so the TP reads them in place -- one R8_G8B8_2PLANE_420_UNORM texture over both planes (Y in x, Cb in y, Cr in
+// z), viewed through the swizzle (blue, red, green, one) -- with no decode pass and no decoded copy. Planes the TP
+// cannot take (pitches or starts off 64 bytes, a luma plane not at the surface's own rows) are refused here.
+std::shared_ptr<Texture> Texture::wrapSurface540(Gpu& gpu, uint32_t surfaceId, uint32_t width, uint32_t height, const Ycbcr& yc, std::string* why) {
+    TextureDesc desc;
+    desc.format = PixelFormat::kYCbCr8_420_2P;
+    desc.width = width;
+    desc.height = height;
+    desc.usage = kTextureUsageRead;
+    const SurfacePlane chroma{yc.chromaOffset, yc.chromaRow};
+    std::shared_ptr<Texture> base = wrapSurface(gpu, surfaceId, desc, why, &chroma);
+    if (base == nullptr) return nullptr;
+    if (base->bytesPerRow() != yc.lumaRow || base->gpuAddress() - base->buffer()->gpuAddress() != yc.lumaOffset) {
+        refuse(why, "IOSurface " + n(surfaceId) + "'s luma plane (rows of " + n(yc.lumaRow) + " from " + n(yc.lumaOffset) +
+                        ") is not its own rows: the TP reads the luma at the surface's offset and pitch");
+        return nullptr;
+    }
+    static const uint8_t kCrYCb1[4] = {4, 2, 3, 1};   // MTLTextureSwizzle: blue (Cr), red (Y), green (Cb), one
+    return swizzled(base, kCrYCb1, why);
+}
+
+int Texture::ycbcrTpMode() {
+    static const int mode = [] { const char* e = getenv("HM_YCBCR_TP"); return e == nullptr || e[0] == 0 ? 1 : atoi(e); }();
+    return mode;
+}
+
+void Texture::ycbcrTpCount(bool inPlace, const std::string* why) {
+    static std::atomic<uint64_t> n[2];
+    const uint64_t k = n[inPlace ? 0 : 1].fetch_add(1) + 1;
+    if (!inPlace && k <= 4) render::notify("HM_YCBCR_TP: a 540 texture keeps the decoded copy: " + (why != nullptr ? *why : std::string("?")));
+    const uint64_t total = n[0].load() + n[1].load();
+    if (total == 1 || total == 16 || total % 256 == 0)
+        render::notify("HM_YCBCR_TP: 540 textures read in place " + std::to_string(n[0].load()) + ", decoded " + std::to_string(n[1].load()));
+}
+
 int Texture::ycbcrMode() {
     static const int mode = [] { const char* e = getenv("HM_YCBCR"); return e != nullptr && strcmp(e, "cpu") == 0 ? 0 : 1; }();
     return mode;

@@ -550,6 +550,14 @@ public:
                                  uint32_t height, int matrix, bool full, bool planes, uint8_t* out, uint64_t outRow);
     // HM_YCBCR: 1 native (default), 0 cpu (the plug-in reads it; the core serves wrapSurfaceYcbcr either way)
     static int ycbcrMode();
+    // (GPU-23 part 2) HM_YCBCR_TP: 1 (default) a 540 (RGB8_420_2P) texture is the TP's two-plane read of the surface
+    // in place (c_api hakios_metal_texture_new_ycbcr), 0 the decoded copy as before; ycbcrTpCount tallies both outcomes
+    // and logs the first few refusals and a running count
+    static int ycbcrTpMode();
+    // (GPU-23 part 2) a 540 texture over a '420f'/'420v' surface's two planes, read by the TP in place: R Cr, G Y, B Cb, A one;
+    // nullptr (and WHY) when the TP cannot take the planes, the caller then decodes as before
+    static std::shared_ptr<Texture> wrapSurface540(Gpu& gpu, uint32_t surfaceId, uint32_t width, uint32_t height, const Ycbcr& yc, std::string* why);
+    static void ycbcrTpCount(bool inPlace, const std::string* why = nullptr);
     // (redfin hm-ycsync) HM_YCBCR_SYNC (bits; 1 = 3 = both, 0 = as hmyc): 1 three RGBA8 copies by turns, each decoded
     // again in place once no buffer holds it, instead of a new buffer from the kernel whenever the other of two slots is
     // still in flight (a fresh copy every such frame); 2 a decode published (ycbcrDone: later draws take the copy undecoded) only once its decode buffer

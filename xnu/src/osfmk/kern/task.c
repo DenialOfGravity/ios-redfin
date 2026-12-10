@@ -342,6 +342,9 @@ kern_return_t task_resume_internal(task_t);
 static kern_return_t task_start_halt_locked(task_t task, boolean_t should_mark_corpse);
 
 extern kern_return_t iokit_task_terminate(task_t task);
+#if defined(ARM64_BOARD_CONFIG_SWEET)
+extern void sweet_surface_task_disown(task_t task);
+#endif
 extern void          iokit_task_app_suspended_changed(task_t task);
 
 extern kern_return_t exception_deliver(thread_t, exception_type_t, mach_exception_data_t, mach_msg_type_number_t, struct exception_action *, lck_mtx_t *);
@@ -1976,6 +1979,9 @@ task_deallocate_internal(
 	}
 #endif /* MACH_ASSERT */
 
+#if defined(ARM64_BOARD_CONFIG_SWEET)
+	sweet_surface_task_disown(task);
+#endif
 	vm_owned_objects_disown(task);
 	assert(task->task_objects_disowned);
 	if (task->task_owned_objects != 0) {
@@ -3264,6 +3270,11 @@ task_complete_halt(task_t task)
 	 * at worst someone is racing a SUID exec.
 	 */
 	iokit_task_terminate(task);
+#if defined(ARM64_BOARD_CONFIG_SWEET)
+	if (!task_is_a_corpse(task)) {
+		sweet_surface_task_disown(task);
+	}
+#endif
 }
 
 /*
@@ -9137,16 +9148,94 @@ kdp_task_is_locked(task_t task)
 }
 
 #if defined(ARM64_BOARD_CONFIG_SWEET)
-/*
- * redfin 1156: the current task's main Mach-O base (its linked 0x100000000 + ASLR
- * slide), for userland main-executable code patches issued from BSD, where struct
- * task is opaque (guarded by MACH_KERNEL_PRIVATE). Returns 0 when unavailable.
- * See bsd/dev/sweet_abp.c:sweet_cc_datacap_hook().
- */
+#include <kern/task_ident.h>
+#include <mach/vm_statistics.h>
+
 uint64_t
 sweet_current_task_main_macho(void)
 {
 	task_t t = current_task();
 	return t ? (uint64_t)t->mach_header_vm_address : 0;
+}
+
+/*
+ * GPU-23: IOSurface per-task ownership ledger helpers (struct task and task_ledgers
+ * are guarded by MACH_KERNEL_PRIVATE inside osfmk).
+ */
+void
+sweet_surf_ledger_adjust(task_t task, int ledger_tag, int no_footprint, int64_t delta_bytes)
+{
+	if (task == TASK_NULL || task == kernel_task || task->ledger == NULL || delta_bytes == 0) {
+		return;
+	}
+	int idx = 0;
+	bool do_fp = (no_footprint == 0);
+	switch (ledger_tag) {
+	case VM_LEDGER_TAG_NETWORK:
+		idx = task_ledgers.network_nonvolatile;
+		do_fp = false;
+		break;
+	case VM_LEDGER_TAG_MEDIA:
+		idx = do_fp ? task_ledgers.media_footprint : task_ledgers.media_nofootprint;
+		break;
+	case VM_LEDGER_TAG_NEURAL:
+		idx = do_fp ? task_ledgers.neural_footprint : task_ledgers.neural_nofootprint;
+		break;
+	case VM_LEDGER_TAG_DEFAULT:
+		idx = do_fp ? task_ledgers.tagged_footprint : task_ledgers.tagged_nofootprint;
+		break;
+	case VM_LEDGER_TAG_GRAPHICS:
+	default:
+		idx = do_fp ? task_ledgers.graphics_footprint : task_ledgers.graphics_nofootprint;
+		break;
+	}
+	if (delta_bytes > 0) {
+		ledger_credit(task->ledger, idx, (ledger_amount_t)delta_bytes);
+		if (do_fp) {
+			ledger_credit(task->ledger, task_ledgers.phys_footprint, (ledger_amount_t)delta_bytes);
+		}
+	} else {
+		ledger_amount_t amt = (ledger_amount_t)(-delta_bytes);
+		ledger_debit(task->ledger, idx, amt);
+		if (do_fp) {
+			ledger_debit(task->ledger, task_ledgers.phys_footprint, amt);
+		}
+	}
+}
+
+kern_return_t
+sweet_surf_resolve_owner(mach_port_name_t port_name, int is_id_token, task_t *out_task)
+{
+	if (out_task == NULL) {
+		return KERN_INVALID_ARGUMENT;
+	}
+	*out_task = TASK_NULL;
+	if (!MACH_PORT_VALID(port_name)) {
+		return KERN_SUCCESS;
+	}
+	task_t t = TASK_NULL;
+	if (is_id_token) {
+		kern_return_t kr = task_id_token_port_name_to_task(port_name, &t);
+		if (kr != KERN_SUCCESS || t == TASK_NULL) {
+			return KERN_INVALID_ARGUMENT;
+		}
+	} else {
+		t = port_name_to_task_name(port_name);
+		if (t == TASK_NULL) {
+			return KERN_INVALID_ARGUMENT;
+		}
+	}
+	if (t == kernel_task || task_is_a_corpse(t) || !t->active || t->halting) {
+		task_deallocate(t);
+		return KERN_INVALID_ARGUMENT;
+	}
+	*out_task = t;
+	return KERN_SUCCESS;
+}
+
+int
+sweet_surf_task_alive(task_t t)
+{
+	return (t != TASK_NULL && t != kernel_task && t->active && !t->halting && !task_is_a_corpse(t)) ? 1 : 0;
 }
 #endif /* ARM64_BOARD_CONFIG_SWEET */

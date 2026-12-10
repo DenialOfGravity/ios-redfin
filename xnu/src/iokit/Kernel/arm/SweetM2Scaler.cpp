@@ -140,11 +140,12 @@ void proc_selfname(char *buf, int size);
 #define M2_FMT_RGBA8            0x000237ffu     /* 8888 4bpp */
 #define M2_FMT_RGBA8_ALPHAX     (0x000237ffu | (1u << 14)) /* WB2 DST_ALPHA_X fill */
 #define M2_FMT_NV12             0x0192923fu     /* 2-plane 4:2:0 Y + interleaved CbCr */
+#define M2_FMT_P010             0x0194d23fu     /* 10-bit 2-plane 4:2:0 MSB-aligned P010 */
 #define M2_UNPACK_BGRA          0x03020001u     /* mem B,G,R,A -> C1=B,C0=G,C2=R,C3=A */
 #define M2_UNPACK_RGBA          0x03010002u     /* mem R,G,B,A -> C2=R,C0=G,C1=B,C3=A */
 #define M2_UNPACK_ARGB          0x02000103u     /* mem A,R,G,B */
 #define M2_UNPACK_ABGR          0x01000203u     /* mem A,B,G,R */
-#define M2_UNPACK_NV12          0x00000201u     /* Cb, Cr interleaved (NV12) */
+#define M2_UNPACK_NV12          0x00000201u     /* Cb, Cr interleaved (NV12 / P010) */
 
 /* Apple FourCC pixel formats */
 #define FOURCC_BGRA             0x42475241u     /* 'BGRA' */
@@ -154,9 +155,12 @@ void proc_selfname(char *buf, int size);
 #define FOURCC_ABGR             0x41424752u     /* 'ABGR' */
 #define FOURCC_420V             0x34323076u     /* '420v' */
 #define FOURCC_420F             0x34323066u     /* '420f' */
+#define FOURCC_X420             0x78343230u     /* 'x420' (10-bit P010 video-range) */
+#define FOURCC_XF20             0x78663230u     /* 'xf20' (10-bit P010 full-range) */
 #define FOURCC_2VUY             0x32767579u     /* '2vuy' (UYVY) */
 #define FOURCC_YUVS             0x79757673u     /* 'yuvs' (YUY2) */
 #define FOURCC_L008             0x4c303038u     /* 'L008' */
+#define FOURCC_W30R             0x77333072u     /* 'w30r' (BGR10_XR, 32 bits a pixel; GPU-23: raw copies/rotations only) */
 #define FOURCC_422V             0x34323276u     /* '422v' */
 #define FOURCC_422F             0x34323266u     /* '422f' */
 
@@ -233,32 +237,48 @@ enum m2_csc_kind {
 	CSC_601_FULL = 1,
 	CSC_709_LIM = 2,
 	CSC_709_FULL = 3,
+	CSC_2020_LIM = 4,
+	CSC_2020_FULL = 5,
 };
 
-static const uint32_t m2_vig_csc_mat[4][5] = {
-	[CSC_601_LIM]  = { 0x00000254u, 0x02540331u, 0x1e601f37u, 0x04090254u, 0x00000000u },
-	[CSC_601_FULL] = { 0x00000200u, 0x020002ceu, 0x1e921f50u, 0x038b0200u, 0x00000000u },
-	[CSC_709_LIM]  = { 0x00000254u, 0x02540395u, 0x1eef1f92u, 0x04390254u, 0x00000000u },
-	[CSC_709_FULL] = { 0x00000200u, 0x02000326u, 0x1f101fa0u, 0x03b60200u, 0x00000000u },
+static const uint32_t m2_vig_csc_mat[6][5] = {
+	[CSC_601_LIM]   = { 0x00000254u, 0x02540331u, 0x1e601f37u, 0x04090254u, 0x00000000u },
+	[CSC_601_FULL]  = { 0x00000200u, 0x020002ceu, 0x1e921f50u, 0x038b0200u, 0x00000000u },
+	[CSC_709_LIM]   = { 0x00000254u, 0x02540395u, 0x1eef1f92u, 0x04390254u, 0x00000000u },
+	[CSC_709_FULL]  = { 0x00000200u, 0x02000326u, 0x1f101fa0u, 0x03b60200u, 0x00000000u },
+	[CSC_2020_LIM]  = { 0x00000254u, 0x0254035bu, 0x1eb31fa0u, 0x04490254u, 0x00000000u },
+	[CSC_2020_FULL] = { 0x00000200u, 0x020002f3u, 0x1edb1facu, 0x03c30200u, 0x00000000u },
 };
 
-static const uint32_t m2_cdm_csc_mat[4][5] = {
-	[CSC_601_LIM]  = { 0x01020083u, 0x1fb50032u, 0x00e11f6cu, 0x1f4500e1u, 0x00001fdcu },
-	[CSC_601_FULL] = { 0x012d0099u, 0x1faa003au, 0x01001f56u, 0x1f2a0100u, 0x00001fd6u },
-	[CSC_709_LIM]  = { 0x013a005du, 0x1fcc0020u, 0x00e11f53u, 0x1f3400e1u, 0x00001febu },
-	[CSC_709_FULL] = { 0x016e006du, 0x1fc50025u, 0x01001f3bu, 0x1f170100u, 0x00001fe9u },
+static const uint32_t m2_cdm_csc_mat[6][5] = {
+	[CSC_601_LIM]   = { 0x01020083u, 0x1fb50032u, 0x00e11f6cu, 0x1f4500e1u, 0x00001fdcu },
+	[CSC_601_FULL]  = { 0x012d0099u, 0x1faa003au, 0x01001f56u, 0x1f2a0100u, 0x00001fd6u },
+	[CSC_709_LIM]   = { 0x013a005du, 0x1fcc0020u, 0x00e11f53u, 0x1f3400e1u, 0x00001febu },
+	[CSC_709_FULL]  = { 0x016e006du, 0x1fc50025u, 0x01001f3bu, 0x1f170100u, 0x00001fe9u },
+	[CSC_2020_LIM]  = { 0x013a005du, 0x1fcc0020u, 0x00e11f53u, 0x1f3400e1u, 0x00001febu },
+	[CSC_2020_FULL] = { 0x016e006du, 0x1fc50025u, 0x01001f3bu, 0x1f170100u, 0x00001fe9u },
 };
 
 static inline bool
 m2_fmt_is_full_yuv(uint32_t fmt)
 {
-	return fmt == FOURCC_420F || fmt == FOURCC_422F;
+	return fmt == FOURCC_420F || fmt == FOURCC_422F || fmt == FOURCC_XF20;
 }
 
 static inline enum m2_csc_kind
-m2_pick_csc(uint32_t yuvFmt, uint32_t w, uint32_t h)
+m2_pick_csc(uint32_t yuvFmt, uint32_t w, uint32_t h, const SweetSurface *s = NULL)
 {
 	bool full = m2_fmt_is_full_yuv(yuvFmt);
+	uint8_t ym = s != NULL ? __atomic_load_n(&s->ycbcrMatrix, __ATOMIC_ACQUIRE) : 0u;
+	if (ym == 9u || (ym == 0u && (yuvFmt == FOURCC_X420 || yuvFmt == FOURCC_XF20))) {
+		return full ? CSC_2020_FULL : CSC_2020_LIM;
+	}
+	if (ym == 1u) {
+		return full ? CSC_709_FULL : CSC_709_LIM;
+	}
+	if (ym == 5u || ym == 6u) {
+		return full ? CSC_601_FULL : CSC_601_LIM;
+	}
 	/* AppleJPEG/Camera '420f' is BT.601 full; HD '420v' (>=720p) is BT.709 limited; SD '420v' is BT.601 limited */
 	if (full) {
 		return CSC_601_FULL;
@@ -274,7 +294,7 @@ m2_write_vig_csc(bool enable, enum m2_csc_kind kind)
 		sweet_mdp_wr(c, 0u);
 		return;
 	}
-	bool full = (kind == CSC_601_FULL || kind == CSC_709_FULL);
+	bool full = (kind == CSC_601_FULL || kind == CSC_709_FULL || kind == CSC_2020_FULL);
 	const uint32_t *m = m2_vig_csc_mat[kind];
 	for (uint32_t i = 0; i < 5; i++) {
 		sweet_mdp_wr(c + 0x04u + 4u * i, m[i]);
@@ -403,6 +423,8 @@ struct m2_surf_geom {
 	uint64_t memLen;
 	bool     isRgb32;
 	bool     isNv12;
+	bool     isP010;
+	bool     isRaw32;       /* GPU-23: 'w30r', moved bit for bit (same-format 1:1 copy, flip or 90-degree turn) */
 	uint32_t unpackPattern; /* for VIG1 / WB2 */
 };
 
@@ -438,16 +460,31 @@ m2_get_geom(SweetSurface *s, struct m2_surf_geom *g)
 		}
 		return ((uint64_t)g->off0 + (uint64_t)g->stride0 * g->h0) <= g->memLen;
 	}
-	if (g->fmt == FOURCC_420V || g->fmt == FOURCC_420F) {
+	if (g->fmt == FOURCC_W30R) {
+		/* GPU-23: CoreAnimation turns its HDR ('CA Forward DM') frames 90 degrees through the scaler for a portrait
+		 * panel; refused here before, it fell back to a GPU pass every frame (931 refusals in one playback, rtr-0023) */
+		g->isRaw32 = true;
+		g->off0 = (s->planeCount > 0) ? s->planes[0].offset : s->offset;
+		g->stride0 = (s->planeCount > 0 && s->planes[0].bytesPerRow) ? s->planes[0].bytesPerRow : s->bytesPerRow;
+		if (g->stride0 == 0) {
+			g->stride0 = g->w * 4u;
+		}
+		g->h0 = g->h;
+		return g->stride0 >= g->w * 4u && ((uint64_t)g->off0 + (uint64_t)g->stride0 * g->h0) <= g->memLen;
+	}
+	if (g->fmt == FOURCC_420V || g->fmt == FOURCC_420F || g->fmt == FOURCC_X420 || g->fmt == FOURCC_XF20) {
 		if (s->planeCount < 2) {
 			return false;
 		}
+		bool p010 = (g->fmt == FOURCC_X420 || g->fmt == FOURCC_XF20);
+		uint32_t defBpr = p010 ? (g->w * 2u) : g->w;
 		g->isNv12 = true;
+		g->isP010 = p010;
 		g->off0 = s->planes[0].offset;
-		g->stride0 = s->planes[0].bytesPerRow ? s->planes[0].bytesPerRow : g->w;
+		g->stride0 = s->planes[0].bytesPerRow ? s->planes[0].bytesPerRow : defBpr;
 		g->h0 = s->planes[0].height ? s->planes[0].height : g->h;
 		g->off1 = s->planes[1].offset;
-		g->stride1 = s->planes[1].bytesPerRow ? s->planes[1].bytesPerRow : g->w;
+		g->stride1 = s->planes[1].bytesPerRow ? s->planes[1].bytesPerRow : defBpr;
 		g->h1 = s->planes[1].height ? s->planes[1].height : ((g->h + 1u) >> 1);
 		g->unpackPattern = M2_UNPACK_NV12;
 		return ((uint64_t)g->off0 + (uint64_t)g->stride0 * g->h0 <= g->memLen) &&
@@ -517,7 +554,7 @@ m2_hw_run_stripe(uint32_t srcIova, const struct m2_surf_geom *sg,
 	sweet_mdp_wr(v + M2_SSPP_SRC2, 0u);
 	sweet_mdp_wr(v + M2_SSPP_YSTRIDE0, srcYuv ? ((sg->stride1 << 16) | sg->stride0) : sg->stride0);
 	sweet_mdp_wr(v + M2_SSPP_YSTRIDE1, 0u);
-	sweet_mdp_wr(v + M2_SSPP_FORMAT, srcYuv ? M2_FMT_NV12 : M2_FMT_RGBA8);
+	sweet_mdp_wr(v + M2_SSPP_FORMAT, sg->isP010 ? M2_FMT_P010 : (srcYuv ? M2_FMT_NV12 : M2_FMT_RGBA8));
 	sweet_mdp_wr(v + M2_SSPP_UNPACK, sg->unpackPattern);
 	sweet_mdp_wr(v + M2_SSPP_OP_MODE, 0u);
 	for (uint32_t k = 0; k < 3; k++) {
@@ -690,6 +727,32 @@ m2_fill_rect_cpu(uint8_t *base, const struct m2_surf_geom *dg,
 				row[x] = px;
 			}
 		}
+	} else if (dg->isP010) {
+		uint16_t y16 = (uint16_t)rY << 8;
+		uint16_t cb16 = (uint16_t)gCb << 8;
+		uint16_t cr16 = (uint16_t)bCr << 8;
+		for (uint32_t y = ry; y < ry + rh; y++) {
+			uint16_t *row = (uint16_t *)(base + dg->off0 + y * dg->stride0) + rx;
+			for (uint32_t x = 0; x < rw; x++) {
+				row[x] = y16;
+			}
+		}
+		uint32_t cy0 = ry >> 1, cy1 = (ry + rh + 1u) >> 1;
+		uint32_t cx0 = rx & ~1u, cx1 = (rx + rw + 1u) & ~1u;
+		if (cy1 > dg->h1) {
+			cy1 = dg->h1;
+		}
+		uint32_t maxCx = dg->stride1 >> 1;
+		if (cx1 > maxCx) {
+			cx1 = maxCx;
+		}
+		for (uint32_t cy = cy0; cy < cy1; cy++) {
+			uint16_t *uv = (uint16_t *)(base + dg->off1 + cy * dg->stride1);
+			for (uint32_t cx = cx0; cx + 1u < cx1; cx += 2u) {
+				uv[cx + 0] = cb16;
+				uv[cx + 1] = cr16;
+			}
+		}
 	} else if (dg->isNv12) {
 		for (uint32_t y = ry; y < ry + rh; y++) {
 			memset(base + dg->off0 + y * dg->stride0 + rx, rY, rw);
@@ -781,7 +844,7 @@ m2_try_hw(SweetSurface *src, const struct m2_surf_geom *sg,
 		__atomic_fetch_add(&m2_st.fb_opts, 1, __ATOMIC_RELAXED);
 		return false;
 	}
-	if ((!sg->isRgb32 && !sg->isNv12) || (!dg->isRgb32 && !dg->isNv12)) {
+	if ((!sg->isRgb32 && !sg->isNv12) || (!dg->isRgb32 && (!dg->isNv12 || dg->isP010))) {
 		__atomic_fetch_add(&m2_st.fb_fmt, 1, __ATOMIC_RELAXED);
 		return false;
 	}
@@ -854,8 +917,8 @@ m2_try_hw(SweetSurface *src, const struct m2_surf_geom *sg,
 		return false;
 	}
 
-	enum m2_csc_kind srcCsc = sg->isNv12 ? m2_pick_csc(sg->fmt, sg->w, sg->h) : CSC_709_LIM;
-	enum m2_csc_kind dstCsc = dg->isNv12 ? m2_pick_csc(dg->fmt, dg->w, dg->h) : CSC_601_LIM;
+	enum m2_csc_kind srcCsc = sg->isNv12 ? m2_pick_csc(sg->fmt, sg->w, sg->h, src) : CSC_709_LIM;
+	enum m2_csc_kind dstCsc = dg->isNv12 ? m2_pick_csc(dg->fmt, dg->w, dg->h, dst) : CSC_601_LIM;
 	uint8_t alphaVal = (req->options & M2_OPT_ALPHA_OVERRIDE) ? (uint8_t)(req->alphaOverride & 0xffu) : 0xffu;
 	bool nearest = (req->options & M2_OPT_NEAREST) != 0;
 
@@ -983,7 +1046,7 @@ m2_clamp8(int32_t v)
 static inline void
 m2_yuv_to_rgb(int32_t Y, int32_t Cb, int32_t Cr, enum m2_csc_kind kind, uint8_t *r, uint8_t *g, uint8_t *b)
 {
-	int32_t c = (kind == CSC_601_FULL || kind == CSC_709_FULL) ? Y : (Y - 16);
+	int32_t c = (kind == CSC_601_FULL || kind == CSC_709_FULL || kind == CSC_2020_FULL) ? Y : (Y - 16);
 	int32_t d = Cb - 128;
 	int32_t e = Cr - 128;
 	int32_t rr, gg, bb;
@@ -997,6 +1060,16 @@ m2_yuv_to_rgb(int32_t Y, int32_t Cb, int32_t Cr, enum m2_csc_kind kind, uint8_t 
 		rr = (256 * c + 403 * e + 128) >> 8;
 		gg = (256 * c - 48 * d - 120 * e + 128) >> 8;
 		bb = (256 * c + 475 * d + 128) >> 8;
+		break;
+	case CSC_2020_FULL:
+		rr = (256 * c + 377 * e + 128) >> 8;
+		gg = (256 * c - 42 * d - 146 * e + 128) >> 8;
+		bb = (256 * c + 482 * d + 128) >> 8;
+		break;
+	case CSC_2020_LIM:
+		rr = (298 * c + 430 * e + 128) >> 8;
+		gg = (298 * c - 48 * d - 167 * e + 128) >> 8;
+		bb = (298 * c + 548 * d + 128) >> 8;
 		break;
 	case CSC_709_LIM:
 		rr = (298 * c + 459 * e + 128) >> 8;
@@ -1045,6 +1118,56 @@ m2_rgb_to_yuv(uint8_t R, uint8_t G, uint8_t B, enum m2_csc_kind kind, uint8_t *y
 	*cr = m2_clamp8(v);
 }
 
+/*
+ * Full 10-bit YCbCr -> 8-bit non-linear RGB CSC (matches VIG1 CSC_10BIT without double HDR
+ * tone-mapping; IOSurfaceAcceleratorCapabilitiesHDR=0 so VTPixelTransfer runs PQ/HLG->SDR itself).
+ */
+static inline void
+m2_yuv10_to_rgb8(int32_t y10, int32_t cb10, int32_t cr10, enum m2_csc_kind csc,
+    uint8_t *rOut, uint8_t *gOut, uint8_t *bOut)
+{
+	bool isFull = (csc == CSC_601_FULL || csc == CSC_709_FULL || csc == CSC_2020_FULL);
+	int32_t c = isFull ? ((y10 << 10) + 512) : (1196 * (y10 - 64) + 512);
+	int32_t d = cb10 - 512;
+	int32_t e = cr10 - 512;
+	int32_t r10, g10, b10;
+	switch (csc) {
+	case CSC_2020_FULL:
+		r10 = (c + 1510 * e) >> 10;
+		g10 = (c - 169 * d - 585 * e) >> 10;
+		b10 = (c + 1927 * d) >> 10;
+		break;
+	case CSC_2020_LIM:
+		r10 = (c + 1724 * e) >> 10;
+		g10 = (c - 192 * d - 668 * e) >> 10;
+		b10 = (c + 2199 * d) >> 10;
+		break;
+	case CSC_709_FULL:
+		r10 = (c + 1613 * e) >> 10;
+		g10 = (c - 192 * d - 479 * e) >> 10;
+		b10 = (c + 1900 * d) >> 10;
+		break;
+	case CSC_709_LIM:
+		r10 = (c + 1839 * e) >> 10;
+		g10 = (c - 219 * d - 547 * e) >> 10;
+		b10 = (c + 2169 * d) >> 10;
+		break;
+	case CSC_601_FULL:
+		r10 = (c + 1436 * e) >> 10;
+		g10 = (c - 352 * d - 731 * e) >> 10;
+		b10 = (c + 1815 * d) >> 10;
+		break;
+	default: /* CSC_601_LIM */
+		r10 = (c + 1639 * e) >> 10;
+		g10 = (c - 402 * d - 835 * e) >> 10;
+		b10 = (c + 2070 * d) >> 10;
+		break;
+	}
+	*rOut = m2_clamp8((r10 + 2) >> 2);
+	*gOut = m2_clamp8((g10 + 2) >> 2);
+	*bOut = m2_clamp8((b10 + 2) >> 2);
+}
+
 static inline void
 m2_sample_src(const uint8_t *base, const struct m2_surf_geom *sg, uint32_t sx, uint32_t sy,
     enum m2_csc_kind csc, uint8_t *r, uint8_t *g, uint8_t *b, uint8_t *a)
@@ -1081,7 +1204,11 @@ m2_sample_src(const uint8_t *base, const struct m2_surf_geom *sg, uint32_t sx, u
 		return;
 	}
 	*a = 0xffu;
-	if (sg->isNv12) {
+	if (sg->isP010) {
+		uint16_t y16 = *(const uint16_t *)(base + sg->off0 + sy * sg->stride0 + sx * 2u);
+		const uint16_t *uv16 = (const uint16_t *)(base + sg->off1 + (sy >> 1) * sg->stride1 + (sx & ~1u) * 2u);
+		m2_yuv10_to_rgb8((int32_t)(y16 >> 6), (int32_t)(uv16[0] >> 6), (int32_t)(uv16[1] >> 6), csc, r, g, b);
+	} else if (sg->isNv12) {
 		uint8_t Y = base[sg->off0 + sy * sg->stride0 + sx];
 		uint32_t uvOff = sg->off1 + (sy >> 1) * sg->stride1 + (sx & ~1u);
 		m2_yuv_to_rgb(Y, base[uvOff], base[uvOff + 1], csc, r, g, b);
@@ -1143,18 +1270,137 @@ m2_cpu_fallback(SweetSurface *src, const struct m2_surf_geom *sg,
 		m2_flush_surface_poc(src);
 	}
 
-	enum m2_csc_kind srcCsc = m2_pick_csc(sg->fmt, sg->w, sg->h);
-	enum m2_csc_kind dstCsc = m2_pick_csc(dg->fmt, dg->w, dg->h);
+	enum m2_csc_kind srcCsc = m2_pick_csc(sg->fmt, sg->w, sg->h, src);
+	enum m2_csc_kind dstCsc = m2_pick_csc(dg->fmt, dg->w, dg->h, dst);
 	bool alphaOvr = (req->options & M2_OPT_ALPHA_OVERRIDE) != 0;
 	uint8_t alphaVal = (uint8_t)(req->alphaOverride & 0xffu);
 	bool flipV = (req->options & M2_OPT_FLIP_V) != 0;
 	bool flipH = (req->options & M2_OPT_FLIP_H) != 0;
 	bool rot90 = (req->options & (1ULL << 2)) != 0; /* 0x4 = CW90; 0x7 = CCW90 (CW90 + flipH + flipV) */
 
-	/* Fast cache-tiled direct plane transpose for 1:1 NV12->NV12 rotation/flip (e.g. Camera 30fps preview!) */
+	/* Fast lossless 16-bit direct plane copy/scale/transpose for P010 -> P010 */
 	uint32_t sxi = (uint32_t)(srcX16 >> 16), syi = (uint32_t)(srcY16 >> 16);
 	uint32_t swi = (uint32_t)(srcW16 >> 16), shi = (uint32_t)(srcH16 >> 16);
-	if (sg->isNv12 && dg->isNv12 && sg->fmt == dg->fmt &&
+
+	/* GPU-23: 'w30r' -> 'w30r' moved bit for bit: 1:1 copy, flips, 90-degree turns (16x16 tiles); nothing else */
+	if (sg->isRaw32 || dg->isRaw32) {
+		bool exact = sg->isRaw32 && dg->isRaw32 && sg->fmt == dg->fmt && !alphaOvr &&
+		    (srcX16 & 0xffffULL) == 0 && (srcY16 & 0xffffULL) == 0 &&
+		    (srcW16 & 0xffffULL) == 0 && (srcH16 & 0xffffULL) == 0 &&
+		    ((rot90 && swi == dstH && shi == dstW) || (!rot90 && swi == dstW && shi == dstH)) &&
+		    sxi + swi <= sg->w && syi + shi <= sg->h;
+		if (!exact) {
+			__atomic_fetch_add(&m2_st.fb_fmt, 1, __ATOMIC_RELAXED);
+			return kIOReturnUnsupported;
+		}
+		const uint8_t *s0 = srcBase + sg->off0;
+		uint8_t *d0 = dstBase + dg->off0;
+		for (uint32_t ty = 0; ty < dstH; ty += 16u) {
+			uint32_t ey = ty + 16u < dstH ? ty + 16u : dstH;
+			for (uint32_t tx = 0; tx < dstW; tx += 16u) {
+				uint32_t ex = tx + 16u < dstW ? tx + 16u : dstW;
+				for (uint32_t dy = ty; dy < ey; dy++) {
+					uint32_t uy = flipV ? (dstH - 1u - dy) : dy;
+					uint32_t *drow = (uint32_t *)(d0 + (uint64_t)(dstY + dy) * dg->stride0) + dstX;
+					for (uint32_t dx = tx; dx < ex; dx++) {
+						uint32_t ux = flipH ? (dstW - 1u - dx) : dx;
+						uint32_t sx = rot90 ? sxi + uy : sxi + ux;
+						uint32_t sy = rot90 ? syi + (dstW - 1u - ux) : syi + uy;
+						drow[dx] = *((const uint32_t *)(s0 + (uint64_t)sy * sg->stride0) + sx);
+					}
+				}
+			}
+		}
+		m2_flush_surface_poc(dst);
+		__atomic_store_n(&dst->cohClean, 1, __ATOMIC_RELEASE);
+		if (__atomic_load_n(&src->edrLayer, __ATOMIC_ACQUIRE) == 1) {
+			__atomic_store_n(&dst->edrLayer, 1, __ATOMIC_RELEASE);     /* the turned HDR frame stays HDR for the display */
+		}
+		uint64_t ns = 0;
+		absolutetime_to_nanoseconds(mach_absolute_time() - t0, &ns);
+		__atomic_fetch_add(&m2_st.cpu_calls, 1, __ATOMIC_RELAXED);
+		__atomic_fetch_add(&m2_st.cpu_us_total, ns / 1000ULL, __ATOMIC_RELAXED);
+		return kIOReturnSuccess;
+	}
+	if (sg->isP010 && dg->isP010 && sg->fmt == dg->fmt) {
+		const uint8_t *sy0 = srcBase + sg->off0;
+		uint8_t *dy0 = dstBase + dg->off0;
+		const uint8_t *suv0 = srcBase + sg->off1;
+		uint8_t *duv0 = dstBase + dg->off1;
+		uint32_t ssy = sg->stride0, dsy = dg->stride0;
+		uint32_t ssuv = sg->stride1, dsuv = dg->stride1;
+		bool exact1to1 = ((srcX16 & 0xffffULL) == 0 && (srcY16 & 0xffffULL) == 0 &&
+		    (srcW16 & 0xffffULL) == 0 && (srcH16 & 0xffffULL) == 0 &&
+		    ((rot90 && swi == dstH && shi == dstW) || (!rot90 && swi == dstW && shi == dstH)) &&
+		    ((sxi | syi | dstX | dstY | dstW | dstH) & 1u) == 0u &&
+		    sxi + swi <= sg->w && syi + shi <= sg->h);
+		if (exact1to1 && !rot90) {
+			for (uint32_t dy = 0; dy < dstH; dy++) {
+				uint32_t sy = syi + (flipV ? (dstH - 1u - dy) : dy);
+				const uint16_t *srow = (const uint16_t *)(sy0 + sy * ssy) + sxi;
+				uint16_t *drow = (uint16_t *)(dy0 + (dstY + dy) * dsy) + dstX;
+				if (!flipH) {
+					memcpy(drow, srow, (size_t)dstW * 2u);
+				} else {
+					for (uint32_t dx = 0; dx < dstW; dx++) {
+						drow[dx] = srow[dstW - 1u - dx];
+					}
+				}
+			}
+			uint32_t cdw = dstW >> 1, cdh = dstH >> 1;
+			uint32_t csxi = sxi >> 1, csyi = syi >> 1, cdx0 = dstX >> 1, cdy0 = dstY >> 1;
+			for (uint32_t dy = 0; dy < cdh; dy++) {
+				uint32_t sy = csyi + (flipV ? (cdh - 1u - dy) : dy);
+				const uint32_t *srow = (const uint32_t *)(suv0 + sy * ssuv) + csxi;
+				uint32_t *drow = (uint32_t *)(duv0 + (cdy0 + dy) * dsuv) + cdx0;
+				if (!flipH) {
+					memcpy(drow, srow, (size_t)cdw * 4u);
+				} else {
+					for (uint32_t dx = 0; dx < cdw; dx++) {
+						drow[dx] = srow[cdw - 1u - dx];
+					}
+				}
+			}
+		} else {
+			uint64_t stepU = rot90 ? (srcH16 / dstW) : (srcW16 / dstW);
+			uint64_t stepV = rot90 ? (srcW16 / dstH) : (srcH16 / dstH);
+			uint32_t maxSx = sg->w - 1u, maxSy = sg->h - 1u;
+			uint32_t maxCpx = (sg->w >> 1) > 0 ? ((sg->w >> 1) - 1u) : 0u;
+			uint32_t maxCpy = (sg->h >> 1) > 0 ? ((sg->h >> 1) - 1u) : 0u;
+			for (uint32_t dy = 0; dy < dstH; dy++) {
+				uint32_t uy = flipV ? (dstH - 1u - dy) : dy;
+				uint64_t rowCoord = (rot90 ? srcX16 : srcY16) + (uint64_t)uy * stepV;
+				uint16_t *drow = (uint16_t *)(dy0 + (dstY + dy) * dsy) + dstX;
+				uint32_t *duvRow = (uint32_t *)(duv0 + ((dstY + dy) >> 1) * dsuv);
+				bool writeUvY = ((dy & 1u) == 0u);
+				for (uint32_t dx = 0; dx < dstW; dx++) {
+					uint32_t ux = flipH ? (dstW - 1u - dx) : dx;
+					uint32_t sx = (uint32_t)((rot90 ? rowCoord : (srcX16 + (uint64_t)ux * stepU)) >> 16);
+					uint32_t sy = (uint32_t)((rot90 ? (srcY16 + (uint64_t)(dstW - 1u - ux) * stepU) : rowCoord) >> 16);
+					if (sx > maxSx) sx = maxSx;
+					if (sy > maxSy) sy = maxSy;
+					drow[dx] = ((const uint16_t *)(sy0 + sy * ssy))[sx];
+					if (writeUvY && (dx & 1u) == 0u) {
+						uint32_t csx = sx >> 1, csy = sy >> 1;
+						if (csx > maxCpx) csx = maxCpx;
+						if (csy > maxCpy) csy = maxCpy;
+						duvRow[(dstX + dx) >> 1] = ((const uint32_t *)(suv0 + csy * ssuv))[csx];
+					}
+				}
+			}
+		}
+		m2_apply_border_fill(dstBase, dg, req, dstX, dstY, dstW, dstH);
+		m2_flush_surface_poc(dst);
+		__atomic_store_n(&dst->cohClean, 1, __ATOMIC_RELEASE);
+		uint64_t ns = 0;
+		absolutetime_to_nanoseconds(mach_absolute_time() - t0, &ns);
+		__atomic_fetch_add(&m2_st.cpu_calls, 1, __ATOMIC_RELAXED);
+		__atomic_fetch_add(&m2_st.cpu_us_total, ns / 1000ULL, __ATOMIC_RELAXED);
+		return kIOReturnSuccess;
+	}
+
+	/* Fast cache-tiled direct plane transpose for 1:1 NV12->NV12 rotation/flip (e.g. Camera 30fps preview!) */
+	if (sg->isNv12 && !sg->isP010 && dg->isNv12 && !dg->isP010 && sg->fmt == dg->fmt &&
 	    (srcX16 & 0xffffULL) == 0 && (srcY16 & 0xffffULL) == 0 &&
 	    (srcW16 & 0xffffULL) == 0 && (srcH16 & 0xffffULL) == 0 &&
 	    ((rot90 && swi == dstH && shi == dstW) || (!rot90 && swi == dstW && shi == dstH)) &&
@@ -1238,16 +1484,26 @@ m2_cpu_fallback(SweetSurface *src, const struct m2_surf_geom *sg,
 		return kIOReturnSuccess;
 	}
 
-	/* Fast row-hoisted NV12 -> BGRA/RGBA without rotation (e.g. VideoToolbox fallback) */
+	/* Fast row-hoisted NV12/P010 -> BGRA/RGBA without rotation (e.g. VideoToolbox fallback) */
 	if (!rot90 && sg->isNv12 && (dg->fmt == FOURCC_BGRA || dg->fmt == FOURCC_RGBA)) {
-		int32_t cY = (srcCsc == CSC_601_FULL || srcCsc == CSC_709_FULL) ? 256 : 298;
-		int32_t yOffC = (srcCsc == CSC_601_FULL || srcCsc == CSC_709_FULL) ? 0 : 16;
-		int32_t cRV = (srcCsc == CSC_601_FULL) ? 359 : (srcCsc == CSC_709_FULL) ? 403 : (srcCsc == CSC_709_LIM) ? 459 : 409;
-		int32_t cGU = (srcCsc == CSC_601_FULL) ? -88 : (srcCsc == CSC_709_FULL) ? -48 : (srcCsc == CSC_709_LIM) ? -55 : -100;
-		int32_t cGV = (srcCsc == CSC_601_FULL) ? -183 : (srcCsc == CSC_709_FULL) ? -120 : (srcCsc == CSC_709_LIM) ? -136 : -208;
-		int32_t cBU = (srcCsc == CSC_601_FULL) ? 454 : (srcCsc == CSC_709_FULL) ? 475 : (srcCsc == CSC_709_LIM) ? 541 : 516;
+		bool isFull = (srcCsc == CSC_601_FULL || srcCsc == CSC_709_FULL || srcCsc == CSC_2020_FULL);
+		int32_t cY = isFull ? 256 : 298;
+		int32_t yOffC = isFull ? 0 : 16;
+		int32_t cRV = (srcCsc == CSC_601_FULL) ? 359 : (srcCsc == CSC_709_FULL) ? 403 :
+		    (srcCsc == CSC_2020_FULL) ? 377 : (srcCsc == CSC_2020_LIM) ? 430 :
+		    (srcCsc == CSC_709_LIM) ? 459 : 409;
+		int32_t cGU = (srcCsc == CSC_601_FULL) ? -88 : (srcCsc == CSC_709_FULL) ? -48 :
+		    (srcCsc == CSC_2020_FULL) ? -42 : (srcCsc == CSC_2020_LIM) ? -48 :
+		    (srcCsc == CSC_709_LIM) ? -55 : -100;
+		int32_t cGV = (srcCsc == CSC_601_FULL) ? -183 : (srcCsc == CSC_709_FULL) ? -120 :
+		    (srcCsc == CSC_2020_FULL) ? -146 : (srcCsc == CSC_2020_LIM) ? -167 :
+		    (srcCsc == CSC_709_LIM) ? -136 : -208;
+		int32_t cBU = (srcCsc == CSC_601_FULL) ? 454 : (srcCsc == CSC_709_FULL) ? 475 :
+		    (srcCsc == CSC_2020_FULL) ? 482 : (srcCsc == CSC_2020_LIM) ? 548 :
+		    (srcCsc == CSC_709_LIM) ? 541 : 516;
 		uint32_t aShift = ((uint32_t)(alphaOvr ? alphaVal : 0xffu)) << 24;
 		bool isBgra = (dg->fmt == FOURCC_BGRA);
+		bool p010 = sg->isP010;
 		uint64_t stepX = srcW16 / dstW;
 		uint64_t stepY = srcH16 / dstH;
 		const uint8_t *syBase = srcBase + sg->off0;
@@ -1262,19 +1518,36 @@ m2_cpu_fallback(SweetSurface *src, const struct m2_surf_geom *sg,
 			uint32_t *dRow = (uint32_t *)(dstBase + dg->off0 + (dstY + dy) * dg->stride0) + dstX;
 			int64_t fx = flipH ? (int64_t)(srcX16 + (uint64_t)(dstW - 1u) * stepX) : (int64_t)srcX16;
 			int64_t dxStep = flipH ? -(int64_t)stepX : (int64_t)stepX;
-			for (uint32_t dx = 0; dx < dstW; dx++, fx += dxStep) {
-				uint32_t sx = (uint32_t)((uint64_t)fx >> 16);
-				if (sx > maxSx) sx = maxSx;
-				int32_t c = cY * ((int32_t)yRow[sx] - yOffC) + 128;
-				uint32_t uvx = sx & ~1u;
-				int32_t d = (int32_t)uvRow[uvx] - 128;
-				int32_t e = (int32_t)uvRow[uvx + 1u] - 128;
-				uint8_t r = m2_clamp8((c + cRV * e) >> 8);
-				uint8_t g = m2_clamp8((c + cGU * d + cGV * e) >> 8);
-				uint8_t b = m2_clamp8((c + cBU * d) >> 8);
-				dRow[dx] = isBgra
-				    ? (aShift | ((uint32_t)r << 16) | ((uint32_t)g << 8) | b)
-				    : (aShift | ((uint32_t)b << 16) | ((uint32_t)g << 8) | r);
+			if (p010) {
+				for (uint32_t dx = 0; dx < dstW; dx++, fx += dxStep) {
+					uint32_t sx = (uint32_t)((uint64_t)fx >> 16);
+					if (sx > maxSx) sx = maxSx;
+					uint32_t uvx = sx & ~1u;
+					uint8_t r, g, b;
+					m2_yuv10_to_rgb8(
+					    (int32_t)(((const uint16_t *)yRow)[sx] >> 6),
+					    (int32_t)(((const uint16_t *)uvRow)[uvx] >> 6),
+					    (int32_t)(((const uint16_t *)uvRow)[uvx + 1u] >> 6),
+					    srcCsc, &r, &g, &b);
+					dRow[dx] = isBgra
+					    ? (aShift | ((uint32_t)r << 16) | ((uint32_t)g << 8) | b)
+					    : (aShift | ((uint32_t)b << 16) | ((uint32_t)g << 8) | r);
+				}
+			} else {
+				for (uint32_t dx = 0; dx < dstW; dx++, fx += dxStep) {
+					uint32_t sx = (uint32_t)((uint64_t)fx >> 16);
+					if (sx > maxSx) sx = maxSx;
+					uint32_t uvx = sx & ~1u;
+					int32_t c = cY * ((int32_t)yRow[sx] - yOffC) + 128;
+					int32_t d = (int32_t)uvRow[uvx] - 128;
+					int32_t e = (int32_t)uvRow[uvx + 1u] - 128;
+					uint8_t r = m2_clamp8((c + cRV * e) >> 8);
+					uint8_t g = m2_clamp8((c + cGU * d + cGV * e) >> 8);
+					uint8_t b = m2_clamp8((c + cBU * d) >> 8);
+					dRow[dx] = isBgra
+					    ? (aShift | ((uint32_t)r << 16) | ((uint32_t)g << 8) | b)
+					    : (aShift | ((uint32_t)b << 16) | ((uint32_t)g << 8) | r);
+				}
 			}
 		}
 		m2_apply_border_fill(dstBase, dg, req, dstX, dstY, dstW, dstH);
@@ -1324,6 +1597,15 @@ m2_cpu_fallback(SweetSurface *src, const struct m2_surf_geom *sg,
 					px = ((uint32_t)b << 24) | ((uint32_t)g << 16) | ((uint32_t)r << 8) | a;
 				}
 				*(uint32_t *)(dstBase + dg->off0 + oy * dg->stride0 + ox * 4u) = px;
+			} else if (dg->isP010) {
+				uint8_t Y, Cb, Cr;
+				m2_rgb_to_yuv(r, g, b, dstCsc, &Y, &Cb, &Cr);
+				((uint16_t *)(dstBase + dg->off0 + oy * dg->stride0))[ox] = (uint16_t)Y << 8;
+				if (((dx | dy) & 1u) == 0u) {
+					uint16_t *uv = (uint16_t *)(dstBase + dg->off1 + (oy >> 1) * dg->stride1) + (ox & ~1u);
+					uv[0] = (uint16_t)Cb << 8;
+					uv[1] = (uint16_t)Cr << 8;
+				}
 			} else if (dg->isNv12) {
 				uint8_t Y, Cb, Cr;
 				m2_rgb_to_yuv(r, g, b, dstCsc, &Y, &Cb, &Cr);
@@ -1628,7 +1910,8 @@ AppleM2ScalerCSCUserClient::externalMethod(uint32_t selector, IOExternalMethodAr
 			dstH = dg.h - dstY;
 		}
 
-		bool usedHw = m2_try_hw(src, &sg, dst, &dg, &req, srcX16, srcY16, srcW16, srcH16, dstX, dstY, dstW, dstH);
+		bool usedHw = !sg.isRaw32 && !dg.isRaw32 &&     /* GPU-23: 'w30r' is the processor's alone */
+		    m2_try_hw(src, &sg, dst, &dg, &req, srcX16, srcY16, srcW16, srcH16, dstX, dstY, dstW, dstH);
 		IOReturn rc = kIOReturnSuccess;
 		if (!usedHw) {
 			rc = m2_cpu_fallback(src, &sg, dst, &dg, &req, srcX16, srcY16, srcW16, srcH16, dstX, dstY, dstW, dstH);
@@ -1642,8 +1925,10 @@ AppleM2ScalerCSCUserClient::externalMethod(uint32_t selector, IOExternalMethodAr
 		if ((sweet_m2_mode & 4) != 0 && __atomic_fetch_add(&m2_st.verbose_cnt, 1, __ATOMIC_RELAXED) < 64u) {
 			char who[16] = { 0 };
 			proc_selfname(who, sizeof(who));
-			IOLog("SWEET M2: %s %s %#x(%ux%u)->%#x(%ux%u) src16=(%llu,%llu %llux%llu) dst=(%u,%u %ux%u) opt=%#llx -> %#x\n",
-			    who, usedHw ? "HW" : "CPU", sg.fmt, sg.w, sg.h, dg.fmt, dg.w, dg.h,
+			IOLog("SWEET M2: %s %s %#x(%ux%u ym=%u cp=%u tf=%u)->%#x(%ux%u) src16=(%llu,%llu %llux%llu) dst=(%u,%u %ux%u) opt=%#llx -> %#x\n",
+			    who, usedHw ? "HW" : "CPU", sg.fmt, sg.w, sg.h,
+			    src->ycbcrMatrix, src->colorPrimaries, src->transferFunction,
+			    dg.fmt, dg.w, dg.h,
 			    srcX16 >> 16, srcY16 >> 16, srcW16 >> 16, srcH16 >> 16,
 			    dstX, dstY, dstW, dstH, req.options, rc);
 		}

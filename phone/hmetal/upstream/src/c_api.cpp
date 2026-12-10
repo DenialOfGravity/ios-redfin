@@ -1446,6 +1446,20 @@ hakios_metal_texture* hakios_metal_texture_new_ycbcr(hakios_metal_device* d, uns
     yc.chromaOffset = chromaOffset;
     yc.chromaRow = chromaRow;
     std::string why;
+    // (GPU-23 part 2) RGB8_420_2P (540): the caller wants the planes as they are (R Cr, G Y, B Cb) and applies the matrix
+    // itself, so the TP reads them in place -- one R8_G8B8_2PLANE_420_UNORM texture over both planes (Y in x, Cb in y,
+    // Cr in z), viewed through the swizzle (blue, red, green, one) -- with no decode pass and no decoded copy. Planes the
+    // TP cannot take (pitches or starts off 64 bytes, a luma plane not at the surface's own rows) keep the decode path.
+    if (yc.planes == 1 && Texture::ycbcrTpMode() != 0) {
+        std::string whyTp;
+        std::shared_ptr<Texture> v = Texture::wrapSurface540(*d->gpu, surfaceId, width, height, yc, &whyTp);
+        Texture::ycbcrTpCount(v != nullptr, &whyTp);
+        if (v != nullptr) {
+            auto* r = new hakios_metal_texture;
+            r->texture = std::move(v);
+            return r;
+        }
+    }
     std::shared_ptr<Texture> t = Texture::wrapSurfaceYcbcr(*d->gpu, surfaceId, width, height, yc, &why);
     if (t == nullptr) {
         failed(why);

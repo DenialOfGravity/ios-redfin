@@ -50,16 +50,47 @@
 #include <kern/clock.h>
 #include <pexpert/pexpert.h>
 
+__BEGIN_DECLS
+#include <mach/mach_vm.h>
+#include <mach/vm_statistics.h>
+#include <kern/task.h>
+#include <vm/vm_map.h>
+#include <vm/vm_protos.h>
+extern kern_return_t mach_vm_allocate_kernel(vm_map_t map, mach_vm_offset_t *addr,
+    mach_vm_size_t size, int flags, vm_tag_t tag);
+extern void sweet_surf_ledger_adjust(task_t task, int ledger_tag, int no_footprint, int64_t delta_bytes);
+extern kern_return_t sweet_surf_resolve_owner(mach_port_name_t port_name, int is_id_token, task_t *out_task);
+extern int sweet_surf_task_alive(task_t t);
+__END_DECLS
+
 enum {
-	kSweetSurfaceCreate             = 0,
-	kSweetSurfaceLookup             = 4,
-	kSweetSurfaceSetValue           = 9,    /* IOSurfaceClientSetValue / SetValues */
-	kSweetSurfaceCopyValue          = 10,   /* IOSurfaceClientCopyValue / SyncValues */
-	kSweetSurfaceRemoveValue        = 11,   /* IOSurfaceClientRemoveValue */
-	kSweetSurfaceLimits             = 13,
-	kSweetSurfaceSetBulkAttachments = 27,   /* 0x1b: IOSurfaceClientSetBulkAttachments (struct 0x88) */
-	kSweetSurfaceLookupFromPort     = 34,
-	kSweetSurfaceCreatePort         = 35,
+	kSweetSurfaceCreate                 = 0,
+	kSweetSurfaceLookup                 = 4,
+	kSweetSurfaceSetYCbCrMatrix         = 5,
+	kSweetSurfaceSetValue               = 9,    /* IOSurfaceClientSetValue / SetValues */
+	kSweetSurfaceCopyValue              = 10,   /* IOSurfaceClientCopyValue / SyncValues */
+	kSweetSurfaceRemoveValue            = 11,   /* IOSurfaceClientRemoveValue */
+	kSweetSurfaceLimits                 = 13,
+	kSweetSurfaceSetPurgeable           = 20,   /* IOSurfaceClientSetPurgeable */
+	kSweetSurfaceSetOwnership           = 21,   /* IOSurfaceClientSetOwnership */
+	kSweetSurfaceSetBulkAttachments     = 27,   /* 0x1b: IOSurfaceClientSetBulkAttachments (struct 0x88) */
+	kSweetSurfaceGetGraphicsCommPage    = 32,   /* IOSurfaceGetGraphicsCommPageAddress */
+	kSweetSurfaceLookupFromPort         = 34,
+	kSweetSurfaceCreatePort             = 35,
+	kSweetSurfaceEventCreate            = 36,   /* -[IOSurfaceSharedEvent init] */
+	kSweetSurfaceEventSignalValue       = 37,   /* -[IOSurfaceSharedEvent setSignaledValue:] */
+	kSweetSurfaceEventOpen              = 38,   /* -[IOSurfaceSharedEvent initWithMachPort:] */
+	kSweetSurfaceEventNotify            = 39,   /* IOSurfaceSharedEventNotify[Event]Listener */
+	kSweetSurfaceEventAddListener       = 40,   /* IOSurfaceSharedEventAdd[Event]Listener (async) */
+	kSweetSurfaceEventRemoveListener    = 41,   /* IOSurfaceSharedEventRemove[Event]Listener */
+	kSweetSurfaceSignalEvent            = 42,   /* IOSurfaceClientSignalEvent */
+	kSweetSurfaceSetDetachMode          = 43,   /* IOSurfaceClientInit/SetDetachModeCode */
+	kSweetSurfaceSetOwnershipIdentity   = 44,   /* IOSurfaceClientSetOwnershipIdentity */
+	kSweetSurfaceEventWait              = 45,   /* -[IOSurfaceSharedEvent waitUntilSignaledValue:timeoutMS:] */
+	kSweetSurfacePoolCreate             = 46,   /* -[IOSurfaceMemoryPool initWithProperties:] */
+	kSweetSurfacePoolEnsure             = 47,   /* -[IOSurfaceMemoryPool ensureMemory:] */
+	kSweetSurfacePoolFlush              = 48,   /* -[IOSurfaceMemoryPool flush:] */
+	kSweetSurfacePoolCopyDebug          = 49,   /* -[IOSurfaceMemoryPool copyDebugInfo] */
 };
 
 enum {
@@ -67,8 +98,15 @@ enum {
 	kSweetSurfaceTrapDecrementUse   = 1,
 	kSweetSurfaceTrapLock           = 2,
 	kSweetSurfaceTrapUnlock         = 3,
-	kSweetSurfaceTrapRelease        = 4,
-	kSweetSurfaceTrapReleaseFailed  = 5,
+	kSweetSurfaceTrapDetach         = 4,
+	kSweetSurfaceTrapRelease        = 5,
+};
+
+enum {
+	kSweetPurgeableNonVolatile      = 0,
+	kSweetPurgeableVolatile         = 1,
+	kSweetPurgeableEmpty            = 2,
+	kSweetPurgeableKeepCurrent      = 3,
 };
 
 #define SWEET_SURFACE_RESULT_SIZE       0xa68
@@ -83,6 +121,8 @@ enum {
 
 static IOLock       *sweet_surface_lock;
 static IOLock       *sweet_values_lock;
+static IOLock       *sweet_owner_lock;
+static IOLock       *sweet_event_lock;
 static uint32_t      sweet_surface_align_logged;	/* 0940: planes whose rows were rounded, first 16 logged */
 static SweetSurface *sweet_surface_table[SWEET_SURFACE_MAX_ID];
 static uint32_t      sweet_surface_users[SWEET_SURFACE_MAX_ID];
@@ -90,6 +130,29 @@ static uint32_t      sweet_surface_next_id = 1;
 static uint32_t      sweet_surface_creates_logged;
 static uint64_t      sweet_surface_wired;       /* bytes of buffer surfaces */
 #define SWEET_SURFACE_WIRED_MAX         (1536ull << 20)
+
+static struct {
+	volatile uint64_t purgeCalls, setVolatile, setNonVolatile, setEmpty;
+	volatile uint64_t purgedExplicit, purgedPressure, purgedBytes;
+	volatile uint64_t rebacked, rebackedBytes, gpuEvicted;
+	volatile uint64_t ownerCalls, ownerIdCalls, ownerMoves, ownerDisowns;
+	volatile uint64_t detachCalls, releaseCalls, detachRaceSkips;
+	volatile uint64_t eventsCreated, eventSignals, eventListeners, eventNotifies, eventWakes, eventWaits;
+	volatile uint64_t poolsCreated, poolOps;
+} sweet_surf_st;
+
+static void sweet_owner_ensure_lock(void);
+static void sweet_surface_owner_clear(SweetSurface *s);
+
+/* GPU-23: CoreAnimation's HDR output surfaces ('CA Forward DM'): the display gives them the EDR gain (SweetFramebuffer) */
+static void
+sweet_surface_note_name(SweetSurface *s, OSString *name)
+{
+	const char *n = name != NULL ? name->getCStringNoCopy() : NULL;
+	if (s != NULL && n != NULL && strncmp(n, "CA Forward DM", 13) == 0) {
+		__atomic_store_n(&s->edrLayer, 1, __ATOMIC_RELEASE);
+	}
+}
 
 OSDefineMetaClassAndStructors(SweetSurface, OSObject);
 
@@ -419,9 +482,10 @@ sweet_surface_scan_copy(uint32_t slot, uint64_t *pa)
 void
 SweetSurface::free()
 {
+	sweet_surface_owner_clear(this);
 	if (scanSlot != 0) {
 		sweet_scan_release(this);       /* 0975: the slot's memory stays allocated for the next surface */
-	} else if (OSDynamicCast(IOBufferMemoryDescriptor, memory) != NULL) {
+	} else if (isBuffer && memory != NULL) {
 		OSAddAtomic64(-(SInt64)allocSize, (volatile SInt64 *)&sweet_surface_wired);
 	}
 	OSSafeReleaseNULL(kernelMap);
@@ -435,16 +499,20 @@ SweetSurface::free()
 uintptr_t
 SweetSurface::kernelAddress()
 {
-	IOBufferMemoryDescriptor *buffer = OSDynamicCast(IOBufferMemoryDescriptor, memory);
-	if (buffer != NULL) {
-		return (uintptr_t)buffer->getBytesNoCopy();
-	}
 	IOLockLock(sweet_surface_lock);
-	if (kernelMap == NULL && memory != NULL) {
-		kernelMap = memory->map(kIOMapWriteCombineCache);
+	IOMemoryDescriptor *mem = memory;
+	IOBufferMemoryDescriptor *buffer = OSDynamicCast(IOBufferMemoryDescriptor, mem);
+	if (buffer != NULL) {
+		uintptr_t va = (uintptr_t)buffer->getBytesNoCopy();
+		IOLockUnlock(sweet_surface_lock);
+		return va;
 	}
+	if (kernelMap == NULL && mem != NULL) {
+		kernelMap = mem->map(kIOMapWriteCombineCache);
+	}
+	uintptr_t va = kernelMap != NULL ? (uintptr_t)kernelMap->getVirtualAddress() : 0;
 	IOLockUnlock(sweet_surface_lock);
-	return kernelMap != NULL ? (uintptr_t)kernelMap->getVirtualAddress() : 0;
+	return va;
 }
 
 static uint32_t *
@@ -803,6 +871,7 @@ sweet_surface_layout(SweetSurface *s, OSDictionary *props)
 	 * and set shared-state +0x28 non-zero so IOSurfaceClientCopyAllValues materializes bulk attachments from +0x30. */
 	uint8_t *init_st = (s->state != NULL) ? (uint8_t *)s->state->getBytesNoCopy() : NULL;
 	bool init_attached = false;
+	sweet_surface_note_name(s, OSDynamicCast(OSString, props->getObject("IOSurfaceName")));
 	if (OSString *ym = OSDynamicCast(OSString, props->getObject("IOSurfaceYCbCrMatrix"))) {
 		const char *ms = ym->getCStringNoCopy();
 		if (ms != NULL) {
@@ -819,6 +888,7 @@ sweet_surface_layout(SweetSurface *s, OSDictionary *props)
 			if (code != 0) {
 				__atomic_store_n(&s->ycbcrMatrix, code, __ATOMIC_RELEASE);
 				if (init_st != NULL) {
+					__atomic_store_n((uint32_t *)(init_st + 0x24), (uint32_t)code, __ATOMIC_RELEASE);
 					init_st[0x30 + 0x3a] = code;
 					init_attached = true;
 				}
@@ -1069,11 +1139,18 @@ class SweetSurfaceRef : public OSObject {
 	OSDeclareDefaultStructors(SweetSurfaceRef);
 
 public:
-	SweetSurface *surface;
-	IOMemoryMap  *data;
-	IOMemoryMap  *state;
-	uint32_t      count;
-	int32_t       use[2];       /* 1258: what this client added to the use counts (kern.sweet_surf_inuse != 0) */
+	SweetSurface     *surface;
+	IOMemoryMap      *data;
+	IOMemoryMap      *state;
+	vm_map_t          dataMap;      /* retained when dataAddr is an overwrite-managed range */
+	task_t            task;         /* retained with dataMap */
+	mach_vm_address_t dataAddr;
+	mach_vm_size_t    dataSize;
+	uint32_t          count;
+	uint32_t          detaching;    /* GPU-22 / GPU-23 1a: trap 4 calls awaiting trap 5 */
+	bool              detached;     /* true once detaching >= count: skipped by lookups */
+	int32_t           use[2];       /* 1258: what this client added to the use counts (kern.sweet_surf_inuse != 0) */
+	int32_t           locks;        /* active trapLock count on this ref */
 
 	bool init() APPLE_KEXT_OVERRIDE { return OSObject::init(); }
 	void free() APPLE_KEXT_OVERRIDE;
@@ -1085,7 +1162,24 @@ void
 SweetSurfaceRef::free()
 {
 	OSSafeReleaseNULL(data);
+	if (dataMap != NULL && dataAddr != 0 && dataSize != 0) {
+		(void)mach_vm_deallocate(dataMap, dataAddr, dataSize);
+		dataAddr = 0;
+		dataSize = 0;
+	}
+	if (dataMap != NULL) {
+		vm_map_deallocate(dataMap);
+		dataMap = NULL;
+	}
+	if (task != NULL) {
+		task_deallocate(task);
+		task = NULL;
+	}
 	OSSafeReleaseNULL(state);
+	if (surface != NULL && locks > 0) {
+		OSAddAtomic(-locks, &surface->lockCount);
+		locks = 0;
+	}
 	if (surface != NULL && (use[0] != 0 || use[1] != 0)) {
 		/* 1258: a client that goes (exit, crash, last release) leaves no use count behind, as IOSurface's own */
 		OSAddAtomic(-use[0], &surface->clientUse);
@@ -1099,6 +1193,139 @@ SweetSurfaceRef::free()
 		surface = NULL;
 	}
 	OSObject::free();
+}
+
+/* ---- GPU-23 1d/1f: Shared Events (sels 36-42, 45) & Memory Pools (sels 46-49) ---- */
+
+class IOSurfaceRootUserClient;
+
+struct sweet_event_watch {
+	IOSurfaceRootUserClient *client;
+	uint64_t listenerKey;
+	uint64_t eventObj;
+	uint64_t block;
+	uint64_t targetValue;
+	bool     active;
+};
+
+class SweetSharedEvent : public OSObject {
+	OSDeclareDefaultStructors(SweetSharedEvent);
+
+public:
+	IOBufferMemoryDescriptor *shm;
+	uint64_t                  traceID;
+	struct sweet_event_watch *watches;
+	uint32_t                  watchCap;
+	uint32_t                  waiters;
+
+	bool init() APPLE_KEXT_OVERRIDE { return OSObject::init(); }
+	void free() APPLE_KEXT_OVERRIDE;
+};
+
+OSDefineMetaClassAndStructors(SweetSharedEvent, OSObject);
+
+void
+SweetSharedEvent::free()
+{
+	if (watches != NULL) {
+		IODelete(watches, struct sweet_event_watch, watchCap);
+		watches = NULL;
+		watchCap = 0;
+	}
+	OSSafeReleaseNULL(shm);
+	OSObject::free();
+}
+
+class SweetEventMap : public OSObject {
+	OSDeclareDefaultStructors(SweetEventMap);
+
+public:
+	SweetSharedEvent *event;
+	IOMemoryMap      *map;
+
+	bool init() APPLE_KEXT_OVERRIDE { return OSObject::init(); }
+	void free() APPLE_KEXT_OVERRIDE
+	{
+		OSSafeReleaseNULL(map);
+		OSSafeReleaseNULL(event);
+		OSObject::free();
+	}
+};
+
+OSDefineMetaClassAndStructors(SweetEventMap, OSObject);
+
+class SweetSurfacePool : public OSObject {
+	OSDeclareDefaultStructors(SweetSurfacePool);
+
+public:
+	uint64_t      poolId;
+	OSDictionary *props;
+
+	bool init() APPLE_KEXT_OVERRIDE { return OSObject::init(); }
+	void free() APPLE_KEXT_OVERRIDE
+	{
+		OSSafeReleaseNULL(props);
+		OSObject::free();
+	}
+};
+
+OSDefineMetaClassAndStructors(SweetSurfacePool, OSObject);
+
+#define SWEET_EVENT_MAX_LISTENERS       256
+static struct sweet_event_listener {
+	IOSurfaceRootUserClient *client;
+	uint64_t                 key;
+	OSAsyncReference64       asyncRef;
+	mach_port_t              wakePort;
+	bool                     active;
+} sweet_listeners[SWEET_EVENT_MAX_LISTENERS];
+static uint64_t sweet_next_event_trace_id = 1;
+static uint64_t sweet_next_pool_id = 1;
+
+static void
+sweet_event_ensure_lock(void)
+{
+	if (__atomic_load_n(&sweet_event_lock, __ATOMIC_ACQUIRE) == NULL) {
+		IOLock *l = IOLockAlloc();
+		if (l != NULL && !OSCompareAndSwapPtr(NULL, l, &sweet_event_lock)) {
+			IOLockFree(l);
+		}
+	}
+}
+
+static void
+sweet_event_remove_client(IOSurfaceRootUserClient *client)
+{
+	if (__atomic_load_n(&sweet_event_lock, __ATOMIC_ACQUIRE) == NULL) {
+		return;
+	}
+	mach_port_t ports[32];
+	uint32_t np = 0;
+	for (;;) {
+		np = 0;
+		IOLockLock(sweet_event_lock);
+		for (uint32_t i = 0; i < SWEET_EVENT_MAX_LISTENERS; i++) {
+			if (sweet_listeners[i].active && sweet_listeners[i].client == client) {
+				sweet_listeners[i].active = false;
+				sweet_listeners[i].client = NULL;
+				mach_port_t wp = sweet_listeners[i].wakePort;
+				sweet_listeners[i].wakePort = MACH_PORT_NULL;
+				if (wp != MACH_PORT_NULL && np < 32) {
+					ports[np++] = wp;
+					if (np == 32) {
+						break;
+					}
+				}
+			}
+		}
+		IOLockUnlock(sweet_event_lock);
+		for (uint32_t j = 0; j < np; j++) {
+			IOUserClient::releaseNotificationPort(ports[j]);
+		}
+		if (np < 32) {
+			break;
+		}
+	}
 }
 
 class IOCoreSurfaceRoot : public IOService {
@@ -1134,13 +1361,22 @@ class IOSurfaceRootUserClient : public IOUserClient {
 	task_t   fTask;
 	IOLock  *fLock;
 	OSArray *fRefs;
+	OSArray *fEventMaps;
 
-	SweetSurfaceRef *findRef(uint32_t id, unsigned int *index);
+	SweetSurfaceRef *findRef(uint32_t id, unsigned int *index, bool detachedOnly = false, bool anyState = false);
 	IOReturn addRef(SweetSurface *s, SweetSurfaceRef **refOut, bool *existing);
 	IOReturn returnSurface(SweetSurface *s, IOExternalMethodArguments *args);
 	IOReturn create(IOExternalMethodArguments *args);
+	IOReturn mapSharedEvent(SweetSharedEvent *ev, mach_vm_address_t *addrOut);
+
+	friend IOReturn sweet_surface_set_purgeable(SweetSurface *s, uint32_t newState, uint32_t *oldStateOut, bool fromPressure);
 
 public:
+	static IOReturn sendEventAsync(OSAsyncReference64 ref, io_user_reference_t args[], UInt32 numArgs)
+	{
+		return IOUserClient::sendAsyncResult64(ref, kIOReturnSuccess, args, numArgs);
+	}
+
 	bool initWithTask(task_t owningTask, void *securityID, UInt32 type) APPLE_KEXT_OVERRIDE;
 	void free() APPLE_KEXT_OVERRIDE;
 	IOReturn clientClose(void) APPLE_KEXT_OVERRIDE;
@@ -1155,10 +1391,545 @@ public:
 	void refUse(void *id, void *category, int delta);       /* 1258 */
 	IOReturn trapLock(void *id, void *options, void *seedOut, void *, void *, void *);
 	IOReturn trapUnlock(void *id, void *options, void *seedOut, void *, void *, void *);
+	IOReturn trapDetach(void *id, void *, void *, void *, void *, void *);
 	IOReturn trapRelease(void *id, void *, void *, void *, void *, void *);
 };
 
 OSDefineMetaClassAndStructors(IOSurfaceRootUserClient, IOUserClient);
+
+static void
+sweet_event_signal(SweetSharedEvent *ev, uint64_t val)
+{
+	if (ev == NULL || ev->shm == NULL) {
+		return;
+	}
+	sweet_event_ensure_lock();
+	volatile uint64_t *vp = (volatile uint64_t *)ev->shm->getBytesNoCopy();
+	__atomic_fetch_add(&sweet_surf_st.eventSignals, 1, __ATOMIC_RELAXED);
+
+	struct pending_fire {
+		OSAsyncReference64 asyncRef;
+		uint64_t           block;
+		uint64_t           eventObj;
+		uint64_t           curVal;
+		bool               hasPort;
+	} fires[16];
+
+	for (;;) {
+		uint32_t nf = 0;
+		bool more = false;
+		IOLockLock(sweet_event_lock);
+		uint64_t cur = __atomic_load_n(vp, __ATOMIC_RELAXED);
+		if (val > cur) {
+			__atomic_store_n(vp, val, __ATOMIC_RELEASE);
+			cur = val;
+		}
+		if (ev->waiters > 0) {
+			IOLockWakeup(sweet_event_lock, ev, false);
+		}
+		for (uint32_t i = 0; i < ev->watchCap; i++) {
+			struct sweet_event_watch *w = &ev->watches[i];
+			if (!w->active || cur < w->targetValue) {
+				continue;
+			}
+			if (nf == 16) {
+				more = true;
+				break;
+			}
+			w->active = false;
+			bzero(&fires[nf], sizeof(fires[nf]));
+			fires[nf].block = w->block;
+			fires[nf].eventObj = w->eventObj;
+			fires[nf].curVal = cur;
+			for (uint32_t k = 0; k < SWEET_EVENT_MAX_LISTENERS; k++) {
+				if (sweet_listeners[k].active &&
+				    sweet_listeners[k].client == w->client &&
+				    sweet_listeners[k].key == w->listenerKey) {
+					memcpy(fires[nf].asyncRef, sweet_listeners[k].asyncRef, sizeof(OSAsyncReference64));
+					fires[nf].hasPort = true;
+					break;
+				}
+			}
+			nf++;
+		}
+		IOLockUnlock(sweet_event_lock);
+		for (uint32_t j = 0; j < nf; j++) {
+			if (fires[j].hasPort) {
+				io_user_reference_t margs[3] = {
+					(io_user_reference_t)fires[j].block,
+					(io_user_reference_t)fires[j].eventObj,
+					(io_user_reference_t)fires[j].curVal,
+				};
+				(void)IOSurfaceRootUserClient::sendEventAsync(fires[j].asyncRef, margs, 3);
+				__atomic_fetch_add(&sweet_surf_st.eventWakes, 1, __ATOMIC_RELAXED);
+			}
+		}
+		if (!more) {
+			break;
+		}
+	}
+}
+
+#define SWEET_SURF_CLIENTS_MAX          256
+static IOLock                  *sweet_clients_lock;
+static IOSurfaceRootUserClient *sweet_clients[SWEET_SURF_CLIENTS_MAX];
+static SweetSurface            *sweet_owned_head;
+
+static void
+sweet_clients_ensure_lock(void)
+{
+	if (__atomic_load_n(&sweet_clients_lock, __ATOMIC_ACQUIRE) == NULL) {
+		IOLock *l = IOLockAlloc();
+		if (l != NULL && !OSCompareAndSwapPtr(NULL, l, &sweet_clients_lock)) {
+			IOLockFree(l);
+		}
+	}
+}
+
+static void
+sweet_client_register(IOSurfaceRootUserClient *c)
+{
+	sweet_clients_ensure_lock();
+	IOLockLock(sweet_clients_lock);
+	for (uint32_t i = 0; i < SWEET_SURF_CLIENTS_MAX; i++) {
+		if (sweet_clients[i] == NULL) {
+			sweet_clients[i] = c;
+			break;
+		}
+	}
+	IOLockUnlock(sweet_clients_lock);
+}
+
+static void
+sweet_client_unregister(IOSurfaceRootUserClient *c)
+{
+	if (__atomic_load_n(&sweet_clients_lock, __ATOMIC_ACQUIRE) == NULL) {
+		return;
+	}
+	IOLockLock(sweet_clients_lock);
+	for (uint32_t i = 0; i < SWEET_SURF_CLIENTS_MAX; i++) {
+		if (sweet_clients[i] == c) {
+			sweet_clients[i] = NULL;
+		}
+	}
+	IOLockUnlock(sweet_clients_lock);
+}
+
+static void
+sweet_owner_ensure_lock(void)
+{
+	if (__atomic_load_n(&sweet_owner_lock, __ATOMIC_ACQUIRE) == NULL) {
+		IOLock *l = IOLockAlloc();
+		if (l != NULL && !OSCompareAndSwapPtr(NULL, l, &sweet_owner_lock)) {
+			IOLockFree(l);
+		}
+	}
+}
+
+static void
+sweet_owner_link_locked(SweetSurface *s)
+{
+	s->ownerPrev = NULL;
+	s->ownerNext = sweet_owned_head;
+	if (sweet_owned_head != NULL) {
+		sweet_owned_head->ownerPrev = s;
+	}
+	sweet_owned_head = s;
+}
+
+static void
+sweet_owner_unlink_locked(SweetSurface *s)
+{
+	if (s->ownerPrev != NULL) {
+		s->ownerPrev->ownerNext = s->ownerNext;
+	} else if (sweet_owned_head == s) {
+		sweet_owned_head = s->ownerNext;
+	}
+	if (s->ownerNext != NULL) {
+		s->ownerNext->ownerPrev = s->ownerPrev;
+	}
+	s->ownerPrev = NULL;
+	s->ownerNext = NULL;
+}
+
+static void
+sweet_surface_set_owner(SweetSurface *s, task_t newOwner, int newTag, uint32_t newOpts, bool keepOwner = false)
+{
+	if (s == NULL || !s->isBuffer) {
+		return;
+	}
+	sweet_owner_ensure_lock();
+	task_t dropOwner = TASK_NULL;
+	IOLockLock(sweet_owner_lock);
+	task_t targetOwner = keepOwner ? s->ownerTask : newOwner;
+	int effTag = (newTag == VM_LEDGER_TAG_UNCHANGED)
+	    ? (s->ownerLedgerTag != 0 ? s->ownerLedgerTag : VM_LEDGER_TAG_GRAPHICS)
+	    : (newTag != 0 ? newTag : VM_LEDGER_TAG_GRAPHICS);
+	uint8_t noFp = ((newOpts & (VM_LEDGER_FLAG_NO_FOOTPRINT | VM_LEDGER_FLAG_NO_FOOTPRINT_FOR_DEBUG)) != 0 ||
+	    effTag == VM_LEDGER_TAG_NETWORK) ? 1 : 0;
+
+	if (s->ownerTask != TASK_NULL) {
+		if (s->ownerCharged) {
+			sweet_surf_ledger_adjust(s->ownerTask, s->ownerLedgerTag, s->ownerNoFootprint, -(int64_t)s->allocSize);
+			s->ownerCharged = 0;
+		}
+		if (s->ownerTask != targetOwner) {
+			sweet_owner_unlink_locked(s);
+			dropOwner = s->ownerTask;
+			s->ownerTask = TASK_NULL;
+		}
+	}
+
+	s->ownerLedgerTag = effTag;
+	s->ownerNoFootprint = noFp;
+	if (targetOwner != TASK_NULL && sweet_surf_task_alive(targetOwner)) {
+		if (s->ownerTask != targetOwner) {
+			task_reference(targetOwner);
+			s->ownerTask = targetOwner;
+			sweet_owner_link_locked(s);
+		}
+		if (s->purgeableState == kSweetPurgeableNonVolatile && s->memory != NULL) {
+			sweet_surf_ledger_adjust(targetOwner, effTag, noFp, (int64_t)s->allocSize);
+			s->ownerCharged = 1;
+		}
+	} else if (s->ownerTask != TASK_NULL) {
+		sweet_owner_unlink_locked(s);
+		dropOwner = s->ownerTask;
+		s->ownerTask = TASK_NULL;
+	}
+	IOLockUnlock(sweet_owner_lock);
+
+	if (dropOwner != TASK_NULL) {
+		task_deallocate(dropOwner);
+	}
+}
+
+static void
+sweet_surface_owner_clear(SweetSurface *s)
+{
+	if (s != NULL && s->isBuffer) {
+		sweet_surface_set_owner(s, TASK_NULL, VM_LEDGER_TAG_GRAPHICS, 0, false);
+	}
+}
+
+extern "C" void
+sweet_surface_task_disown(task_t task)
+{
+	if (task == TASK_NULL || __atomic_load_n(&sweet_owner_lock, __ATOMIC_ACQUIRE) == NULL) {
+		return;
+	}
+	uint32_t drops = 0;
+	IOLockLock(sweet_owner_lock);
+	for (SweetSurface *s = sweet_owned_head; s != NULL;) {
+		SweetSurface *next = s->ownerNext;
+		if (s->ownerTask == task) {
+			if (s->ownerCharged) {
+				sweet_surf_ledger_adjust(task, s->ownerLedgerTag, s->ownerNoFootprint, -(int64_t)s->allocSize);
+				s->ownerCharged = 0;
+			}
+			sweet_owner_unlink_locked(s);
+			s->ownerTask = TASK_NULL;
+			drops++;
+			__atomic_fetch_add(&sweet_surf_st.ownerDisowns, 1, __ATOMIC_RELAXED);
+		}
+		s = next;
+	}
+	IOLockUnlock(sweet_owner_lock);
+	for (uint32_t i = 0; i < drops; i++) {
+		task_deallocate(task);
+	}
+}
+
+IOReturn
+sweet_surface_set_purgeable(SweetSurface *s, uint32_t newState, uint32_t *oldStateOut, bool fromPressure)
+{
+	if (s == NULL) {
+		return kIOReturnBadArgument;
+	}
+	sweet_owner_ensure_lock();
+	IOLockLock(sweet_owner_lock);
+	uint32_t oldState = s->purgeableState;
+	if (oldStateOut != NULL) {
+		*oldStateOut = oldState;
+	}
+	if (!s->isBuffer || s->scanSlot != 0 || newState == kSweetPurgeableKeepCurrent) {
+		IOLockUnlock(sweet_owner_lock);
+		return kIOReturnSuccess;
+	}
+
+	if (newState == kSweetPurgeableVolatile) {
+		__atomic_fetch_add(&sweet_surf_st.setVolatile, 1, __ATOMIC_RELAXED);
+		if (oldState == kSweetPurgeableNonVolatile) {
+			if (s->ownerCharged && s->ownerTask != TASK_NULL) {
+				sweet_surf_ledger_adjust(s->ownerTask, s->ownerLedgerTag, s->ownerNoFootprint, -(int64_t)s->allocSize);
+				s->ownerCharged = 0;
+			}
+			s->purgeableState = kSweetPurgeableVolatile;
+		}
+		IOLockUnlock(sweet_owner_lock);
+		return kIOReturnSuccess;
+	}
+
+	if (newState == kSweetPurgeableEmpty) {
+		if (!fromPressure) {
+			__atomic_fetch_add(&sweet_surf_st.setEmpty, 1, __ATOMIC_RELAXED);
+		}
+		if (fromPressure && s->purgeableState != kSweetPurgeableVolatile) {
+			IOLockUnlock(sweet_owner_lock);
+			return kIOReturnNotReady;
+		}
+		bool busyDma = (s->displayUse > 0 || s->lockCount > 0 || s->pinCount > 0 ||
+		    __atomic_load_n(&s->gpuHold, __ATOMIC_ACQUIRE) > 0 || s->gpuPending > 0);
+		if (busyDma || (fromPressure && (s->clientUse > 0 || s->clientUse1 > 0))) {
+			if (!fromPressure && s->purgeableState == kSweetPurgeableNonVolatile) {
+				if (s->ownerCharged && s->ownerTask != TASK_NULL) {
+					sweet_surf_ledger_adjust(s->ownerTask, s->ownerLedgerTag, s->ownerNoFootprint, -(int64_t)s->allocSize);
+					s->ownerCharged = 0;
+				}
+				s->purgeableState = kSweetPurgeableVolatile;
+			}
+			IOLockUnlock(sweet_owner_lock);
+			return fromPressure ? kIOReturnBusy : kIOReturnSuccess;
+		}
+
+		if (s->ownerCharged && s->ownerTask != TASK_NULL) {
+			sweet_surf_ledger_adjust(s->ownerTask, s->ownerLedgerTag, s->ownerNoFootprint, -(int64_t)s->allocSize);
+			s->ownerCharged = 0;
+		}
+
+		if (s->memory != NULL) {
+			uint64_t curPa = s->pa0;
+			if (curPa == 0) {
+				IOByteCount seg = 0;
+				curPa = s->memory->getPhysicalSegment(0, &seg, kIOMemoryMapperNone);
+			}
+			uint32_t ev = sweet_mtl_evict_surface(s->id, curPa);
+			if (ev > 0) {
+				__atomic_fetch_add(&sweet_surf_st.gpuEvicted, ev, __ATOMIC_RELAXED);
+			}
+
+			if (__atomic_load_n(&sweet_clients_lock, __ATOMIC_ACQUIRE) != NULL) {
+				IOLockLock(sweet_clients_lock);
+				for (uint32_t ci = 0; ci < SWEET_SURF_CLIENTS_MAX; ci++) {
+					IOSurfaceRootUserClient *c = sweet_clients[ci];
+					if (c == NULL || c->fLock == NULL) {
+						continue;
+					}
+					IOLockLock(c->fLock);
+					if (c->fRefs != NULL) {
+						for (unsigned int ri = 0; ri < c->fRefs->getCount(); ri++) {
+							SweetSurfaceRef *ref = (SweetSurfaceRef *)c->fRefs->getObject(ri);
+							if (ref->surface != s) {
+								continue;
+							}
+							if (ref->dataMap != NULL && ref->dataAddr != 0 && ref->dataSize != 0) {
+								mach_vm_offset_t ov = ref->dataAddr;
+								(void)mach_vm_allocate_kernel(ref->dataMap, &ov, ref->dataSize,
+								    VM_FLAGS_FIXED | VM_FLAGS_OVERWRITE, (vm_tag_t)VM_MEMORY_IOSURFACE);
+							}
+							OSSafeReleaseNULL(ref->data);
+						}
+					}
+					IOLockUnlock(c->fLock);
+				}
+				IOLockUnlock(sweet_clients_lock);
+			}
+
+			IOMemoryDescriptor *oldMem = NULL;
+			IOMemoryMap *oldKMap = NULL;
+			IOLockLock(sweet_surface_lock);
+			oldMem = s->memory;
+			oldKMap = s->kernelMap;
+			s->memory = NULL;
+			s->kernelMap = NULL;
+			s->pa0 = 0;
+			s->cohWriteFence = 0;
+			s->cohClean = 0;
+			IOLockUnlock(sweet_surface_lock);
+
+			OSSafeReleaseNULL(oldKMap);
+			OSSafeReleaseNULL(oldMem);
+			OSAddAtomic64(-(SInt64)s->allocSize, (volatile SInt64 *)&sweet_surface_wired);
+			__atomic_fetch_add(fromPressure ? &sweet_surf_st.purgedPressure : &sweet_surf_st.purgedExplicit, 1, __ATOMIC_RELAXED);
+			__atomic_fetch_add(&sweet_surf_st.purgedBytes, s->allocSize, __ATOMIC_RELAXED);
+		}
+		s->purgeableState = kSweetPurgeableEmpty;
+		IOLockUnlock(sweet_owner_lock);
+		return kIOReturnSuccess;
+	}
+
+	if (newState == kSweetPurgeableNonVolatile) {
+		__atomic_fetch_add(&sweet_surf_st.setNonVolatile, 1, __ATOMIC_RELAXED);
+		if (s->memory == NULL) {
+			IOBufferMemoryDescriptor *newMem = NULL;
+			if ((uint64_t)OSAddAtomic64(s->allocSize, (volatile SInt64 *)&sweet_surface_wired) +
+			    s->allocSize <= SWEET_SURFACE_WIRED_MAX) {
+				newMem = IOBufferMemoryDescriptor::inTaskWithOptions(kernel_task,
+				    kIODirectionInOut | kIOMemoryKernelUserShared, s->allocSize, page_size);
+			}
+			if (newMem == NULL) {
+				OSAddAtomic64(-(SInt64)s->allocSize, (volatile SInt64 *)&sweet_surface_wired);
+				IOLockUnlock(sweet_owner_lock);
+				return kIOReturnNoMemory;
+			}
+			bzero(newMem->getBytesNoCopy(), s->allocSize);
+			IOByteCount seg = 0;
+			uint64_t newPa = newMem->getPhysicalSegment(0, &seg, kIOMemoryMapperNone);
+
+			IOLockLock(sweet_surface_lock);
+			s->memory = newMem;
+			s->pa0 = newPa;
+			s->cohWriteFence = 0;
+			s->cohClean = 0;
+			IOLockUnlock(sweet_surface_lock);
+
+			if (__atomic_load_n(&sweet_clients_lock, __ATOMIC_ACQUIRE) != NULL) {
+				IOLockLock(sweet_clients_lock);
+				for (uint32_t ci = 0; ci < SWEET_SURF_CLIENTS_MAX; ci++) {
+					IOSurfaceRootUserClient *c = sweet_clients[ci];
+					if (c == NULL || c->fLock == NULL) {
+						continue;
+					}
+					IOLockLock(c->fLock);
+					if (c->fRefs != NULL) {
+						for (unsigned int ri = 0; ri < c->fRefs->getCount(); ri++) {
+							SweetSurfaceRef *ref = (SweetSurfaceRef *)c->fRefs->getObject(ri);
+							if (ref->surface != s || ref->dataAddr == 0 || ref->task == NULL) {
+								continue;
+							}
+							OSSafeReleaseNULL(ref->data);
+							if (sweet_surf_task_alive(ref->task)) {
+								ref->data = newMem->createMappingInTask(ref->task, ref->dataAddr,
+								    kIOMapOverwrite | kIOMapNoFootprint | s->mapCache);
+							}
+						}
+					}
+					IOLockUnlock(c->fLock);
+				}
+				IOLockUnlock(sweet_clients_lock);
+			}
+			__atomic_fetch_add(&sweet_surf_st.rebacked, 1, __ATOMIC_RELAXED);
+			__atomic_fetch_add(&sweet_surf_st.rebackedBytes, s->allocSize, __ATOMIC_RELAXED);
+		}
+		s->purgeableState = kSweetPurgeableNonVolatile;
+		if (!s->ownerCharged && s->ownerTask != TASK_NULL && sweet_surf_task_alive(s->ownerTask)) {
+			sweet_surf_ledger_adjust(s->ownerTask, s->ownerLedgerTag, s->ownerNoFootprint, (int64_t)s->allocSize);
+			s->ownerCharged = 1;
+		}
+		IOLockUnlock(sweet_owner_lock);
+		return kIOReturnSuccess;
+	}
+
+	IOLockUnlock(sweet_owner_lock);
+	return kIOReturnBadArgument;
+}
+
+extern "C" uint64_t
+sweet_surface_purge_pressure(int pressure_level)
+{
+	if (pressure_level <= 0 || sweet_surface_lock == NULL) {
+		return 0;
+	}
+	uint64_t freedBytes = 0;
+	uint32_t freedCount = 0;
+	for (uint32_t id = 1; id < SWEET_SURFACE_MAX_ID; id++) {
+		SweetSurface *s = NULL;
+		IOLockLock(sweet_surface_lock);
+		SweetSurface *cand = sweet_surface_table[id];
+		if (cand != NULL && cand->isBuffer && cand->scanSlot == 0 &&
+		    cand->purgeableState == kSweetPurgeableVolatile && cand->memory != NULL) {
+			cand->retain();
+			s = cand;
+		}
+		IOLockUnlock(sweet_surface_lock);
+		if (s == NULL) {
+			continue;
+		}
+		uint32_t sz = s->allocSize;
+		if (sweet_surface_set_purgeable(s, kSweetPurgeableEmpty, NULL, true) == kIOReturnSuccess) {
+			freedBytes += sz;
+			freedCount++;
+		}
+		s->release();
+	}
+	if (freedCount > 0) {
+		IOLog("SWEET SURF: pressure(%d) emptied %u volatile surface(s), freed %llu KB (wired now %llu KB)\n",
+		    pressure_level, freedCount, (unsigned long long)(freedBytes >> 10),
+		    (unsigned long long)(__atomic_load_n(&sweet_surface_wired, __ATOMIC_RELAXED) >> 10));
+	}
+	return freedBytes;
+}
+
+extern "C" uint64_t
+sweet_surf_purged_count(void)
+{
+	return __atomic_load_n(&sweet_surf_st.purgedPressure, __ATOMIC_RELAXED) +
+	       __atomic_load_n(&sweet_surf_st.purgedExplicit, __ATOMIC_RELAXED);
+}
+
+extern "C" int
+sweet_surf_stats(char *buf, size_t len)
+{
+	uint32_t total = 0, vol = 0, emp = 0, owned = 0;
+	uint64_t volBytes = 0;
+	if (sweet_surface_lock != NULL) {
+		IOLockLock(sweet_surface_lock);
+		for (uint32_t id = 1; id < SWEET_SURFACE_MAX_ID; id++) {
+			SweetSurface *s = sweet_surface_table[id];
+			if (s == NULL) {
+				continue;
+			}
+			total++;
+			if (s->purgeableState == kSweetPurgeableVolatile) {
+				vol++;
+				if (s->memory != NULL) {
+					volBytes += s->allocSize;
+				}
+			} else if (s->purgeableState == kSweetPurgeableEmpty) {
+				emp++;
+			}
+			if (s->ownerTask != TASK_NULL) {
+				owned++;
+			}
+		}
+		IOLockUnlock(sweet_surface_lock);
+	}
+	int n = snprintf(buf, len,
+	    "surfaces=%u wired_kb=%llu volatile=%u(%lluKB) empty=%u owned=%u | "
+	    "purge_calls=%llu set_nv=%llu set_vol=%llu set_emp=%llu purged_pressure=%llu purged_explicit=%llu "
+	    "purged_kb=%llu rebacked=%llu(%lluKB) gpu_evicted=%llu | "
+	    "owner_calls=%llu owner_id_calls=%llu moves=%llu disowns=%llu | "
+	    "detach=%llu release=%llu race_skips=%llu | "
+	    "events=%llu signals=%llu listeners=%llu notifies=%llu wakes=%llu waits=%llu | pools=%llu ops=%llu",
+	    total, (unsigned long long)(__atomic_load_n(&sweet_surface_wired, __ATOMIC_RELAXED) >> 10),
+	    vol, (unsigned long long)(volBytes >> 10), emp, owned,
+	    (unsigned long long)sweet_surf_st.purgeCalls,
+	    (unsigned long long)sweet_surf_st.setNonVolatile,
+	    (unsigned long long)sweet_surf_st.setVolatile,
+	    (unsigned long long)sweet_surf_st.setEmpty,
+	    (unsigned long long)sweet_surf_st.purgedPressure,
+	    (unsigned long long)sweet_surf_st.purgedExplicit,
+	    (unsigned long long)(sweet_surf_st.purgedBytes >> 10),
+	    (unsigned long long)sweet_surf_st.rebacked,
+	    (unsigned long long)(sweet_surf_st.rebackedBytes >> 10),
+	    (unsigned long long)sweet_surf_st.gpuEvicted,
+	    (unsigned long long)sweet_surf_st.ownerCalls,
+	    (unsigned long long)sweet_surf_st.ownerIdCalls,
+	    (unsigned long long)sweet_surf_st.ownerMoves,
+	    (unsigned long long)sweet_surf_st.ownerDisowns,
+	    (unsigned long long)sweet_surf_st.detachCalls,
+	    (unsigned long long)sweet_surf_st.releaseCalls,
+	    (unsigned long long)sweet_surf_st.detachRaceSkips,
+	    (unsigned long long)sweet_surf_st.eventsCreated,
+	    (unsigned long long)sweet_surf_st.eventSignals,
+	    (unsigned long long)sweet_surf_st.eventListeners,
+	    (unsigned long long)sweet_surf_st.eventNotifies,
+	    (unsigned long long)sweet_surf_st.eventWakes,
+	    (unsigned long long)sweet_surf_st.eventWaits,
+	    (unsigned long long)sweet_surf_st.poolsCreated,
+	    (unsigned long long)sweet_surf_st.poolOps);
+	return n < 0 ? 0 : ((size_t)n >= len ? (int)(len - 1) : n);
+}
 
 static uint64_t sweet_surf_logged;      /* selectors / traps already logged (< 64) */
 
@@ -1184,12 +1955,20 @@ IOSurfaceRootUserClient::initWithTask(task_t owningTask, void *securityID, UInt3
 	fTask = owningTask;
 	fLock = IOLockAlloc();
 	fRefs = OSArray::withCapacity(16);
-	return fLock != NULL && fRefs != NULL;
+	fEventMaps = OSArray::withCapacity(4);
+	if (fLock == NULL || fRefs == NULL || fEventMaps == NULL) {
+		return false;
+	}
+	sweet_client_register(this);
+	return true;
 }
 
 void
 IOSurfaceRootUserClient::free()
 {
+	sweet_client_unregister(this);
+	sweet_event_remove_client(this);
+	OSSafeReleaseNULL(fEventMaps);
 	OSSafeReleaseNULL(fRefs);
 	if (fLock != NULL) {
 		IOLockFree(fLock);
@@ -1201,25 +1980,90 @@ IOSurfaceRootUserClient::free()
 IOReturn
 IOSurfaceRootUserClient::clientClose(void)
 {
+	sweet_client_unregister(this);
+	sweet_event_remove_client(this);
+	OSArray *oldRefs = NULL;
+	OSArray *oldEvents = NULL;
 	IOLockLock(fLock);
-	fRefs->flushCollection();
+	oldRefs = fRefs;
+	fRefs = OSArray::withCapacity(4);
+	oldEvents = fEventMaps;
+	fEventMaps = OSArray::withCapacity(4);
 	IOLockUnlock(fLock);
+	OSSafeReleaseNULL(oldRefs);
+	OSSafeReleaseNULL(oldEvents);
 	terminate();
 	return kIOReturnSuccess;
 }
 
-/* Lock held. */
-SweetSurfaceRef *
-IOSurfaceRootUserClient::findRef(uint32_t id, unsigned int *index)
+IOReturn
+IOSurfaceRootUserClient::mapSharedEvent(SweetSharedEvent *ev, mach_vm_address_t *addrOut)
 {
+	if (ev == NULL || ev->shm == NULL || addrOut == NULL) {
+		return kIOReturnBadArgument;
+	}
+	IOLockLock(fLock);
+	if (fEventMaps != NULL) {
+		for (unsigned int i = 0; i < fEventMaps->getCount(); i++) {
+			SweetEventMap *em = (SweetEventMap *)fEventMaps->getObject(i);
+			if (em->event == ev && em->map != NULL) {
+				*addrOut = em->map->getAddress();
+				IOLockUnlock(fLock);
+				return kIOReturnSuccess;
+			}
+		}
+	}
+	IOLockUnlock(fLock);
+
+	IOMemoryMap *m = ev->shm->createMappingInTask(fTask, 0, kIOMapAnywhere | kIOMapReadOnly | kIOMapNoFootprint);
+	if (m == NULL) {
+		return kIOReturnVMError;
+	}
+	SweetEventMap *em = OSTypeAlloc(SweetEventMap);
+	if (em == NULL || !em->init()) {
+		OSSafeReleaseNULL(em);
+		m->release();
+		return kIOReturnNoMemory;
+	}
+	ev->retain();
+	em->event = ev;
+	em->map = m;
+	*addrOut = m->getAddress();
+
+	IOLockLock(fLock);
+	if (fEventMaps != NULL) {
+		fEventMaps->setObject(em);
+	}
+	IOLockUnlock(fLock);
+	em->release();
+	return kIOReturnSuccess;
+}
+
+/* Lock held. By default matches only live (!detached) refs so lookups race-safely skip detaching ones. */
+SweetSurfaceRef *
+IOSurfaceRootUserClient::findRef(uint32_t id, unsigned int *index, bool detachedOnly, bool anyState)
+{
+	if (fRefs == NULL) {
+		return NULL;
+	}
 	for (unsigned int i = 0; i < fRefs->getCount(); i++) {
 		SweetSurfaceRef *ref = (SweetSurfaceRef *)fRefs->getObject(i);
-		if (ref->surface->id == id) {
-			if (index != NULL) {
-				*index = i;
-			}
-			return ref;
+		if (ref->surface->id != id) {
+			continue;
 		}
+		if (!anyState) {
+			if (detachedOnly && !ref->detached) {
+				continue;
+			}
+			if (!detachedOnly && ref->detached) {
+				__atomic_fetch_add(&sweet_surf_st.detachRaceSkips, 1, __ATOMIC_RELAXED);
+				continue;
+			}
+		}
+		if (index != NULL) {
+			*index = i;
+		}
+		return ref;
 	}
 	return NULL;
 }
@@ -1240,7 +2084,7 @@ IOSurfaceRootUserClient::addRef(SweetSurface *s, SweetSurfaceRef **refOut, bool 
 {
 	*existing = false;
 	IOLockLock(fLock);
-	SweetSurfaceRef *ref = findRef(s->id, NULL);
+	SweetSurfaceRef *ref = findRef(s->id, NULL, false, false);
 	if (ref != NULL && ref->surface == s) {
 		IOLockUnlock(fLock);
 		sweet_surface_put(s);
@@ -1259,16 +2103,65 @@ IOSurfaceRootUserClient::addRef(SweetSurface *s, SweetSurfaceRef **refOut, bool 
 	s->retain();
 	ref->surface = s;
 	ref->count = 1;
-	ref->data = s->memory->createMappingInTask(fTask, 0, kIOMapAnywhere | s->mapCache);
-	ref->state = s->state->createMappingInTask(fTask, 0, kIOMapAnywhere | kIOMapReadOnly);
-	if (ref->data == NULL || ref->state == NULL) {
+	ref->state = s->state->createMappingInTask(fTask, 0, kIOMapAnywhere | kIOMapReadOnly | kIOMapNoFootprint);
+	if (ref->state == NULL) {
 		ref->release();
 		return kIOReturnVMError;
 	}
+	if (s->isBuffer && s->scanSlot == 0) {
+		vm_map_t umap = get_task_map(fTask);
+		if (umap == NULL) {
+			ref->release();
+			return kIOReturnVMError;
+		}
+		vm_map_reference(umap);
+		task_reference(fTask);
+		ref->dataMap = umap;
+		ref->task = fTask;
+		mach_vm_offset_t uaddr = 0;
+		if (mach_vm_allocate_kernel(umap, &uaddr, s->allocSize, VM_FLAGS_ANYWHERE,
+		    (vm_tag_t)VM_MEMORY_IOSURFACE) != KERN_SUCCESS || uaddr == 0) {
+			ref->release();
+			return kIOReturnVMError;
+		}
+		ref->dataAddr = uaddr;
+		ref->dataSize = s->allocSize;
+
+		sweet_owner_ensure_lock();
+		IOLockLock(sweet_owner_lock);
+		IOMemoryDescriptor *mem = s->memory;
+		if (mem != NULL) {
+			mem->retain();
+		}
+		IOLockUnlock(sweet_owner_lock);
+		if (mem != NULL) {
+			ref->data = mem->createMappingInTask(fTask, uaddr,
+			    kIOMapOverwrite | kIOMapNoFootprint | s->mapCache);
+			mem->release();
+			if (ref->data == NULL) {
+				ref->release();
+				return kIOReturnVMError;
+			}
+		}
+	} else {
+		if (s->memory == NULL) {
+			ref->release();
+			return kIOReturnVMError;
+		}
+		ref->data = s->memory->createMappingInTask(fTask, 0,
+		    kIOMapAnywhere | kIOMapNoFootprint | s->mapCache);
+		if (ref->data == NULL) {
+			ref->release();
+			return kIOReturnVMError;
+		}
+		ref->dataAddr = ref->data->getAddress();
+		ref->dataSize = s->allocSize;
+	}
+
 	IOLockLock(fLock);
-	SweetSurfaceRef *raced = findRef(s->id, NULL);
+	SweetSurfaceRef *raced = findRef(s->id, NULL, false, false);
 	if (raced != NULL && raced->surface == s) {
-		/* Another thread mapped it meanwhile: count there, drop ours. */
+		/* Another thread mapped it meanwhile: count there, drop ours outside fLock. */
 		raced->count++;
 		IOLockUnlock(fLock);
 		ref->release();
@@ -1299,7 +2192,7 @@ static void
 sweet_surface_fill_result(SweetSurface *s, SweetSurfaceRef *ref, uint8_t *out)
 {
 	bzero(out, SWEET_SURFACE_RESULT_SIZE);
-	put64(out, 0x00, ref->data->getAddress());
+	put64(out, 0x00, ref->dataAddr != 0 ? ref->dataAddr : (ref->data != NULL ? ref->data->getAddress() : 0));
 	put64(out, 0x08, ref->state->getAddress());
 	put64(out, 0x10, ref->state->getAddress() + SWEET_SURFACE_TIMESTAMPS);
 	put32(out, 0x18, s->id);
@@ -1452,10 +2345,15 @@ IOSurfaceRootUserClient::create(IOExternalMethodArguments *args)
 			ret = kIOReturnNoMemory;
 		} else {
 			bzero(mem->getBytesNoCopy(), s->allocSize);
+			IOByteCount seg = 0;
+			s->pa0 = mem->getPhysicalSegment(0, &seg, kIOMemoryMapperNone);
 			s->memory = mem;
+			s->isBuffer = 1;
 			s->mapCache = kIOMapDefaultCache;
 			if (!sweet_surface_publish(s)) {
 				ret = kIOReturnNoResources;
+			} else {
+				sweet_surface_set_owner(s, fTask, VM_LEDGER_TAG_GRAPHICS, 0, false);
 			}
 		}
 	}
@@ -1542,8 +2440,62 @@ sweet_struct_in_copy(IOExternalMethodArguments *args, uint32_t *lenOut, uint32_t
 }
 
 static void
+sweet_values_sync_color_locked(SweetSurface *s)
+{
+	if (s == NULL || s->values == NULL) {
+		return;
+	}
+	uint8_t *st = (s->state != NULL) ? (uint8_t *)s->state->getBytesNoCopy() : NULL;
+	if (OSString *ym = OSDynamicCast(OSString, s->values->getObject("IOSurfaceYCbCrMatrix"))) {
+		const char *ms = ym->getCStringNoCopy();
+		uint8_t code = 0;
+		if (ms != NULL) {
+			if (strnstr(ms, "709", 64) != NULL) code = 1;
+			else if (strnstr(ms, "601", 64) != NULL) code = 6;
+			else if (strnstr(ms, "2020", 64) != NULL) code = 9;
+			else if (strnstr(ms, "240", 64) != NULL) code = 7;
+		}
+		if (code != 0) {
+			__atomic_store_n(&s->ycbcrMatrix, code, __ATOMIC_RELEASE);
+			if (st != NULL) {
+				__atomic_store_n((uint32_t *)(st + 0x24), (uint32_t)code, __ATOMIC_RELEASE);
+				st[0x30 + 0x3a] = code;
+			}
+		}
+	}
+	if (OSString *cp = OSDynamicCast(OSString, s->values->getObject("IOSurfaceColorPrimaries"))) {
+		const char *cs = cp->getCStringNoCopy();
+		uint8_t code = 0;
+		if (cs != NULL) {
+			if (strnstr(cs, "2020", 64) != NULL) code = 9;
+			else if (strnstr(cs, "P3", 64) != NULL) code = 12;
+			else if (strnstr(cs, "709", 64) != NULL) code = 1;
+		}
+		if (code != 0) {
+			__atomic_store_n(&s->colorPrimaries, code, __ATOMIC_RELEASE);
+			if (st != NULL) st[0x30 + 0x3b] = code;
+		}
+	}
+	if (OSString *tf = OSDynamicCast(OSString, s->values->getObject("IOSurfaceTransferFunction"))) {
+		const char *ts = tf->getCStringNoCopy();
+		uint8_t code = 0;
+		if (ts != NULL) {
+			if (strnstr(ts, "2084", 64) != NULL || strnstr(ts, "PQ", 64) != NULL) code = 16;
+			else if (strnstr(ts, "HLG", 64) != NULL || strnstr(ts, "2100", 64) != NULL) code = 18;
+			else if (strnstr(ts, "sRGB", 64) != NULL) code = 13;
+			else if (strnstr(ts, "709", 64) != NULL) code = 1;
+		}
+		if (code != 0) {
+			__atomic_store_n(&s->transferFunction, code, __ATOMIC_RELEASE);
+			if (st != NULL) st[0x30 + 0x3c] = code;
+		}
+	}
+}
+
+static void
 sweet_values_publish_locked(SweetSurface *s)
 {
+	sweet_values_sync_color_locked(s);
 	OSSafeReleaseNULL(s->valuesBin);
 	uint32_t binLen = 0;
 	if (s->values != NULL && s->values->getCount() > 0) {
@@ -1682,6 +2634,9 @@ IOSurfaceRootUserClient::externalMethod(uint32_t selector, IOExternalMethodArgum
 					OSString *key = OSDynamicCast(OSString, arr->getObject(1));
 					if (key != NULL && val != NULL) {
 						s->values->setObject(key, val);
+						if (key->isEqualTo("IOSurfaceName")) {
+							sweet_surface_note_name(s, OSDynamicCast(OSString, val));
+						}
 					}
 				} else if (arr != NULL && arr->getCount() == 1) {
 					/* IOSurfaceClientSetValues packs [dict] */
@@ -1849,6 +2804,9 @@ IOSurfaceRootUserClient::externalMethod(uint32_t selector, IOExternalMethodArgum
 					}
 					if (mask & (1ULL << 5)) {
 						__atomic_store_n(&s->ycbcrMatrix, in[0x3a], __ATOMIC_RELEASE);
+						if (st != NULL) {
+							__atomic_store_n((uint32_t *)(st + 0x24), (uint32_t)in[0x3a], __ATOMIC_RELEASE);
+						}
 					}
 					if (mask & (1ULL << 6)) {
 						__atomic_store_n(&s->colorPrimaries, in[0x3b], __ATOMIC_RELEASE);
@@ -1862,6 +2820,484 @@ IOSurfaceRootUserClient::externalMethod(uint32_t selector, IOExternalMethodArgum
 		}
 		sweet_surf_log_once("sel", selector);
 		return kIOReturnSuccess;
+	}
+	case kSweetSurfaceSetYCbCrMatrix: {
+		if (args->scalarInputCount < 2) {
+			return kIOReturnBadArgument;
+		}
+		SweetSurface *s = sweet_surface_copy((uint32_t)arg0);
+		if (s == NULL) {
+			return kIOReturnNotFound;
+		}
+		uint32_t mat = (uint32_t)args->scalarInput[1];
+		{
+			/* GPU-23: each distinct value once, with its caller and surface, to pin the encoding down */
+			static volatile uint32_t sel5_seen;
+			uint32_t bit = mat < 31 ? (1u << mat) : (1u << 31);
+			if ((__atomic_fetch_or(&sel5_seen, bit, __ATOMIC_RELAXED) & bit) == 0) {
+				char pn[32];
+				proc_selfname(pn, sizeof(pn));
+				IOLog("SWEET SURF: sel 5 SetYCbCrMatrix %u from %s on surface %u fmt %#x %ux%u (bulk matrix byte %u)\n",
+				    mat, pn, s->id, s->pixelFormat, s->width, s->height,
+				    s->state != NULL ? ((uint8_t *)s->state->getBytesNoCopy())[0x30 + 0x3a] : 0xffu);
+			}
+		}
+		__atomic_store_n(&s->ycbcrMatrix, (uint8_t)mat, __ATOMIC_RELEASE);
+		uint8_t *st = (s->state != NULL) ? (uint8_t *)s->state->getBytesNoCopy() : NULL;
+		if (st != NULL) {
+			__atomic_store_n((uint32_t *)(st + 0x24), mat, __ATOMIC_RELEASE);
+			st[0x30 + 0x3a] = (uint8_t)mat;
+			uint32_t *att_sz = (uint32_t *)(st + 0x28);
+			if (__atomic_load_n(att_sz, __ATOMIC_RELAXED) == 0) {
+				__atomic_store_n(att_sz, 1u, __ATOMIC_RELEASE);
+			}
+		}
+		s->release();
+		sweet_surf_log_once("sel", selector);
+		return kIOReturnSuccess;
+	}
+	case kSweetSurfaceSetPurgeable: {
+		if (args->scalarInputCount < 2) {
+			return kIOReturnBadArgument;
+		}
+		uint32_t newState = (uint32_t)args->scalarInput[1];
+		if (newState > kSweetPurgeableKeepCurrent) {
+			return kIOReturnBadArgument;
+		}
+		__atomic_fetch_add(&sweet_surf_st.purgeCalls, 1, __ATOMIC_RELAXED);
+		SweetSurface *s = sweet_surface_copy((uint32_t)arg0);
+		if (s == NULL) {
+			return kIOReturnNotFound;
+		}
+		uint32_t oldState = kSweetPurgeableNonVolatile;
+		IOReturn ret = sweet_surface_set_purgeable(s, newState, &oldState, false);
+		s->release();
+		if (args->scalarOutput != NULL && args->scalarOutputCount >= 1) {
+			args->scalarOutput[0] = oldState;
+			args->scalarOutputCount = 1;
+		}
+		sweet_surf_log_once("sel", selector);
+		return ret;
+	}
+	case kSweetSurfaceSetOwnership:
+	case kSweetSurfaceSetOwnershipIdentity: {
+		if (args->scalarInputCount < 4) {
+			return kIOReturnBadArgument;
+		}
+		mach_port_name_t portName = (mach_port_name_t)args->scalarInput[1];
+		int ledgerTag = (int)(int32_t)args->scalarInput[2];
+		uint32_t ledgerOpts = (uint32_t)args->scalarInput[3];
+		if ((ledgerOpts & ~(uint32_t)VM_LEDGER_FLAGS) != 0) {
+			return kIOReturnBadArgument;
+		}
+		if (ledgerTag != VM_LEDGER_TAG_UNCHANGED && (ledgerTag < 0 || ledgerTag > VM_LEDGER_TAG_MAX)) {
+			return kIOReturnBadArgument;
+		}
+		SweetSurface *s = sweet_surface_copy((uint32_t)arg0);
+		if (s == NULL) {
+			return kIOReturnNotFound;
+		}
+		bool isIdToken = (selector == kSweetSurfaceSetOwnershipIdentity);
+		__atomic_fetch_add(isIdToken ? &sweet_surf_st.ownerIdCalls : &sweet_surf_st.ownerCalls, 1, __ATOMIC_RELAXED);
+		if (portName != 0 && portName != ~0u) {
+			task_t newOwner = TASK_NULL;
+			if (sweet_surf_resolve_owner(portName, isIdToken ? 1 : 0, &newOwner) != KERN_SUCCESS) {
+				s->release();
+				return kIOReturnBadArgument;
+			}
+			sweet_surface_set_owner(s, newOwner, ledgerTag, ledgerOpts, false);
+			if (newOwner != TASK_NULL) {
+				task_deallocate(newOwner);
+			}
+		} else {
+			sweet_surface_set_owner(s, TASK_NULL, ledgerTag, ledgerOpts, true);
+		}
+		__atomic_fetch_add(&sweet_surf_st.ownerMoves, 1, __ATOMIC_RELAXED);
+		s->release();
+		sweet_surf_log_once("sel", selector);
+		return kIOReturnSuccess;
+	}
+	case kSweetSurfaceGetGraphicsCommPage: {
+		/* IOGPUDeviceCreateWithAPIProperty checks non-zero return or 0 VA and allocates a 4-byte zeroed local commpage. */
+		if (args->scalarOutput != NULL && args->scalarOutputCount >= 1) {
+			args->scalarOutput[0] = 0;
+			args->scalarOutputCount = 1;
+		}
+		sweet_surf_log_once("sel", selector);
+		return kIOReturnSuccess;
+	}
+	case kSweetSurfaceSetDetachMode: {
+		if (args->scalarInputCount < 4) {
+			return kIOReturnBadArgument;
+		}
+		SweetSurface *s = sweet_surface_copy((uint32_t)arg0);
+		if (s == NULL) {
+			return kIOReturnNotFound;
+		}
+		uint8_t *st = (s->state != NULL) ? (uint8_t *)s->state->getBytesNoCopy() : NULL;
+		if (st != NULL) {
+			uint64_t mask = args->scalarInput[1];
+			uint64_t val = args->scalarInput[2];
+			uint64_t ts = args->scalarInput[3];
+			uint64_t *dm = (uint64_t *)(st + SWEET_SURFACE_TIMESTAMPS + 0x20);
+			uint64_t cur = __atomic_load_n(dm, __ATOMIC_RELAXED);
+			uint64_t next;
+			do {
+				next = (cur & ~mask) | (val & mask);
+			} while (!__atomic_compare_exchange_n(dm, &cur, next, false, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED));
+			if (ts != 0) {
+				__atomic_store_n((uint64_t *)(st + SWEET_SURFACE_TIMESTAMPS + 0x10), ts, __ATOMIC_RELEASE);
+			}
+		}
+		s->release();
+		sweet_surf_log_once("sel", selector);
+		return kIOReturnSuccess;
+	}
+	case kSweetSurfaceEventCreate: {
+		if (args->scalarOutput == NULL || args->scalarOutputCount < 2) {
+			return kIOReturnBadArgument;
+		}
+		SweetSharedEvent *ev = OSTypeAlloc(SweetSharedEvent);
+		if (ev == NULL || !ev->init()) {
+			OSSafeReleaseNULL(ev);
+			return kIOReturnNoMemory;
+		}
+		ev->shm = IOBufferMemoryDescriptor::inTaskWithOptions(kernel_task,
+		    kIODirectionInOut | kIOMemoryKernelUserShared, page_size, page_size);
+		if (ev->shm == NULL) {
+			ev->release();
+			return kIOReturnNoMemory;
+		}
+		bzero(ev->shm->getBytesNoCopy(), page_size);
+		ev->traceID = __atomic_fetch_add(&sweet_next_event_trace_id, 1, __ATOMIC_RELAXED);
+		mach_vm_address_t uva = 0;
+		IOReturn mret = mapSharedEvent(ev, &uva);
+		if (mret != kIOReturnSuccess) {
+			ev->release();
+			return mret;
+		}
+		mach_port_name_t portName = 0;
+		IOUserClient::copyPortNameForObjectInTask(fTask, ev, &portName);
+		ev->release();
+		if (portName == 0) {
+			return kIOReturnNoResources;
+		}
+		__atomic_fetch_add(&sweet_surf_st.eventsCreated, 1, __ATOMIC_RELAXED);
+		args->scalarOutput[0] = portName;
+		args->scalarOutput[1] = uva;
+		args->scalarOutputCount = 2;
+		sweet_surf_log_once("sel", selector);
+		return kIOReturnSuccess;
+	}
+	case kSweetSurfaceEventOpen: {
+		if (args->scalarInputCount < 1 || args->scalarOutput == NULL || args->scalarOutputCount < 3) {
+			return kIOReturnBadArgument;
+		}
+		OSObject *obj = NULL;
+		IOReturn ret = IOUserClient::copyObjectForPortNameInTask(fTask, (mach_port_name_t)arg0, &obj);
+		SweetSharedEvent *ev = OSDynamicCast(SweetSharedEvent, obj);
+		if (ret != kIOReturnSuccess || ev == NULL) {
+			OSSafeReleaseNULL(obj);
+			return kIOReturnBadArgument;
+		}
+		mach_vm_address_t uva = 0;
+		ret = mapSharedEvent(ev, &uva);
+		if (ret == kIOReturnSuccess) {
+			args->scalarOutput[0] = 0;
+			args->scalarOutput[1] = uva;
+			args->scalarOutput[2] = ev->traceID;
+			args->scalarOutputCount = 3;
+		}
+		obj->release();
+		sweet_surf_log_once("sel", selector);
+		return ret;
+	}
+	case kSweetSurfaceEventSignalValue: {
+		if (args->scalarInputCount < 2) {
+			return kIOReturnBadArgument;
+		}
+		OSObject *obj = NULL;
+		IOReturn ret = IOUserClient::copyObjectForPortNameInTask(fTask, (mach_port_name_t)arg0, &obj);
+		SweetSharedEvent *ev = OSDynamicCast(SweetSharedEvent, obj);
+		if (ret != kIOReturnSuccess || ev == NULL) {
+			OSSafeReleaseNULL(obj);
+			return kIOReturnBadArgument;
+		}
+		sweet_event_signal(ev, args->scalarInput[1]);
+		obj->release();
+		sweet_surf_log_once("sel", selector);
+		return kIOReturnSuccess;
+	}
+	case kSweetSurfaceSignalEvent: {
+		if (args->scalarInputCount < 4) {
+			return kIOReturnBadArgument;
+		}
+		OSObject *obj = NULL;
+		IOReturn ret = IOUserClient::copyObjectForPortNameInTask(fTask, (mach_port_name_t)args->scalarInput[2], &obj);
+		SweetSharedEvent *ev = OSDynamicCast(SweetSharedEvent, obj);
+		if (ret != kIOReturnSuccess || ev == NULL) {
+			OSSafeReleaseNULL(obj);
+			return kIOReturnBadArgument;
+		}
+		sweet_event_signal(ev, args->scalarInput[3]);
+		obj->release();
+		sweet_surf_log_once("sel", selector);
+		return kIOReturnSuccess;
+	}
+	case kSweetSurfaceEventAddListener: {
+		if (args->asyncWakePort == MACH_PORT_NULL || args->asyncReference == NULL || args->asyncReferenceCount < 3) {
+			return kIOReturnBadArgument;
+		}
+		sweet_event_ensure_lock();
+		uint64_t lkey = (uint64_t)args->asyncReference[2];
+		mach_port_t dropPort = MACH_PORT_NULL;
+		int slot = -1;
+		IOLockLock(sweet_event_lock);
+		for (uint32_t i = 0; i < SWEET_EVENT_MAX_LISTENERS; i++) {
+			if (sweet_listeners[i].active && sweet_listeners[i].client == this && sweet_listeners[i].key == lkey) {
+				dropPort = sweet_listeners[i].wakePort;
+				slot = (int)i;
+				break;
+			}
+			if (!sweet_listeners[i].active && slot < 0) {
+				slot = (int)i;
+			}
+		}
+		if (slot < 0) {
+			IOLockUnlock(sweet_event_lock);
+			return kIOReturnNoResources;
+		}
+		sweet_listeners[slot].client = this;
+		sweet_listeners[slot].key = lkey;
+		bzero(sweet_listeners[slot].asyncRef, sizeof(OSAsyncReference64));
+		uint32_t rcnt = args->asyncReferenceCount < kOSAsyncRef64Count ? args->asyncReferenceCount : kOSAsyncRef64Count;
+		memcpy(sweet_listeners[slot].asyncRef, args->asyncReference, rcnt * sizeof(io_user_reference_t));
+		sweet_listeners[slot].wakePort = args->asyncWakePort;
+		sweet_listeners[slot].active = true;
+		IOLockUnlock(sweet_event_lock);
+		if (dropPort != MACH_PORT_NULL) {
+			IOUserClient::releaseNotificationPort(dropPort);
+		}
+		__atomic_fetch_add(&sweet_surf_st.eventListeners, 1, __ATOMIC_RELAXED);
+		sweet_surf_log_once("sel", selector);
+		return kIOReturnSuccess;
+	}
+	case kSweetSurfaceEventRemoveListener: {
+		if (args->scalarInputCount < 1) {
+			return kIOReturnBadArgument;
+		}
+		if (__atomic_load_n(&sweet_event_lock, __ATOMIC_ACQUIRE) != NULL) {
+			mach_port_t dropPort = MACH_PORT_NULL;
+			IOLockLock(sweet_event_lock);
+			for (uint32_t i = 0; i < SWEET_EVENT_MAX_LISTENERS; i++) {
+				if (sweet_listeners[i].active && sweet_listeners[i].client == this &&
+				    sweet_listeners[i].key == arg0) {
+					dropPort = sweet_listeners[i].wakePort;
+					sweet_listeners[i].wakePort = MACH_PORT_NULL;
+					sweet_listeners[i].client = NULL;
+					sweet_listeners[i].active = false;
+					break;
+				}
+			}
+			IOLockUnlock(sweet_event_lock);
+			if (dropPort != MACH_PORT_NULL) {
+				IOUserClient::releaseNotificationPort(dropPort);
+			}
+		}
+		sweet_surf_log_once("sel", selector);
+		return kIOReturnSuccess;
+	}
+	case kSweetSurfaceEventNotify: {
+		if (args->scalarInputCount < 5) {
+			return kIOReturnBadArgument;
+		}
+		OSObject *obj = NULL;
+		IOReturn ret = IOUserClient::copyObjectForPortNameInTask(fTask, (mach_port_name_t)arg0, &obj);
+		SweetSharedEvent *ev = OSDynamicCast(SweetSharedEvent, obj);
+		if (ret != kIOReturnSuccess || ev == NULL || ev->shm == NULL) {
+			OSSafeReleaseNULL(obj);
+			return kIOReturnBadArgument;
+		}
+		sweet_event_ensure_lock();
+		uint64_t lkey = args->scalarInput[1];
+		uint64_t eventObj = args->scalarInput[2];
+		uint64_t block = args->scalarInput[3];
+		uint64_t targetVal = args->scalarInput[4];
+		__atomic_fetch_add(&sweet_surf_st.eventNotifies, 1, __ATOMIC_RELAXED);
+
+		OSAsyncReference64 fireRef;
+		bzero(fireRef, sizeof(fireRef));
+		bool fireNow = false, foundListener = false;
+		uint64_t curVal = 0;
+
+		IOLockLock(sweet_event_lock);
+		for (uint32_t k = 0; k < SWEET_EVENT_MAX_LISTENERS; k++) {
+			if (sweet_listeners[k].active && sweet_listeners[k].client == this && sweet_listeners[k].key == lkey) {
+				memcpy(fireRef, sweet_listeners[k].asyncRef, sizeof(OSAsyncReference64));
+				foundListener = true;
+				break;
+			}
+		}
+		if (!foundListener) {
+			IOLockUnlock(sweet_event_lock);
+			obj->release();
+			return kIOReturnNotFound;
+		}
+		curVal = __atomic_load_n((volatile uint64_t *)ev->shm->getBytesNoCopy(), __ATOMIC_ACQUIRE);
+		if (curVal >= targetVal) {
+			fireNow = true;
+		} else {
+			int wslot = -1;
+			for (uint32_t i = 0; i < ev->watchCap; i++) {
+				if (!ev->watches[i].active) {
+					wslot = (int)i;
+					break;
+				}
+			}
+			if (wslot < 0) {
+				uint32_t newCap = ev->watchCap == 0 ? 8u : (ev->watchCap * 2u);
+				if (newCap <= 1024u) {
+					struct sweet_event_watch *nw = IONewZero(struct sweet_event_watch, newCap);
+					if (nw != NULL) {
+						if (ev->watches != NULL) {
+							memcpy(nw, ev->watches, ev->watchCap * sizeof(*nw));
+							IODelete(ev->watches, struct sweet_event_watch, ev->watchCap);
+						}
+						wslot = (int)ev->watchCap;
+						ev->watches = nw;
+						ev->watchCap = newCap;
+					}
+				}
+			}
+			if (wslot < 0) {
+				IOLockUnlock(sweet_event_lock);
+				obj->release();
+				return kIOReturnNoMemory;
+			}
+			ev->watches[wslot].client = this;
+			ev->watches[wslot].listenerKey = lkey;
+			ev->watches[wslot].eventObj = eventObj;
+			ev->watches[wslot].block = block;
+			ev->watches[wslot].targetValue = targetVal;
+			ev->watches[wslot].active = true;
+		}
+		IOLockUnlock(sweet_event_lock);
+		obj->release();
+
+		if (fireNow) {
+			io_user_reference_t margs[3] = {
+				(io_user_reference_t)block,
+				(io_user_reference_t)eventObj,
+				(io_user_reference_t)curVal,
+			};
+			(void)IOUserClient::sendAsyncResult64(fireRef, kIOReturnSuccess, margs, 3);
+			__atomic_fetch_add(&sweet_surf_st.eventWakes, 1, __ATOMIC_RELAXED);
+		}
+		sweet_surf_log_once("sel", selector);
+		return kIOReturnSuccess;
+	}
+	case kSweetSurfaceEventWait: {
+		if (args->scalarInputCount < 3) {
+			return kIOReturnBadArgument;
+		}
+		OSObject *obj = NULL;
+		IOReturn ret = IOUserClient::copyObjectForPortNameInTask(fTask, (mach_port_name_t)arg0, &obj);
+		SweetSharedEvent *ev = OSDynamicCast(SweetSharedEvent, obj);
+		if (ret != kIOReturnSuccess || ev == NULL || ev->shm == NULL) {
+			OSSafeReleaseNULL(obj);
+			return kIOReturnBadArgument;
+		}
+		sweet_event_ensure_lock();
+		uint64_t targetVal = args->scalarInput[1];
+		uint64_t timeoutMS = args->scalarInput[2];
+		__atomic_fetch_add(&sweet_surf_st.eventWaits, 1, __ATOMIC_RELAXED);
+		volatile uint64_t *vp = (volatile uint64_t *)ev->shm->getBytesNoCopy();
+		IOReturn wret = kIOReturnSuccess;
+		if (__atomic_load_n(vp, __ATOMIC_ACQUIRE) < targetVal) {
+			if (timeoutMS == 0) {
+				wret = kIOReturnTimeout;
+			} else {
+				uint64_t dl = 0;
+				uint64_t clampMS = timeoutMS > 600000ULL ? 600000ULL : timeoutMS;
+				clock_interval_to_deadline((uint32_t)clampMS, kMillisecondScale, &dl);
+				IOLockLock(sweet_event_lock);
+				ev->waiters++;
+				while (__atomic_load_n(vp, __ATOMIC_ACQUIRE) < targetVal) {
+					if (mach_absolute_time() >= dl) {
+						wret = kIOReturnTimeout;
+						break;
+					}
+					int sr = IOLockSleepDeadline(sweet_event_lock, ev, dl, THREAD_ABORTSAFE);
+					if (sr == THREAD_INTERRUPTED) {
+						wret = kIOReturnAborted;
+						break;
+					}
+				}
+				ev->waiters--;
+				IOLockUnlock(sweet_event_lock);
+			}
+		}
+		obj->release();
+		sweet_surf_log_once("sel", selector);
+		return wret;
+	}
+	case kSweetSurfacePoolCreate: {
+		if (args->scalarOutput == NULL || args->scalarOutputCount < 2) {
+			return kIOReturnBadArgument;
+		}
+		SweetSurfacePool *pool = OSTypeAlloc(SweetSurfacePool);
+		if (pool == NULL || !pool->init()) {
+			OSSafeReleaseNULL(pool);
+			return kIOReturnNoMemory;
+		}
+		uint32_t inLen = 0;
+		uint8_t *in = sweet_struct_in_copy(args, &inLen, SWEET_SURFACE_MAX_PROPS);
+		if (in != NULL) {
+			OSString *errStr = NULL;
+			OSObject *pobj = OSUnserializeBinary((const char *)in, inLen, &errStr);
+			OSSafeReleaseNULL(errStr);
+			if (pobj == NULL) {
+				pobj = OSUnserializeXML((const char *)in, inLen);
+			}
+			pool->props = OSDynamicCast(OSDictionary, pobj);
+			if (pool->props == NULL) {
+				OSSafeReleaseNULL(pobj);
+			}
+			IOFreeData(in, (size_t)inLen + 1);
+		}
+		pool->poolId = __atomic_fetch_add(&sweet_next_pool_id, 1, __ATOMIC_RELAXED);
+		mach_port_name_t portName = 0;
+		IOUserClient::copyPortNameForObjectInTask(fTask, pool, &portName);
+		pool->release();
+		if (portName == 0) {
+			return kIOReturnNoResources;
+		}
+		__atomic_fetch_add(&sweet_surf_st.poolsCreated, 1, __ATOMIC_RELAXED);
+		args->scalarOutput[0] = portName;
+		args->scalarOutput[1] = pool->poolId;
+		args->scalarOutputCount = 2;
+		sweet_surf_log_once("sel", selector);
+		return kIOReturnSuccess;
+	}
+	case kSweetSurfacePoolEnsure:
+	case kSweetSurfacePoolFlush: {
+		if (args->scalarInputCount < 1) {
+			return kIOReturnBadArgument;
+		}
+		OSObject *obj = NULL;
+		IOReturn ret = IOUserClient::copyObjectForPortNameInTask(fTask, (mach_port_name_t)arg0, &obj);
+		SweetSurfacePool *pool = OSDynamicCast(SweetSurfacePool, obj);
+		OSSafeReleaseNULL(obj);
+		if (ret != kIOReturnSuccess || pool == NULL) {
+			return kIOReturnBadArgument;
+		}
+		__atomic_fetch_add(&sweet_surf_st.poolOps, 1, __ATOMIC_RELAXED);
+		sweet_surf_log_once("sel", selector);
+		return kIOReturnSuccess;
+	}
+	case kSweetSurfacePoolCopyDebug: {
+		sweet_surf_log_once("sel", selector);
+		return kIOReturnUnsupported;
 	}
 	default:
 		/* Values, notifications, ownership, timestamps...: accept and ignore. */
@@ -2473,8 +3909,12 @@ IOSurfaceRootUserClient::refUse(void *id, void *category, int delta)
 	if (sweet_surface_inuse_mode() == 0) {
 		return;
 	}
+	uint32_t sid = (uint32_t)(uintptr_t)id;
 	IOLockLock(fLock);
-	SweetSurfaceRef *ref = findRef((uint32_t)(uintptr_t)id, NULL);
+	SweetSurfaceRef *ref = findRef(sid, NULL, false, false);
+	if (ref == NULL) {
+		ref = findRef(sid, NULL, false, true);
+	}
 	if (ref != NULL) {
 		int c = (uintptr_t)category == 1 ? 1 : 0;
 		if (delta > 0) {
@@ -2513,35 +3953,42 @@ sweet_surface_seed_out(SweetSurface *s, void *seedOut, bool bump)
 	return kIOReturnSuccess;
 }
 
-/* Retained surface this client created or looked up, or NULL. */
-static SweetSurface *
-sweet_surface_held(IOLock *lock, OSArray *refs, uint32_t id)
-{
-	SweetSurface *s = NULL;
-	IOLockLock(lock);
-	for (unsigned int i = 0; i < refs->getCount(); i++) {
-		SweetSurfaceRef *ref = (SweetSurfaceRef *)refs->getObject(i);
-		if (ref->surface->id == id) {
-			s = ref->surface;
-			s->retain();
-			break;
-		}
-	}
-	IOLockUnlock(lock);
-	return s;
-}
-
 IOReturn
 IOSurfaceRootUserClient::trapLock(void *id, void *options, void *seedOut,
     void *, void *, void *)
 {
-	SweetSurface *s = sweet_surface_held(fLock, fRefs, (uint32_t)(uintptr_t)id);
+	uint32_t sid = (uint32_t)(uintptr_t)id;
+	SweetSurface *s = NULL;
+	IOLockLock(fLock);
+	SweetSurfaceRef *ref = findRef(sid, NULL, false, false);
+	if (ref == NULL) {
+		ref = findRef(sid, NULL, false, true);
+	}
+	if (ref != NULL) {
+		ref->locks++;
+		OSIncrementAtomic(&ref->surface->lockCount);
+		s = ref->surface;
+		s->retain();
+	}
+	IOLockUnlock(fLock);
 	if (s == NULL) {
 		return kIOReturnNotFound;
 	}
 	sweet_inuse_lock_wait(s, ((uintptr_t)options & kIOSurfaceLockReadOnly) != 0);     /* 1258 bit 3 */
 	sweet_surface_coh_lock(s, (uint32_t)(uintptr_t)options);   /* 1314 */
 	IOReturn ret = sweet_surface_seed_out(s, seedOut, false);
+	if (ret != kIOReturnSuccess) {
+		IOLockLock(fLock);
+		SweetSurfaceRef *r2 = findRef(sid, NULL, false, false);
+		if (r2 == NULL) {
+			r2 = findRef(sid, NULL, false, true);
+		}
+		if (r2 != NULL && r2->locks > 0) {
+			r2->locks--;
+			OSDecrementAtomic(&s->lockCount);
+		}
+		IOLockUnlock(fLock);
+	}
 	s->release();
 	return ret;
 }
@@ -2550,7 +3997,25 @@ IOReturn
 IOSurfaceRootUserClient::trapUnlock(void *id, void *options, void *seedOut,
     void *, void *, void *)
 {
-	SweetSurface *s = sweet_surface_held(fLock, fRefs, (uint32_t)(uintptr_t)id);
+	uint32_t sid = (uint32_t)(uintptr_t)id;
+	SweetSurface *s = NULL;
+	IOLockLock(fLock);
+	SweetSurfaceRef *ref = findRef(sid, NULL, false, false);
+	if (ref == NULL || ref->locks == 0) {
+		SweetSurfaceRef *any = findRef(sid, NULL, false, true);
+		if (any != NULL && (ref == NULL || any->locks > 0)) {
+			ref = any;
+		}
+	}
+	if (ref != NULL) {
+		if (ref->locks > 0) {
+			ref->locks--;
+			OSDecrementAtomic(&ref->surface->lockCount);
+		}
+		s = ref->surface;
+		s->retain();
+	}
+	IOLockUnlock(fLock);
 	if (s == NULL) {
 		return kIOReturnNotFound;
 	}
@@ -2562,25 +4027,56 @@ IOSurfaceRootUserClient::trapUnlock(void *id, void *options, void *seedOut,
 }
 
 IOReturn
-IOSurfaceRootUserClient::trapRelease(void *id, void *, void *, void *, void *, void *)
+IOSurfaceRootUserClient::trapDetach(void *id, void *, void *, void *, void *, void *)
 {
-	unsigned int index;
+	uint32_t sid = (uint32_t)(uintptr_t)id;
 	IOLockLock(fLock);
-	SweetSurfaceRef *ref = findRef((uint32_t)(uintptr_t)id, &index);
-	if (ref != NULL && --ref->count == 0) {
-		fRefs->removeObject(index);     /* unmaps and drops the user count */
+	SweetSurfaceRef *ref = findRef(sid, NULL, false, false);
+	if (ref != NULL) {
+		ref->detaching++;
+		ref->detached = true;
+		__atomic_fetch_add(&sweet_surf_st.detachCalls, 1, __ATOMIC_RELAXED);
 	}
 	IOLockUnlock(fLock);
 	return ref != NULL ? kIOReturnSuccess : kIOReturnNotFound;
 }
 
+IOReturn
+IOSurfaceRootUserClient::trapRelease(void *id, void *, void *, void *, void *, void *)
+{
+	uint32_t sid = (uint32_t)(uintptr_t)id;
+	unsigned int index = 0;
+	SweetSurfaceRef *dropRef = NULL;
+	IOLockLock(fLock);
+	SweetSurfaceRef *ref = findRef(sid, &index, true, false);
+	if (ref == NULL) {
+		ref = findRef(sid, &index, false, false);
+	}
+	if (ref != NULL) {
+		__atomic_fetch_add(&sweet_surf_st.releaseCalls, 1, __ATOMIC_RELAXED);
+		if (ref->detaching > 0) {
+			ref->detaching--;
+		}
+		if (--ref->count == 0) {
+			ref->retain();
+			dropRef = ref;
+			fRefs->removeObject(index);
+		}
+	}
+	IOLockUnlock(fLock);
+	if (dropRef != NULL) {
+		dropRef->release();     /* unmaps and drops user/owner counts outside fLock */
+	}
+	return ref != NULL ? kIOReturnSuccess : kIOReturnNotFound;
+}
+
 static IOExternalTrap sweet_surface_traps[] = {
-	[kSweetSurfaceTrapIncrementUse]  = { NULL, (IOTrap) & IOSurfaceRootUserClient::trapIncUse },
-	[kSweetSurfaceTrapDecrementUse]  = { NULL, (IOTrap) & IOSurfaceRootUserClient::trapDecUse },
-	[kSweetSurfaceTrapLock]          = { NULL, (IOTrap) & IOSurfaceRootUserClient::trapLock },
-	[kSweetSurfaceTrapUnlock]        = { NULL, (IOTrap) & IOSurfaceRootUserClient::trapUnlock },
-	[kSweetSurfaceTrapRelease]       = { NULL, (IOTrap) & IOSurfaceRootUserClient::trapRelease },
-	[kSweetSurfaceTrapReleaseFailed] = { NULL, (IOTrap) & IOSurfaceRootUserClient::trapRelease },
+	[kSweetSurfaceTrapIncrementUse] = { NULL, (IOTrap) & IOSurfaceRootUserClient::trapIncUse },
+	[kSweetSurfaceTrapDecrementUse] = { NULL, (IOTrap) & IOSurfaceRootUserClient::trapDecUse },
+	[kSweetSurfaceTrapLock]         = { NULL, (IOTrap) & IOSurfaceRootUserClient::trapLock },
+	[kSweetSurfaceTrapUnlock]       = { NULL, (IOTrap) & IOSurfaceRootUserClient::trapUnlock },
+	[kSweetSurfaceTrapDetach]       = { NULL, (IOTrap) & IOSurfaceRootUserClient::trapDetach },
+	[kSweetSurfaceTrapRelease]      = { NULL, (IOTrap) & IOSurfaceRootUserClient::trapRelease },
 };
 
 IOExternalTrap *

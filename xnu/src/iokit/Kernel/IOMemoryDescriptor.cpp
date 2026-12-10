@@ -1152,7 +1152,8 @@ IOGeneralMemoryDescriptor::memoryReferenceMap(
 				.vmf_fixed = true,
 				.vmf_overwrite = true,
 				.vm_tag = tag,
-				.vmkf_iokit_acct = true,
+				.vmkf_iokit_acct = !(options & kIOMapNoFootprint),
+				.vmkf_no_pmap_acct = (options & kIOMapNoFootprint) != 0,
 			};
 
 			if (chunk > remain) {
@@ -1463,7 +1464,8 @@ IOGeneralMemoryDescriptor::memoryReferenceMapNew(
 				.vmf_overwrite = true,
 				.vmf_return_data_addr = true,
 				.vm_tag = tag,
-				.vmkf_iokit_acct = true,
+				.vmkf_iokit_acct = !(options & kIOMapNoFootprint),
+				.vmkf_no_pmap_acct = (options & kIOMapNoFootprint) != 0,
 			};
 
 			if (chunk > remain) {

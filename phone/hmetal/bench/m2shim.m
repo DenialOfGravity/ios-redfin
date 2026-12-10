@@ -330,7 +330,9 @@ shim_env(bool bbd)
 		} else if (!bbd) {
 			continue;     /* a plain line is backboardd's */
 		}
-		if (eq == NULL || (strncmp(key, "HAKIOS_METAL_", 13) != 0 && strncmp(key, "HM_", 3) != 0)) {
+		/* GPU-23: CA_* too, for QuartzCore's own switches (CA_USE_IOMFB_EDRFACTOR) in a named process */
+		if (eq == NULL || (strncmp(key, "HAKIOS_METAL_", 13) != 0 && strncmp(key, "HM_", 3) != 0 &&
+		    strncmp(key, "CA_", 3) != 0)) {
 			shim_log("env: left out: %s", key);
 			continue;
 		}
