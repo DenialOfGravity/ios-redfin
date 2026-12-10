@@ -2,8 +2,8 @@
 
 | | |
 |---|---|
-| State | todo |
-| Owner | unassigned |
+| State | doing |
+| Owner | PWR-08/pi |
 | Branch | `task/PWR-08` (worktree `~/wt/PWR-08`) |
 | Priority | tier 3 of 4 |
 | Value / complexity | 3/5 (accurate battery % under load/low SOC, Settings Battery Health, and brownout diagnostics) / 2/5 |
@@ -44,3 +44,4 @@
 
 ## Result log
 - 2026-12-09 19:46 scan/claude [rtr-0014 (CD376B41)]: Upstream scan 2026-12-09, optional low-value extra: SweetBattery.cpp:151 always publishes TimeRemaining -1 and no AvgTimeToEmpty/AvgTimeToFull. hakios BoardBattery estimates to-empty / to-full from a ~1 min time-weighted current average (restarted on plug change, silent under 20 mA or without a charge count). In iOS 16.7 only BatteryCenter subscribes to the time-remaining notifications and no UI shows it: fold in only if cheap.
+- 2026-12-10 02:30 PWR-08/pi [rtr-0025 (6606E940)]: starting: fetching AOSP Pixel 5 COS/LSN 4000mAh OCV/impedance tables and auditing SweetBattery.cpp + sweet_charger.c
