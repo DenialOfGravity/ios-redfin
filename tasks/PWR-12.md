@@ -5,27 +5,86 @@
 | State | todo |
 | Owner | unassigned |
 | Branch | `task/PWR-12` (worktree `~/wt/PWR-12`) |
-| Priority | - |
-| Value / complexity | ?/5 / ?/5 |
-| Phone use | none / light / heavy |
-| Owner needed | no |
-| Depends on | nothing |
-| Related | - |
+| Priority | tier 1 (blocks turning `kern.sweet_syssleep` on by default) |
+| Value / complexity | 5/5 / 3/5 |
+| Phone use | heavy (reboots, sleep cycles, screenshots) |
+| Owner needed | no (the repro is remote); a final hands-on rotation check |
+| Depends on | PWR-09, PWR-11 (done) |
+| Related | PWR-09, PWR-11, RES-03, DSP-14, DSP-15, `docs/learnings/stability.md` (2026-12-10 entry) |
 | Kernel changes | commits on `task/PWR-12` in `xnu/src` |
 
 ## Problem
 
-(what is wrong or missing, with the evidence)
+After one AP system sleep (`kern.sweet_syssleep 3` plus `sweet_syssleep_now`, as in the PWR-09/PWR-11 tests),
+iOS rendering goes wrong until a reboot. Fresh boots are fine. Found from owner photos on rtr-0059 (2026-12-10 21:50)
+and reproduced on demand the same evening.
+
+Symptoms:
+- Messages opens blank white in portrait.
+- After a rotation, the panel shows the previous orientation's frame with partial new content painted over it:
+  landscape shows a portrait frame with landscape fragments, portrait shows the landscape layout with overlapping titles.
+- The keyboard is misplaced or turned 180 degrees.
+- The home screen keeps a stale white block.
+- Lock/unlock gives one fresh frame only. Restarting backboardd does not heal it. A reboot does.
+
+Evidence (triage 2026-12-10 22:00-23:40):
+- The remote repro for every step:
+  1. `kern.sweet_ubwc_disp 0 --temp` and a backboardd restart, so `pa shot` can read linear frames.
+  2. Open Messages, then `pa poke 'm rot 1'`, then `m rot 3`, then `m rot 1`, with a shot after each.
+- Fresh boots rotate cleanly: rtr-0020, 0042, 0048, 0050, 0055, 0058 and 0059 (shots `logs/shots/b42*` .. `b59*`).
+- Fresh rtr-0059 plus one Mode 3 sleep (30 s alarm, 34 sleep entries, 39 s asleep) reproduces it: `logs/shots/y2`,
+  `y3`. A backboardd restart afterwards does not help (`x1`..`x3`: blank white).
+- Not HakiosMetal: the DSP-15 (12-08), GPU-27 and GPU-26 builds behave the same. `HM_ROT_DIRECT=0`,
+  `HM_CA_B3A8=0` and `kern.sweet_spu 0` make no difference.
+- Not the sensors: SpringBoard's log shows each orientation change and transition complete correctly.
+  SEN-05 timestamp counters are sane (39350 hw_ok, 0 fallback, max lag 184 ms).
+- Not M2Scaler (counters don't move during rotation). Not purgeable IOSurfaces (0 purged). Not shared events (none created).
+- The compositor keeps running (about 90 fps during the owner session) and vsync ticks continue, but what reaches
+  the panel is stale or half-old. Lock/unlock (FB display off/on, MDP restore, new scanout slots) forces one full frame.
+- Already checked: the syssleep exit goes through `arm_init_cpu()`, so `commpage_update_timebase()` runs, and kernel
+  vsync timestamps are `mach_absolute_time`. The user-visible timebase is probably fine, but verify it (step 2).
 
 ## Goal
 
+Rendering and rotation after any number of AP system sleeps behave exactly as on a fresh boot, in Modes 1, 2 and 3,
+with no reboot.
+
 ## Steps
 
-1. 
+1. **Split hardware from software.** On a fresh boot, test each mode with one demand sleep of about 30 s, then run the
+   rotation repro: Mode 1 (WFI only, nothing powered down) and Mode 3 (AOSS). Rebooting between the two.
+   - Mode 1 broken: the software wake path (IOPMrootDomain sleep/wake notifications to IOMFB, GPU and IOSurface
+     clients, iOS power state) is at fault.
+   - Only Mode 3 broken: state lost in power collapse (GPU/GMU, MDP/DPU registers, SMMU, UBWC config, DDR/LLCC) that
+     the resume does not restore.
+2. **Clock check.** After a sleep, compare userland `mach_absolute_time` and `mach_continuous_time` (a small probe
+   reading the commpage) against the kernel's (`AppleSPUTimesync` ap / ap-cont, a sysctl). Also compare the vsync
+   timestamps CA receives (`sweet_pace_trace`) and HakiosMetal's GPU time correlation (`GetTimestamp`,
+   CP_ALWAYS_ON) before and after the sleep.
+3. **Display state check.** Dump MDP/DPU pipe, CTL, LM and INTF registers, scanout slot assignment, tribuf/chain state
+   and UBWC static config before the sleep, after it, and after a lock/unlock (`p mdp dump`, SWEET SCANOUT lines).
+   Diff the three. Check that SweetFramebuffer's "presents resume" and restore-dma0 path is not left half-applied
+   after a syssleep. In the owner session the FB stats paused from 448 s to 932 s.
+4. **GPU state check.** Compare GPU register snapshots, `zap: resume`, the GMU/HFI state and the GPU pool before and
+   after the sleep. Check that a slumber/resume around syssleep matches the normal display-off slumber path.
+5. **Fix** the state the resume misses, restore it on the syssleep wake, behind a sysctl if risky. Add a SWEET line that
+   proves it is restored.
+6. **Verify.**
+   - The rotation repro after 1, 5 and 20 sleeps in each mode, plus Messages, keyboard and home screen shots.
+   - A 10-minute smoke test with syssleep on.
+   - Owner hands-on rotation check.
 
 ## Done when
 
+- The rotation repro after repeated syssleeps (Modes 1, 2, 3) matches a fresh boot: Messages draws in portrait,
+  landscape is full-screen and correct, the keyboard is placed right.
+- No regressions in the PWR-11 sleep numbers, no panics.
+- The owner confirms rotation after the phone has slept.
+
 ## Stop and report if
 
-## Result log
+- Any hang, watchdog reset or stuck CPU during a syssleep test (PWR-09 Mode 2 has hung before: reboot to the cycle base).
+- The fix needs `kern.sweet_syssleep` to stay off by default for longer: say so in RES-03.
+- Always reboot after syssleep tests before handing the phone back, until this is done.
 
+## Result log
