@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| State | done |
+| State | blocked |
 | Owner | NET-05/pi |
 | Branch | `task/NET-05` (worktree `~/wt/NET-05`) |
 | Priority | tier 4 of 4 (2026-11-26 ranking) |
@@ -66,3 +66,4 @@ Implementation.
   - Full concurrent Wi-Fi + AWDL is impossible without modifying Qualcomm-signed `wlanmdsp.mbn` firmware.
   - Even a severely degraded, single-channel (e.g., pinned ch 6 or ch 149, Wi-Fi disconnected) OWL-in-kernel experiment would take **15–25+ agent-days** (building `awdl0`, OWL election/PSF/MIF/data state machine, ~30 `APPLE80211_IOC_AWDL_*` ioctls, BLE trigger plumbing, and fighting `wlanmdsp.mbn` raw-TX restrictions), while still failing whenever a peer iPhone/Mac hops off the pinned channel or requires AWDL encryption.
 - 2026-12-10 02:15 NET-05/pi [rtr-0025 (6606E940)]: Research report complete (closing as done; implementation out of scope / NO-GO): iOS 16.7 defines 80 APPLE80211_IOC_AWDL_* ioctls and requires 16 TU (16.384 ms) channel hopping + peerless raw 802.11 data injection on awdl0. WCN3990 SNOC firmware (wlanmdsp.mbn) has no AWDL engine, ~10-30 ms WMI channel switching (too slow + breaks concurrent STA), and disables HTT raw data TX. Even a single-channel Wi-Fi-off OWL prototype would cost 15-25+ agent-days with poor interoperability. wifip2pd already stopped looping (SYS-03).
+- 2026-12-10 09:42 owner-sync/pi [rtr-0046 (32F582F7)]: Reopened to blocked pending owner decision after deeper AirDrop/AWDL vs Wi-Fi Aware / Pixel hardware explanation.
