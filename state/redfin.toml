@@ -179,7 +179,7 @@ scratch = "/var/local/scratch"
 "kern.sweet_voice_gain_rx" = 6
 "kern.sweet_voice_gain_tx" = 4
 "kern.sweet_clpc" = 15
-"kern.sweet_cm" = 1
+"kern.sweet_cm" = 3
 "kern.sweet_surf_coh" = 2
 "kern.sweet_gpu_dcvs" = 1
 "kern.sweet_gpu_dcvs_floor" = 625
@@ -1058,15 +1058,15 @@ note = "AirFair moved aside (FairPlay off; KNOWN-GOOD rk3a notes)"
 
 [[bundle]]
 path = "/var/local/hmetal/lib/HakiosMetal.bundle"
-source = "builds/hmetal-mesa/task_GPU-24-b9c1ee5432/bench/HakiosMetal.bundle"
+source = "builds/hmetal-mesa/task_GPU-23-b36276a131/bench/HakiosMetal.bundle"
 target = "hmetal-mesa"
-ref = "task/GPU-24"
-sha = "b9c1ee5432"
-note = "2026-12-10 (GPU-24): task/GPU-24 b9c1ee5432 = GPU-21 5f6d6784ff + (1) coherent writable newBufferWithBytesNoCopy CPU<->GPU sync in HakiosMetalCA.m (plugin.py) and (2) loop-carried pointer phi over RPO back-edges in air_to_nir.c (fixing MPS cnnConvArray 3x3 row advance); 432/432+17/17+220/220 PASS. Previous 5f6d6784ff (GPU-21)."
+ref = "task/GPU-23"
+sha = "b36276a131"
+note = "2026-12-10 (GPU-23 part 2): task/GPU-23 b36276a131 = main (GPU-24 b9c1ee5432: coherent NoCopy buffers + loop-carried pointer phi) + 540 (RGB8_420_2P) textures read by the TP in place (Texture::wrapSurface540, HM_YCBCR_TP=1); host 433/433+17/17+220/220. Previous b9c1ee5432 (GPU-24)."
 restart = "backboardd"
 CFBundleIdentifier = "org.redfin.hakios-metal-bench"
 CFBundleVersion = "1"
-files = { HakiosMetal = "9ee9bcecf98a8d7a5ec04761e8aa2222a23e9130639377a8b8fb612177d5cbe8", "Info.plist" = "4e5e31dbeee1dddbe8cee3b74cbe495dd24ffeb0849aeca21fc9b0405417aebe", "_CodeSignature/CodeResources" = "f926ed75cdf4c93d81469b803b05af9259a4a3e21780c198831554a4bf4736b2" }
+files = { HakiosMetal = "c11997955e0c1545a84e7896dc118b8f0dd1d6cb3c8a2c3ac82aa1ee2bcb078f", "Info.plist" = "4e5e31dbeee1dddbe8cee3b74cbe495dd24ffeb0849aeca21fc9b0405417aebe", "_CodeSignature/CodeResources" = "3b9d750074b3087d67cecd703dd7f0404997da643a22239eb1a593438c362193" }
 [[bundle]]
 path = "/var/local/hmetal/lib/SweetMetal2.bundle"
 source = "builds/metal2/da1d8a3bf8542d5db1e29ae6c70b7816cd3fde87-da1d8a3bf8/SweetMetal2.bundle"
