@@ -2,8 +2,8 @@
 
 | | |
 |---|---|
-| State | todo |
-| Owner | unassigned |
+| State | doing |
+| Owner | RES-03/mcp |
 | Branch | `task/RES-03` (worktree `~/wt/RES-03`, or close directly on `main` once validated) |
 | Priority | tier 1 of 4 |
 | Category | Implemented, not finished/validated |
@@ -68,3 +68,4 @@ Recover the phone from fastboot, boot `main`, apply `state/redfin.toml`, complet
 
 ## Result log
 - 2026-12-10 WAVE2-INT/antigravity: Created on owner request to consolidate deferred Wave 1 + Wave 2 hands-on checks (`MED-08`, `PWR-09`, `GPU-26`) after merging `task/PWR-09` (`475e8f68`) and `task/GPU-26` (`ac54ca74`) into `main`.
+- 2026-12-10 21:26 RES-03/mcp [rtr-0058 (2C04C766)]: Step 3 partial (claude): PWR-09 Mode 2 fix (e2af32e5) verified on rtr-0058 (main 5abdf18e, kern.uuid 2C04C766): 57 sleeps, 162 PSCI cluster power-downs resumed, 0 PSCI errors, wakes alm 1/usb 8/wlan 39, 0 s clock drift, 0 panics/CRASH; kern.sweet_syssleep back to 0. Root cause of the 12-10 13:55 hang on rtr-0057 = reset_vector whitelist (pre-fix). Separate: rtr-0058 first boot wedged CPUs 1+3 at boot (intermittent, 1 of 2 boots), which blocks syssleep. Still to do: Mode 3 (AOSS), drain, owner call/SMS wake, default-on flip.
