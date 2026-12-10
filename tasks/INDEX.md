@@ -3,11 +3,10 @@
 Generated from the task files by `pa tasks` tooling (track.py index) on every state change: do not edit it.
 The task file is the truth. Live view with activity and STALE flags: `pa tasks` (`--all` for done ones).
 
-## doing (4)
+## doing (3)
 
 | Task | Title | Owner | Priority | Value / complexity | Phone | Owner needed | Depends on |
 |---|---|---|---|---|---|---|---|
-| [GPU-23](GPU-23.md) | IOSurface parity with iPhone: native YCbCr sampling, purgeable and ownership, shared events, release traps | GPU-23/mcp | tier 2 of 4 | 4/5 (no decode copy for every video frame and its 96 MB cache; reclaimable surface memory; surfaces behaving as iOS expects) / 4/5 | heavy (A/B benches, video playback, memory checks) | One glance at video colours (Photos, Safari, Camera) after part 2. | nothing |
 | [MED-08](MED-08.md) | QuickLook video scrubber thumbnails: ThumbnailExtension killed at its memory limit | MED-08/claude | tier 3 of 4 | 3/5 (thumbnails in the QuickLook scrubber and Files) / 3/5 | light | yes (confirm thumbnails) | nothing |
 | [SYS-07](SYS-07.md) | Research & design: Hardware-backed AppleKeyStore (SEP replacement) via QSEE / Titan M | SYS-07/gemini | tier 4 of 4 | 3/5 (real hardware-sealed Keychain / Data Protection keys instead of stub keystore) / 5/5 | none for Phase 1 (research & security design); heavy for Phase 2 (QSEE/Titan M integration + boot/lock tests) | yes (sign-off on any key-wrapping / data-protection migration before touching persisted keychain data) | KMV-02 (kernel QSEECOM path makes QSEE Keymaster/Gatekeeper access much cleaner; helpful, not required for Phase 1) |
 | [SYS-12](SYS-12.md) | SWEET CMD non-blocking hardreboot/bounded sync and stuck-core SWEET STALL detection | SYS-12/pi | Tier 2 | 4/5 / 2/5 | light | no | nothing |
@@ -46,7 +45,7 @@ The task file is the truth. Live view with activity and STALE flags: `pa tasks` 
 | [PWR-10](PWR-10.md) | PM7250B BCL active voltage/current throttling hook into sweet_cpufreq | unassigned | Tier 3 | 3/5 / 2/5 | light | no | PWR-08 (done) |
 | [SYS-13](SYS-13.md) | Probe cdsp_sec 12 MB RAM reclaim and audit GPU pool peak usage | unassigned | Tier 3 | 3/5 / 2/5 | medium | no | SYS-06 (done) |
 
-## done (101)
+## done (102)
 
 | Task | Title | Owner | Priority | Value / complexity | Phone | Owner needed | Depends on |
 |---|---|---|---|---|---|---|---|
@@ -78,6 +77,7 @@ The task file is the truth. Live view with activity and STALE flags: `pa tasks` 
 | [GPU-06](GPU-06.md) | Fix graphical artefacts on app launch and app switcher preview edges | GPU-06/gemini | tier 2 of 4 | 4/5 (eliminates two long-standing visible UI artefacts + removes ~40 ms app-close GPU stall) / 2/5 | light (snapshot inspection, repro tools, v4 bench, smoke test) | no | GPU-05 merged (`HakiosMetal` `f7f37f0357`, `HM_UBWC_MEMLESS=1`) |
 | [GPU-18](GPU-18.md) | Photos media playback & thumbnail glitch, >360p Safari video, and Google Maps blank vector canvas | GPU-18/antigravity | tier 2 of 4 | 4/5 (fixes remaining everyday media/app rendering regressions in Photos, Safari & Google Maps after GPU-16) / 3/5 | medium (oslog + sweettrace + RAM boot / HakiosMetal hot-reload + Photos/Safari/Google Maps eyeball) | light (eyeball Google Maps vector map, Photos grid scrolling, Photos video playback, and Safari YouTube >360p) | GPU-16 (merged `a37e3c35`, `rgpu16c`), DSP-06 (merged `5301f322`) |
 | [GPU-21](GPU-21.md) | Google Maps: map tiles not displayed (rendering or tile-load investigation) | GPU-21/mcp | tier 2 of 4 | 3/5 (restores Google Maps tile/vector display) / 3/5 | medium (Google Maps launch, `maps.log` / oslog / screenshot inspection, HakiosMetal or network/subsystem diagnosis) | optional (final eyeball check of Google Maps panning/zooming once fixed) | nothing |
+| [GPU-23](GPU-23.md) | IOSurface parity with iPhone: native YCbCr sampling, purgeable and ownership, shared events, release traps | GPU-23/mcp | tier 2 of 4 | 4/5 (no decode copy for every video frame and its 96 MB cache; reclaimable surface memory; surfaces behaving as iOS expects) / 4/5 | heavy (A/B benches, video playback, memory checks) | One glance at video colours (Photos, Safari, Camera) after part 2. | nothing |
 | [HK-04](HK-04.md) | Manifest: [boot] (baseline) and [flashed] (boot slot) as separate sections | HK-04/claude | tier 2 of 4 | 3/5 / 2/5 | light (state diff reads) | no | nothing |
 | [HK-05](HK-05.md) | Multi-agent phone CI/CD pipeline (resource locks, overlays, kernel trains, test runner) | HK-05/antigravity | tier 2 of 4 | 5/5 / 4/5 | light (validation of overlays, train boots, and fast verify after host unit tests pass) | yes (spec review before implementation; `build-apt` / `ccache` install once; final review before merge to `main`) | nothing |
 | [HK-06](HK-06.md) | Full HK-05 multi-agent support in redfin-mcp and sticky kernel-train co-residency | HK-06/antigravity | tier 2 of 4 | 4/5 / 2/5 | none (host MCP E2E + unit tests) | no (launch `Launch-Redfin-MCP.cmd` when ready) | HK-05 |
