@@ -585,13 +585,31 @@ sysctl_sweet_chg_state SYSCTL_HANDLER_ARGS
 	int sdt = (int)(int16_t)((unsigned)tlo | ((unsigned)thi << 8));
 	const char *zone = (st7 & 0x08) ? "too-hot" : (st7 & 0x04) ? "too-cold" :
 	    (st7 & 0x20) ? "soft-hot" : (st7 & 0x10) ? "soft-cold" : "normal";
-	char buf[256];
+	/* PWR-08: read-only PM7250B BCL (SID 2, 0x1d00, qcom,bcl-v5) telemetry. */
+	uint8_t bcl_en = 0, bcl_irq = 0, bcl_vr = 0x7f, bcl_ir = 0;
+	bool bcl_ok = chg_rd(0x1d46, &bcl_en) && chg_rd(0x1d08, &bcl_irq) &&
+	    chg_rd(0x1d76, &bcl_vr) && chg_rd(0x1d86, &bcl_ir);
+	char bcl_str[80];
+	if (bcl_ok) {
+		int bcl_ibat_ma = (int)(((int64_t)(int8_t)bcl_ir * (sub == 3 ? 39063 : 78127)) / 1000);
+		if (bcl_vr == 0x7f) {
+			snprintf(bcl_str, sizeof(bcl_str), " bcl=en:%02x,irq:%02x,v:na,i:%+dmA",
+			    bcl_en, bcl_irq, bcl_ibat_ma);
+		} else {
+			int bcl_vbat_mv = (int)(((unsigned)bcl_vr * 49827u) / 1000u);
+			snprintf(bcl_str, sizeof(bcl_str), " bcl=en:%02x,irq:%02x,v:%dmV,i:%+dmA",
+			    bcl_en, bcl_irq, bcl_vbat_mv, bcl_ibat_ma);
+		}
+	} else {
+		bcl_str[0] = '\0';
+	}
+	char buf[384];
 	snprintf(buf, sizeof(buf),
 	    "plugged=%d port=%s rp=%s cc=%s state=%s icl=%u/%u/%umA fcc=%umA fv=%umV batt=%dmV(%+dmA) "
-	    "temp=%d.%dC zone=%s pdphy=%02x:%02x",
+	    "temp=%d.%dC zone=%s pdphy=%02x:%02x%s",
 	    (usbin & 0x10) ? 1 : 0, chg_apsd_name(apsd), chg_rp_name(snk), (misc & 1) ? "CC2" : "CC1",
 	    states[st1 & 7], icfg * 50u, iclst * 50u, aicl * 50u, fcc * 50u, 3600u + fv * 10u,
-	    mv, ma, sdt / 10, (sdt < 0 ? -sdt : sdt) % 10, zone, pd_type, pd_sub);
+	    mv, ma, sdt / 10, (sdt < 0 ? -sdt : sdt) % 10, zone, pd_type, pd_sub, bcl_str);
 	return sysctl_io_string(req, buf, sizeof(buf), 0, NULL);
 }
 SYSCTL_PROC(_kern, OID_AUTO, sweet_chg_state, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, 0, 0,
@@ -609,7 +627,7 @@ sysctl_sweet_chg_dump SYSCTL_HANDLER_ARGS
 	if (sweet_spmi_init() != 0) {
 		return ENXIO;
 	}
-	static const uint8_t periph[] = { 0x10, 0x11, 0x12, 0x13, 0x15, 0x16 };
+	static const uint8_t periph[] = { 0x10, 0x11, 0x12, 0x13, 0x15, 0x16, 0x1d };
 	for (unsigned p = 0; p < sizeof(periph); p++) {
 		for (unsigned row = 0; row < 0x100; row += 16) {
 			char line[120];

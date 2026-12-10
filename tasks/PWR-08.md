@@ -2,8 +2,8 @@
 
 | | |
 |---|---|
-| State | todo |
-| Owner | unassigned |
+| State | done |
+| Owner | PWR-08/pi |
 | Branch | `task/PWR-08` (worktree `~/wt/PWR-08`) |
 | Priority | tier 3 of 4 |
 | Value / complexity | 3/5 (accurate battery % under load/low SOC, Settings Battery Health, and brownout diagnostics) / 2/5 |
@@ -44,3 +44,6 @@
 
 ## Result log
 - 2026-12-09 19:46 scan/claude [rtr-0014 (CD376B41)]: Upstream scan 2026-12-09, optional low-value extra: SweetBattery.cpp:151 always publishes TimeRemaining -1 and no AvgTimeToEmpty/AvgTimeToFull. hakios BoardBattery estimates to-empty / to-full from a ~1 min time-weighted current average (restarted on plug change, silent under 20 mA or without a charge count). In iOS 16.7 only BatteryCenter subscribes to the time-remaining notifications and no UI shows it: fold in only if cheap.
+- 2026-12-10 02:30 PWR-08/pi [rtr-0025 (6606E940)]: starting: fetching AOSP Pixel 5 COS/LSN 4000mAh OCV/impedance tables and auditing SweetBattery.cpp + sweet_charger.c
+- 2026-12-10 02:35 PWR-08/pi [rtr-0025 (6606E940)]: implemented & built task/PWR-08 (f0b05f7d, 21s, ISA check ok, 0 warnings): 56x5 temp-compensated Pixel 5 COS/LSN-4000 OCV table + Z1(T) impedance + QG SDAM ESR/learned-cap/cycle-count in SweetBattery.cpp, plus read-only PM7250B BCL (2:1d00) telemetry in sweet_charger.c. Next: RAM-boot + verify SOC/load/BCL + 10-min smoke.
+- 2026-12-10 03:02 PWR-08/pi [rtr-0030 (100FD15B)]: merged: task/PWR-08 (f0b05f7d, 312fc184, fcec4c7f) into main. Changes: 56x5 temp-compensated Pixel 5 COS/LSN-4000 OCV table + Z1(T) impedance + QG SDAM ESR/learned-capacity/cycle-count in SweetBattery.cpp; read-only PM7250B BCL (SID 2, 0x1d00) in sweet_spmi.c and kern.sweet_chg_state/sweet_chg_dump; updated devices/redfin/device.conf + docs/devices/redfin.md. Verified on 4 consecutive RAM-booted verified trains (rtr-0027 570s unbroken, rtr-0028, rtr-0029, rtr-0030; >20 min cumulative, 0 panics, 0 new CRASH lines, Wi-Fi state 5, cellular state 2, display/touch OK): SWEET BATTERY seeded 100% from SDAM (ocv 100% at 4444 mV, rbat 122 mOhm z1, learned nom 4148 mAh, cyc 0), smooth 100% across boot/CPU load, kern.sweet_chg_state live BCL bcl=en:80,irq:10,v:4434mV,i:-312mA (tracks batt +277mA within 1 LSB). Left on phone: none (no temp overrides or overlays from PWR-08).

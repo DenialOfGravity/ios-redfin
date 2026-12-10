@@ -2,8 +2,8 @@
 
 | | |
 |---|---|
-| State | todo |
-| Owner | unassigned |
+| State | done |
+| Owner | NET-05/pi |
 | Branch | `task/NET-05` (worktree `~/wt/NET-05`) |
 | Priority | tier 4 of 4 (2026-11-26 ranking) |
 | Category | Not implemented |
@@ -35,3 +35,34 @@ Report.
 Implementation.
 
 ## Result log
+- 2026-12-10 02:13 NET-05/pi [rtr-0025 (6606E940)]: starting desk research: AWDL/AirDrop feasibility on WCN3990 and wifip2pd apple80211 expectations
+
+### Report: AirDrop / AWDL Feasibility on Pixel 5 WCN3990 (2026-12-10)
+
+#### 1. What iOS 16.7 (`wifip2pd`, `sharingd`, `IO80211`) Expects from the Driver
+
+- **Daemon status update (`SYS-03`):** Contrary to the 2026-11-16 note, `wifip2pd` no longer crash-loops on current builds (`0` spawns and `0` `CRASH` lines over a 3 h steady-state window in `SYS-03`). No stub `awdl0` is needed to silence daemon churn.
+- **Interface & ioctl surface (verified in iOS 16.7 DSC `IO80211`/`WiFiPeerToPeer` and `kernelcache`):**
+  - `en0` must implement `APPLE80211_IOC_VIRTUAL_IF_CREATE` / `DELETE` to instantiate a secondary virtual interface **`awdl0`** (`IO80211VirtualInterface` + `IO80211AWDLPeerManager`) carrying an `fe80::` link-local IPv6 address for mDNS (`_airdrop._tcp` on `ff02::fb%awdl0`) and peer-to-peer HTTPS/TLS transfers.
+  - The iOS 16.7 kernel defines **80 `APPLE80211_IOC_AWDL_*` ioctls** (our `redwood_apple80211.c` currently implements ~20 basic STA ioctls and zero virtual-interface/AWDL ioctls). Even a minimal AirDrop-capable subset requires ~25–30 ioctls: `AWDL_SYNC_ENABLED`, `AWDL_SYNC_PARAMS`, `AWDL_SYNC_STATE`, `AWDL_SYNCHRONIZATION_CHANNEL_SEQUENCE`, `AWDL_ELECTION_PARAMS`, `AWDL_TOP_MASTER`, `AWDL_BSSID`, `AWDL_OPER_MODE`, `AWDL_STRATEGY`, `AWDL_SOCIAL_TIME_SLOTS`, `AWDL_PEER_TRAFFIC_REGISTRATION`, `AWDL_PEERS_INFO`, `AWDL_BTLE_PEER_INDICATION`, `AWDL_BTLE_ENABLE_SYNC_WITH_PARAMS`, and `AWDL_ENCRYPTION_KEYS` / `AWDL_AES_KEY`.
+  - **End-to-end AirDrop flow:** `sharingd` / `wirelessproxd` first advertises & detects nearby Apple devices over **BLE Continuity**, then triggers `awdl0` via `APPLE80211_IOC_AWDL_BTLE_PEER_INDICATION`, runs AWDL synchronization/election, resolves `_airdrop._tcp` over IPv6 multicast on `awdl0`, and transfers files over TLS/HTTP.
+
+#### 2. OWL Architecture vs Qualcomm WCN3990 (`ath10k_snoc` / `wlanmdsp.mbn`) Capabilities
+
+- **What OWL (`seemoo-lab/owl`) requires:**
+  - Open-source AWDL (OWL) emulates Broadcom's in-firmware AWDL engine in host software using:
+    1. **Active monitor mode** receiving raw 802.11 management/action frames (OUI `00:17:f2`, Action type `0x08` PSF/MIF) and AWDL data frames (`BSSID 00:25:00:ff:94:73`, LLC/SNAP `00:17:f2:08:00`).
+    2. **Raw 802.11 data & action frame injection** with arbitrary BSSID and radiotap TX rates.
+    3. **Hard real-time 16 TU (`16.384 ms`) channel hopping** across a 16-slot channel sequence (social channels 6, 44, 149 + negotiated data channels) with `< 1–2 ms` guard time and sub-millisecond TSF synchronization to the elected Master.
+    - Even on Linux, OWL only works reliably on soft-MAC cards (`ath9k` or patched `nexmon` Broadcom) and requires taking the interface off infrastructure STA mode (no STA+AWDL concurrency on single-radio soft-MAC).
+- **WCN3990 (`ath10k_snoc`, WMI-TLV `wlanmdsp.mbn`) hard limitations:**
+  1. **No in-firmware AWDL:** `wlanmdsp.mbn` is Qualcomm-signed closed firmware supporting STA, SAP, P2P-GO/Client, and passive MONITOR vdevs — no AWDL election, PSF/MIF beacon engine, or 16 TU slot scheduler.
+  2. **Channel-switching latency is ~10–30 ms (too slow for 16.384 ms AWs):** Host-driven channel switching via `WMI_VDEV_STOP`/`WMI_VDEV_START` or off-channel scan over CE/WMI cannot hit AWDL's 16 TU slot cadence or `< 2 ms` guard time, and tears down or stalls the concurrent `en0` STA link (WCN3990 MCC only schedules standard 100 TU Wi-Fi P2P/STA intervals, not arbitrary 16-slot AWDL sequences).
+  3. **Raw 802.11 data-frame injection unavailable in production SNOC firmware:** While `sweet_wlan.c` already supports management/action TX via `WMI_MGMT_TX_SEND_CMDID` (`0x7008`), WCN3990 SNOC production firmware disables `HTT` raw-mode data TX (`ATH10K_HW_PARAM_RAWMODE`), preventing peerless AWDL data frames (`BSSID 00:25:00:ff:94:73`) from being injected cleanly alongside an active STA vdev.
+
+#### 3. Verdict & Size Estimate
+
+- **Recommendation: NO-GO / Not Feasible for real AirDrop on WCN3990.**
+  - Full concurrent Wi-Fi + AWDL is impossible without modifying Qualcomm-signed `wlanmdsp.mbn` firmware.
+  - Even a severely degraded, single-channel (e.g., pinned ch 6 or ch 149, Wi-Fi disconnected) OWL-in-kernel experiment would take **15–25+ agent-days** (building `awdl0`, OWL election/PSF/MIF/data state machine, ~30 `APPLE80211_IOC_AWDL_*` ioctls, BLE trigger plumbing, and fighting `wlanmdsp.mbn` raw-TX restrictions), while still failing whenever a peer iPhone/Mac hops off the pinned channel or requires AWDL encryption.
+- 2026-12-10 02:15 NET-05/pi [rtr-0025 (6606E940)]: Research report complete (closing as done; implementation out of scope / NO-GO): iOS 16.7 defines 80 APPLE80211_IOC_AWDL_* ioctls and requires 16 TU (16.384 ms) channel hopping + peerless raw 802.11 data injection on awdl0. WCN3990 SNOC firmware (wlanmdsp.mbn) has no AWDL engine, ~10-30 ms WMI channel switching (too slow + breaks concurrent STA), and disables HTT raw data TX. Even a single-channel Wi-Fi-off OWL prototype would cost 15-25+ agent-days with poor interoperability. wifip2pd already stopped looping (SYS-03).

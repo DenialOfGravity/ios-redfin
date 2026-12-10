@@ -89,3 +89,7 @@ Evidence: DSP-13 rdsp13a (1BD0A572): fixed not-fitted 143->0; live 286/286 1L an
 ### L22 · 2026-12-07 13:49 · DSP-13/owner · rdsp13a (1BD0A572) · observed
 HakiosMetal CommandBuffer::dispatchAny must also substitute t->ycbcrDecoded() textures into ycLate_ (just like draw) so compute shaders like HDRProcessing hdr10_packed420_cif10 can use HM_YCBCR=native GPU decode (p010_decode.ll) instead of CPU shadow copies.
 Evidence: DSP-13 HakiosMetal 2587b2248a: 600 GPU decodes / 10.0 s (60 fps), pool steady 104 MB, FIQCA displayed 71/377 -> 342/359, swap->latch 62->15.8 ms
+
+### L23 · 2026-12-10 01:06 · MED-08/mcp · rtr-0023 (4D4FF9BA) · observed
+With IOSurfaceAcceleratorCapabilitiesHDR=0 on AppleM2ScalerCSCDriver, VTPixelTransferSession already runs its own PQ/HLG->SDR tone-mapping pass after SweetM2Scaler converts P010->BGRA; SweetM2Scaler must perform linear YCbCr->RGB CSC only (VIG1 M2_FMT_P010 + CSC_2020_LIM, or 10-bit m2_yuv10_to_rgb8 CPU fallback) and must use 16-bit plane paths for P010->P010 so x420 copies do not truncate to 8-bit/half-width.
+Evidence: MED-08 rtr-0022/rtr-0023 (task/GPU-23@df1eb771): vt_xfer_probe2/3 proved VTPixelTransferSession maps PQ BGRA 36/71/88/93 -> 2c/90/ce/e5 (1,1,1) cleanly; removing SweetM2Scaler PQ LUT fixed double tone-mapping on TearsOfSteel-720p-HDR10.mp4 (matching SDR skin tones) and Jellyfin-1080p-HDR10.mp4 (538dff..bb63fc exact on VIG1 HW ~1.5 ms, err=0, smmu_flt=0), and 16-bit P010->P010 fixed full-width x420 AVAssetReader output.

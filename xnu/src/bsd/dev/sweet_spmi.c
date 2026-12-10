@@ -340,8 +340,8 @@ sweet_spmi_read(unsigned sid, unsigned addr, uint8_t *out)
 	/* redfin: battery blocks on PM7250B (SID 2), RTC on PM8150 (SID 0). */
 	bool batt = sid == 2 && (peripheral == 0x10 || peripheral == 0x11 ||
 	    peripheral == 0x12 || peripheral == 0x13 || peripheral == 0x48 ||
-	    /* 0960: Type-C (0x15), SMB misc/watchdog (0x16), QG SDAM (0xb1): read only */
-	    peripheral == 0x15 || peripheral == 0x16 || peripheral == 0xb1);
+	    /* 0960/PWR-08: Type-C (0x15), SMB misc/watchdog (0x16), BCL (0x1d), QG SDAM (0xb1): read only */
+	    peripheral == 0x15 || peripheral == 0x16 || peripheral == 0x1d || peripheral == 0xb1);
 	bool rtc = sid == 0 && peripheral == 0x60;
 	bool pon = sid == 0 && peripheral == 0x08;  /* 1129: PM8150 PON block, read only (reset forensics) */
 	if (!sp_ready || !out || addr > 0xffffu || !(batt || rtc || pon)) {

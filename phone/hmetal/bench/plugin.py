@@ -6584,6 +6584,143 @@ HM_DSP15_EDITS = [
      '\t*texture = t0;\n\treturn YES;\n}'),
 ]
 
+
+# (GPU-24) Coherent writable newBufferWithBytesNoCopy: buffers for CoreML / Espresso / Vision.
+# Espresso wraps CPU page-aligned input/output tensors with newBufferWithBytesNoCopy: (often deallocator:nil),
+# mutates them after creation, dispatches compute (write_tex2darray / cnnConvArray / read_tex2darray), and reads
+# results back from its original CPU pointer. Previously HakiosMetal copied bytes once at creation and never
+# synced again, causing silent all-zero outputs (SceneClassify 0.00000, FaceDetect 0, LiveText-Acc 0 lines).
+# Fix: always retain _callerBytes/_callerLength, probe VM_PROT_WRITE once via vm_region_64 (skipping read-only
+# mmap'd model weights at zero per-CB cost), return _callerBytes from -contents, upload CPU->GPU on first use in
+# an inflight chain (guarded by _gpuInflight for pipelined CBs), and copy GPU->CPU in hakiosRunWriteBacks before
+# -waitUntilCompleted / completion handlers fire.
+HM_GPU24_EDITS = [
+    ('	void *_callerBytes;\n'
+     '	NSUInteger _callerLength;\n'
+     '}\n'
+     '- (instancetype)initWithHakiosDevice:(HakiosMetalDevice *)device length:(NSUInteger)length;\n'
+     '- (void)hakiosSetDeallocator:(void (^)(void *, NSUInteger))deallocator bytes:(void *)bytes length:(NSUInteger)length;\n',
+     '	void *_callerBytes;\n'
+     '	NSUInteger _callerLength;\n'
+     '	BOOL _callerWritable;\n'
+     '	int _gpuInflight;\n'
+     '}\n'
+     '- (instancetype)initWithHakiosDevice:(HakiosMetalDevice *)device length:(NSUInteger)length;\n'
+     '- (void)hakiosSetDeallocator:(void (^)(void *, NSUInteger))deallocator bytes:(void *)bytes length:(NSUInteger)length;\n'
+     '- (BOOL)hakiosHasCallerBytes;\n'
+     '- (void)hakiosBeginUseOn:(id)commandBuffer;\n'
+     '- (void)hakiosEndUse;\n'),
+    ('- (id)newBufferWithBytesNoCopy:(void *)bytes length:(NSUInteger)length options:(MTLResourceOptions)options\n'
+     '		   deallocator:(void (^)(void *, NSUInteger))deallocator\n'
+     '{\n'
+     '	HakiosMetalBuffer *buffer = [self newBufferWithBytes:bytes length:length options:options];\n'
+     '\n'
+     '	HM_ONCE("a no-copy buffer was asked for; its bytes are copied into GPU memory, so neither side sees the other\'s later "\n'
+     '		"writes\\n");\n'
+     '	if (buffer != nil && deallocator != nil) {\n'
+     '		[buffer hakiosSetDeallocator:deallocator bytes:bytes length:length];\n'
+     '	}\n'
+     '	return buffer;\n'
+     '}',
+     '- (id)newBufferWithBytesNoCopy:(void *)bytes length:(NSUInteger)length options:(MTLResourceOptions)options\n'
+     '		   deallocator:(void (^)(void *, NSUInteger))deallocator\n'
+     '{\n'
+     '	HakiosMetalBuffer *buffer = [self newBufferWithLength:length options:options];\n'
+     '\n'
+     '	if (buffer != nil && bytes != NULL && length != 0) {\n'
+     '		void *gpu = hakios_metal_buffer_contents([buffer hakiosBuffer]);\n'
+     '		if (gpu != NULL) memcpy(gpu, bytes, length);\n'
+     '		[buffer hakiosSetDeallocator:deallocator bytes:bytes length:length];\n'
+     '	} else if (buffer != nil && deallocator != nil) {\n'
+     '		[buffer hakiosSetDeallocator:deallocator bytes:bytes length:length];\n'
+     '	}\n'
+     '	HM_ONCE("GPU-24: no-copy buffer backed by GPU buffer with CPU<->GPU sync for writable caller pages\\n");\n'
+     '	return buffer;\n'
+     '}'),
+    ('- (void)hakiosSetDeallocator:(void (^)(void *, NSUInteger))deallocator bytes:(void *)bytes length:(NSUInteger)length\n'
+     '{\n'
+     '	_deallocator = [deallocator copy];\n'
+     '	_callerBytes = bytes;\n'
+     '	_callerLength = length;\n'
+     '}\n'
+     '\n'
+     '- (hakios_metal_buffer *)hakiosBuffer { return _buffer; }\n'
+     '\n'
+     '- (void *)contents          { return hakios_metal_buffer_contents(_buffer); }',
+     '- (void)hakiosSetDeallocator:(void (^)(void *, NSUInteger))deallocator bytes:(void *)bytes length:(NSUInteger)length\n'
+     '{\n'
+     '	_deallocator = deallocator != nil ? [deallocator copy] : nil;\n'
+     '	_callerBytes = bytes;\n'
+     '	_callerLength = length;\n'
+     '	_callerWritable = NO;\n'
+     '	if (bytes != NULL && length != 0) {\n'
+     '		vm_address_t addr = (vm_address_t)bytes;\n'
+     '		vm_size_t sz = 0;\n'
+     '		vm_region_basic_info_data_64_t info;\n'
+     '		mach_msg_type_number_t cnt = VM_REGION_BASIC_INFO_COUNT_64;\n'
+     '		mach_port_t obj = MACH_PORT_NULL;\n'
+     '		if (vm_region_64(mach_task_self(), &addr, &sz, VM_REGION_BASIC_INFO_64, (vm_region_info_t)&info, &cnt, &obj) == KERN_SUCCESS) {\n'
+     '			if (obj != MACH_PORT_NULL) mach_port_deallocate(mach_task_self(), obj);\n'
+     '			if (addr <= (vm_address_t)bytes && (info.protection & VM_PROT_WRITE) != 0) {\n'
+     '				_callerWritable = YES;\n'
+     '			}\n'
+     '		}\n'
+     '	}\n'
+     '}\n'
+     '\n'
+     '- (BOOL)hakiosHasCallerBytes { return _callerBytes != NULL && _callerLength != 0 && _callerWritable; }\n'
+     '\n'
+     '- (void)hakiosBeginUseOn:(id)commandBuffer\n'
+     '{\n'
+     '	if (!_callerWritable || _callerBytes == NULL || _callerLength == 0 || _buffer == NULL || commandBuffer == nil) return;\n'
+     '	if ([commandBuffer hakiosAddWriteBack:self blit:YES]) {\n'
+     '		if (__atomic_fetch_add(&_gpuInflight, 1, __ATOMIC_ACQ_REL) == 0) {\n'
+     '			void *g = hakios_metal_buffer_contents(_buffer);\n'
+     '			if (g != NULL) memcpy(g, _callerBytes, _callerLength);\n'
+     '		}\n'
+     '	}\n'
+     '}\n'
+     '\n'
+     '- (void)hakiosEndUse\n'
+     '{\n'
+     '	if (__atomic_sub_fetch(&_gpuInflight, 1, __ATOMIC_ACQ_REL) == 0) {\n'
+     '		if (_callerWritable && _callerBytes != NULL && _callerLength != 0 && _buffer != NULL) {\n'
+     '			void *g = hakios_metal_buffer_contents(_buffer);\n'
+     '			if (g != NULL) memcpy(_callerBytes, g, _callerLength);\n'
+     '		}\n'
+     '	}\n'
+     '}\n'
+     '\n'
+     '- (hakios_metal_buffer *)hakiosBuffer { return _buffer; }\n'
+     '\n'
+     '- (void *)contents          { return (_callerBytes != NULL && _callerWritable) ? _callerBytes : hakios_metal_buffer_contents(_buffer); }'),
+    ('- (void)hakiosRunWriteBack:(NSArray *)entry\n'
+     '{\n'
+     '	HakiosMetalTexture *t = [entry objectAtIndex:0];\n',
+     '- (void)hakiosRunWriteBack:(NSArray *)entry\n'
+     '{\n'
+     '	id obj = [entry objectAtIndex:0];\n'
+     '	if ([obj isKindOfClass:[HakiosMetalBuffer class]]) {\n'
+     '		[(HakiosMetalBuffer *)obj hakiosEndUse];\n'
+     '		return;\n'
+     '	}\n'
+     '	HakiosMetalTexture *t = obj;\n'),
+    ('	return [(HakiosMetalBuffer *)object hakiosBuffer];\n'
+     '}',
+     '	[(HakiosMetalBuffer *)object hakiosBeginUseOn:((HakiosMetalBlitCommandEncoder *)self)->_commandBuffer];\n'
+     '	return [(HakiosMetalBuffer *)object hakiosBuffer];\n'
+     '}'),
+]
+
+def hm_gpu24_dispatch_sync(src):
+    old = '\tfor (unsigned i = 0; i < _highest; i++) {\n\t\tbuffers[i] = _buffers[i] != nil ? [_buffers[i] hakiosBuffer] : NULL;\n\t\toffsets[i] = _offsets[i];\n\t}'
+    new = '\tfor (unsigned i = 0; i < _highest; i++) {\n\t\tif (_buffers[i] != nil && [_buffers[i] hakiosHasCallerBytes]) {\n\t\t\t[_buffers[i] hakiosBeginUseOn:_commandBuffer];\n\t\t}\n\t\tbuffers[i] = _buffers[i] != nil ? [_buffers[i] hakiosBuffer] : NULL;\n\t\toffsets[i] = _offsets[i];\n\t}'
+    n = src.count(old)
+    if n != 2:
+        raise RuntimeError('HM_GPU24: expected 2 compute buffer loops, got %d' % n)
+    return src.replace(old, new)
+
+
 def hm_dsp15_rot_direct(src):
     import re
     src, nw = re.subn(
@@ -6625,6 +6762,8 @@ def main():
     src = apply(src, HM_DSP14_EDITS)   # (DSP-14) 'b3a8' view preservation + turned-surface coherency & sampling
     src = apply(src, HM_DSP15_EDITS)   # (DSP-15) HM_ROT_DIRECT: direct rotated rasterization into upright IOSurface
     src = hm_dsp15_rot_direct(src)     # (DSP-15) swap logical -width/-height for quarter-turn direct textures
+    src = apply(src, HM_GPU24_EDITS)   # (GPU-24) coherent writable newBufferWithBytesNoCopy: sync
+    src = hm_gpu24_dispatch_sync(src)
     open(sys.argv[2], 'w').write(src)
     print('plugin.py: %d edits, %d hm-trace scopes, %d plug-fast edits, %d nouc edits, %d phase2 edits' % (
         len(EDITS), sum(scopes.values()), len(HM_PLUGCPU_EDITS), len(HM_NOUC_EDITS), len(PHASE2_EDITS)))

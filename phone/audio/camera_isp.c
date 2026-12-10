@@ -1731,45 +1731,36 @@ float
 isp_sharpness_nv12(const struct redwood_camera_frame *f, const struct isp_nv12 *v, float x0, float y0, float x1, float y1,
     float *level)
 {
-	enum { BLOCK = 8, MAX_BLOCKS = 512 };   /* (pixels: 4x4 cells, as isp_sharpness()) */
-	uint32_t px0 = (uint32_t)(x0 * f->width), px1 = (uint32_t)(x1 * f->width), py0 = (uint32_t)(y0 * f->height),
-	    py1 = (uint32_t)(y1 * f->height);
-	float above[MAX_BLOCKS], here[MAX_BLOCKS];
-	double steps = 0, sum = 0, mean;
-	uint32_t blocks_w, rows = 0, n = 0;
-
+	/* KMV-06: high-frequency 2-pixel Brenner gradient directly on NV12 luma (instead of 8x8 box-averaged
+	 * block diffs which low-pass filtered out focus edges and produced a nearly flat sharpness curve). */
+	uint32_t px0 = (uint32_t)(x0 * f->width), px1 = (uint32_t)(x1 * f->width);
+	uint32_t py0 = (uint32_t)(y0 * f->height), py1 = (uint32_t)(y1 * f->height);
 	px1 = px1 > f->width ? f->width : px1;
 	py1 = py1 > f->height ? f->height : py1;
-	blocks_w = px1 > px0 ? (px1 - px0) / BLOCK : 0;
-	blocks_w = blocks_w > MAX_BLOCKS ? MAX_BLOCKS : blocks_w;
-	for (uint32_t by = py0; by + BLOCK <= py1; by += BLOCK, rows++) {
-		for (uint32_t bx = 0; bx < blocks_w; bx++) {
-			float g = 0;
-
-			for (uint32_t y = by; y < by + BLOCK; y += 2) {
-				const uint8_t *l = v->y + (size_t)y * v->y_stride + px0 + bx * BLOCK;
-
-				for (uint32_t x = 0; x < BLOCK; x += 2) {
-					g += nv12_lin[l[x]];
-				}
-			}
-			here[bx] = g * WHITE / v->wb[1] / ((BLOCK / 2) * (BLOCK / 2));
-			sum += here[bx];
-			n++;
-			if (bx > 0) {
-				steps += (here[bx] - here[bx - 1]) * (here[bx] - here[bx - 1]);
-			}
-			if (rows > 0) {
-				steps += (here[bx] - above[bx]) * (here[bx] - above[bx]);
-			}
-		}
-		memcpy(above, here, blocks_w * sizeof(float));
+	if (px1 <= px0 + 4 || py1 <= py0 + 4) {
+		if (level != NULL) *level = 0;
+		return 0;
 	}
-	mean = n ? sum / n : 0;
+	const float scale = WHITE / (v->wb[1] > 0 ? v->wb[1] : 256.0f);
+	double grad = 0, sum = 0;
+	uint32_t n = 0;
+	for (uint32_t y = py0; y + 2 < py1; y += 4) {
+		const uint8_t *r0 = v->y + (size_t)y * v->y_stride;
+		const uint8_t *r2 = v->y + (size_t)(y + 2) * v->y_stride;
+		for (uint32_t x = px0; x + 2 < px1; x += 4) {
+			float c = nv12_lin[r0[x]] * scale;
+			float dx = nv12_lin[r0[x + 2]] * scale - c;
+			float dy = nv12_lin[r2[x]] * scale - c;
+			grad += (double)dx * dx + (double)dy * dy;
+			sum += c;
+			n++;
+		}
+	}
+	double mean = n ? sum / n : 0;
 	if (level != NULL) {
 		*level = (float)mean;
 	}
-	return mean > 0 ? (float)(steps / n / (mean * mean)) : 0;
+	return mean > 1e-3 ? (float)(grad / n / (mean * mean)) : 0;
 }
 
 /* the part of the frame the picture shows, in pixels: as crop() has it in cells */

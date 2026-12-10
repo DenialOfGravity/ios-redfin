@@ -209,9 +209,9 @@ SYSCTL_INT(_kern, OID_AUTO, sweet_venus_hevc10, CTLFLAG_RW | CTLFLAG_LOCKED, &sv
 #define SV_QBLK_PA        0xa2600000ULL
 #define SV_QBLK_SZ        0x00400000ULL /* 3 MB queues + SFR + SMMU L1/L2 at +0x3fe000 */
 #define SV_FIXED_LO       0xa2600000ULL
-#define SV_FIXED_HI       0xaca00000ULL
+#define SV_FIXED_HI       0xa2a00000ULL /* SYS-06: 4 MB queue/SFR block only; buffers use sweet_vmmu */
 #define SV_SMMU_TBL_PA    0xa29fe000ULL
-#define SV_NP_SLOT_PA     0xac900000ULL /* top 1 MB of window for CVP secure persist */
+#define SV_NP_SLOT_PA     0xa2a00000ULL /* SYS-06: 1 MB in 2 MB-aligned 0xa2a00000..0xa2c00000 slot */
 #define SV_NP_SLOT_SZ     0x00100000ULL
 
 #define SV_QSHARED        0x300000u

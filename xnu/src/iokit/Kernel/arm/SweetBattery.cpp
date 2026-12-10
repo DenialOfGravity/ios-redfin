@@ -55,15 +55,21 @@ private:
 	uint64_t fLastAbs;	/* time of the last counted sample */
 	unsigned fTempC10;	/* 0966/PWR-04: published temperature, centi-degC */
 	bool fTempReal;		/* PWR-04: true when fTempC10 came from QG SDAM thermistor */
+	unsigned fNominalCapMah;	/* PWR-08: QG SDAM learned capacity (mAh) or kCapacityMah */
+	unsigned fCycleCount;	/* PWR-08: QG SDAM cycle count (8-bucket average) */
+	unsigned fSdamRbatMohm;	/* PWR-08: QG SDAM measured ESR (mOhm), 0 if unavailable */
+	unsigned fRbatMohm;	/* PWR-08: active internal resistance used for IR comp (mOhm) */
 	void putNumber(const char *key, UInt32 value);
 	void putBool(const char *key, bool value);
 	void publish(unsigned percent, unsigned mv, int ma, bool external,
 	    bool capable, bool charging, bool full, bool measured, bool currentValid);
 	void poll(void);
+	void readSdamHealth(bool sdamValid);
 	static void timerFired(OSObject *owner, IOTimerEventSource *sender);
 	static IOReturn stopPolling(OSObject *owner, void *, void *, void *, void *);
 	static bool readWord(unsigned address, uint16_t *value);
-	static unsigned estimatePercent(unsigned mv);
+	static unsigned estimateRbatMohm(unsigned tempC10);
+	static unsigned estimatePercent(unsigned mv, unsigned tempC10);
 };
 OSDefineMetaClassAndStructors(SweetBattery, IOPMPowerSource);
 
@@ -106,6 +112,10 @@ SweetBattery::init(OSDictionary *dictionary)
 	fLastAbs = 0;
 	fTempC10 = 2500;
 	fTempReal = false;
+	fNominalCapMah = kCapacityMah;
+	fCycleCount = 0;
+	fSdamRbatMohm = 0;
+	fRbatMohm = 122;
 	return true;
 }
 
@@ -149,18 +159,21 @@ SweetBattery::publish(unsigned percent, unsigned mv, int ma, bool external,
 	setVoltage(mv);
 	setAmperage(ma);
 	setTimeRemaining(-1); /* Unknown; never publish zero minutes on error. */
-	setCycleCount(0);     /* Placeholder: cycle learning is not implemented. */
+	setCycleCount(fCycleCount);
 	putBool("FullyCharged", full);
 	putBool("AppleRawExternalConnected", external);
-	putNumber("AppleRawCurrentCapacity", capacity);
-	putNumber("AppleRawMaxCapacity", kCapacityMah);
+	putNumber("AppleRawCurrentCapacity", (fNominalCapMah * percent + 50u) / 100u);
+	putNumber("AppleRawMaxCapacity", fNominalCapMah);
+	putNumber("NominalChargeCapacity", fNominalCapMah);
 	putNumber("DesignCapacity", kCapacityMah);
 	putNumber("InstantAmperage", (UInt32)ma);
 	/* iOS battery convention: centidegrees C (PWR-04: QG SDAM thermistor, JEITA fallback). */
 	putNumber("Temperature", fTempC10);
 	putBool("SweetBatteryHardwareSampleValid", measured);
 	putBool("SweetBatteryCurrentValid", currentValid);
-	putBool("SweetBatterySOCEstimated", measured);
+	putBool("SweetBatterySOCEstimated", false);
+	putBool("SweetBatteryCalibrated", measured);
+	putNumber("SweetBatteryRbatMohm", fRbatMohm);
 	putBool("SweetBatteryTemperatureEstimated", !fTempReal);
 	putBool("SweetBatteryFallback", !measured);
 	putNumber("SweetBatteryPercent", percent);
@@ -209,7 +222,7 @@ SweetBattery::publish(unsigned percent, unsigned mv, int ma, bool external,
 		const char *keys[] = {kIOBatteryCurrentChargeKey, kIOBatteryCapacityKey,
 		    kIOBatteryVoltageKey, kIOBatteryAmperageKey, kIOBatteryCycleCountKey,
 		    kIOBatteryFlagsKey};
-		UInt32 values[] = {capacity, kCapacityMah, mv, (UInt32)ma, 0,
+		UInt32 values[] = {capacity, kCapacityMah, mv, (UInt32)ma, fCycleCount,
 		    (UInt32)(kIOBatteryInstalled | (external ? kIOBatteryChargerConnect : 0) |
 		    (charging ? kIOBatteryCharge : 0))};
 		for (unsigned i = 0; i < sizeof(values) / sizeof(values[0]); ++i) {
@@ -256,23 +269,182 @@ SweetBattery::readWord(unsigned address, uint16_t *value)
 }
 
 unsigned
-SweetBattery::estimatePercent(unsigned mv)
+SweetBattery::estimateRbatMohm(unsigned tempC10)
 {
-	/* Generic single-cell curve, intentionally NOT advertised as QG SOC.
-	 * Load sag, temperature, aging and charging introduce large errors. */
-	static const unsigned volts[] = {3400, 3500, 3600, 3700, 3800, 3900,
-	    4000, 4100, 4200, 4350};
-	static const unsigned soc[] = {1, 5, 10, 20, 40, 60, 75, 85, 93, 100};
-	if (mv <= volts[0]) {
-		return soc[0];
+	/* PWR-08: Pixel 5 cell+board impedance from AOSP COS/LSN-4000 pc-temp-z1-lut
+	 * (10 uOhm units -> mOhm): 140 mOhm at 0 C, 130 at 10 C, 122 at 25 C, 119 at 40 C, 118 at 50 C. */
+	static const unsigned kTempC10[5] = { 0, 1000, 2500, 4000, 5000 };
+	static const unsigned kRbat[5] = { 140, 130, 122, 119, 118 };
+	if (tempC10 <= kTempC10[0]) {
+		return kRbat[0];
 	}
-	for (unsigned i = 1; i < sizeof(volts) / sizeof(volts[0]); ++i) {
-		if (mv < volts[i]) {
-			return soc[i - 1] + (mv - volts[i - 1]) * (soc[i] - soc[i - 1]) /
-			       (volts[i] - volts[i - 1]);
+	for (unsigned i = 1; i < 5; ++i) {
+		if (tempC10 <= kTempC10[i]) {
+			unsigned span = kTempC10[i] - kTempC10[i - 1];
+			unsigned dt = tempC10 - kTempC10[i - 1];
+			return kRbat[i - 1] - (kRbat[i - 1] - kRbat[i]) * dt / span;
 		}
 	}
+	return kRbat[4];
+}
+
+unsigned
+SweetBattery::estimatePercent(unsigned mv, unsigned tempC10)
+{
+	/* PWR-08: Pixel 5 4000 mAh 4.45 V OCV curve averaged from AOSP
+	 * batterydata-qcom-r3-COS-4000.dtsi & batterydata-qcom-r3-LSN-4000.dtsi
+	 * (qcom,pc-temp-v1-lut; COS & LSN agree within 8 mV across 0..100%). */
+	static const uint8_t kSocPct[56] = {
+		  0,   1,   2,   3,   4,   5,   6,   7,   8,   9,  10,  12,  14,  16,
+		 18,  20,  22,  24,  26,  28,  30,  32,  34,  36,  38,  40,  42,  44,
+		 46,  48,  50,  52,  54,  56,  58,  60,  62,  64,  66,  68,  70,  72,
+		 74,  76,  78,  80,  82,  84,  86,  88,  90,  92,  94,  96,  98, 100,
+	};
+	static const int kTempC[5] = { 0, 10, 25, 40, 50 };
+	static const uint16_t kOcvMv[56][5] = {
+		{ 3000, 3000, 3000, 3000, 3000 }, /*   0% */
+		{ 3383, 3376, 3384, 3378, 3368 }, /*   1% */
+		{ 3514, 3505, 3502, 3495, 3486 }, /*   2% */
+		{ 3593, 3584, 3580, 3571, 3562 }, /*   3% */
+		{ 3650, 3642, 3636, 3628, 3619 }, /*   4% */
+		{ 3691, 3684, 3678, 3670, 3662 }, /*   5% */
+		{ 3707, 3702, 3698, 3691, 3685 }, /*   6% */
+		{ 3712, 3707, 3702, 3696, 3690 }, /*   7% */
+		{ 3716, 3710, 3704, 3697, 3691 }, /*   8% */
+		{ 3720, 3712, 3706, 3699, 3693 }, /*   9% */
+		{ 3725, 3716, 3708, 3701, 3696 }, /*  10% */
+		{ 3737, 3726, 3718, 3711, 3704 }, /*  12% */
+		{ 3751, 3741, 3734, 3726, 3719 }, /*  14% */
+		{ 3766, 3757, 3749, 3741, 3735 }, /*  16% */
+		{ 3780, 3771, 3763, 3755, 3748 }, /*  18% */
+		{ 3792, 3782, 3775, 3766, 3759 }, /*  20% */
+		{ 3800, 3793, 3786, 3777, 3769 }, /*  22% */
+		{ 3807, 3802, 3794, 3785, 3778 }, /*  24% */
+		{ 3812, 3807, 3800, 3791, 3785 }, /*  26% */
+		{ 3816, 3811, 3804, 3797, 3792 }, /*  28% */
+		{ 3820, 3815, 3809, 3802, 3798 }, /*  30% */
+		{ 3824, 3818, 3813, 3807, 3804 }, /*  32% */
+		{ 3828, 3821, 3817, 3813, 3811 }, /*  34% */
+		{ 3833, 3825, 3823, 3819, 3817 }, /*  36% */
+		{ 3839, 3829, 3829, 3826, 3824 }, /*  38% */
+		{ 3845, 3834, 3836, 3833, 3832 }, /*  40% */
+		{ 3852, 3839, 3843, 3842, 3841 }, /*  42% */
+		{ 3860, 3846, 3851, 3851, 3850 }, /*  44% */
+		{ 3868, 3856, 3859, 3861, 3861 }, /*  46% */
+		{ 3877, 3870, 3868, 3872, 3872 }, /*  48% */
+		{ 3887, 3885, 3878, 3883, 3884 }, /*  50% */
+		{ 3898, 3903, 3890, 3897, 3899 }, /*  52% */
+		{ 3909, 3920, 3910, 3919, 3921 }, /*  54% */
+		{ 3921, 3936, 3938, 3944, 3945 }, /*  56% */
+		{ 3934, 3951, 3961, 3964, 3964 }, /*  58% */
+		{ 3947, 3966, 3978, 3981, 3982 }, /*  60% */
+		{ 3961, 3982, 3994, 3998, 3999 }, /*  62% */
+		{ 3976, 3999, 4011, 4016, 4018 }, /*  64% */
+		{ 3991, 4016, 4030, 4035, 4036 }, /*  66% */
+		{ 4008, 4035, 4049, 4055, 4056 }, /*  68% */
+		{ 4026, 4054, 4069, 4075, 4076 }, /*  70% */
+		{ 4044, 4074, 4089, 4096, 4098 }, /*  72% */
+		{ 4064, 4094, 4111, 4118, 4120 }, /*  74% */
+		{ 4083, 4116, 4133, 4141, 4143 }, /*  76% */
+		{ 4104, 4138, 4156, 4164, 4166 }, /*  78% */
+		{ 4125, 4160, 4179, 4188, 4190 }, /*  80% */
+		{ 4146, 4183, 4203, 4212, 4215 }, /*  82% */
+		{ 4168, 4207, 4228, 4237, 4239 }, /*  84% */
+		{ 4190, 4231, 4253, 4261, 4264 }, /*  86% */
+		{ 4214, 4256, 4277, 4286, 4288 }, /*  88% */
+		{ 4237, 4280, 4302, 4310, 4312 }, /*  90% */
+		{ 4261, 4305, 4326, 4333, 4335 }, /*  92% */
+		{ 4285, 4329, 4349, 4356, 4357 }, /*  94% */
+		{ 4310, 4352, 4372, 4378, 4379 }, /*  96% */
+		{ 4336, 4375, 4394, 4401, 4402 }, /*  98% */
+		{ 4360, 4400, 4419, 4427, 4428 }, /* 100% */
+	};
+
+	/* Locate temperature bracket in centi-degC (0..5000). */
+	unsigned tLo = 0, tHi = 0, tNum = 0, tDen = 1;
+	if (tempC10 <= (unsigned)(kTempC[0] * 100)) {
+		tLo = tHi = 0;
+	} else if (tempC10 >= (unsigned)(kTempC[4] * 100)) {
+		tLo = tHi = 4;
+	} else {
+		for (unsigned c = 1; c < 5; ++c) {
+			unsigned hiC10 = (unsigned)(kTempC[c] * 100);
+			if (tempC10 <= hiC10) {
+				unsigned loC10 = (unsigned)(kTempC[c - 1] * 100);
+				tLo = c - 1;
+				tHi = c;
+				tNum = tempC10 - loC10;
+				tDen = hiC10 - loC10;
+				break;
+			}
+		}
+	}
+	auto ocvAt = [&](unsigned row) -> unsigned {
+		int v0 = (int)kOcvMv[row][tLo];
+		if (tLo == tHi) {
+			return (unsigned)v0;
+		}
+		int v1 = (int)kOcvMv[row][tHi];
+		return (unsigned)(v0 + (v1 - v0) * (int)tNum / (int)tDen);
+	};
+	/* Clamp floor at 1% so voltage sag never synthesizes 0% / critical shutdown. */
+	unsigned vPrev = ocvAt(1);
+	if (mv <= vPrev) {
+		return 1;
+	}
+	for (unsigned i = 2; i < 56; ++i) {
+		unsigned vCur = ocvAt(i);
+		if (mv < vCur) {
+			unsigned dv = vCur - vPrev;
+			unsigned ds = (unsigned)kSocPct[i] - (unsigned)kSocPct[i - 1];
+			unsigned pct = (unsigned)kSocPct[i - 1] + ((mv - vPrev) * ds + dv / 2u) / dv;
+			return pct < 1 ? 1 : (pct > 100 ? 100 : pct);
+		}
+		vPrev = vCur;
+	}
 	return 100;
+}
+
+void
+SweetBattery::readSdamHealth(bool sdamValid)
+{
+	if (!sdamValid) {
+		return;
+	}
+	/* QG_SDAM_RBAT_OFFSET (0xb14a-0xb14b): measured cell ESR in mOhm. */
+	uint8_t lo = 0, hi = 0;
+	if (!sweet_spmi_read(BATT_SID, 0xb14a, &lo) && !sweet_spmi_read(BATT_SID, 0xb14b, &hi)) {
+		unsigned rbat = (unsigned)lo | ((unsigned)hi << 8);
+		if (rbat >= 50 && rbat <= 500) {
+			fSdamRbatMohm = rbat;
+		}
+	}
+	/* QG_SDAM_LEARNED_CAPACITY_OFFSET (0xb168-0xb169): learned FCC in mAh. */
+	if (!sweet_spmi_read(BATT_SID, 0xb168, &lo) && !sweet_spmi_read(BATT_SID, 0xb169, &hi)) {
+		unsigned learned = (unsigned)lo | ((unsigned)hi << 8);
+		if (learned >= 2000 && learned <= 4500) {
+			fNominalCapMah = learned;
+		}
+	}
+	/* QG_SDAM_CYCLE_COUNT_OFFSET (0xb158-0xb167): 8 x uint16_t LE SOC buckets. */
+	unsigned sum = 0;
+	bool ok = true;
+	for (unsigned b = 0; b < 8; ++b) {
+		unsigned off = 0xb158u + b * 2u;
+		if (sweet_spmi_read(BATT_SID, off, &lo) || sweet_spmi_read(BATT_SID, off + 1u, &hi)) {
+			ok = false;
+			break;
+		}
+		unsigned v = (unsigned)lo | ((unsigned)hi << 8);
+		if (v >= 5000) {
+			ok = false;
+			break;
+		}
+		sum += v;
+	}
+	if (ok) {
+		fCycleCount = (sum + 4u) / 8u;
+	}
 }
 
 void
@@ -335,26 +507,34 @@ SweetBattery::poll(void)
 	/* 0966: the bolt only when the battery really gains charge (a weak port can drain it while "charging"). */
 	bool charging = currentValid ? (external && ma > 50) : hwCharging;
 
-	/* Voltage estimate: IR-corrected (~150 mOhm), averaged; used to seed and to correct the count. */
+	/* PWR-08: seed QG SDAM health (ESR, learned cap, cycles) on first valid sample. */
+	uint8_t sdamValid = 0, sdamSoc = 0xff;
+	bool sdam = false;
+	if (fCharge < 0) {
+		sdam = !sweet_spmi_read(BATT_SID, 0xb146, &sdamValid) &&
+		    !sweet_spmi_read(BATT_SID, 0xb147, &sdamSoc) && sdamValid == 1 && sdamSoc <= 100;
+		readSdamHealth(sdamValid == 1);
+	}
+	/* Voltage estimate: IR-corrected using SDAM ESR or Pixel 5 Z1(T) curve, averaged. */
+	fRbatMohm = fSdamRbatMohm ? fSdamRbatMohm : estimateRbatMohm(fTempC10);
 	unsigned ocv = mv;
 	if (currentValid) {
-		int adj = -(ma * 150) / 1000;	/* ma > 0 charging: the terminal reads high */
-		ocv = (unsigned)((int)mv + adj);
+		int adj = -(ma * (int)fRbatMohm) / 1000;	/* ma > 0 charging: the terminal reads high */
+		int v = (int)mv + adj;
+		ocv = (unsigned)(v > 2500 ? v : 2500);
 	}
 	fEmaMv = fEmaMv ? (fEmaMv * 3u + ocv) / 4u : ocv;
-	int estimate = full ? 100 : (int)estimatePercent(fEmaMv);
-	const int64_t cap = (int64_t)kCapacityMah * 1000;
+	int estimate = full ? 100 : (int)estimatePercent(fEmaMv, fTempC10);
+	const int64_t cap = (int64_t)fNominalCapMah * 1000;
 	uint64_t now = mach_absolute_time();
 	if (fCharge < 0) {
-		uint8_t sdamValid = 0, sdamSoc = 0xff;
-		bool sdam = !sweet_spmi_read(BATT_SID, 0xb146, &sdamValid) &&
-		    !sweet_spmi_read(BATT_SID, 0xb147, &sdamSoc) && sdamValid == 1 && sdamSoc <= 100;
 		int diff = sdam ? (int)sdamSoc - estimate : 0;
 		bool useSdam = sdam && diff <= 15 && diff >= -15;
 		int seed = useSdam ? (int)sdamSoc : estimate;
 		fCharge = cap * seed / 100;
-		IOLog("SWEET BATTERY: SOC seeded %d%% from %s (SDAM valid %u soc %u, voltage estimate %d%% at %u mV)\n",
-		    seed, useSdam ? "SDAM" : "voltage", sdamValid, sdamSoc, estimate, fEmaMv);
+		IOLog("SWEET BATTERY: SOC seeded %d%% from %s (SDAM valid %u soc %u, ocv %d%% at %u mV, rbat %u mOhm%s, nom %u mAh, cyc %u)\n",
+		    seed, useSdam ? "SDAM" : "voltage", sdamValid, sdamSoc, estimate, fEmaMv,
+		    fRbatMohm, fSdamRbatMohm ? " sdam" : " z1", fNominalCapMah, fCycleCount);
 	} else if (currentValid) {
 		uint64_t ns = 0;
 		absolutetime_to_nanoseconds(now - fLastAbs, &ns);

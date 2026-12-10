@@ -87,3 +87,11 @@ Evidence: task/GPU-21 7b7804b2: 24 pulled Maps format-5 stages (VS 2dfe86a3 8 vo
 ### L21 · 2026-12-09 17:23 · GPU-21/mcp · rsys10b-cold (4CDD48C0) · observed
 SPIRV-Cross / Filament AIR v2.4 shaders emit pointer bitcasts on runtime pointer selects (AIR_VAL_PTR_SELECT) and Apple Metal emits value-struct phis ({ <4 x half>, i8 }) across conditional texture sample branches; air_to_nir must recurse bitcast_ptr over AIR_VAL_PTR_SELECT and decompose value-only aggregate AIR_OP_PHI to per-leaf NIR registers.
 Evidence: GPU-21 2026-12-09: sweeping all 1,017 Google Maps MTLBs (1,066 functions) found 8 Filament main0 VS refusals (mtlb_0760..0772, SIGABRT in maps[4313]) and 1 GMSShaders breadcrumbFragmentShader FS refusal; task/GPU-21 5f6d6784 brought corpus to 1,066/1,066 ok and 0 runtime refusals.
+
+### L22 · 2026-12-10 05:18 · GPU-24/pi · rtr-0036 (680276C4) · observed
+air_to_nir.c resolve_pointer_phi skipped unvisited RPO loop back-edges (!live[pred]), freezing every loop-carried pointer phi (e.g. MPS cnnConvArray 3x3 weight row advance) at its entry offset and reading row 0 three times -> exponential activation blowup/NaN in all CoreML/Vision networks; fixed by checking rpo_pos[pred] >= rpo_pos[my_block]
+Evidence: GPU-24 2026-12-10: MPSCNNConvolution 3x3 all 9 positions 0/9->9/9 PASS; VNClassifyImageRequest & VNDetectFaceRectanglesRequest now match CPU reference to 3 decimals
+
+### L23 · 2026-12-10 05:18 · GPU-24/pi · rtr-0036 (680276C4) · observed
+Espresso/CoreML wraps writable CPU input/output tensors with newBufferWithBytesNoCopy (often deallocator:nil) and reads GPU results from its original CPU pointer; without CPU<->GPU sync on writable caller pages (probed once via vm_region_64 VM_PROT_WRITE to skip read-only weights), Vision networks read all zeros
+Evidence: GPU-24 2026-12-10: VNClassifyImageRequest 1303 classes went from all 0.0000 to real GPU probabilities matching CPU (adult 0.996, people 0.996, 20.4x less CPU)
