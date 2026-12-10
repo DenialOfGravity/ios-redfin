@@ -2,8 +2,8 @@
 
 | | |
 |---|---|
-| State | todo |
-| Owner | unassigned |
+| State | doing |
+| Owner | PWR-09/pi |
 | Branch | `task/PWR-09` (worktree `~/wt/PWR-09`) |
 | Priority | tier 2 of 4 |
 | Value / complexity | 5/5 (screen-off drain is 282-550 mA against 10-25 mA on stock Android) / 4/5 |
@@ -90,4 +90,4 @@ powerd's idle sleep suspend the AP:
 - A peripheral (UFS, display, touch, modem) does not come back after a wake.
 
 ## Result log
-
+- 2026-12-10 14:02 PWR-09/pi [rtr-0057 (C0D7BE00)]: task/PWR-09 @ e2af32e5 (built ok, kern.sweet_syssleep default 0): found and fixed IOPMrootDomain 49.7-day idle timer overflow under XNU_TARGET_OS_OSX, implemented full AP system sleep (CPUs 1-7 PSCI CPU_OFF, CPU0 WFI/PSCI cluster/AOSS, GIC priority-masking + CPU0 wake SPI routing without disabling GICD_ISENABLER, HAS_CONTINUOUS_HWCLOCK, broadcast-timer resync, PMSettingController alarms, lock-free power-key poll). Verified Mode 1 (WFI) on rtr-0057 (c97533d9): 54 consecutive sleep/wake cycles, 57.1s asleep, 0 panics/barks/CPU errors, 0s clock drift, wakes verified on alarm(1)+USB(12)+WLAN(41), all 8 CPUs/Wi-Fi state 5/modem link 2/display/SEN-05 intact. Mode 2 (PSCI Cluster) hit reset_vector whitelist hang with WDT paused (phone needs physical Power+Vol-Down fastboot reset); fix (whitelist + dc cvac ctx + WDT kept armed during poll) committed & built at e2af32e5, ready to boot and verify Mode 2/3 + drain + deferred owner call/SMS wake test.
