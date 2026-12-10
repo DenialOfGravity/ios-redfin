@@ -95,3 +95,7 @@ Evidence: GPU-24 2026-12-10: MPSCNNConvolution 3x3 all 9 positions 0/9->9/9 PASS
 ### L23 · 2026-12-10 05:18 · GPU-24/pi · rtr-0036 (680276C4) · observed
 Espresso/CoreML wraps writable CPU input/output tensors with newBufferWithBytesNoCopy (often deallocator:nil) and reads GPU results from its original CPU pointer; without CPU<->GPU sync on writable caller pages (probed once via vm_region_64 VM_PROT_WRITE to skip read-only weights), Vision networks read all zeros
 Evidence: GPU-24 2026-12-10: VNClassifyImageRequest 1303 classes went from all 0.0000 to real GPU probabilities matching CPU (adult 0.996, people 0.996, 20.4x less CPU)
+
+### L24 · 2026-12-10 09:39 · SYS-13/pi · rtr-0046 (32F582F7) · observed
+Do NOT shrink redfin's 920 MB static GPU pool (sweet_gpu.c gpool_ranges): under realistic stacked multitasking (Photos + Settings + Safari + Camera + Vision), gpool_peak reached 773 MB out of 920 MB (84% utilization, only 147 MB headroom, 0 refusals) even without a 3D game.
+Evidence: SYS-13 2026-12-10 rtr-0045 kern.sweet_gpu_pool_info: baseline used=234 MB peak=558 MB; stacked Photos+Settings+Safari+Camera+Vision used=698 MB peak=773 MB free=404 MB largest=308 MB refused=0.
