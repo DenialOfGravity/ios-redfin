@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| State | doing |
+| State | done |
 | Owner | GPU-25/pi |
 | Branch | `task/GPU-25` (worktree `~/wt/GPU-25`) |
 | Priority | Tier 3 |
@@ -39,3 +39,4 @@ Eliminate the staging memcpy for page-aligned `newBufferWithBytesNoCopy:` buffer
 
 ## Result log
 - 2026-12-10 09:20 GPU-25/pi [rtr-0045 (5A231973)]: starting: wiring zero-copy SMMU page-mapping (kHakiosUserMemory 0x7d) for page-aligned newBufferWithBytesNoCopy buffers behind HM_NOCOPY_MAP=1, with read-only dc cvac optimization and BoFree-ordered deallocator
+- 2026-12-10 09:32 GPU-25/pi [rtr-0045 (5A231973)]: merged: task/GPU-25 (8f35f95e, 9cfd597e, state/redfin.toml) into main. Pure userland zero-copy SMMU page-mapping for page-aligned (4 KB addr & len) newBufferWithBytesNoCopy: buffers over existing NativeAdrenoMethodBoImport (kHakiosUserMemory 0x7d), gated behind HM_NOCOPY_MAP=1 (default on; HM_NOCOPY_MAP=0 or unaligned falls back to GPU-24 staging copy). Added kUserMemoryReadOnly (dc cvac once at import, SMMU RO permissions=1, 0 per-submit dc civac on read-only mmap'd weights) and shared_ptr<Buffer> deleter ordering caller deallocator strictly after ~Buffer() -> BoFree. Host tests: 433/433 upstream + 18/18 transport (a635+a620, incl. transport_userptr_readonly_skips_civac) + 220/220 e2e. Verified on rtr-0045 (5A231973): ro->rw errs=0, cpu_mutate->gpu->cpu errs=0, dealloc_fired=1, 0 SMMU faults; 16 MB NoCopy A/B (HM_NOCOPY_MAP=1 vs 0): create 60.15->8.30 ms (7.2x faster), gpuPoolDelta 32768->0 KB, 16 MB blit 161.53->61.92 ms (2.6x faster); VNClassifyImageRequest exact match (diagram=0.074 chart=0.074), cold load 6333->3021 ms, warm CPU 239->176 ms; backboardd/UI healthy (frames 2671->2786, uptime 1299s, 0 crashes). Installed HakiosMetal.bundle (sha 526dfc15...) via pa state apply; overlay dropped. Left on phone: none.

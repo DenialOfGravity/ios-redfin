@@ -3,13 +3,12 @@
 Generated from the task files by `pa tasks` tooling (track.py index) on every state change: do not edit it.
 The task file is the truth. Live view with activity and STALE flags: `pa tasks` (`--all` for done ones).
 
-## doing (3)
+## doing (2)
 
 | Task | Title | Owner | Priority | Value / complexity | Phone | Owner needed | Depends on |
 |---|---|---|---|---|---|---|---|
 | [MED-08](MED-08.md) | QuickLook video scrubber thumbnails: ThumbnailExtension killed at its memory limit | MED-08/claude | tier 3 of 4 | 3/5 (thumbnails in the QuickLook scrubber and Files) / 3/5 | light | yes (confirm thumbnails) | nothing |
 | [SYS-07](SYS-07.md) | Research & design: Hardware-backed AppleKeyStore (SEP replacement) via QSEE / Titan M | SYS-07/gemini | tier 4 of 4 | 3/5 (real hardware-sealed Keychain / Data Protection keys instead of stub keystore) / 5/5 | none for Phase 1 (research & security design); heavy for Phase 2 (QSEE/Titan M integration + boot/lock tests) | yes (sign-off on any key-wrapping / data-protection migration before touching persisted keychain data) | KMV-02 (kernel QSEECOM path makes QSEE Keymaster/Gatekeeper access much cleaner; helpful, not required for Phase 1) |
-| [GPU-25](GPU-25.md) | HakiosMetal zero-copy SMMU page-mapping for newBufferWithBytesNoCopy | GPU-25/pi | Tier 3 | 4/5 / 3/5 | medium | no | GPU-24 (done) |
 
 ## blocked (4)
 
@@ -44,7 +43,7 @@ The task file is the truth. Live view with activity and STALE flags: `pa tasks` 
 | [PWR-10](PWR-10.md) | PM7250B BCL active voltage/current throttling hook into sweet_cpufreq | unassigned | Tier 3 | 3/5 / 2/5 | light | no | PWR-08 (done) |
 | [SYS-13](SYS-13.md) | Probe cdsp_sec 12 MB RAM reclaim and audit GPU pool peak usage | unassigned | Tier 3 | 3/5 / 2/5 | medium | no | SYS-06 (done) |
 
-## done (104)
+## done (105)
 
 | Task | Title | Owner | Priority | Value / complexity | Phone | Owner needed | Depends on |
 |---|---|---|---|---|---|---|---|
@@ -145,6 +144,7 @@ The task file is the truth. Live view with activity and STALE flags: `pa tasks` 
 | [GPU-11](GPU-11.md) | HakiosMetal Maps and Safari re-evaluation, global switches, purgeable memory, waiter QoS, upstream backports, and GPU DCVS | antigravity | P1 | 4/5 / 3/5 | heavy | no | GPU-10 |
 | [GPU-12](GPU-12.md) | HakiosMetal OOM purge recovery, memoryless MSAA/depth, dormant switch A/B, GMU slumber and DCVS v2 | antigravity | P1 | 5/5 / 2/5 | heavy | no | GPU-11 |
 | [GPU-13](GPU-13.md) | Fix Maps lazy memoryless MSAA stencil regression, eliminate HM_SPEC mask NIR-clone stalls, and add missing device capability queries | antigravity | P1 | 5/5 / 2/5 | heavy | no | GPU-08, GPU-12 |
+| [GPU-25](GPU-25.md) | HakiosMetal zero-copy SMMU page-mapping for newBufferWithBytesNoCopy | GPU-25/pi | Tier 3 | 4/5 / 3/5 | medium | no | GPU-24 (done) |
 | [HK-03](HK-03.md) | Agent tooling: cut shell bypass and context use (redfin-mcp fixes, Claude ctx nudges) | HK-03/claude | - | 3/5 / 2/5 | none | restart of the running MCP server after merge | nothing |
 | [INT-01](INT-01.md) | One integration pass onto the rtel06b baseline, kernel as a git tree, camera 1257 as private overlay | HK-tools/claude | - | 5 / 5 | heavy at the end (boot + smoke test), owner call test | yes: the call test before main moves | nothing |
 | [SYS-09](SYS-09.md) | USB 3.x SuperSpeed gadget (DWC3 SS + QMP PHY) | unassigned | - | ?/5 / ?/5 | none / light / heavy | no | nothing |
