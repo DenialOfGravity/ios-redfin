@@ -13,6 +13,7 @@
 #include <sys/sysctl.h>
 
 extern int sweet_stall_on;
+extern int sweet_stall_cpu;
 extern int sweet_stall_dbg;
 extern int sweet_stall_set(int on);
 extern int sweet_stall_test(int secs);
@@ -69,6 +70,9 @@ sysctl_sweet_stall_stats SYSCTL_HANDLER_ARGS
 }
 SYSCTL_PROC(_kern, OID_AUTO, sweet_stall_stats, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, 0, 0,
     sysctl_sweet_stall_stats, "A", "redfin 1311: stall detector counters");
+
+SYSCTL_INT(_kern, OID_AUTO, sweet_stall_cpu, CTLFLAG_RW | CTLFLAG_LOCKED, &sweet_stall_cpu, 0,
+    "SYS-12: stuck-core IPI probe detector (default 1 = on, 0 = off)");
 
 SYSCTL_INT(_kern, OID_AUTO, sweet_stall_dbg, CTLFLAG_RW | CTLFLAG_LOCKED, &sweet_stall_dbg, 0,
     "redfin 1311: parts of a stall dump (default 0xf): 1 per-CPU lines, 2 pings, 4 thread/process names, 8 UFS log kick");

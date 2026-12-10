@@ -2230,6 +2230,60 @@ ud_thread(void *arg __unused, wait_result_t wr __unused)
 extern void sweet_poke_run(const char *text, unsigned len);
 struct sync_args;
 extern int sync(proc_t p, struct sync_args *uap, int32_t *retval);
+extern kern_return_t thread_terminate(thread_t thread);
+
+/* SYS-12: bound SWEET CMD sync() so a wedged VFS/HFS lock can never deafen UDP 5141 */
+static int sweet_reboot_sync_ms = 5000;
+SYSCTL_INT(_kern, OID_AUTO, sweet_reboot_sync_ms, CTLFLAG_RW | CTLFLAG_LOCKED, &sweet_reboot_sync_ms, 0,
+    "SYS-12: timeout (ms) for SWEET CMD sync/reboot before forcing PSCI reset (default 5000, 0 = skip sync)");
+static uint32_t ud_sync_busy;
+static uint32_t ud_sync_done;
+
+static void
+ud_sync_worker(void *arg __unused, wait_result_t wr __unused)
+{
+	int32_t rv = 0;
+	(void)sync(kernproc, NULL, &rv);
+	__atomic_store_n(&ud_sync_done, 1u, __ATOMIC_RELEASE);
+	__atomic_store_n(&ud_sync_busy, 0u, __ATOMIC_RELEASE);
+	thread_terminate(current_thread());
+}
+
+static bool
+ud_sync_bounded(int timeout_ms)
+{
+	if (timeout_ms <= 0) {
+		return false;
+	}
+	if (timeout_ms > 30000) {
+		timeout_ms = 30000;
+	}
+	uint32_t expected = 0u;
+	if (!__atomic_compare_exchange_n(&ud_sync_busy, &expected, 1u, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+		printf("SWEET CMD: previous sync still wedged, skipping sync\n");
+		return false;
+	}
+	__atomic_store_n(&ud_sync_done, 0u, __ATOMIC_RELEASE);
+	thread_t th = THREAD_NULL;
+	if (kernel_thread_start(ud_sync_worker, NULL, &th) != KERN_SUCCESS) {
+		__atomic_store_n(&ud_sync_busy, 0u, __ATOMIC_RELEASE);
+		return false;
+	}
+	thread_deallocate(th);
+	for (int waited = 0; waited < timeout_ms; waited += 50) {
+		if (__atomic_load_n(&ud_sync_done, __ATOMIC_ACQUIRE)) {
+			printf("SWEET CMD: synced (%d ms)\n", waited);
+			return true;
+		}
+		ud_sleep_ms(50);
+	}
+	if (__atomic_load_n(&ud_sync_done, __ATOMIC_ACQUIRE)) {
+		printf("SWEET CMD: synced (%d ms)\n", timeout_ms);
+		return true;
+	}
+	printf("SWEET CMD: sync timed out after %d ms (VFS wedged?)\n", timeout_ms);
+	return false;
+}
 
 /*
  * Synthetic touches through the touchscreen's own path (SweetHID), in panel
@@ -2300,7 +2354,7 @@ ud_cmd_thread(void *arg __unused, wait_result_t wr __unused)
 			ud_sleep_ms(1000);
 		}
 	}
-	printf("SWEET CMD: listening on udp 5141 (poke lines, \"reboot\")\n");
+	printf("SWEET CMD: listening on udp 5141 (poke lines, \"reboot\", \"hardreboot\")\n");
 	for (;;) {
 		struct iovec iov = { .iov_base = cmd, .iov_len = sizeof(cmd) - 1 };
 		struct msghdr msg = { .msg_iov = &iov, .msg_iovlen = 1 };
@@ -2311,14 +2365,18 @@ ud_cmd_thread(void *arg __unused, wait_result_t wr __unused)
 		}
 		cmd[got] = 0;
 		printf("SWEET CMD: %u bytes: %.60s\n", (unsigned)got, cmd);
-		if (strncmp(cmd, "sync", 4) == 0 || strncmp(cmd, "reboot", 6) == 0) {
-			/* Flush dirty file data (e.g. sweet_files.c writes) before a reset. */
-			int32_t rv = 0;
-			(void)sync(kernproc, NULL, &rv);
-			printf("SWEET CMD: synced\n");
-			if (cmd[0] == 's') {
-				continue;
-			}
+		if (strncmp(cmd, "hardreboot", 10) == 0) {
+			/* SYS-12: immediate PSCI reset without VFS sync (for wedged-VFS recovery). */
+			printf("SWEET CMD: hardreboot (skipping sync, PSCI SYSTEM_RESET)\n");
+			sweet_netlog_polled();
+			ud_sleep_ms(200);
+			register uint64_t x0 __asm__("x0") = 0x84000009ULL;
+			__asm__ volatile ("smc #0" : "+r"(x0) : : "x1", "x2", "x3", "memory");
+			continue;
+		}
+		if (strncmp(cmd, "sync", 4) == 0) {
+			(void)ud_sync_bounded(sweet_reboot_sync_ms);
+			continue;
 		}
 		if (strncmp(cmd, "key ", 4) == 0) {
 			/* sunfish: "key N [MS]": press button N (0 power, 1 vol+, 2 vol-, 3 home) for MS ms */
@@ -2369,8 +2427,14 @@ ud_cmd_thread(void *arg __unused, wait_result_t wr __unused)
 			panic("SWEET CMD: panic requested over USB");
 		}
 		if (strncmp(cmd, "reboot", 6) == 0) {
-			ud_sleep_ms(1000);      /* let HFS finish the journal writes */
+			/* Flush dirty file data with a bounded timeout so a wedged VFS cannot block reset. */
+			if (ud_sync_bounded(sweet_reboot_sync_ms)) {
+				ud_sleep_ms(1000);      /* let HFS finish the journal writes */
+			} else {
+				printf("SWEET CMD: forcing PSCI SYSTEM_RESET without completed sync\n");
+			}
 			printf("SWEET CMD: rebooting (PSCI SYSTEM_RESET)\n");
+			sweet_netlog_polled();
 			ud_sleep_ms(500);       /* let the log go out */
 			register uint64_t x0 __asm__("x0") = 0x84000009ULL;
 			__asm__ volatile ("smc #0" : "+r"(x0) : : "x1", "x2", "x3", "memory");
