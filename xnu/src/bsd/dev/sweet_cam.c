@@ -2580,24 +2580,16 @@ lens_read_eeprom(const struct lens_chip *c)
 		else if (i == 472) w472 = w;
 		else if (i == 473) w473 = w;
 	}
-	/* Byte order: word 470 holds bytes [0x758..0x75b] MSB first; 0x75a..0x75b is low 16b.
-	 * Word 472 holds bytes [0x760..0x763] MSB first; 0x760..0x761 is high 16b. */
-	uint32_t be_inf = w470 & 0xffffu;
-	uint32_t be_mac = (w472 >> 16) & 0xffffu;
-	uint32_t le_inf = ((be_inf & 0xffu) << 8) | (be_inf >> 8);
-	uint32_t le_mac = ((be_mac & 0xffu) << 8) | (be_mac >> 8);
-	printf("SWEET CAM: lc898129 eeprom 0x758..0x767: %08x %08x %08x %08x (BE inf=%u mac=%u, LE inf=%u mac=%u)\n",
-	    w470, w471, w472, w473, be_inf, be_mac, le_inf, le_mac);
-	uint32_t inf = 0, mac = 0;
-	if (be_inf <= c->code_max && be_mac <= c->code_max &&
-	    (be_mac > be_inf ? be_mac - be_inf : be_inf - be_mac) >= 80u &&
-	    (be_mac > be_inf ? be_mac - be_inf : be_inf - be_mac) <= 3500u) {
-		inf = be_inf; mac = be_mac;
-	} else if (le_inf <= c->code_max && le_mac <= c->code_max &&
-	    (le_mac > le_inf ? le_mac - le_inf : le_inf - le_mac) >= 80u &&
-	    (le_mac > le_inf ? le_mac - le_inf : le_inf - le_mac) <= 3500u) {
-		inf = le_inf; mac = le_mac;
-	} else {
+	/* LC898129 0x4000 reads each 32-bit flash word MSB-first on I2C, while CamX stores each 32-bit word
+	 * little-endian in its byte buffer (byte[4*i+0] = w & 0xff, ..., byte[4*i+3] = w >> 24).
+	 * Thus EEPROM byte 0x75a..0x75b (BE16 infinity) is ((w470>>16)&0xff)<<8 | ((w470>>24)&0xff), and
+	 * byte 0x760..0x761 (BE16 macro) is ((w472&0xff)<<8) | ((w472>>8)&0xff). */
+	uint32_t inf = (((w470 >> 16) & 0xffu) << 8) | ((w470 >> 24) & 0xffu);
+	uint32_t mac = ((w472 & 0xffu) << 8) | ((w472 >> 8) & 0xffu);
+	printf("SWEET CAM: lc898129 eeprom 0x758..0x767: %08x %08x %08x %08x -> inf=%u mac=%u\n",
+	    w470, w471, w472, w473, inf, mac);
+	uint32_t span = mac > inf ? mac - inf : inf - mac;
+	if (inf > c->code_max || mac > c->code_max || span < 80u || span > 3500u) {
 		printf("SWEET CAM: lc898129 eeprom AF values implausible; keeping defaults %u..%u\n", c->inf, c->mac);
 		return;
 	}
