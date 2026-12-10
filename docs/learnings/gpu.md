@@ -99,3 +99,7 @@ Evidence: GPU-24 2026-12-10: VNClassifyImageRequest 1303 classes went from all 0
 ### L24 · 2026-12-10 09:39 · SYS-13/pi · rtr-0046 (32F582F7) · observed
 Do NOT shrink redfin's 920 MB static GPU pool (sweet_gpu.c gpool_ranges): under realistic stacked multitasking (Photos + Settings + Safari + Camera + Vision), gpool_peak reached 773 MB out of 920 MB (84% utilization, only 147 MB headroom, 0 refusals) even without a 3D game.
 Evidence: SYS-13 2026-12-10 rtr-0045 kern.sweet_gpu_pool_info: baseline used=234 MB peak=558 MB; stacked Photos+Settings+Safari+Camera+Vision used=698 MB peak=773 MB free=404 MB largest=308 MB refused=0.
+
+### L25 · 2026-12-10 12:43 · GPU-27/pi · rtr-0051 (4497E61E) · observed
+Narrow single-level non-RT 2DArray/3D textures (e.g. MPS/Espresso 1x14 RGBA32Float x 132) can use 64-byte linear pitch (PITCHALIGN=0) on A620 TP+IBO per fd6_layout.c:180-182; combined with A620's fixed 4 KB ARRAY_PITCH granularity, avoiding 64*cpp (512/1024 B) row padding cuts mediaanalysisd-service slice allocations 2x-5x without raising kern.sweet_gpu_cap_mb
+Evidence: task/GPU-27 c71302ae68: 1x14x132 RGBA32F 2,162,688->540,672 B, 12x12x360 RGBA16F 2,949,120->1,474,560 B; probe tex_fill_arr/3d 0 faults; Vision GPU PASS
