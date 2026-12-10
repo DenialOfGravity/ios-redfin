@@ -484,6 +484,22 @@ SYSCTL_PROC(_kern, OID_AUTO, sweet_syssleep_stats, CTLTYPE_STRING | CTLFLAG_RD |
     0, 0, sysctl_sweet_syssleep_stats, "A",
     "PWR-09: AP system sleep counters, wake reasons, and PSCI/CPU/RPMh telemetry");
 
+extern int sweet_pm_request_sleep(void);
+static int
+sysctl_sweet_syssleep_now SYSCTL_HANDLER_ARGS
+{
+#pragma unused(oidp, arg1, arg2)
+	int val = 0, changed = 0;
+	int err = sysctl_io_number(req, val, sizeof(val), &val, &changed);
+	if (err || !changed || val == 0) {
+		return err;
+	}
+	return sweet_pm_request_sleep();
+}
+SYSCTL_PROC(_kern, OID_AUTO, sweet_syssleep_now, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED,
+    0, 0, sysctl_sweet_syssleep_now, "I",
+    "PWR-09: write 1 to request immediate IOPMrootDomain::sleepSystem() (requires kern.sweet_syssleep != 0)");
+
 /* 1037: the lowest choosable position at or above PCT % of the top (0 = no hold) */
 static unsigned
 cf_hold_pos(const struct cf_dom *d, int pct)

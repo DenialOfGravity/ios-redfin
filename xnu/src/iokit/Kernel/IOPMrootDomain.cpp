@@ -12755,4 +12755,20 @@ sweet_pm_notify_syssleep_changed(void)
 		rd->receivePowerNotification(kIOPMAllowSleep);
 	}
 }
+
+extern "C" int sweet_pm_request_sleep(void);
+extern "C" int
+sweet_pm_request_sleep(void)
+{
+	if (sweet_syssleep_mode_get() == 0) {
+		return EPERM;
+	}
+	IOPMrootDomain *rd = IOService::getPMRootDomain();
+	if (rd == NULL) {
+		return ENXIO;
+	}
+	IOReturn ret = rd->sleepSystem();
+	IOLog("SWEET SYSSLEEP: demand sleepSystem() -> 0x%x\n", ret);
+	return (ret == kIOReturnSuccess) ? 0 : EBUSY;
+}
 #endif /* SWEET */
