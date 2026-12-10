@@ -398,20 +398,36 @@ SECURITY_READ_ONLY_LATE(static unsigned int) hakios_extra_ram_refused = 0;
  * (xram=1 295.7 MB, xram=2 330.7 MB). xram=3 / xram=4 = xram=1 / xram=2 with the Venus ranges left out too, for a
  * cmdline with no room for sweetvenus= (Venus then switched on live with kern.sweet_venus).
  */
-static const struct { uint64_t pa, end; unsigned int tier; bool venus; } sweet_xram_ranges[] = {
-	{ 0x084400000ULL, 0x086000000ULL, 1, false },   /* 28 MB, between qtee_apps and pil_camera */
-	{ 0x086500000ULL, 0x086a00000ULL, 2, false },   /* 5 MB, pil_npu */
-	{ 0x086a00000ULL, 0x086f00000ULL, 2, true },    /* 5 MB, pil_video (Venus firmware with sweetvenus) */
-	{ 0x086f00000ULL, 0x087400000ULL, 1, false },   /* 5 MB, between pil_video and pil_cdsp */
-	{ 0x087400000ULL, 0x089200000ULL, 2, false },   /* 30 MB, pil_cdsp */
-	{ 0x09d800000ULL, 0x09f400000ULL, 1, false },   /* 28 MB, between modem_wlan and cdsp_sec */
-	{ 0x0a2400000ULL, 0x0a2600000ULL, 1, false },   /* 2 MB, after dfps_data */
-	{ 0x0a2600000ULL, 0x0aca00000ULL, 1, true },    /* 164 MB, Venus queues + buffer window with sweetvenus */
-	{ 0x0aca00000ULL, 0x0b7e00000ULL, 1, false },   /* 180 MB, up to debug_info */
-	{ 0x0b8654000ULL, 0x0bbb00000ULL, 1, false },   /* 52.7 MB, between ramdumplog and the end of the bank */
+/*
+ * SYS-06: boot-arg xram_extra=<mask> reclaims individually-gated unused carve-outs (default 0x77):
+ *   bit 0 (0x01): pil_camera_region (0x86000000..0x86500000, 5 MB; unblocked by MED-04b sweet_icp)
+ *   bit 1 (0x02): pil_npu_region minus 2 MB Venus guard (0x86500000..0x86800000, 3 MB; NPU never loaded)
+ *   bit 2 (0x04): pil_cdsp_region (0x87400000..0x89200000, 30 MB; CDSP never loaded)
+ *   bit 3 (0x08): cdsp_sec_regions (0x9f400000..0xa0000000, 12 MB; CDSP never loaded, test for XPU)
+ *   bit 4 (0x10): retired venusd static buffer window (0xa2c00000..0xaca00000, 158 MB; KMV-01 uses sweet_vmmu)
+ *   bit 5 (0x20): kregistry_mem tail slack (0xc8020000..0xc8400000, 3.88 MB; kregistry is 64 KB at 0xc8000000)
+ *   bit 6 (0x40): rmtfs..GPU_TRAIL gap (0xe1400000..0xe2000000, 12 MB; rmtfs ends 0xe1281000, GPU_TRAIL 0xe2000000)
+ */
+#define SWEET_XRAM_EXTRA_DEFAULT 0x77U
+static const struct { uint64_t pa, end; unsigned int tier; bool venus; uint32_t extra_bit; } sweet_xram_ranges[] = {
+	{ 0x084400000ULL, 0x086000000ULL, 1, false, 0x00U }, /* 28 MB, between qtee_apps and pil_camera */
+	{ 0x086000000ULL, 0x086500000ULL, 9, false, 0x01U }, /* 5 MB, pil_camera (unblocked by MED-04b) */
+	{ 0x086500000ULL, 0x086800000ULL, 2, false, 0x02U }, /* 3 MB, pil_npu (2 MB guard before pil_video) */
+	{ 0x086800000ULL, 0x086a00000ULL, 2, false, 0x00U }, /* 2 MB, pil_npu tail (guarded when venus on) */
+	{ 0x086a00000ULL, 0x086f00000ULL, 2, true,  0x00U }, /* 5 MB, pil_video (Venus firmware) */
+	{ 0x086f00000ULL, 0x087400000ULL, 1, false, 0x00U }, /* 5 MB, between pil_video and pil_cdsp (1 MB guarded) */
+	{ 0x087400000ULL, 0x089200000ULL, 2, false, 0x04U }, /* 30 MB, pil_cdsp (CDSP never loaded) */
+	{ 0x09d800000ULL, 0x09f400000ULL, 1, false, 0x00U }, /* 28 MB, between modem_wlan and cdsp_sec */
+	{ 0x09f400000ULL, 0x0a0000000ULL, 9, false, 0x08U }, /* 12 MB, cdsp_sec_regions */
+	{ 0x0a2400000ULL, 0x0a2600000ULL, 1, false, 0x00U }, /* 2 MB, after dfps_data */
+	{ 0x0a2600000ULL, 0x0a2c00000ULL, 1, true,  0x00U }, /* 6 MB, SweetVenus QBLK (4 MB) + NP_SLOT (2 MB aligned) */
+	{ 0x0a2c00000ULL, 0x0aca00000ULL, 1, true,  0x10U }, /* 158 MB, retired venusd static window (reclaimable with KMV-01) */
+	{ 0x0aca00000ULL, 0x0b7e00000ULL, 1, false, 0x00U }, /* 180 MB, up to debug_info */
+	{ 0x0b8654000ULL, 0x0bbb00000ULL, 1, false, 0x00U }, /* 52.7 MB, between ramdumplog and the end of the bank */
 };
 SECURITY_READ_ONLY_LATE(static uint32_t) sweet_xram_tier = 0;
 SECURITY_READ_ONLY_LATE(static uint32_t) sweet_xram_venus = 0;
+SECURITY_READ_ONLY_LATE(static uint32_t) sweet_xram_extra = 0;
 
 /*
  * redfin (1142, ws-ram-a): the high bank below 4 GiB. Live DT memory <0xc0000000 0xc0000000> is plain HLOS RAM with
@@ -479,8 +495,12 @@ hakios_extra_ram_init(void)
 		hakios_extra_ram_refused = (unsigned int)-1;
 		return;
 	}
+	uint32_t extra = SWEET_XRAM_EXTRA_DEFAULT;
+	(void)PE_parse_boot_argn("xram_extra", &extra, sizeof(extra));
+	sweet_xram_extra = extra;
 	for (unsigned int i = 0; tier != 0 && i < sizeof(sweet_xram_ranges) / sizeof(sweet_xram_ranges[0]); i++) {
-		if (sweet_xram_ranges[i].tier > tier || (sweet_xram_ranges[i].venus && sweet_xram_venus != 0)) {
+		bool by_extra = (sweet_xram_ranges[i].extra_bit != 0) && ((extra & sweet_xram_ranges[i].extra_bit) != 0);
+		if (!by_extra && (sweet_xram_ranges[i].tier > tier || (sweet_xram_ranges[i].venus && sweet_xram_venus != 0))) {
 			continue;
 		}
 		uint64_t xpa = sweet_xram_ranges[i].pa, xend = sweet_xram_ranges[i].end;
@@ -537,6 +557,13 @@ hakios_extra_ram_init(void)
 			}
 			/* the pool gives up everything below floor (sweet_gpu.c), whether or not the VM took it all */
 			sweet_xram_gpool_floor = floor;
+		}
+		/* SYS-06: high-bank unused carve-out slack (outside the 920 MB GPU pool). */
+		if (extra & 0x20U) {
+			hakios_extra_ram_add(0x0c8020000ULL, 0x0c8400000ULL, first_pai); /* 3.88 MB after kregistry_mem */
+		}
+		if (extra & 0x40U) {
+			hakios_extra_ram_add(0x0e1400000ULL, 0x0e2000000ULL, first_pai); /* 12 MB between rmtfs and GPU_TRAIL */
 		}
 	}
 }
@@ -1965,8 +1992,8 @@ arm_vm_prot_finalize(boot_args * args __unused)
 		}
 	}
 	if (hakios_extra_ram_count != 0) {
-		printf("SWEET XRAM: xram=%u %s: %u pages (%llu MB) in %u ranges beside the window 0x%llx + 0x%llx; max_mem 0x%llx\n",
-		    sweet_xram_tier, sweet_xram_venus == 0 ? "no venus" : sweet_xram_venus == 0x100 ?
+		printf("SWEET XRAM: xram=%u extra=%#x %s: %u pages (%llu MB) in %u ranges beside the window 0x%llx + 0x%llx; max_mem 0x%llx\n",
+		    sweet_xram_tier, sweet_xram_extra, sweet_xram_venus == 0 ? "no venus" : sweet_xram_venus == 0x100 ?
 		    "venus by xram (0xa2600000-0xaca00000 + pil_video kept out)" :
 		    "venus by sweetvenus (0xa2600000-0xaca00000 + pil_video kept out)",
 		    hakios_extra_ram_pages, (unsigned long long)ptoa((uint64_t)hakios_extra_ram_pages) >> 20, hakios_extra_ram_count,
