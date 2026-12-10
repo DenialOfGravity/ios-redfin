@@ -1058,15 +1058,15 @@ note = "AirFair moved aside (FairPlay off; KNOWN-GOOD rk3a notes)"
 
 [[bundle]]
 path = "/var/local/hmetal/lib/HakiosMetal.bundle"
-source = "builds/hmetal-mesa/task_GPU-25-8f35f95ebb/bench/HakiosMetal.bundle"
+source = "builds/hmetal-mesa/task_GPU-27-c71302ae68/bench/HakiosMetal.bundle"
 target = "hmetal-mesa"
-ref = "task/GPU-25"
-sha = "8f35f95ebb"
-note = "2026-12-10 (GPU-25): zero-copy SMMU page-mapping (kHakiosUserMemory 0x7d) for page-aligned newBufferWithBytesNoCopy buffers (HM_NOCOPY_MAP=1) with RO dc cvac optimization and BoFree-ordered deallocator."
+ref = "task/GPU-27"
+sha = "c71302ae68"
+note = "2026-12-10 (GPU-27): Metal-spec no-op for stencil/depth test without attachment (noticeOnce per pipeline) + compact 64B linear pitch for narrow single-level non-RT 2DArray/3D textures (2x-5x smaller MPS/Espresso slices, fixes mediaanalysisd-service ENOMEM bloat); host 435/435+18/18+221/221 A635/A620. Previous 8f35f95ebb (GPU-25)."
 restart = "backboardd"
 CFBundleIdentifier = "org.redfin.hakios-metal-bench"
 CFBundleVersion = "1"
-files = { HakiosMetal = "526dfc15ea52522f5b4531fce8ce87cb58a53337321f98f4a35a64374e3d5acc", "Info.plist" = "4e5e31dbeee1dddbe8cee3b74cbe495dd24ffeb0849aeca21fc9b0405417aebe", "_CodeSignature/CodeResources" = "2fe2476832d2913a3e06b7286952e009c7c8dcffa7c7c8c59a58d65ab2bdbe5d" }
+files = { HakiosMetal = "6198a31cfe9844155c7fc5e06bc24698eb4c190dea785bd1ac9fb8ae759eba95", "Info.plist" = "4e5e31dbeee1dddbe8cee3b74cbe495dd24ffeb0849aeca21fc9b0405417aebe", "_CodeSignature/CodeResources" = "08ed929aa84c1892829cf94caa37dc6ebe92873fc979a595f6e75427173dbb29" }
 [[bundle]]
 path = "/var/local/hmetal/lib/SweetMetal2.bundle"
 source = "builds/metal2/da1d8a3bf8542d5db1e29ae6c70b7816cd3fde87-da1d8a3bf8/SweetMetal2.bundle"
