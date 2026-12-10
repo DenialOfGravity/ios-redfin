@@ -2,8 +2,8 @@
 
 | | |
 |---|---|
-| State | todo |
-| Owner | unassigned |
+| State | doing |
+| Owner | NET-05/pi |
 | Branch | `task/NET-05` (worktree `~/wt/NET-05`) |
 | Priority | tier 4 of 4 (2026-11-26 ranking) |
 | Category | Not implemented |
@@ -35,3 +35,4 @@ Report.
 Implementation.
 
 ## Result log
+- 2026-12-10 02:13 NET-05/pi [rtr-0025 (6606E940)]: starting desk research: AWDL/AirDrop feasibility on WCN3990 and wifip2pd apple80211 expectations
