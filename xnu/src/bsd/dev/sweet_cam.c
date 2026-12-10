@@ -1641,8 +1641,6 @@ csid_reset(void)
 /* KMV-11: optional CSID RDI1 sniffer for IMX363 Type-2 PDAF / embedded CSI-2 packets (default DT 0x30; 0 = off) */
 static int sweet_cam_pdaf_dt = 0x30;
 static uint32_t pdaf_rdi1_irq, pdaf_rdi1_ping, pdaf_rdi1_pong;
-SYSCTL_INT(_kern, OID_AUTO, sweet_cam_pdaf_dt, CTLFLAG_RW | CTLFLAG_LOCKED, &sweet_cam_pdaf_dt, 0,
-    "KMV-11: CSI-2 Data Type for CSID RDI1 PDAF stream sniffer (default 0x30, 0 = off)");
 
 /* RX from PHY `phy' (-1: the test pattern), RDI 0 for RAW10 of vc, written packed as it comes */
 static bool
@@ -4214,6 +4212,9 @@ sysctl_sweet_cam_af SYSCTL_HANDLER_ARGS
 }
 SYSCTL_PROC(_kern, OID_AUTO, sweet_cam_af, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, NULL, 0,
     sysctl_sweet_cam_af, "A", "KMV-06: camera actuator calibration, focus position, and SOF 3A counters");
+
+SYSCTL_INT(_kern, OID_AUTO, sweet_cam_pdaf_dt, CTLFLAG_RW | CTLFLAG_LOCKED, &sweet_cam_pdaf_dt, 0,
+    "KMV-11: CSI-2 Data Type for CSID RDI1 PDAF stream sniffer (default 0x30, 0 = off)");
 
 static int
 sysctl_sweet_cam_pdaf SYSCTL_HANDLER_ARGS
