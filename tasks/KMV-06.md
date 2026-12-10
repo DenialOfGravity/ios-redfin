@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| State | doing |
+| State | blocked |
 | Owner | KMV-06/pi |
 | Branch | `task/KMV-06` (worktree `~/wt/KMV-06`) |
 | Priority | tier 3 of 4 (2026-11-26 ranking) |
@@ -42,3 +42,4 @@ Full 3A in firmware, or replacing `phone/audio/{camera_device.c,inject_media.c}`
 
 ## Result log
 - 2026-12-10 05:20 KMV-06/pi [rtr-0036 (680276C4)]: starting: auditing LC898129 VCM actuator in sweet_cam.c, userland AF in camera_device.c, and IFE SOF/EPOCH group-hold timing
+- 2026-12-10 06:22 KMV-06/pi [rtr-0041 (958E05E7)]: OWNER ACTION: hold Power+Vol-Down to reboot wedged phone (rtr-0040, hit SYS-06 0xc8100000 ZAP XPU bug) into fastboot, then boot prebuilt task/KMV-06 (a36daf4f, rebased onto task/SYS-06-zapfix c3fb49de) to complete Camera.app + 10-min smoke + merge. Already verified on rtr-0040 via camaf_probe2: LC898129 factory EEPROM read (inf=204, mac=875 -> margined 124..975, eeprom=1), RDI0_SOF group-hold 3A (sof3a=1, exp_applies=2, focus_applies=1), 4-slot exposure pipeline metadata FIFO, LENS_MOVING flag, FocusPosition + HF Brenner NV12 contrast-AF in RedwoodAudio.driver (prebuilt builds/userland/task_KMV-06-a7f9cc8c35/RedwoodAudio.driver, staged in ~/wt/KMV-06/state/redfin.toml).
