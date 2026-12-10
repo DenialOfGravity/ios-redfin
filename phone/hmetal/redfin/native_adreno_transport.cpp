@@ -69,6 +69,17 @@ void dcacheFlush(const void* p, size_t n, bool before) {
 #endif
 }
 
+// GPU-25: clean-only (dc cvac) for read-only imported pages (e.g. mmap'd CoreML weights); does not require write permission.
+void dcacheClean(const void* p, size_t n) {
+#if defined(__aarch64__) || defined(__arm64__)
+    uintptr_t a = uintptr_t(p) & ~uintptr_t(63), end = uintptr_t(p) + n;
+    for (; a < end; a += 64) __asm__ volatile("dc cvac, %0" ::"r"(a) : "memory");
+    __asm__ volatile("dsb sy" ::: "memory");
+#else
+    (void)p; (void)n;
+#endif
+}
+
 // (redfin hmv4, from ws-hm-perf 663a295) HM_FLUSH=all: every imported BO a submission names is cleaned before it, every
 // time (as before). Default: an IOSurface's pages are cleaned only when its seed (moved on by every write unlock: a CPU
 // wrote it, in this process or another) differs from the seed at this client's last clean or invalidate of them, as
@@ -355,7 +366,7 @@ public:
         case nativeadreno::kUserMemory: {
             if (size != sizeof(nativeadreno::UserMemory)) return EINVAL;
             auto* u = static_cast<nativeadreno::UserMemory*>(data);
-            return import(u->address, u->size, nullptr, &u->handle);
+            return import(u->address, u->size, nullptr, &u->handle, (u->flags & nativeadreno::kUserMemoryReadOnly) != 0);
         }
         default:
             if (unserved_.insert(request).second) {
@@ -408,6 +419,7 @@ private:
         void* cpu = nullptr;     // BoCpuMap'd (driver-made only)
         uint32_t token = 0;
         bool imported = false;
+        bool readOnly = false;
         void* importBase = nullptr;   // imported: the caller's address (cleaned/invalidated around the GPU's use)
         uint32_t surfaceId = 0;  // an IOSurface's buffer: the surface's ID (kept retained while the buffer lives)
         IOSurfaceRef surface = nullptr;
@@ -477,8 +489,8 @@ private:
             method(NativeAdrenoMethodBoFree, &f, sizeof(f), nullptr, 0);
             return ENOMEM;
         }
-        // read|write, normal non-coherent (writeback 0), outer shareable (2): v2test's and the darwin backend's values
-        NativeAdrenoAbiBoMap m{kernelHandle, va, 3, 0, 2, 0};
+        // read|write (or read-only for GPU-25 RO userptr), normal non-coherent (writeback 0), outer shareable (2)
+        NativeAdrenoAbiBoMap m{kernelHandle, va, bo.readOnly ? 1u : 3u, 0, 2, 0};
         BoMapReply2 r{};   // (xnu 1314) the 8-byte NativeAdrenoAbiBoMapReply, + surface_id/flags when kernelCoherent()
         const size_t rsize = bo.imported && bo.surface != nullptr && kernelCoherent() ? sizeof(BoMapReply2) : sizeof(NativeAdrenoAbiBoMapReply);
         if (kern_return_t k = method(NativeAdrenoMethodBoMap, &m, sizeof(m), &r, rsize)) {
@@ -509,7 +521,7 @@ private:
     }
 
     // the caller's own pages [address, address + bytes) as a BO; SURFACE when they are an IOSurface's
-    int import(uint64_t address, uint64_t bytes, IOSurfaceRef surface, uint32_t* handle) {
+    int import(uint64_t address, uint64_t bytes, IOSurfaceRef surface, uint32_t* handle, bool readOnly = false) {
         if (address == 0 || (address & (kPage - 1)) || bytes == 0 || (bytes & (kPage - 1)) || bytes > params_.max_bo_bytes) return EINVAL;
         if (!(params_.flags & NativeAdrenoParamsHostImport)) return ENOTSUP;
         NativeAdrenoAbiBoImport im{address, bytes};
@@ -517,9 +529,13 @@ private:
         if (kern_return_t k = method(NativeAdrenoMethodBoImport, &im, sizeof(im), &r, sizeof(r))) return errnoOf(k, NativeAdrenoMethodBoImport);
         Bo bo;
         bo.imported = true;
+        bo.readOnly = readOnly;
         bo.importBase = reinterpret_cast<void*>(uintptr_t(address));
         bo.surface = surface;
         bo.surfaceId = surface != nullptr ? IOSurfaceGetID(surface) : 0;
+        if (readOnly) {
+            dcacheClean(bo.importBase, bytes);
+        }
         return mapAt(r.handle, bytes, handle, bo);
     }
 
@@ -656,7 +672,7 @@ private:
         bos_.erase(b);
         // (ws-hm-int6) a pending invalidate is done before the import goes: the surface outlives this buffer, and a CPU
         // that reads it later (here or elsewhere) must not find lines cached before the GPU wrote it
-        if (bo.invalPending && bo.importBase != nullptr && !bo.kcoh) {   // (xnu 1314: kcoh, the surface's next lock does it)
+        if (bo.invalPending && bo.importBase != nullptr && !bo.kcoh && !bo.readOnly) {   // (xnu 1314: kcoh, the surface's next lock does it)
             dcacheFlush(bo.importBase, bo.bytes, false);
             lazyOnDemand_++;
         }
@@ -798,7 +814,7 @@ private:
         // imported pages the GPU reads (or overwrites in part): what the CPU wrote goes to memory first
         const bool all = flushAll();
         for (Bo* b : named) {
-            if (!b->imported || (kc && b->kcoh)) continue;   // (xnu 1314) kcoh: the kernel's
+            if (!b->imported || b->readOnly || (kc && b->kcoh)) continue;   // (xnu 1314) kcoh: the kernel's; GPU-25: RO cleaned once at import
             if (b->surface != nullptr && !all) {
                 const uint32_t seed = IOSurfaceGetSeed(b->surface);   // before the flush: a write after it moves it on
                 if (b->seedKnown && b->cleanSeed == seed) continue;
@@ -867,7 +883,7 @@ private:
         if (kc && kcohSubmits_++ == 0) fprintf(stderr, "hakios-metal: first kernel-coherent submission (xnu 1314)\n");
         for (uint32_t i = 0; i < s.nr_bos; i++) {
             named[i]->lastFence = fence;
-            if ((bos[i].flags & kSubmitBoWrite) && named[i]->imported) {
+            if ((bos[i].flags & kSubmitBoWrite) && named[i]->imported && !named[i]->readOnly) {
                 if (kc && named[i]->kcoh) {
                     named[i]->invalPending = true;   // (xnu 1314) a CPU access of ours: the kernel's invalidate (IOSurfaceLock)
                 } else {
@@ -910,7 +926,7 @@ private:
         uint32_t dw = 0, dh = 0;
         if (lazy) resolveDisplaySurfaceSize("HM_FLUSH_AFTER_SURF", &dw, &dh);
         for (auto& [h, b] : bos_) {
-            if (b.imported && fencePassed(b.writeFence, passedFence_)) {
+            if (b.imported && !b.readOnly && fencePassed(b.writeFence, passedFence_)) {
                 if (lazy && b.surface != nullptr && IOSurfaceGetWidth(b.surface) == dw && IOSurfaceGetHeight(b.surface) == dh) {
                     // (ws-hm-int6) HM_FLUSH_AFTER=lazy: a display surface's invalidate waits for a CPU access
                     b.writeFence = 0;

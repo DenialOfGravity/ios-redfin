@@ -158,6 +158,9 @@ void hakios_metal_ycbcr_convert(const void *luma, uint64_t luma_row_bytes, const
 void hakios_metal_set_notice(void (*fn)(const char *text));
 
 hakios_metal_buffer *hakios_metal_buffer_new(hakios_metal_device *device, uint64_t length);
+/* (GPU-25) zero-copy SMMU-mapped user memory buffer (flags bit 0 = read-only). on_free(ctx) runs only after GPU BoFree. */
+hakios_metal_buffer *hakios_metal_buffer_new_user_memory(hakios_metal_device *device, void *bytes, uint64_t length,
+    unsigned flags, void (*on_free)(void *), void *ctx);
 void hakios_metal_buffer_free(hakios_metal_buffer *buffer);
 void *hakios_metal_buffer_contents(hakios_metal_buffer *buffer);
 uint64_t hakios_metal_buffer_length(hakios_metal_buffer *buffer);

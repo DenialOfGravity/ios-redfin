@@ -1155,6 +1155,27 @@ hakios_metal_buffer* hakios_metal_buffer_new(hakios_metal_device* d, uint64_t le
     return r;
 }
 
+hakios_metal_buffer* hakios_metal_buffer_new_user_memory(hakios_metal_device* d, void* bytes, uint64_t length,
+                                                         unsigned flags, void (*on_free)(void*), void* ctx) {
+    if (d == nullptr || bytes == nullptr || length == 0) return nullptr;
+    int err = 0;
+    auto bo = d->gpu->userMemoryBo(bytes, length, flags, &err);
+    if (bo == nullptr) {
+        return nullptr;
+    }
+    std::shared_ptr<Buffer> b(new Buffer(std::move(bo), length), [on_free, ctx](Buffer* x) {
+        delete x;   // closeBo -> NativeAdrenoMethodBoFree (SMMU unmap + unwire) BEFORE caller deallocator runs
+        if (on_free != nullptr) on_free(ctx);
+    });
+    auto* r = new hakios_metal_buffer;
+    r->dev = d;
+    r->length = length;
+    r->bufCache = false;
+    r->canPurge = false;
+    r->buffer = std::move(b);
+    return r;
+}
+
 void hakios_metal_buffer_free(hakios_metal_buffer* b) { delete b; }
 void* hakios_metal_buffer_contents(hakios_metal_buffer* b) {
     markBufExposed(b);

@@ -681,3 +681,37 @@ TEST(transport_rd_dump_trigger_writes_rd_files) {
     unsetenv("HM_RD_DUMP");
     unsetenv("HM_RD_DUMP_START");
 }
+
+TEST(transport_userptr_readonly_skips_civac) {
+    Rig r;
+    alignas(16384) static uint8_t ro[16384];
+    alignas(16384) static uint8_t rw[16384];
+    static int roFlushes, rwFlushes;
+    roFlushes = rwFlushes = 0;
+    static void (*sPrev)(const void*, size_t, bool);
+    sPrev = nativeadreno::gCacheHook;
+    nativeadreno::gCacheHook = [](const void* addr, size_t len, bool before) {
+        if (addr == ro) roFlushes++;
+        if (addr == rw) rwFlushes++;
+        if (sPrev) sPrev(addr, len, before);
+    };
+    int e1 = 0, e2 = 0;
+    auto boRo = r.gpu->userMemoryBo(ro, sizeof(ro), nativeadreno::kUserMemoryReadOnly, &e1);
+    auto boRw = r.gpu->userMemoryBo(rw, sizeof(rw), 0, &e2);
+    CHECK_EQ(e1, 0);
+    CHECK_EQ(e2, 0);
+    CHECK(boRo != nullptr && boRw != nullptr);
+    CHECK(boRo->cpu() == ro && boRw->cpu() == rw);
+    auto ib = r.gpu->newBo(4096, 0, &e1);
+    CHECK(ib != nullptr);
+    uint32_t fence = 0;
+    CHECK_EQ(run(r, *ib, memWrite(boRw->gpuAddress(), {0x12345678u}),
+                 {BoUse{boRo.get(), false}, BoUse{boRw.get(), true}}, &fence), 0);
+    CHECK_EQ(r.gpu->wait(0, fence, 1000), 0);
+    CHECK_EQ(roFlushes, 0);      // GPU-25: read-only userptr skips per-submit & post-fence dc civac
+    CHECK_EQ(rwFlushes, 2);      // writable userptr flushed before submit AND after write fence
+    uint32_t got = 0;
+    memcpy(&got, rw, sizeof(got));
+    CHECK_EQ(got, 0x12345678u);
+    nativeadreno::gCacheHook = sPrev;
+}
