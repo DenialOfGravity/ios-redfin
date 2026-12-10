@@ -476,6 +476,12 @@ hfs_readdirattr_internal(struct vnode *dvp, struct attrlist *alist,
 					    (uint32_t)class);
 				}
 			}
+#else
+			if ((alist->commonattr & ATTR_CMN_DATA_PROTECT_FLAGS) &&
+			    vp) {
+				VATTR_RETURN(vap, va_dataprotect_class,
+				    4 /* PROTECTION_CLASS_D */);
+			}
 #endif
 			error = vfs_attr_pack(vp, uio, alist, options, vap,
 			    NULL, ctx);
