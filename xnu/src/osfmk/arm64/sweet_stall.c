@@ -112,6 +112,8 @@ struct sweet_stall_hb sweet_stall_hb[SWEET_STALL_N] = {
 };
 
 int sweet_stall_on = 1;
+/* SYS-12: kern.sweet_stall_cpu (default 1): probe CPUs busy >= 15 s and dump if IPI ping stays PENDING >= 3 s */
+int sweet_stall_cpu = 1;
 /* kern.sweet_stall_dbg: parts of a dump (default all): 1 per-CPU lines, 2 pings, 4 thread/process names, 8 UFS log kick */
 int sweet_stall_dbg = 0xf;
 
@@ -147,6 +149,9 @@ static volatile uint64_t ss_ping_sent[SS_NCPU], ss_ping_ans[SS_NCPU];
 static volatile uint64_t ss_ping_pc[SS_NCPU], ss_ping_lr[SS_NCPU];
 static volatile uint32_t ss_ping_user[SS_NCPU];
 static uint32_t ss_pings, ss_pings_busy;
+static uint32_t ss_cpu_probes, ss_cpu_stalls;
+static uint32_t ss_stuck_mask;
+static uint64_t ss_probe_last[SS_NCPU];
 static int ss_ping_param;
 
 static uint64_t
@@ -461,6 +466,9 @@ ss_dump(uint64_t now, int me, uint32_t mask, bool real)
 		    SS_TEST_DUMPS - ss_test_left, SS_TEST_DUMPS, ns / NSEC_PER_SEC, (ns / NSEC_PER_MSEC) % 1000, n, me, tmr,
 		    (unsigned long)vm_kernel_slide);
 	}
+	if (ss_stuck_mask != 0) {
+		ss_emitf("SWEET STALL: stuck cpu mask %#x (busy >= 15 s, ping PENDING >= 3 s)", ss_stuck_mask);
+	}
 	for (unsigned id = 0; id < SWEET_STALL_N; id++) {
 		if (mask & (1u << id)) {
 			ss_hb_line(id, now, true);
@@ -509,6 +517,56 @@ ss_check(uint64_t now, int me)
 			}
 		}
 	}
+	/* SYS-12: detect a single wedged/bus-stalled CPU even when no periodic heartbeat is overdue. */
+	uint32_t stuck = 0;
+	if (sweet_stall_cpu && (sweet_stall_dbg & 2)) {
+		int maxc = ml_get_max_cpu_number();
+		if (maxc >= SS_NCPU) {
+			maxc = SS_NCPU - 1;
+		}
+		for (int i = 0; i <= maxc; i++) {
+			if (i == me) {
+				continue;
+			}
+			cpu_data_t *cd = cpu_datap(i);
+			processor_t pr = processor_array[i];
+			if (cd == NULL || pr == PROCESSOR_NULL || !cd->cpu_running) {
+				continue;
+			}
+			uint64_t st = os_atomic_load_wide(&pr->pr_recount.rpr_state_last_abs_time, relaxed);
+			uint64_t st_t = st & ~(1ULL << 63);
+			bool is_busy = ((st >> 63) == 0) && st_t != 0 && st_t <= now;
+			if (!is_busy || ss_ms(now - st_t) < 15000) {
+				continue;
+			}
+			uint64_t sent = ss_ping_sent[i], ans = ss_ping_ans[i];
+			if (sent != 0 && ans < sent) {
+				if (ss_ms(now - sent) >= 3000) {
+					stuck |= 1u << i;
+				}
+			} else if (ss_probe_last[i] == 0 || ss_ms(now - ss_probe_last[i]) >= 5000) {
+				if (!(cd->cpu_signal & (SIGPxcallImm | SIGPdisabled))) {
+					uint64_t t = mach_absolute_time();
+					if (cpu_immediate_xcall(i, ss_ping, &ss_ping_param) == KERN_SUCCESS) {
+						ss_ping_sent[i] = t;
+						ss_probe_last[i] = t;
+						ss_pings++;
+						ss_cpu_probes++;
+					} else {
+						ss_pings_busy++;
+					}
+				}
+			}
+		}
+	}
+	if (stuck != 0) {
+		if (ss_stuck_mask == 0) {
+			ss_cpu_stalls++;
+		}
+		real = true;
+	}
+	ss_stuck_mask = stuck;
+
 	if (ss_force) {
 		ss_bark_why = ss_force == 2 ? "rehearsal: kern.sweet_stall_dump 2, no bark" : NULL;
 		ss_force = 0;
@@ -519,9 +577,9 @@ ss_check(uint64_t now, int me)
 		ss_bark_why = NULL;
 		return;
 	}
-	if (mask == 0) {
+	if (mask == 0 && stuck == 0) {
 		if (ss_ep_active) {
-			ss_emitf("SWEET STALL: every heartbeat back after %llu ms", ss_ms(now - ss_ep_start));
+			ss_emitf("SWEET STALL: every heartbeat/cpu back after %llu ms", ss_ms(now - ss_ep_start));
 			ss_ep_active = false;
 		}
 		return;
@@ -631,6 +689,10 @@ sweet_stall_start(void)
 	int v = 1;
 	if (PE_parse_boot_argn("sweetstall", &v, sizeof(v))) {
 		sweet_stall_on = v != 0;
+	}
+	int vcpu = 1;
+	if (PE_parse_boot_argn("sweetstallcpu", &vcpu, sizeof(vcpu))) {
+		sweet_stall_cpu = vcpu != 0;
 	}
 	nanoseconds_to_absolutetime(NSEC_PER_SEC, &ss_period_abs);
 	for (int k = 0; k < SS_NTMR; k++) {
@@ -785,8 +847,10 @@ sweet_stall_stats(char *buf, size_t len)
 		    ss_tmr_armed[k] ? "" : " (stopped)");
 	}
 	n += snprintf(buf + n, len - (size_t)n, " | checks %u episodes %u dumps %u/%u test dumps %u | pings %u busy %u | "
-	    "max overdue %llu ms | wdt bark %s, barks %u | watched", ss_checks, ss_episodes, ss_dumps, SS_MAX_DUMPS, ss_test_dumps,
-	    ss_pings, ss_pings_busy, ss_max_overdue_ms, ss_wdt ? "20 s" : "off", ss_barks);
+	    "cpu_det %d probes %u stalls %u | max overdue %llu ms | wdt bark %s, barks %u | watched",
+	    ss_checks, ss_episodes, ss_dumps, SS_MAX_DUMPS, ss_test_dumps,
+	    ss_pings, ss_pings_busy, sweet_stall_cpu, ss_cpu_probes, ss_cpu_stalls,
+	    ss_max_overdue_ms, ss_wdt ? "20 s" : "off", ss_barks);
 	for (unsigned id = 0; id < SWEET_STALL_N && n < (int)len - 40; id++) {
 		struct sweet_stall_hb *h = &sweet_stall_hb[id];
 		if (h->name != NULL && h->last != 0 && h->last <= now) {
