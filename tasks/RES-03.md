@@ -46,20 +46,47 @@ Recover the phone from fastboot, boot `main`, apply `state/redfin.toml`, complet
    - Check SDR video colours & chroma siting in Photos (`1080p`/`4K`) and Safari.
    - Check SDR UI / scrubber / Control Center brightness (`kern.sweet_edr`) while HDR video is playing.
 
-### Step 3 — `PWR-09` AP System Sleep Mode 2/3, drain, & incoming call/SMS wake (Live checks + Owner)
-1. **Automated post-reset checks (agent, with `kern.sweet_syssleep=1` inside bounded test windows):**
-   - Verify `e2af32e5` fix on Mode 2 (PSCI cluster sleep) and Mode 3 (AOSS) across 10+ sleep/wake cycles (`pa sleep`/`pa wake` + real `powerd` idle sleep) with `0` panics, `0` watchdog barks, all 8 CPUs, Wi-Fi `state 5`, cellular `link 2`, display/touch, `SEN-05` `tsync`/`nm=0`, and `< 1–2 s` clock drift.
-   - Measure screen-off drain (`tools-claude/pwr-drain.sh` / `kern.sweet_chg_state`) vs PWR-03's `282 mA` baseline (and check AOSS/CXSD/AOSD residency).
-2. **Owner hands-on wake test:**
-   - With `kern.sweet_syssleep=1`, let the phone enter screen-off idle sleep.
-   - Place **1 incoming phone call** and send **1 SMS** from another phone; confirm the Pixel 5 wakes promptly, rings, and receives the SMS cleanly.
-   - *(Optional)* Unplugged 30–60 min screen-off drain run.
-3. Once Step 3 passes, flip `kern.sweet_syssleep` default `0 -> 1` on `main`.
+### Step 3 — `PWR-09`/`PWR-11` AP system sleep: owner interaction tests (Live checks + Owner)
+
+**Already verified by agents (2026-12-10, no owner action needed):**
+- Mode 2 (PSCI cluster) on rtr-0058: 57 sleeps, 162 cluster power-downs resumed, 0 PSCI errors (fix `e2af32e5`).
+- Mode 3 (AOSS) on rtr-0058/rtr-0059: 119+ sleeps, AOSS power-downs resumed, power-key wake from deep sleep, 0 panics,
+  0 watchdog barks, ~0 s clock drift.
+- PWR-11 (`4d28dda1`): relative alarm counts from sleep entry; no PSCI bounce on pending non-wake IRQs.
+- Calendar (powerd maintenance) wakes are **dark wakes**: the screen staying off is expected.
+
+**Setup (agent, before the owner session):** boot `main` (includes `4d28dda1`), check `pa snap --short` is `verified`
+and no `stuck cpu mask` in the netlog (intermittent boot wedge seen once on rtr-0058), then for each test window
+`pa sh 'sctl kern.sweet_syssleep 3'` (wake mask default `0x1f`); set it back to `0` at the end. Note each window with
+`pa note`.
+
+**Owner interaction tests (~15 min, phone needed; one line each in the Result log):**
+1. **Power-key wake:** screen off, wait ~1 min for idle sleep, one short power press. Expect screen on within ~1 s,
+   touch works, lock screen/Home usable. Repeat 3x.
+2. **Incoming call while asleep:** screen off, wait ~1 min, call the Pixel 5 from another phone. Expect it to ring
+   within a few seconds; answer, check audio both ways, hang up.
+3. **Incoming SMS while asleep:** screen off, wait ~1 min, send one SMS. Expect the notification sound/banner promptly
+   and the message intact in Messages.
+4. **Wi-Fi after wake:** after a wake, open a web page in Safari (Wi-Fi only, cellular data off). Expect it to load
+   without reconnecting manually.
+5. **Clock app alarm:** set an alarm 3 min ahead, screen off. Expect it to ring with the screen on at the right time
+   (a user alarm, unlike powerd's dark maintenance wakes).
+6. **Unplugged drain (optional, 30–60 min):** unplug USB, screen off, leave it. Agent compares `pa` battery/charge
+   data afterwards against PWR-03's 282 mA screen-off baseline (`tools-claude/pwr-drain.sh`).
+
+Agent checks after each test: `kern.sweet_syssleep_stats` (wake reason matches: `pwr`, `ipcc` for call/SMS, `alm`),
+`pa klog --count 'panic|WDT bark|stuck cpu mask'` = 0, all 8 CPUs busy-reporting, Wi-Fi `state 5`, cellular `link 2`.
+
+**Known, not owner-facing:** CacheDeleteExtension is killed (extension check-in timeout) at each sleep entry; deep sleep
+falls back to WFI while a non-wake interrupt is pending (drain follow-up if test 6 is poor).
+
+7. Once tests 1–3 pass, flip `kern.sweet_syssleep` default `0 -> 3` on `main` (tiny commit), or file a scoped
+   follow-up task for any failure.
 
 ## Done when
 
 - All three areas (`MED-08`, `GPU-26`, `PWR-09`) have recorded pass/fail verdicts in the Result log.
-- `kern.sweet_syssleep` default flipped to `1` (if Step 3 passes), or a scoped follow-up task filed for any failure.
+- `kern.sweet_syssleep` default flipped to `3` (if Step 3 tests 1–3 pass), or a scoped follow-up task filed for any failure.
 
 ## Stop and report if
 
