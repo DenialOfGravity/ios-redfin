@@ -49,3 +49,51 @@ From the 2026-12-06 kernel-completeness audit (`main` `82ba1b25`):
 
 ## Result log
 - 2026-12-10 01:58 KMV-09/pi [rtr-0024 (4D4FF9BA)]: starting Phase 1 research: VideoToolbox encoder slot / AppleAVE2-AVD and IOAudio2 ABI
+
+### Report: Phase 1 ABI Spec & Go/No-Go (2026-12-10)
+
+#### 1. VideoToolbox Encoder Slot & `AppleAVE2` / `AppleAVD` Evaluation
+
+- **Native VideoToolbox encoder plug-in slot (already wired in `MED-02`):**
+  - Disassembly of `_VTLoadVideoEncoders` (`0x194ccd114` in iOS 16.7 `VideoToolbox.framework`) confirms VideoToolbox natively probes `/System/Library/VideoEncoders/ExampleIPB.videoencoder` and invokes `ExampleIPBEncoderRegister()` — the exact symmetric counterpart to `/System/Library/VideoDecoders/ExampleIPB.videodecoder` (`ExampleIPBDecoderRegister` in `_VTLoadVideoDecoders`, `0x194cc7ea4`).
+  - `MED-02` (2026-12-09) already added `ExampleIPBEncoderRegister()` to `phone/video/vtvenc.c` and deployed `/System/Library/VideoEncoders/ExampleIPB.videoencoder` in `state/redfin.toml` (proven working in `nebulad` time-lapse).
+  - **Remaining cleanup in `phone/audio/inject_media.c`:** `register_venus_encoder()` (lines 1371–1388) still `dlopen()`s `/private/var/local/lib/vtvenc.dylib` directly inside `mediaserverd`. Furthermore, `venus_up()` (line 770) still checks `access("/private/var/run/venusd.sock", F_OK) == 0`, which became stale after `KMV-01` retired `venusd` into kernel `SweetVenus` — causing `venus_up()` to return `false` unless overridden and re-engaging the legacy 3 Mbps cap / compressor drop-gate / `avc1 -> hvc1` rewrite guards.
+- **`AppleAVE2` / `AppleAVD` IOKit replacement (NO-GO):**
+  - `H9.videoencoder` matches `IOServiceMatching("AppleAVE2Driver")` and communicates with `AppleAVE2UserClient` (`kAVEUserClientOpen`, `AppleAVEVA_DriverEncodeFrame`, etc.) using Apple H9-specific hardware frame/tile descriptors (`_S_AVE_FrameInfo`, userland SPS/PPS/slice assembly, coded buffer ring).
+  - `AVD.videodecoder` matches `IOServiceMatching("AppleAVD")` and sends Apple VXD/AVD hardware picture-header and DPB-map descriptors (`CreateHeaderBuffer`, `AppleAVDMapPixelBuffer`, `AVDFrameReceiver`).
+  - Translating proprietary Apple silicon hardware command streams back into standard H.264/HEVC elementary bitstreams for Qualcomm `SweetVenus` is high complexity and fragile, with zero functional benefit over the native `ExampleIPB.video{decoder,encoder}` plug-in slots that already work across all iOS processes.
+
+#### 2. Native Kernel `IOAudio2Device` ABI Spec (iOS 16.7 `CoreAudio.framework`)
+
+- **Discovery & `VirtualAudio.plugin` compatibility:**
+  - `CoreAudio.framework` inside `mediaserverd` natively runs `AMCP::IOAudio2::Driver` (`com.apple.iokit.IOAudio2`, matching `IOServiceMatching("IOAudio2Device")`) alongside `HALS_IOA2Device` / `HALS_IOA2UCDevice`.
+  - Apple's own `AppleEmbeddedAudio.kext` (verified in iOS 16.7 `kernelcache.release.iphone10.decompressed` and `d22ap.adt`) publishes `Hawking`, `Actuator`, `Baseband Voice`, `Codec`, etc. as `IOAudio2Device` services (`device UID` / `device name` properties). `VirtualAudio.plugin` consumes HAL devices uniformly regardless of whether they arrive from `IOAudio2` or an `AudioServerPlugIn` (`RedwoodAudio.driver`); no Apple-signed DSP/IOP contract blocks `IOAudio2` for `MED-06` speaker tuning or `TEL-04` call routing.
+  - Note: `SweetABP.cpp` already publishes a dummy `Baseband Voice` `IOService` (`kern.sweet_bbv_service`, patch 1092) solely to make `BasebandVoice.driver` stand down; a real `IOAudio2Device` named `Baseband Voice` replaces both that stand-down stub and the HAL device in `audio_plugin.c`.
+- **Required IORegistry properties on `IOAudio2Device`:**
+  - Device level: `"device UID"` (e.g. `"Speaker"`, `"Hawking"`, `"Codec"`, `"Actuator"`, `"Baseband Voice"`), `"device name"`, `"model UID"`, `"transport type"`, `"clock domain"`, `"sample rate"`, `"supported sample rates"` / `"sample rate range list"`, `"io buffer frame size"`, `"input streams"`, `"output streams"`, `"control list"`.
+  - Stream dict (`input streams` / `output streams`): `"stream ID"`, `"active"`, `"starting channel"`, `"terminal type"`, `"current format"`, `"supported formats"`, `"buffer mapping options"`.
+  - Control dict (`control list`): `"control ID"`, `"class ID"`, `"base class ID"`, scope/element, value/range/selector map (covers `Codec` output mute element 3 for Receiver/Speaker call-route switching and `Baseband Voice` `'bb2w'` data source).
+- **`IOAudio2DeviceUserClient` external methods (verified by disassembling `CoreAudio.framework`):**
+  - `sel 0` / `sel 1`: legacy `StartIO()` / `StopIO()`
+  - `sel 2`: `SetControlValue(inScalar: [controlID, value] -> outScalar: [actualValue])`
+  - `sel 3`: `PerformConfigChange(inStruct: IOAudio2Notification[32 B])`
+  - `sel 4`: `SetNominalSampleRate(inStruct: int64_t rate_fixed_32_32[8 B])` *(struct, not scalar)*
+  - `sel 5`: `SetStreamCurrentFormat(inScalar: [streamID], inStruct: IOAudio2StreamDescription[40 B, fixed 32.32 sampleRate])`
+  - `sel 6`: `SetStreamActive(inScalar: [streamID, bool active])`
+  - `sel 7`: `MoveDataExchangeBlockData(inScalar: [blockID, size, isWrite])`
+  - `sel 8`: `SetMultiControlValue(inStruct: [controlID, uint32_t vals[]] -> outStruct: [uint32_t actualVals[]])`
+  - `sel 9`: `MoveBlockControlData(inScalar: [controlID, offset, size])`
+  - `sel 10`: `StartIOWithFlags(inScalar: [uint64_t flags] -> outScalar: [uint64_t])`
+  - `sel 11`: `StopIOWithFlags(inScalar: [uint64_t flags] -> outScalar: [uint64_t])`
+- **Fast-path IO trap & shared memory:**
+  - **Trap 0 (`DoIO`):** `IOConnectTrap6(conn, 0, isInput, streamID, sampleTime_hi, sampleTime_lo, hostTime_hi, hostTime_lo)` — invoked by `AMCP::IOAudio2::Engine::begin_reading` (`isInput=1`) and `end_writing` (`isInput=0`).
+  - **`clientMemoryForType(type)`:**
+    - `type = 0`: `IOAudio2EngineStatus` (`>= 40 bytes`; `+0x00 = uint64_t sampleTime`, `+0x08 = uint64_t hostTime`, read atomically via `ldr q0` in `get_zero_time_stamp`).
+    - `type = 0x10000000 + streamID`: mapped stream ring buffer.
+  - **Notifications:** `IOConnectSetNotificationPort(conn, 0, port, ref)` delivers 32-byte `IOAudio2Notification` messages.
+
+#### 3. Phase 1 Go/No-Go Recommendation
+
+1. **Decouple `vtvenc.dylib` from `inject_media.c` -> GO (immediate, tiny win):** Remove `register_venus_encoder()` `dlopen` (relying on `MED-02`'s native `/System/Library/VideoEncoders/ExampleIPB.videoencoder`), fix stale `venus_up()` (`venusd.sock` -> `kern.sweet_venus_on`), and retire `/var/local/lib/vtvenc.dylib`.
+2. **Kernel `AppleAVE2` / `AppleAVD` replacing VT plug-ins -> NO-GO:** Proprietary Apple silicon hardware descriptors; native `ExampleIPB` slots are cleaner and already work.
+3. **Kernel `IOAudio2Device` retiring `phone/audio/audio_plugin.c` -> CONDITIONAL GO (~3–5 agent-days, opt-in `kern.sweet_ioaudio2`):** The `IOAudio2` ABI is compact and fully compatible with `VirtualAudio.plugin`, eliminates `/dev/redwood-{audio,haptic,mic,voice}` double-copies and 93 KB of HAL boilerplate, and preserves `MED-06` and `TEL-04`. Note that `RedwoodAudio.driver` still stays loaded in `mediaserverd` to host `inject_media.c` / `camera_device.c`, so prioritize `IOAudio2` behind higher-impact tasks (like `PWR-09`) unless owner explicitly greenlights Phase 2.
