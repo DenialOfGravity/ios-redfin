@@ -38,13 +38,15 @@ enum Request : uint32_t {
     kHakiosSurface = 0x7e,   // hakios's own (hakios.gpu.cpp surfaceBuffer): an IOSurface's memory as a buffer, by the surface's ID
     // (redfin ws-hm-ubwc) an IOSurface's UBWC layout, when the kernel made the surface compressed (HakiosSurfaceUbwc;
     // ENOENT for a linear surface, EINVAL from a transport that has no such request): asked after kHakiosSurface
-    kHakiosSurfaceUbwc = 0x7c,   // (0x7d is the NativeAdreno transport's kUserMemory, 0x7f hakios's "show")
+    kHakiosUserMemory = 0x7d,    // (GPU-25) NativeAdreno transport's zero-copy userptr BO import
+    kHakiosSurfaceUbwc = 0x7c,   // (0x7f hakios's "show")
     // (ws-hm-int6) the CPU is about to read or write an imported buffer (HANDLE) or every buffer over an IOSurface
     // (SURFACE, HANDLE 0): an invalidate the transport left pending (HM_FLUSH_AFTER=lazy) is done first (HakiosCpuAccess;
     // ENOENT when no such buffer is open here, EINVAL from a transport without the request: nothing pending there)
     kHakiosCpuAccess = 0x7b,
 };
 struct HakiosCpuAccess { uint32_t handle, surface; };
+struct HakiosUserMemory { uint64_t address, size; uint32_t handle, flags; };   // GPU-25: matches nativeadreno::UserMemory
 
 struct MsmTimespec { int64_t seconds, nanoseconds; };
 struct MsmParam { uint32_t pipe, param; uint64_t value; uint32_t len, pad; };
@@ -224,6 +226,8 @@ public:
     // (command.cpp: surfaceBuffer). nullptr with *error: ENOENT no such surface, ENOTSUP a surface around a program's
     // own memory, ENOMEM.
     std::unique_ptr<Bo> surfaceBo(uint32_t surfaceId, SurfaceInfo* info, int* error);
+    // (GPU-25) pin [address, address + size) of the caller's pages as a zero-copy GPU BO (kHakiosUserMemory)
+    std::unique_ptr<Bo> userMemoryBo(void* address, uint64_t size, uint32_t flags, int* error);
     // (redfin ws-hm-ubwc) the surface's UBWC layout (kHakiosSurfaceUbwc): 0 and *out when the kernel says it is compressed
     int surfaceUbwc(uint32_t surfaceId, HakiosSurfaceUbwc* out);
     // a Bo whose handle another Bo already owns (surfaceBo's second answer for a surface): its mapping undone, the

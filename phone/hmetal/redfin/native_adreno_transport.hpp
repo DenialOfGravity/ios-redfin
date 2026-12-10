@@ -38,6 +38,7 @@ std::unique_ptr<Transport> nativeAdrenoTransportOn(unsigned int connection, std:
 namespace nativeadreno {
 // The request upstream sends for a userptr buffer (hakios.gpu.cpp kHakiosUserMemory): the caller's own whole pages.
 constexpr uint32_t kUserMemory = 0x7d;
+constexpr uint32_t kUserMemoryReadOnly = 1u;   // GPU-25: read-only caller pages (e.g. mmap weights): dc cvac once at import, no per-submit dc civac
 struct UserMemory { uint64_t address, size; uint32_t handle, flags; };
 static_assert(sizeof(UserMemory) == 24, "hakios.gpu.cpp struct hakios_user_memory");
 

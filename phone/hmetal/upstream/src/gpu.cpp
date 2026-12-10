@@ -489,6 +489,22 @@ std::unique_ptr<Bo> Gpu::surfaceBo(uint32_t surfaceId, SurfaceInfo* out, int* er
     return bo;
 }
 
+std::unique_ptr<Bo> Gpu::userMemoryBo(void* address, uint64_t size, uint32_t flags, int* error) {
+    HakiosUserMemory u{uint64_t(uintptr_t(address)), size, 0, flags};
+    if ((*error = t_->call(kHakiosUserMemory, &u, sizeof(u))) != 0) {
+        return nullptr;
+    }
+    MsmGemInfo info{};
+    info.handle = u.handle;
+    info.info = kInfoGetIova;
+    if ((*error = t_->call(kGemInfo, &info, sizeof(info))) != 0) {
+        DrmGemClose c{u.handle, 0};
+        t_->call(kGemClose, &c, sizeof(c));
+        return nullptr;
+    }
+    return std::unique_ptr<Bo>(new Bo(*this, u.handle, size, info.value, t_->map(u.handle, size)));
+}
+
 int Gpu::surfaceUbwc(uint32_t surfaceId, HakiosSurfaceUbwc* out) {
     HakiosSurfaceUbwc u{};
     u.surface = surfaceId;
