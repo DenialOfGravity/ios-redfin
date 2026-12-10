@@ -44,7 +44,7 @@ namespace hakios::metal {
 bool hasCompiler() { return false; }
 CompileStats compileStats() { return CompileStats{}; }
 void setCompileBackground(bool) {}
-std::string stageCacheFileName(const void*, size_t, const FunctionConstants&, uint32_t, const KnownBuffer*, uint8_t) { return {}; }
+std::string stageCacheFileName(const void*, size_t, const FunctionConstants&, uint32_t, const KnownBuffer*, uint8_t, const YcbcrLowering*) { return {}; }
 const char* stageCacheKeyText() { return ""; }
 bool stageManifestRead(const std::string&, StageManifest*) { return false; }
 RewarmCounts stageCacheRewarm(int (*)(void*), void*) { return {}; }
@@ -53,12 +53,12 @@ bool compileManifestEntry(const void*, size_t, std::string* why, const FunctionC
     return false;
 }
 
-std::unique_ptr<CompiledKernel> compileAir(const void*, size_t, std::string* why, const FunctionConstants&, bool) {
+std::unique_ptr<CompiledKernel> compileAir(const void*, size_t, std::string* why, const FunctionConstants&, bool, const YcbcrLowering*) {
     *why = "no compiler in this build: it is linked in with MESA_BUILD= (tools/compiler.mk), and was not";
     return nullptr;
 }
 
-std::unique_ptr<CompiledStage> compileStage(const void*, size_t, std::string* why, const FunctionConstants&, uint32_t, const KnownBuffer*, uint8_t) {
+std::unique_ptr<CompiledStage> compileStage(const void*, size_t, std::string* why, const FunctionConstants&, uint32_t, const KnownBuffer*, uint8_t, const YcbcrLowering*) {
     *why = "no compiler in this build: it is linked in with MESA_BUILD= (tools/compiler.mk), and was not";
     return nullptr;
 }
@@ -2081,8 +2081,150 @@ std::string noCompilerText() {
 }  // namespace
 
 namespace {
+
+// (GPU-26) Per-texture native in-place YCbCr lowering (modelled on Mesa nir_lower_tex external-YUV):
+//   - kYcbcr500 (FMT6_R8_G8B8_2PLANE_420_UNORM): TP returns (Y, Cb, Cr, 1); emit BT.601/709/2020 video/full-range
+//     YUV->RGB 3x3 matrix + clamp [0, 1] in FP32 and cast back to the sample instruction's bit size.
+//   - kYcbcrP010Raw (format 543): plane 0 R16Unorm at slot i + cloned sample of plane 1 RG16Unorm at auxSlot
+//     (with coord * 0.5 for unnormalized samplers or coord >> 1 for txf), returning (Cr, Y, Cb, 1.0).
+//   - kYcbcrP010Rgb (format 505): plane 0 R16Unorm + plane 1 RG16Unorm + 10-bit P010 YUV->RGB matrix + clamp [0, 1].
+bool lowerYcbcrTex(Translation& t, const YcbcrLowering& yc, std::string* why) {
+    if (!yc.any()) return true;
+    nir_shader* nir = t.nir;
+    auto isSamplerUnnorm = [&](unsigned sampIdx) -> bool {
+        for (unsigned i = 0; i < t.info.num_resources; i++) {
+            const air_resource& r = t.info.resources[i];
+            if (r.kind == AIR_RESOURCE_SAMPLER && r.inline_sampler && r.index == sampIdx) {
+                return r.sampler.pixel_coord;
+            }
+        }
+        return sampIdx < 16 && ((yc.unnormSamplers >> sampIdx) & 1u) != 0;
+    };
+    bool progress = false;
+    nir_foreach_function_impl(impl, nir) {
+        std::vector<nir_tex_instr*> targets;
+        nir_foreach_block(block, impl) {
+            nir_foreach_instr(instr, block) {
+                if (instr->type != nir_instr_type_tex) continue;
+                nir_tex_instr* tex = nir_instr_as_tex(instr);
+                if (tex->op != nir_texop_tex && tex->op != nir_texop_txb && tex->op != nir_texop_txl &&
+                    tex->op != nir_texop_txd && tex->op != nir_texop_txf) {
+                    continue;
+                }
+                if (tex->texture_index >= kMaxTextureSlots) continue;
+                if (yc.slots[tex->texture_index].mode == kYcbcrNone) continue;
+                targets.push_back(tex);
+            }
+        }
+        if (targets.empty()) continue;
+        nir_builder b = nir_builder_create(impl);
+        for (nir_tex_instr* tex : targets) {
+            const YcbcrSlot& slot = yc.slots[tex->texture_index];
+            if (tex->sampler_dim != GLSL_SAMPLER_DIM_2D || tex->is_array) {
+                return refuse(why, std::string(t.name()) + ": YCbCr lowering on texture " + std::to_string(tex->texture_index) +
+                                       " requires a 2D non-array texture");
+            }
+            if (nir_alu_type_get_base_type(tex->dest_type) != nir_type_float || tex->def.num_components < 3) {
+                return refuse(why, std::string(t.name()) + ": YCbCr lowering on texture " + std::to_string(tex->texture_index) +
+                                       " requires a float3/float4 sample");
+            }
+            const unsigned origBits = tex->def.bit_size;
+            const unsigned origComps = tex->def.num_components;
+            b.cursor = nir_after_instr(&tex->instr);
+
+            auto emitYuvToRgb = [&](nir_def* yIn, nir_def* cbIn, nir_def* crIn, bool p010) -> nir_def* {
+                nir_def* y = origBits == 32 ? yIn : nir_f2f32(&b, yIn);
+                nir_def* cb = origBits == 32 ? cbIn : nir_f2f32(&b, cbIn);
+                nir_def* cr = origBits == 32 ? crIn : nir_f2f32(&b, crIn);
+                const double kr = slot.matrix == 3 ? 0.2627 : slot.matrix == 2 ? 0.2126 : 0.299;
+                const double kb = slot.matrix == 3 ? 0.0593 : slot.matrix == 2 ? 0.0722 : 0.114;
+                const double kg = 1.0 - kr - kb;
+                // 8-bit NV12: video Y [16..235]/255, C [16..240]/255 centered 128/255; full [0..255]/255
+                // 10-bit P010 (MSB-aligned in UNORM16): video Y [4096..60160]/65535, C [4096..61440]/65535 centered 32768/65535
+                const double ys = p010 ? (slot.full ? 65535.0 / 65472.0 : 65535.0 / 56064.0)
+                                       : (slot.full ? 1.0 : 255.0 / 219.0);
+                const double cs = p010 ? (slot.full ? 65535.0 / 65472.0 : 65535.0 / 57344.0)
+                                       : (slot.full ? 1.0 : 255.0 / 224.0);
+                const double y0 = p010 ? (slot.full ? 0.0 : 4096.0 / 65535.0)
+                                       : (slot.full ? 0.0 : 16.0 / 255.0);
+                const double c0 = p010 ? (32768.0 / 65535.0) : (128.0 / 255.0);
+                const float ky = float(ys);
+                const float crR = float(2.0 * (1.0 - kr) * cs);
+                const float cbG = float(-2.0 * (1.0 - kb) * kb / kg * cs);
+                const float crG = float(-2.0 * (1.0 - kr) * kr / kg * cs);
+                const float cbB = float(2.0 * (1.0 - kb) * cs);
+                const float offR = float(-ys * y0 - crR * c0);
+                const float offG = float(-ys * y0 - cbG * c0 - crG * c0);
+                const float offB = float(-ys * y0 - cbB * c0);
+
+                nir_def* r = nir_fsat(&b, nir_ffma_imm1(&b, cr, crR, nir_ffma_imm12(&b, y, ky, offR)));
+                nir_def* g = nir_fsat(&b, nir_ffma_imm1(&b, cr, crG, nir_ffma_imm1(&b, cb, cbG, nir_ffma_imm12(&b, y, ky, offG))));
+                nir_def* bl = nir_fsat(&b, nir_ffma_imm1(&b, cb, cbB, nir_ffma_imm12(&b, y, ky, offB)));
+                nir_def* rgb = origComps == 3 ? nir_vec3(&b, r, g, bl) : nir_vec4(&b, r, g, bl, nir_imm_float(&b, 1.0f));
+                return origBits == 32 ? rgb : nir_f2fN(&b, rgb, origBits);
+            };
+
+            if (slot.mode == kYcbcr500) {
+                nir_def* raw = &tex->def;
+                nir_def* out = emitYuvToRgb(nir_channel(&b, raw, 0), nir_channel(&b, raw, 1), nir_channel(&b, raw, 2), false);
+                nir_def_rewrite_uses_after(&tex->def, out, out->parent_instr);
+                progress = true;
+            } else if (slot.mode == kYcbcrP010Raw || slot.mode == kYcbcrP010Rgb) {
+                if (slot.auxSlot >= kMaxTextureSlots || slot.auxSlot == tex->texture_index) {
+                    return refuse(why, std::string(t.name()) + ": invalid P010 chroma auxSlot " + std::to_string(slot.auxSlot));
+                }
+                const bool isTxf = (tex->op == nir_texop_txf);
+                const bool isUnnorm = !isTxf && isSamplerUnnorm(tex->sampler_index);
+                nir_tex_instr* ctex = nir_tex_instr_create(nir, tex->num_srcs);
+                ctex->op = tex->op;
+                ctex->sampler_dim = tex->sampler_dim;
+                ctex->is_array = tex->is_array;
+                ctex->is_shadow = tex->is_shadow;
+                ctex->is_new_style_shadow = tex->is_new_style_shadow;
+                ctex->is_sparse = tex->is_sparse;
+                ctex->dest_type = tex->dest_type;
+                ctex->coord_components = tex->coord_components;
+                ctex->texture_index = slot.auxSlot;
+                ctex->sampler_index = tex->sampler_index;
+                for (unsigned s = 0; s < tex->num_srcs; s++) {
+                    nir_def* src = tex->src[s].src.ssa;
+                    if (tex->src[s].src_type == nir_tex_src_coord) {
+                        if (isTxf) {
+                            src = nir_ushr_imm(&b, src, 1);
+                        } else if (isUnnorm) {
+                            src = nir_fmul_imm(&b, src, 0.5);
+                        }
+                    } else if (isUnnorm && (tex->src[s].src_type == nir_tex_src_ddx || tex->src[s].src_type == nir_tex_src_ddy)) {
+                        src = nir_fmul_imm(&b, src, 0.5);
+                    }
+                    ctex->src[s] = nir_tex_src_for_ssa(tex->src[s].src_type, src);
+                }
+                nir_def_init(&ctex->instr, &ctex->def, origComps, origBits);
+                nir_builder_instr_insert(&b, &ctex->instr);
+                nir_def* y = nir_channel(&b, &tex->def, 0);
+                nir_def* cb = nir_channel(&b, &ctex->def, 0);
+                nir_def* cr = nir_channel(&b, &ctex->def, 1);
+                nir_def* out = nullptr;
+                if (slot.mode == kYcbcrP010Raw) {
+                    nir_def* one = nir_imm_floatN_t(&b, 1.0, origBits);
+                    out = origComps == 3 ? nir_vec3(&b, cr, y, cb) : nir_vec4(&b, cr, y, cb, one);
+                } else {
+                    out = emitYuvToRgb(y, cb, cr, true);
+                }
+                nir_def_rewrite_uses_after(&tex->def, out, out->parent_instr);
+                progress = true;
+            }
+        }
+        nir_metadata_preserve(impl, nir_metadata_control_flow);
+    }
+    if (progress) {
+        nir_shader_gather_info(nir, nir_shader_get_entrypoint(nir));
+    }
+    return true;
+}
+
 // (redfin hm-int3) one compile of a kernel, no cache; the caller holds the compiler (compileAirFresh's CompileTurn)
-std::unique_ptr<CompiledKernel> compileAirOnce(const void* bitcode, size_t size, std::string* why, const FunctionConstants& constants, bool nonUniform = false) {
+std::unique_ptr<CompiledKernel> compileAirOnce(const void* bitcode, size_t size, std::string* why, const FunctionConstants& constants, bool nonUniform = false, const YcbcrLowering* ycbcr = nullptr) {
     if (theCompiler() == nullptr) {
         refuse(why, noCompilerText());
         return nullptr;
@@ -2094,6 +2236,8 @@ std::unique_ptr<CompiledKernel> compileAirOnce(const void* bitcode, size_t size,
                         " is not a compute kernel; a vertex or fragment function goes through compileStage");
         return nullptr;
     }
+    // (GPU-26) Per-texture native YCbCr lowering before walkTextures so aux P010 chroma slots are registered
+    if (ycbcr != nullptr && !lowerYcbcrTex(t, *ycbcr, why)) return nullptr;
     // the textures, images and samplers as the instructions address them, before any lowering touches them
     auto out = std::make_unique<CompiledKernel>();
     uint32_t highestSampler = 0;
@@ -2113,7 +2257,7 @@ std::unique_ptr<CompiledKernel> compileAirOnce(const void* bitcode, size_t size,
 
 namespace {
 std::unique_ptr<CompiledStage> compileStageOnce(const void* bitcode, size_t size, std::string* why, const FunctionConstants& constants, uint32_t iboBase,
-                                                const KnownBuffer* known, uint8_t rotation = 0);
+                                                const KnownBuffer* known, uint8_t rotation = 0, const YcbcrLowering* ycbcr = nullptr);
 }  // namespace
 
 // A stage compiled as turnip compiles it, unless that spills: ir3's preamble pass hoists what is uniform into a
@@ -2171,7 +2315,7 @@ constexpr uint32_t kCacheMagic = 0x53434d48;   // "HMCS"
 // bundle swap no longer empties it. A forgotten bump is what HM_CACHE_VERIFY=N is for. HM_CACHE_KEY=build: the old
 // key, the hash of this file, the headers and the Mesa archives (HAKIOS_METAL_CACHE_BUILD), empty after any core change.
 #ifndef HAKIOS_METAL_CACHE_FORMAT
-#define HAKIOS_METAL_CACHE_FORMAT 6   // 2: hm-int3; 3: hm-int4; 4: GPU-18 (dense UBO compaction); 5: DSP-14 (KernelTexture::lutBuffer + GammaLUTs TP R16Uint lowering); 6: GPU-21 (FS varyingNames for by-name [[user(...)]]/generated(...) linkage)
+#define HAKIOS_METAL_CACHE_FORMAT 7   // 2: hm-int3; 3: hm-int4; 4: GPU-18 (dense UBO compaction); 5: DSP-14 (KernelTexture::lutBuffer + GammaLUTs TP R16Uint lowering); 6: GPU-21 (FS varyingNames for by-name [[user(...)]]/generated(...) linkage); 7: GPU-26 (native in-place YCbCr format 500 + P010 NIR lowering)
 #endif
 #ifndef HAKIOS_METAL_MESA_ID
 #define HAKIOS_METAL_MESA_ID "unknown-mesa"
@@ -2212,7 +2356,7 @@ struct Hash128 {
 // The file name of a stage in the cache (no directory), "" when no cache is configured: the writable directory
 // HAKIOS_METAL_CACHE, and the read-only ones HAKIOS_METAL_CACHE_SEED (':' between them) -- stages compiled on an
 // earlier boot and put into the system image, looked in after the writable one and never written.
-std::string stageCacheName(const void* bitcode, size_t size, const FunctionConstants& constants, uint32_t iboBase, const KnownBuffer* known, uint8_t rotation = 0) {
+std::string stageCacheName(const void* bitcode, size_t size, const FunctionConstants& constants, uint32_t iboBase, const KnownBuffer* known, uint8_t rotation = 0, const YcbcrLowering* ycbcr = nullptr) {
     const char* dir = getenv("HAKIOS_METAL_CACHE");
     const char* seed = getenv("HAKIOS_METAL_CACHE_SEED");
     if ((dir == nullptr || dir[0] == 0) && (seed == nullptr || seed[0] == 0)) return {};
@@ -2245,6 +2389,12 @@ std::string stageCacheName(const void* bitcode, size_t size, const FunctionConst
         static const char kRotTag[] = "rot2";
         h.mix(kRotTag, sizeof(kRotTag));
         h.mix(&rotation, 1);
+    }
+    if (ycbcr != nullptr && ycbcr->any()) {
+        static const char kYcTag[] = "yc1";
+        h.mix(kYcTag, sizeof(kYcTag));
+        h.mix(ycbcr->slots, sizeof(ycbcr->slots));
+        h.mix(&ycbcr->unnormSamplers, sizeof(ycbcr->unnormSamplers));
     }
     return "/" + h.hex() + ".stage";
 }
@@ -2552,9 +2702,9 @@ void stageManifestSave(const std::string& name, const void* bitcode, size_t size
 }  // namespace
 
 // (redfin hm-cache) for bench/hm-seed: the name a stage is filed under, "" without a cache configured
-std::string stageCacheFileName(const void* bitcode, size_t size, const FunctionConstants& constants, uint32_t iboBase, const KnownBuffer* known, uint8_t rotation) {
+std::string stageCacheFileName(const void* bitcode, size_t size, const FunctionConstants& constants, uint32_t iboBase, const KnownBuffer* known, uint8_t rotation, const YcbcrLowering* ycbcr) {
     cacheWritesDrain();   // (redfin hm-int5) HM_CACHE_WRITE_ASYNC
-    return stageCacheName(bitcode, size, constants, iboBase, known, rotation);
+    return stageCacheName(bitcode, size, constants, iboBase, known, rotation, ycbcr);
 }
 const char* stageCacheKeyText() { return cacheKeyText(); }
 
@@ -2655,20 +2805,21 @@ unsigned verifyEvery() {
 }
 std::atomic<unsigned> gVerifyHits{0}, gVerifyChecked{0}, gVerifyStale{0};
 std::unique_ptr<CompiledStage> compileStageFresh(const void* bitcode, size_t size, std::string* why, const FunctionConstants& constants,
-                                                 uint32_t iboBase, const KnownBuffer* known, uint8_t rotation = 0);
+                                                 uint32_t iboBase, const KnownBuffer* known, uint8_t rotation = 0, const YcbcrLowering* ycbcr = nullptr);
 void verifyLater(const std::string& name, const std::string& where, const CompiledStage& cached, const void* bitcode, size_t size,
-                 const FunctionConstants& constants, uint32_t iboBase, const KnownBuffer* known, uint8_t rotation = 0) {
+                 const FunctionConstants& constants, uint32_t iboBase, const KnownBuffer* known, uint8_t rotation = 0, const YcbcrLowering* ycbcr = nullptr) {
     const unsigned every = verifyEvery();
     if (every == 0 || gVerifyHits.fetch_add(1) % every != 0) return;
     auto bc = std::make_shared<std::string>(static_cast<const char*>(bitcode), size);
     auto kb = known != nullptr ? std::make_shared<KnownBuffer>(*known) : nullptr;
+    auto yc = (ycbcr != nullptr && ycbcr->any()) ? std::make_shared<YcbcrLowering>(*ycbcr) : nullptr;
     auto digest = std::make_shared<std::string>(stageCacheDigest(cached));
     const uint32_t words = uint32_t(cached.words.size());
     const std::string writable = stageCacheWritable(name);
     runDetached([=] {
         tBackground = true;
         std::string why;
-        std::unique_ptr<CompiledStage> fresh = compileStageFresh(bc->data(), bc->size(), &why, constants, iboBase, kb.get(), rotation);
+        std::unique_ptr<CompiledStage> fresh = compileStageFresh(bc->data(), bc->size(), &why, constants, iboBase, kb.get(), rotation, yc.get());
         const unsigned checked = gVerifyChecked.fetch_add(1) + 1;
         if (fresh == nullptr) {
             render::notify("hm-cache: verify " + name.substr(1) + " (" + where + "): compiles no more: " + why);
@@ -3023,8 +3174,8 @@ int knownControlMask(const void* bitcode, size_t size, const FunctionConstants& 
 }
 
 std::unique_ptr<CompiledStage> compileStageImpl(const void* bitcode, size_t size, std::string* why, const FunctionConstants& constants, uint32_t iboBase,
-                                               const KnownBuffer* known, uint8_t rotation = 0) {   // (ws-hm-perf: compileStage below)
-    const std::string name = stageCacheName(bitcode, size, constants, iboBase, known, rotation);
+                                               const KnownBuffer* known, uint8_t rotation = 0, const YcbcrLowering* ycbcr = nullptr) {   // (ws-hm-perf: compileStage below)
+    const std::string name = stageCacheName(bitcode, size, constants, iboBase, known, rotation, ycbcr);
     // the memo's key: the cache's name, or (no cache configured) the same hash made here
     std::string memoKey = name;
     if (memoKey.empty() && memoOn()) {
@@ -3056,13 +3207,19 @@ std::unique_ptr<CompiledStage> compileStageImpl(const void* bitcode, size_t size
             h.mix(kRotTag, sizeof(kRotTag));
             h.mix(&rotation, 1);
         }
+        if (ycbcr != nullptr && ycbcr->any()) {
+            static const char kYcTag[] = "yc1";
+            h.mix(kYcTag, sizeof(kYcTag));
+            h.mix(ycbcr->slots, sizeof(ycbcr->slots));
+            h.mix(&ycbcr->unnormSamplers, sizeof(ycbcr->unnormSamplers));
+        }
         memoKey = "/" + h.hex();
     }
     if (std::unique_ptr<CompiledStage> s = memoFind(memoKey)) {
         tStats.hits++;
         tStats.memoHits++;
         totalsAdd(6, 1);   // (redfin hm-trace)
-        verifyLater(name, "memo", *s, bitcode, size, constants, iboBase, known, rotation);
+        verifyLater(name, "memo", *s, bitcode, size, constants, iboBase, known, rotation, ycbcr);
         return s;
     }
     const std::string cached = stageCacheWritable(name);
@@ -3075,7 +3232,7 @@ std::unique_ptr<CompiledStage> compileStageImpl(const void* bitcode, size_t size
             totalsAdd(2, 1), totalsAdd(3, uint64_t(d));
             if (hakios::trace::on()) hakios::trace::event("stage-disk", s->name + " " + traceStageName(name), trT0, d, blob.size());
             memoKeep(memoKey, std::move(blob));
-            verifyLater(name, "cache", *s, bitcode, size, constants, iboBase, known, rotation);
+            verifyLater(name, "cache", *s, bitcode, size, constants, iboBase, known, rotation, ycbcr);
             return s;
         }
     }
@@ -3094,12 +3251,12 @@ std::unique_ptr<CompiledStage> compileStageImpl(const void* bitcode, size_t size
                 totalsAdd(4, 1), totalsAdd(5, uint64_t(d));
                 if (hakios::trace::on()) hakios::trace::event("stage-seed", s->name + " " + traceStageName(name), trT0, d, blob.size());
                 memoKeep(memoKey, std::move(blob));
-                verifyLater(name, "seed " + dir, *s, bitcode, size, constants, iboBase, known, rotation);
+                verifyLater(name, "seed " + dir, *s, bitcode, size, constants, iboBase, known, rotation, ycbcr);
                 return s;
             }
         }
     }
-    std::unique_ptr<CompiledStage> chosen = compileStageFresh(bitcode, size, why, constants, iboBase, known, rotation);
+    std::unique_ptr<CompiledStage> chosen = compileStageFresh(bitcode, size, why, constants, iboBase, known, rotation, ycbcr);
     {   // (redfin hm-trace)
         const int64_t d = hakios::trace::nowNs() - trT0;
         totalsAdd(0, 1), totalsAdd(1, uint64_t(d));
@@ -3112,13 +3269,14 @@ std::unique_ptr<CompiledStage> compileStageImpl(const void* bitcode, size_t size
     if (chosen != nullptr && !cached.empty()) totalsAdd(11, 1);
     if (chosen != nullptr) {
         std::string blob = stageCacheBlob(*chosen);
+        const bool saveManifest = (rotation == 0) && (ycbcr == nullptr || !ycbcr->any());
         if (!cached.empty() && known != nullptr && cacheWriteAsyncOn()) {   // (redfin hm-int5) after returning
             auto bc = std::make_shared<std::string>(static_cast<const char*>(bitcode), size);
             auto kb = std::make_shared<KnownBuffer>(*known);
-            cacheWriteLater([cached, blob, name, bc, constants, iboBase, kb] {
-                if (writeFileAtomically(cached, blob)) stageManifestSave(name, bc->data(), bc->size(), constants, iboBase, kb.get());
+            cacheWriteLater([cached, blob, name, bc, constants, iboBase, kb, saveManifest] {
+                if (writeFileAtomically(cached, blob) && saveManifest) stageManifestSave(name, bc->data(), bc->size(), constants, iboBase, kb.get());
             });
-        } else if (!cached.empty() && writeFileAtomically(cached, blob)) {
+        } else if (!cached.empty() && writeFileAtomically(cached, blob) && saveManifest) {
             stageManifestSave(name, bitcode, size, constants, iboBase, known);
         }
         memoKeep(memoKey, std::move(blob));
@@ -3241,10 +3399,10 @@ std::unique_ptr<CompiledKernel> kernelMemoFind(const std::string& key) {
     return kernelCacheParse(*blob);
 }
 // a compile, no cache, counted as compileStageFresh counts one
-std::unique_ptr<CompiledKernel> compileAirFresh(const void* bitcode, size_t size, std::string* why, const FunctionConstants& constants, bool nonUniform = false) {
+std::unique_ptr<CompiledKernel> compileAirFresh(const void* bitcode, size_t size, std::string* why, const FunctionConstants& constants, bool nonUniform = false, const YcbcrLowering* ycbcr = nullptr) {
     CompileTurn turn;
     const uint64_t began = nowNs(), cpu0 = threadCpuNs();
-    std::unique_ptr<CompiledKernel> k = compileAirOnce(bitcode, size, why, constants, nonUniform);
+    std::unique_ptr<CompiledKernel> k = compileAirOnce(bitcode, size, why, constants, nonUniform, ycbcr);
     tStats.compileNs += nowNs() - began;
     tStats.cpuNs += threadCpuNs() - cpu0;
     tStats.misses++;
@@ -3252,10 +3410,11 @@ std::unique_ptr<CompiledKernel> compileAirFresh(const void* bitcode, size_t size
 }
 // HM_CACHE_VERIFY for a kernel read from the memo, the cache or a seed (verifyLater's counters and words)
 void verifyKernelLater(const std::string& name, const std::string& where, const CompiledKernel& cached, const void* bitcode, size_t size,
-                       const FunctionConstants& constants, bool nonUniform = false) {
+                       const FunctionConstants& constants, bool nonUniform = false, const YcbcrLowering* ycbcr = nullptr) {
     const unsigned every = verifyEvery();
     if (every == 0 || gVerifyHits.fetch_add(1) % every != 0) return;
     auto bc = std::make_shared<std::string>(static_cast<const char*>(bitcode), size);
+    auto yc = (ycbcr != nullptr && ycbcr->any()) ? std::make_shared<YcbcrLowering>(*ycbcr) : nullptr;
     auto digest = std::make_shared<std::string>(kernelCacheDigest(cached));
     const uint32_t words = uint32_t(cached.words.size());
     const std::string writable = stageCacheWritable(name);
@@ -3263,7 +3422,7 @@ void verifyKernelLater(const std::string& name, const std::string& where, const 
     runDetached([=] {
         tBackground = true;
         std::string why;
-        std::unique_ptr<CompiledKernel> fresh = compileAirFresh(bc->data(), bc->size(), &why, constants, nonUniform);
+        std::unique_ptr<CompiledKernel> fresh = compileAirFresh(bc->data(), bc->size(), &why, constants, nonUniform, yc.get());
         const unsigned checked = gVerifyChecked.fetch_add(1) + 1;
         if (fresh == nullptr) {
             render::notify("hm-cache: verify " + shown + " (" + where + ", kernel): compiles no more: " + why);
@@ -3286,9 +3445,9 @@ void verifyKernelLater(const std::string& name, const std::string& where, const 
 
 constexpr uint32_t kKernelNonUniformCacheTag = kKernelCacheTag - 1u;
 
-std::unique_ptr<CompiledKernel> compileAirImpl(const void* bitcode, size_t size, std::string* why, const FunctionConstants& constants, bool nonUniform = false) {   // (ws-hm-perf: compileAir below)
+std::unique_ptr<CompiledKernel> compileAirImpl(const void* bitcode, size_t size, std::string* why, const FunctionConstants& constants, bool nonUniform = false, const YcbcrLowering* ycbcr = nullptr) {   // (ws-hm-perf: compileAir below)
     const uint32_t cacheTag = nonUniform ? kKernelNonUniformCacheTag : kKernelCacheTag;
-    const std::string name = stageCacheName(bitcode, size, constants, cacheTag, nullptr);
+    const std::string name = stageCacheName(bitcode, size, constants, cacheTag, nullptr, 0, ycbcr);
     std::string memoKey = name;
     if (memoKey.empty() && memoOn()) {
         Hash128 h;
@@ -3299,13 +3458,19 @@ std::unique_ptr<CompiledKernel> compileAirImpl(const void* bitcode, size_t size,
             h.mix(&c.index, sizeof(c.index));
             h.mix(&c.bits, sizeof(c.bits));
         }
+        if (ycbcr != nullptr && ycbcr->any()) {
+            static const char kYcTag[] = "yc1";
+            h.mix(kYcTag, sizeof(kYcTag));
+            h.mix(ycbcr->slots, sizeof(ycbcr->slots));
+            h.mix(&ycbcr->unnormSamplers, sizeof(ycbcr->unnormSamplers));
+        }
         memoKey = "/" + h.hex() + ".kernel";
     }
     if (std::unique_ptr<CompiledKernel> k = kernelMemoFind(memoKey)) {
         tStats.hits++;
         tStats.memoHits++;
         totalsAdd(6, 1);   // (redfin hm-trace)
-        verifyKernelLater(name, "memo", *k, bitcode, size, constants, nonUniform);
+        verifyKernelLater(name, "memo", *k, bitcode, size, constants, nonUniform, ycbcr);
         return k;
     }
     const std::string cached = stageCacheWritable(name);
@@ -3318,7 +3483,7 @@ std::unique_ptr<CompiledKernel> compileAirImpl(const void* bitcode, size_t size,
             totalsAdd(2, 1), totalsAdd(3, uint64_t(d));
             if (hakios::trace::on()) hakios::trace::event("kernel-disk", k->name + " " + traceStageName(name), trT0, d, blob.size());
             memoKeep(memoKey, std::move(blob));
-            verifyKernelLater(name, "cache", *k, bitcode, size, constants, nonUniform);
+            verifyKernelLater(name, "cache", *k, bitcode, size, constants, nonUniform, ycbcr);
             return k;
         }
     }
@@ -3337,12 +3502,12 @@ std::unique_ptr<CompiledKernel> compileAirImpl(const void* bitcode, size_t size,
                 totalsAdd(4, 1), totalsAdd(5, uint64_t(d));
                 if (hakios::trace::on()) hakios::trace::event("kernel-seed", k->name + " " + traceStageName(name), trT0, d, blob.size());
                 memoKeep(memoKey, std::move(blob));
-                verifyKernelLater(name, "seed " + dir, *k, bitcode, size, constants, nonUniform);
+                verifyKernelLater(name, "seed " + dir, *k, bitcode, size, constants, nonUniform, ycbcr);
                 return k;
             }
         }
     }
-    std::unique_ptr<CompiledKernel> k = compileAirFresh(bitcode, size, why, constants, nonUniform);
+    std::unique_ptr<CompiledKernel> k = compileAirFresh(bitcode, size, why, constants, nonUniform, ycbcr);
     {   // (redfin hm-trace)
         const int64_t d = hakios::trace::nowNs() - trT0;
         totalsAdd(0, 1), totalsAdd(1, uint64_t(d));
@@ -3352,7 +3517,8 @@ std::unique_ptr<CompiledKernel> compileAirImpl(const void* bitcode, size_t size,
     }
     if (k != nullptr) {
         std::string blob = kernelCacheBlob(*k);
-        if (!cached.empty() && writeFileAtomically(cached, blob)) stageManifestSave(name, bitcode, size, constants, cacheTag, nullptr);
+        const bool saveManifest = (ycbcr == nullptr || !ycbcr->any());
+        if (!cached.empty() && writeFileAtomically(cached, blob) && saveManifest) stageManifestSave(name, bitcode, size, constants, cacheTag, nullptr);
         memoKeep(memoKey, std::move(blob));
     }
     return k;
@@ -3442,7 +3608,7 @@ RewarmCounts stageCacheRewarm(int (*busy)(void*), void* ctx) {
 namespace {
 // a compile, no cache: the preamble's second try as compileStage has always made it
 std::unique_ptr<CompiledStage> compileStageFresh(const void* bitcode, size_t size, std::string* why, const FunctionConstants& constants,
-                                                 uint32_t iboBase, const KnownBuffer* known, uint8_t rotation) {
+                                                 uint32_t iboBase, const KnownBuffer* known, uint8_t rotation, const YcbcrLowering* ycbcr) {
     CompileTurn turn;
     if (theCompiler() == nullptr) {
         refuse(why, noCompilerText());
@@ -3457,14 +3623,14 @@ std::unique_ptr<CompiledStage> compileStageFresh(const void* bitcode, size_t siz
             tStats.misses++;
         }
     } count{began, cpu0};
-    std::unique_ptr<CompiledStage> with = compileStageOnce(bitcode, size, why, constants, iboBase, known, rotation);
+    std::unique_ptr<CompiledStage> with = compileStageOnce(bitcode, size, why, constants, iboBase, known, rotation, ycbcr);
     std::unique_ptr<CompiledStage> chosen;
     if (with == nullptr || with->stage.k.pvtmemSize == 0 || !theCompiler()->has_preamble) {
         chosen = std::move(with);
     } else {
         theCompiler()->has_preamble = false;
         std::string whyNot;
-        std::unique_ptr<CompiledStage> without = compileStageOnce(bitcode, size, &whyNot, constants, iboBase, known, rotation);
+        std::unique_ptr<CompiledStage> without = compileStageOnce(bitcode, size, &whyNot, constants, iboBase, known, rotation, ycbcr);
         theCompiler()->has_preamble = true;
         chosen = without != nullptr && preferWithoutPreamble(with->stage.k, without->stage.k) ? std::move(without) : std::move(with);
     }
@@ -3477,7 +3643,7 @@ std::unique_ptr<CompiledStage> compileStageFresh(const void* bitcode, size_t siz
 
 namespace {
 std::unique_ptr<CompiledStage> compileStageOnce(const void* bitcode, size_t size, std::string* why, const FunctionConstants& constants, uint32_t iboBase,
-                                                const KnownBuffer* known, uint8_t rotation) {
+                                                const KnownBuffer* known, uint8_t rotation, const YcbcrLowering* ycbcr) {
     Translation t;
     if (!translate(bitcode, size, t, why, constants, known)) return nullptr;
     // the stage is the module's named metadata (air.vertex / air.fragment / air.kernel: air_to_nir.c module_stage)
@@ -3497,6 +3663,8 @@ std::unique_ptr<CompiledStage> compileStageOnce(const void* bitcode, size_t size
         refuse(why, name + " is a " + gl_shader_stage_name(t.nir->info.stage) + " shader: only vertex and fragment stages are compiled here");
         return nullptr;
     }
+    // (GPU-26) Per-texture native YCbCr lowering before walkTextures so aux P010 chroma slots are registered
+    if (ycbcr != nullptr && !lowerYcbcrTex(t, *ycbcr, why)) return nullptr;
     auto out = std::make_unique<CompiledStage>();
     // read off the NIR before any lowering touches it: the textures the instructions address and the outputs' classes
     uint32_t highestSampler = 0;
@@ -3807,18 +3975,18 @@ void perfShader(const std::string& name, const Kernel& k, const Ir3Stats& s, uin
 }  // namespace
 
 std::unique_ptr<CompiledStage> compileStage(const void* bitcode, size_t size, std::string* why, const FunctionConstants& constants, uint32_t iboBase,
-                                           const KnownBuffer* known, uint8_t rotation) {
-    if (!perf::on(perf::kShaders)) return compileStageImpl(bitcode, size, why, constants, iboBase, known, rotation);
+                                           const KnownBuffer* known, uint8_t rotation, const YcbcrLowering* ycbcr) {
+    if (!perf::on(perf::kShaders)) return compileStageImpl(bitcode, size, why, constants, iboBase, known, rotation, ycbcr);
     const int64_t t0 = hakios::trace::nowNs();
-    std::unique_ptr<CompiledStage> s = compileStageImpl(bitcode, size, why, constants, iboBase, known, rotation);
+    std::unique_ptr<CompiledStage> s = compileStageImpl(bitcode, size, why, constants, iboBase, known, rotation, ycbcr);
     if (s != nullptr) perfShader(s->name, s->stage.k, s->ir3, s->stage.kind == kStageFragment ? 1 : 0, hakios::trace::nowNs() - t0);
     return s;
 }
 
-std::unique_ptr<CompiledKernel> compileAir(const void* bitcode, size_t size, std::string* why, const FunctionConstants& constants, bool nonUniform) {
-    if (!perf::on(perf::kShaders)) return compileAirImpl(bitcode, size, why, constants, nonUniform);
+std::unique_ptr<CompiledKernel> compileAir(const void* bitcode, size_t size, std::string* why, const FunctionConstants& constants, bool nonUniform, const YcbcrLowering* ycbcr) {
+    if (!perf::on(perf::kShaders)) return compileAirImpl(bitcode, size, why, constants, nonUniform, ycbcr);
     const int64_t t0 = hakios::trace::nowNs();
-    std::unique_ptr<CompiledKernel> k = compileAirImpl(bitcode, size, why, constants, nonUniform);
+    std::unique_ptr<CompiledKernel> k = compileAirImpl(bitcode, size, why, constants, nonUniform, ycbcr);
     if (k != nullptr) perfShader(k->name, k->kernel, k->ir3, 2, hakios::trace::nowNs() - t0);
     return k;
 }

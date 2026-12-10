@@ -146,6 +146,41 @@ struct KnownBuffer {
     // non-control bytes (colours, opacities) remain dynamic UBO reads so one stage serves all animations
     std::vector<uint8_t> fold;
 };
+// (GPU-26) Per-texture native in-place YCbCr lowering (modelled on Mesa nir_lower_tex external-YUV):
+// format 500 (NV12 FMT6_R8_G8B8_2PLANE_420_UNORM) applies the YUV->RGB matrix at every sample site;
+// P010 (x420/xf20: format 543 raw or 505 RGB) reads R16Unorm luma at slot i + RG16Unorm chroma at auxSlot.
+enum YcbcrLowerMode : uint8_t {
+    kYcbcrNone = 0,
+    kYcbcr500 = 1,
+    kYcbcrP010Raw = 2,
+    kYcbcrP010Rgb = 3,
+};
+struct YcbcrSlot {
+    uint8_t mode = 0;      // YcbcrLowerMode
+    uint8_t matrix = 0;    // 1 BT.601, 2 BT.709, 3 BT.2020
+    uint8_t full = 0;      // 0 video range, 1 full range
+    uint8_t auxSlot = 0;   // chroma RG16Unorm slot for kYcbcrP010Raw / kYcbcrP010Rgb
+    bool operator==(const YcbcrSlot& o) const {
+        return mode == o.mode && matrix == o.matrix && full == o.full && auxSlot == o.auxSlot;
+    }
+};
+struct YcbcrLowering {
+    YcbcrSlot slots[kMaxTextureSlots]{};
+    uint16_t unnormSamplers = 0;   // bit s = 1 when API sampler s uses unnormalized pixel coords (P010 only)
+    bool any() const {
+        for (uint32_t i = 0; i < kMaxTextureSlots; i++) {
+            if (slots[i].mode != kYcbcrNone) return true;
+        }
+        return false;
+    }
+    bool operator==(const YcbcrLowering& o) const {
+        if (unnormSamplers != o.unnormSamplers) return false;
+        for (uint32_t i = 0; i < kMaxTextureSlots; i++) {
+            if (!(slots[i] == o.slots[i])) return false;
+        }
+        return true;
+    }
+};
 // (redfin hmv4) this thread's compiles: time waiting for the compiler, time compiling, stages read from the disk cache
 // (hits) and compiled (misses), since the thread began; and whether the thread is background (its compiles wait while a
 // foreground thread waits: compiler.cpp CompileTurn, HM_COMPILE_PRIO)
@@ -183,7 +218,8 @@ int knownControlMask(const void* bitcode, size_t size, const FunctionConstants& 
                      std::vector<uint8_t>* mask, std::string* why);
 void setCompileBackground(bool on);
 std::unique_ptr<CompiledStage> compileStage(const void* bitcode, size_t size, std::string* why, const FunctionConstants& constants = {},
-                                           uint32_t iboBase = 0, const KnownBuffer* known = nullptr, uint8_t rotation = 0);
+                                           uint32_t iboBase = 0, const KnownBuffer* known = nullptr, uint8_t rotation = 0,
+                                           const YcbcrLowering* ycbcr = nullptr);
 // compileStage's choice for a stage that spilled with ir3's preamble (WITH) and was compiled again without it (WITHOUT):
 // the one that spills less, then the one with fewer registers; WITH on a tie. (CoreAnimation's fixed_frag_lph_cpf: 48
 // registers and 512 bytes of spills with the preamble, 21 and none without; its draws 6.6 ms each so, 2.6 without.)
@@ -191,7 +227,7 @@ bool preferWithoutPreamble(const Kernel& with, const Kernel& without);
 // (redfin hm-cache) the file name (with its leading '/') a stage is filed under in the cache, "" when neither
 // HAKIOS_METAL_CACHE nor HAKIOS_METAL_CACHE_SEED is set; and the text the key starts from (HM_CACHE_KEY): bench/hm-seed
 std::string stageCacheFileName(const void* bitcode, size_t size, const FunctionConstants& constants = {}, uint32_t iboBase = 0,
-                               const KnownBuffer* known = nullptr, uint8_t rotation = 0);
+                               const KnownBuffer* known = nullptr, uint8_t rotation = 0, const YcbcrLowering* ycbcr = nullptr);
 const char* stageCacheKeyText();
 // (redfin hm-cache) what compileStage writes beside a stage it compiled into the writable cache (HM_CACHE_MANIFEST=1):
 // DIR/src/NAME.src, the bitcode in DIR/bc/BITCODE_NAME
@@ -226,6 +262,7 @@ std::unique_ptr<CompiledProgram> linkProgram(std::shared_ptr<CompiledStage> vs, 
 // One AIR module (the bitcode of one function, as metallib.hpp hands it out, or a .bc) compiled for this chip.
 // nullptr with *why: the front end's refusal, named by stage ("intrinsic: air.simd_sum not handled"), or ir3's, or
 // "not a compute kernel", or that no compiler is in this build.
-std::unique_ptr<CompiledKernel> compileAir(const void* bitcode, size_t size, std::string* why, const FunctionConstants& constants = {}, bool nonUniform = false);
+std::unique_ptr<CompiledKernel> compileAir(const void* bitcode, size_t size, std::string* why, const FunctionConstants& constants = {},
+                                           bool nonUniform = false, const YcbcrLowering* ycbcr = nullptr);
 
 }  // namespace hakios::metal

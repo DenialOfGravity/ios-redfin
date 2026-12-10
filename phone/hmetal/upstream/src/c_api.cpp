@@ -338,12 +338,18 @@ struct hakios_metal_library {
     std::vector<uint8_t> bytes;   // the library's own copy: MetalLibrary points into it
     MetalLibrary lib;
 };
+struct KernelYcVariant {
+    bool nonUniform = false;
+    YcbcrLowering yc;
+    std::shared_ptr<CompiledKernel> kernel;
+};
 struct hakios_metal_kernel {
     std::shared_ptr<CompiledKernel> kernel;       // uniform kernel (shared with every command buffer that dispatched it)
-    std::vector<uint8_t> bitcode;                 // (GPU-08) saved for lazy non-uniform variant compilation
+    std::vector<uint8_t> bitcode;                 // (GPU-08/GPU-26) saved for lazy non-uniform & YCbCr variant compilation
     FunctionConstants constants;
     std::mutex nuLock;
     std::shared_ptr<CompiledKernel> nonUniform;   // compiled lazily on first non-multiple dispatchThreads
+    std::vector<KernelYcVariant> ycVariants;      // (GPU-26) compiled lazily on first native YCbCr/P010 dispatch
 };
 struct hakios_metal_queue {
     std::shared_ptr<CommandQueue> queue;
@@ -479,11 +485,18 @@ struct ProgramRotCache {
     bool hasKnown = false;
     KnownBuffer known;
     uint32_t fsIboBase = 0;
+    struct YcVariant {
+        uint8_t rot = 0;
+        YcbcrLowering yc;
+        std::shared_ptr<CompiledProgram> prog;
+    };
     std::mutex lock;
     std::shared_ptr<CompiledProgram> rotated[3];
+    std::vector<YcVariant> ycVariants;
     void invalidate() {
         std::lock_guard<std::mutex> g(lock);
         for (auto& r : rotated) r.reset();
+        ycVariants.clear();
     }
 };
 struct hakios_metal_program {
@@ -1460,21 +1473,33 @@ hakios_metal_texture* hakios_metal_texture_new_ycbcr(hakios_metal_device* d, uns
                                                      unsigned lumaRow, uint64_t chromaOffset, unsigned chromaRow, unsigned matrix, int full, int planes) {
     Texture::Ycbcr yc;
     yc.matrix = uint8_t(matrix > 255 ? 0 : matrix);
-    yc.full = full != 0;
+    yc.full = (full & 1) != 0;
+    yc.chromaLoc = uint8_t((full >> 2) & 3);
     yc.planes = uint8_t(planes > 255 ? 0 : planes);
     yc.lumaOffset = lumaOffset;
     yc.lumaRow = lumaRow;
     yc.chromaOffset = chromaOffset;
     yc.chromaRow = chromaRow;
     std::string why;
-    // (GPU-23 part 2) RGB8_420_2P (540): the caller wants the planes as they are (R Cr, G Y, B Cb) and applies the matrix
-    // itself, so the TP reads them in place -- one R8_G8B8_2PLANE_420_UNORM texture over both planes (Y in x, Cb in y,
-    // Cr in z), viewed through the swizzle (blue, red, green, one) -- with no decode pass and no decoded copy. Planes the
-    // TP cannot take (pitches or starts off 64 bytes, a luma plane not at the surface's own rows) keep the decode path.
-    if (yc.planes == 1 && Texture::ycbcrTpMode() != 0) {
+    // (GPU-23 / GPU-26) Native in-place YCbCr sampling (default on; HM_YCBCR=decode or HM_YCBCR_TP=0 disables):
+    //   planes == 1 (540): FMT6_R8_G8B8_2PLANE_420_UNORM + swizzle (Cr, Y, Cb, 1)
+    //   planes == 0 (500): FMT6_R8_G8B8_2PLANE_420_UNORM + NIR YUV->RGB lowering
+    //   planes == 2/3 (P010 543/505): R16Unorm + RG16Unorm plane views + NIR lowering
+    if (Texture::ycbcrTpMode() != 0 && (yc.planes == 1 || (hasCompiler() && (yc.planes == 0 || yc.planes == 2 || yc.planes == 3)))) {
         std::string whyTp;
-        std::shared_ptr<Texture> v = Texture::wrapSurface540(*d->gpu, surfaceId, width, height, yc, &whyTp);
-        Texture::ycbcrTpCount(v != nullptr, &whyTp);
+        std::shared_ptr<Texture> v;
+        int kind = 540;
+        if (yc.planes == 1) {
+            v = Texture::wrapSurface540(*d->gpu, surfaceId, width, height, yc, &whyTp);
+            kind = 540;
+        } else if (yc.planes == 0) {
+            v = Texture::wrapSurface500(*d->gpu, surfaceId, width, height, yc, &whyTp);
+            kind = 500;
+        } else {
+            v = Texture::wrapSurfaceP010(*d->gpu, surfaceId, width, height, yc, &whyTp);
+            kind = yc.planes == 2 ? 543 : 505;
+        }
+        Texture::ycbcrTpCount(v != nullptr, &whyTp, kind);
         if (v != nullptr) {
             auto* r = new hakios_metal_texture;
             r->texture = std::move(v);
@@ -2166,9 +2191,92 @@ int hakios_metal_cb_generate_mipmaps(hakios_metal_cb* cb, hakios_metal_texture* 
 namespace {
 // the dispatches' shared half: the bindings from the C tables, the dispatch itself (DO), and what has to live until
 // the GPU is done with it
-int dispatchWith(hakios_metal_cb* cb, const std::shared_ptr<CompiledKernel>& ck, hakios_metal_buffer* const* buffers, const uint64_t* offsets, unsigned count,
+// (GPU-26) Inspect bound textures against K's sampled texture slots. If any bound texture requests native in-place
+// YCbCr lowering (format 500 or P010), fill *ycOut, bind any P010 chroma plane views into free texture slots on *b,
+// keep those views alive on *cb, and return true. Fast-path returns false in a few instructions when none are present.
+static bool prepareYcbcrBindings(const Kernel& k, Bindings* b, CommandBuffer* cb, YcbcrLowering* ycOut, std::string* why) {
+    const size_t limit = std::min<size_t>(b->textures.size(), std::min<size_t>(k.numTextureSlots, kMaxTextureSlots));
+    bool any = false;
+    for (size_t i = 0; i < limit; i++) {
+        const Texture* t = b->textures[i];
+        if (t != nullptr && t->ycbcrLowerMode() != kYcbcrNone && k.textures[i].kind == kTexSampled) {
+            any = true;
+            break;
+        }
+    }
+    if (!any) return false;
+    uint32_t usedMask = 0;
+    for (uint32_t i = 0; i < kMaxTextureSlots; i++) {
+        if (k.textures[i].kind != kTexNone) usedMask |= 1u << i;
+    }
+    YcbcrLowering yc{};
+    bool anyP010 = false;
+    for (size_t i = 0; i < limit; i++) {
+        const Texture* t = b->textures[i];
+        if (t == nullptr || t->ycbcrLowerMode() == kYcbcrNone || k.textures[i].kind != kTexSampled) continue;
+        YcbcrSlot& s = yc.slots[i];
+        s.mode = t->ycbcrLowerMode();
+        s.matrix = t->ycbcr().matrix;
+        s.full = t->ycbcr().full ? 1 : 0;
+        if (s.mode == kYcbcrP010Raw || s.mode == kYcbcrP010Rgb) {
+            anyP010 = true;
+            const std::shared_ptr<Texture>& chroma = t->p010Chroma();
+            if (chroma == nullptr) {
+                *why = "in-place P010 texture missing chroma plane view";
+                return false;
+            }
+            uint32_t aux = kMaxTextureSlots;
+            for (uint32_t c = k.numTextureSlots; c < kMaxTextureSlots; c++) {
+                if (((usedMask >> c) & 1u) == 0) { aux = c; break; }
+            }
+            if (aux >= kMaxTextureSlots) {
+                for (uint32_t c = 0; c < kMaxTextureSlots; c++) {
+                    if (((usedMask >> c) & 1u) == 0) { aux = c; break; }
+                }
+            }
+            if (aux >= kMaxTextureSlots) {
+                *why = "no spare texture slot (< 16) for in-place P010 chroma plane";
+                return false;
+            }
+            usedMask |= 1u << aux;
+            s.auxSlot = uint8_t(aux);
+            if (b->textures.size() <= aux) b->textures.resize(aux + 1, nullptr);
+            b->textures[aux] = chroma.get();
+            cb->keep(chroma->buffer());
+            cb->keepAlive(chroma);
+        }
+    }
+    if (anyP010) {
+        const size_t sLim = std::min<size_t>(b->samplers.size(), 16);
+        for (size_t s = 0; s < sLim; s++) {
+            if (b->samplers[s] != nullptr && (b->samplers[s]->words[1] & a6xx::A6XX_TEX_SAMP_1_UNNORM_COORDS) != 0) {
+                yc.unnormSamplers |= uint16_t(1u << s);
+            }
+        }
+    }
+    *ycOut = yc;
+    return true;
+}
+
+static std::shared_ptr<CompiledKernel> kernelForYcbcr(hakios_metal_kernel* k, bool nonUniform, const YcbcrLowering& yc, std::string* why) {
+    std::lock_guard<std::mutex> lg(k->nuLock);
+    for (const KernelYcVariant& v : k->ycVariants) {
+        if (v.nonUniform == nonUniform && v.yc == yc) return v.kernel;
+    }
+    if (k->bitcode.empty()) {
+        *why = "in-place YCbCr compute dispatch requires AIR bitcode";
+        return nullptr;
+    }
+    std::unique_ptr<CompiledKernel> compiled = compileAir(k->bitcode.data(), k->bitcode.size(), why, k->constants, nonUniform, &yc);
+    if (compiled == nullptr) return nullptr;
+    std::shared_ptr<CompiledKernel> out = std::move(compiled);
+    k->ycVariants.push_back(KernelYcVariant{nonUniform, yc, out});
+    return out;
+}
+
+int dispatchWith(hakios_metal_cb* cb, hakios_metal_kernel* hk, std::shared_ptr<CompiledKernel> ck, bool nonUniform, hakios_metal_buffer* const* buffers, const uint64_t* offsets, unsigned count,
                  hakios_metal_texture* const* textures, unsigned textureCount, hakios_metal_sampler* const* samplers, unsigned samplerCount,
-                 const std::function<bool(const Bindings&)>& dispatch) {
+                 const std::function<bool(const CompiledKernel&, const Bindings&)>& dispatch) {
     Bindings b;
     b.buffers.resize(count);
     for (unsigned i = 0; i < count; i++) {
@@ -2201,7 +2309,25 @@ int dispatchWith(hakios_metal_cb* cb, const std::shared_ptr<CompiledKernel>& ck,
         return -1;
     }
     for (auto& m : members) cb->cb->keepAlive(std::move(m));
-    if (!dispatch(b)) {
+    YcbcrLowering yc{};
+    std::string whyYc;
+    if (prepareYcbcrBindings(ck->kernel, &b, cb->cb.get(), &yc, &whyYc)) {
+        ck = kernelForYcbcr(hk, nonUniform, yc, &whyYc);
+        if (ck == nullptr) {
+            failed(whyYc);
+            cb->cb->refuse(whyYc);
+            return -1;
+        }
+        for (const auto& [index, sampler] : ck->inlineSamplers) {
+            if (b.samplers.size() <= index) b.samplers.resize(index + 1, nullptr);
+            b.samplers[index] = &sampler;
+        }
+    } else if (!whyYc.empty()) {
+        failed(whyYc);
+        cb->cb->refuse(whyYc);
+        return -1;
+    }
+    if (!dispatch(*ck, b)) {
         failed(cb->cb->error().empty() ? cb->cb->lastSkipped() : cb->cb->error());
         return -1;
     }
@@ -2230,8 +2356,8 @@ int hakios_metal_cb_dispatch2(hakios_metal_cb* cb, hakios_metal_kernel* k, const
                               hakios_metal_sampler* const* samplers, unsigned samplerCount) {
     syncAll(cb);
     const uint32_t g[3] = {groups[0], groups[1], groups[2]}, t[3] = {threads[0], threads[1], threads[2]};
-    return dispatchWith(cb, k->kernel, buffers, offsets, count, textures, textureCount, samplers, samplerCount,
-                        [&](const Bindings& b) { return cb->cb->dispatch(k->kernel->kernel, g, t, b); });
+    return dispatchWith(cb, k, k->kernel, false, buffers, offsets, count, textures, textureCount, samplers, samplerCount,
+                        [&](const CompiledKernel& active, const Bindings& b) { return cb->cb->dispatch(active.kernel, g, t, b); });
 }
 
 int hakios_metal_cb_dispatch_threads(hakios_metal_cb* cb, hakios_metal_kernel* k, const unsigned gridThreads[3], const unsigned threads[3],
@@ -2277,8 +2403,8 @@ int hakios_metal_cb_dispatch_threads(hakios_metal_cb* cb, hakios_metal_kernel* k
     opts.gridThreads[0] = gridThreads[0];
     opts.gridThreads[1] = gridThreads[1];
     opts.gridThreads[2] = gridThreads[2];
-    return dispatchWith(cb, nu, buffers, offsets, count, textures, textureCount, samplers, samplerCount,
-                        [&](const Bindings& b) { return cb->cb->dispatch(nu->kernel, g, t, b, nullptr, opts); });
+    return dispatchWith(cb, k, nu, true, buffers, offsets, count, textures, textureCount, samplers, samplerCount,
+                        [&](const CompiledKernel& active, const Bindings& b) { return cb->cb->dispatch(active.kernel, g, t, b, nullptr, opts); });
 }
 
 int hakios_metal_cb_dispatch_indirect(hakios_metal_cb* cb, hakios_metal_kernel* k, hakios_metal_buffer* args, uint64_t argsOffset, const unsigned threads[3],
@@ -2287,8 +2413,8 @@ int hakios_metal_cb_dispatch_indirect(hakios_metal_cb* cb, hakios_metal_kernel* 
                                       hakios_metal_sampler* const* samplers, unsigned samplerCount) {
     syncAll(cb);
     const uint32_t t[3] = {threads[0], threads[1], threads[2]};
-    const int r = dispatchWith(cb, k->kernel, buffers, offsets, count, textures, textureCount, samplers, samplerCount,
-                               [&](const Bindings& b) { return cb->cb->dispatchIndirect(k->kernel->kernel, *args->buffer, argsOffset, t, b); });
+    const int r = dispatchWith(cb, k, k->kernel, false, buffers, offsets, count, textures, textureCount, samplers, samplerCount,
+                               [&](const CompiledKernel& active, const Bindings& b) { return cb->cb->dispatchIndirect(active.kernel, *args->buffer, argsOffset, t, b); });
     if (r == 0) cb->cb->keep(args->buffer);   // the GPU reads the counts out of it as it runs
     return r;
 }
@@ -2717,6 +2843,45 @@ static std::shared_ptr<CompiledProgram> programForRotation(hakios_metal_program*
     return rc.rotated[rot - 1];
 }
 
+// (GPU-26) Return a lazily compiled/cached CompiledProgram with per-texture YCbCr NIR lowering (+ optional rotation).
+static std::shared_ptr<CompiledProgram> programForYcbcr(hakios_metal_program* p, uint8_t rot, const YcbcrLowering& yc, std::string* why) {
+    if (p == nullptr || !yc.any()) return programForRotation(p, rot, why);
+    if (p->rot == nullptr || p->rot->fsBitcode.empty()) {
+        *why = "in-place YCbCr draw requires fragment bitcode for shader lowering";
+        return nullptr;
+    }
+    ProgramRotCache& rc = *p->rot;
+    std::lock_guard<std::mutex> g(rc.lock);
+    for (const ProgramRotCache::YcVariant& v : rc.ycVariants) {
+        if (v.rot == rot && v.yc == yc) return v.prog;
+    }
+    std::shared_ptr<CompiledStage> vs = p->program->vs;
+    if (rot != 0) {
+        if (rc.vsBitcode.empty()) {
+            *why = "rotated YCbCr pass requires vertex bitcode";
+            return nullptr;
+        }
+        vs = compileStage(rc.vsBitcode.data(), rc.vsBitcode.size(), why, rc.vsConstants, 0, nullptr, rot);
+        if (vs == nullptr) return nullptr;
+    }
+    const Stage& baseFs = p->program->fs->stage;
+    const uint8_t fsRot = (rot != 0 && (baseFs.fragCoordRegid != a6xx::kRegidNone || baseFs.needPixlod != 0 || baseFs.needFullQuad != 0)) ? rot : 0;
+    std::shared_ptr<CompiledStage> fs = compileStage(rc.fsBitcode.data(), rc.fsBitcode.size(), why, rc.fsConstants, rc.fsIboBase,
+                                                     rc.hasKnown ? &rc.known : nullptr, fsRot, &yc);
+    if (fs == nullptr) return nullptr;
+    std::unique_ptr<CompiledProgram> linked = linkProgram(std::move(vs), std::move(fs), PixelFormat(p->color), why);
+    if (linked == nullptr) return nullptr;
+    const Program& was = p->program->program;
+    linked->program.vertexDescriptor = was.vertexDescriptor;
+    linked->program.blend = was.blend;
+    for (uint32_t i = 0; i + 1 < kMaxColorOutputs; i++) linked->program.moreBlend[i] = was.moreBlend[i];
+    linked->program.samples = was.samples;
+    std::shared_ptr<CompiledProgram> out = std::move(linked);
+    rc.ycVariants.push_back(ProgramRotCache::YcVariant{rot, yc, out});
+    return out;
+}
+
+
 // the pass's texture objects, alive until the GPU is done with them, whatever the caller frees meanwhile
 // (ws-hm-plugcpu) HM_PLUG_FAST: the same, each object once a command buffer
 static void keepPassAliveOnce(hakios_metal_cb* cb, const struct hakios_metal_render_pass* pass) {
@@ -2824,6 +2989,24 @@ int drawCommon(hakios_metal_cb* cb, hakios_metal_program* p, const struct hakios
         return -1;
     }
     for (auto& m : members) cb->cb->keepAlive(std::move(m));
+    YcbcrLowering yc{};
+    std::string whyYc;
+    if (prepareYcbcrBindings(prog->fs->stage.k, &fsb, cb->cb.get(), &yc, &whyYc)) {
+        prog = programForYcbcr(p, rp.rotation, yc, &whyYc);
+        if (prog == nullptr) {
+            failed(whyYc);
+            cb->cb->refuse(whyYc);
+            return -1;
+        }
+        for (const auto& [index, sampler] : prog->fs->inlineSamplers) {
+            if (fsb.samplers.size() <= index) fsb.samplers.resize(index + 1, nullptr);
+            fsb.samplers[index] = &sampler;
+        }
+    } else if (!whyYc.empty()) {
+        failed(whyYc);
+        cb->cb->refuse(whyYc);
+        return -1;
+    }
     // what MTLRenderCommandEncoder's default viewport covers: the first attachment the pass has, colour before depth
     // (a depth-only pass's is the depth texture)
     const Texture* target = rp.color0;

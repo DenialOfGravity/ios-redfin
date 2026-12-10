@@ -482,7 +482,7 @@ std::shared_ptr<Texture> Texture::xrSampleView(const XrTarget& t) const {
         d.format = PixelFormat::kRGBA16Float;
         d.width = desc_.width;
         d.height = desc_.height;
-        d.usage = kTextureUsageRead | kTextureUsageRenderTarget;
+        d.usage = kTextureUsageRead | kTextureUsageWrite | kTextureUsageRenderTarget;
         std::string why;
         xrRtView_ = overBuffer(t.tex->buffer(), t.tex->gpuAddress() - t.tex->buffer()->gpuAddress(), t.tex->bytesPerRow(), d, &why);
         xrSampleView_ = xrRtView_;
@@ -860,7 +860,7 @@ std::shared_ptr<Texture::XrTarget> Texture::xrTarget(Gpu& gpu, bool load, std::s
             d.format = PixelFormat::kRGBA16Float;
             d.width = cw;
             d.height = ch;
-            d.usage = kTextureUsageRead | kTextureUsageRenderTarget;
+            d.usage = kTextureUsageRead | kTextureUsageWrite | kTextureUsageRenderTarget;
             t = std::make_shared<XrTarget>();
             t->tex = make(gpu, d, why);
             if (t->tex == nullptr || t->tex->contents() == nullptr) {
@@ -1715,7 +1715,9 @@ a6xx::TexConst Texture::sampledDescriptor() const {
     }
     if (info_->twoPlane) {
         // the second plane as fdl6_view_init gives it (fd6_view.c:255-289): its pitch over MIN_LOD_CLAMP's dword and its
-        // address in dwords 7 and 8; MIPLVLS 0, its bits being the chroma siting there (cosited, Metal's default)
+        // address in dwords 7 and 8; MIPLVLS bits carry chroma siting (fd6_view.c:258-263)
+        if ((yc_.chromaLoc & 1u) != 0) d.dword[0] |= A6XX_TEX_CONST_0_CHROMA_MIDPOINT_X;
+        if ((yc_.chromaLoc & 2u) != 0) d.dword[0] |= A6XX_TEX_CONST_0_CHROMA_MIDPOINT_Y;
         const uint64_t chroma = buffer_->gpuAddress() + chroma_.offset;
         d.dword[6] = A6XX_TEX_CONST_6_PLANE_PITCH(chroma_.rowBytes);
         d.dword[7] = uint32_t(chroma);
@@ -1780,9 +1782,15 @@ std::shared_ptr<Texture> Texture::swizzled(const std::shared_ptr<Texture>& textu
             return nullptr;
         }
     }
+    if (p.ycbcrLowerMode_ != 0 && !(swizzle[0] == 2 && swizzle[1] == 3 && swizzle[2] == 4 && swizzle[3] == 5)) {
+        refuse(why, "a non-identity swizzle on an in-place YCbCr texture is not served (falls back to decoded copy)");
+        return nullptr;
+    }
     std::shared_ptr<Texture> t = adopt(new Texture(p.buffer_, p.desc_, p.info_, p.pitch_, p.offset_, p.pitchAlign_, p.surface_));
     t->chroma_ = p.chroma_;
     t->yc_ = p.yc_;   // (ws-hm-planes) a swizzled two-plane YCbCr texture (Metal's descriptor swizzle) is decoded as its parent
+    t->ycbcrLowerMode_ = p.ycbcrLowerMode_;
+    t->p010Chroma_ = p.p010Chroma_;
     t->layerPitch_ = p.layerPitch_;
     t->takeUbwc(p);   // (redfin hmv2: a compressed render target's swizzled view reads it compressed too)
     // over the parent's: a component naming red reads what the parent's red reads
@@ -2128,9 +2136,9 @@ std::shared_ptr<Texture> Texture::wrapSurfaceYcbcr(Gpu& gpu, uint32_t surfaceId,
     const std::string name = "IOSurface " + n(surfaceId);
     const uint32_t f420 = 0x34323066u, v420 = 0x34323076u;   // '420f', '420v'
     const uint32_t x420 = 0x78343230u, xf20 = 0x78663230u;   // 'x420', 'xf20' (DSP-13: 10-bit P010)
-    const bool p010 = (yc.planes == 2);
+    const bool p010 = (yc.planes == 2 || yc.planes == 3);
     const bool fmtOk = p010 ? (s.pixelFormat == x420 || s.pixelFormat == xf20) : (s.pixelFormat == f420 || s.pixelFormat == v420);
-    if (s.planes != 2 || !fmtOk || (yc.matrix != 1 && yc.matrix != 2)) {
+    if (s.planes != 2 || !fmtOk || (yc.matrix < 1 || yc.matrix > 3)) {
         refuse(why, "a YCbCr texture over " + name + " of " + n(s.planes) + " plane(s), pixel format " + n(s.pixelFormat) + " and matrix " +
                         n(yc.matrix) + ": a two-plane " + std::string(p010 ? "'x420' or 'xf20' P010" : "'420f' or '420v'") + " surface, BT.601 (1) or BT.709 (2), is what it takes");
         return nullptr;
@@ -2260,7 +2268,9 @@ void Texture::recycleYcCopy(std::shared_ptr<Texture> copy) {
         return;
     }
     const PixelFormat fmt = copy->format();
-    if (fmt != PixelFormat::kRGBA16Unorm && fmt != PixelFormat::kRGBA8Unorm && fmt != PixelFormat::kRGBA16Float) return;
+    // (GPU-26) With native in-place 500 + P010 default on, drop the decoded-copy pool for YCbCr formats unless
+    // explicitly running HM_YCBCR=decode (keep RGBA16Float recycling for Safari XR tiles).
+    if (fmt != PixelFormat::kRGBA16Float && (ycbcrTpMode() != 0 || (fmt != PixelFormat::kRGBA16Unorm && fmt != PixelFormat::kRGBA8Unorm))) return;
     const uint64_t bytes = copy->buffer()->length();
     if (bytes == 0 || bytes > kYcPoolMaxBytes) return;
     const Gpu* gpu = &copy->buffer()->bo().gpu();
@@ -2468,7 +2478,8 @@ uint64_t Texture::purgeDecodedCopies(uint64_t budgetBytes, const Texture* keep) 
 }
 
 void Texture::ycbcrCoefficients(int matrix, bool full, int32_t k[6]) {
-    const double kr = matrix == 2 ? 0.2126 : 0.299, kb = matrix == 2 ? 0.0722 : 0.114, kg = 1.0 - kr - kb;
+    const double kr = matrix == 3 ? 0.2627 : matrix == 2 ? 0.2126 : 0.299,
+                 kb = matrix == 3 ? 0.0593 : matrix == 2 ? 0.0722 : 0.114, kg = 1.0 - kr - kb;
     const double ys = full ? 1.0 : 255.0 / 219.0, cs = full ? 1.0 : 255.0 / 224.0;
     k[0] = int32_t(std::lround(65536.0 * ys));
     k[1] = int32_t(std::lround(65536.0 * 2.0 * (1.0 - kr) * cs));
@@ -2550,27 +2561,92 @@ std::shared_ptr<Texture> Texture::wrapSurface540(Gpu& gpu, uint32_t surfaceId, u
                         ") is not its own rows: the TP reads the luma at the surface's offset and pitch");
         return nullptr;
     }
+    base->yc_.chromaLoc = yc.chromaLoc;
     static const uint8_t kCrYCb1[4] = {4, 2, 3, 1};   // MTLTextureSwizzle: blue (Cr), red (Y), green (Cb), one
     return swizzled(base, kCrYCb1, why);
 }
 
+// (GPU-26) Format 500 (YCbCr8_420_2P / NV12): wrap directly as FMT6_R8_G8B8_2PLANE_420_UNORM (TP returns Y, Cb, Cr, 1)
+// with YUV->RGB matrix lowered into the compiled NIR shader per texture slot (no decode pass, no RGBA copy).
+std::shared_ptr<Texture> Texture::wrapSurface500(Gpu& gpu, uint32_t surfaceId, uint32_t width, uint32_t height, const Ycbcr& yc, std::string* why) {
+    if (yc.matrix < 1 || yc.matrix > 3) {
+        refuse(why, "IOSurface " + n(surfaceId) + " format 500 matrix " + n(yc.matrix) + ": BT.601 (1), BT.709 (2), or BT.2020 (3)");
+        return nullptr;
+    }
+    TextureDesc desc;
+    desc.format = PixelFormat::kYCbCr8_420_2P;
+    desc.width = width;
+    desc.height = height;
+    desc.usage = kTextureUsageRead;
+    const SurfacePlane chroma{yc.chromaOffset, yc.chromaRow};
+    std::shared_ptr<Texture> t = wrapSurface(gpu, surfaceId, desc, why, &chroma);
+    if (t == nullptr) return nullptr;
+    if (t->bytesPerRow() != yc.lumaRow || t->gpuAddress() - t->buffer()->gpuAddress() != yc.lumaOffset) {
+        refuse(why, "IOSurface " + n(surfaceId) + "'s luma plane (rows of " + n(yc.lumaRow) + " from " + n(yc.lumaOffset) +
+                        ") is not its own rows: the TP reads the luma at the surface's offset and pitch");
+        return nullptr;
+    }
+    t->yc_ = yc;
+    t->ycbcrLowerMode_ = 1;   // kYcbcr500
+    return t;
+}
+
+// (GPU-26) P010 ('x420'/'xf20', format 543 raw or 505 RGB): two in-place plane views (R16Unorm luma + RG16Unorm chroma)
+// sampled directly by the lowered shader without any unpack pass or RGBA16Unorm copy.
+std::shared_ptr<Texture> Texture::wrapSurfaceP010(Gpu& gpu, uint32_t surfaceId, uint32_t width, uint32_t height, const Ycbcr& yc, std::string* why) {
+    const uint32_t cw = (width + 1) / 2, ch = (height + 1) / 2;
+    TextureDesc yd;
+    yd.format = PixelFormat::kR16Unorm;
+    yd.width = width;
+    yd.height = height;
+    yd.usage = kTextureUsageRead;
+    PlaneRows yRows{yc.lumaOffset, yc.lumaRow, width, height, 2};
+    std::shared_ptr<Texture> yTex = wrapSurfacePlane(gpu, surfaceId, 0, yd, yRows, why);
+    if (yTex == nullptr) return nullptr;
+    TextureDesc cd;
+    cd.format = PixelFormat::kRG16Unorm;
+    cd.width = cw;
+    cd.height = ch;
+    cd.usage = kTextureUsageRead;
+    PlaneRows cRows{yc.chromaOffset, yc.chromaRow, cw, ch, 4};
+    std::shared_ptr<Texture> cTex = wrapSurfacePlane(gpu, surfaceId, 1, cd, cRows, why);
+    if (cTex == nullptr) return nullptr;
+    yTex->yc_ = yc;
+    yTex->p010Chroma_ = std::move(cTex);
+    yTex->ycbcrLowerMode_ = (yc.planes == 2) ? 2 : 3;   // kYcbcrP010Raw (543) or kYcbcrP010Rgb (505)
+    return yTex;
+}
+
+namespace {
+std::atomic<int> gYcbcrTpForce{-1};
+}  // namespace
+void Texture::setYcbcrTpModeForTesting(int mode) { gYcbcrTpForce = mode; }
+
+int Texture::ycbcrMode() {
+    static const int mode = [] {
+        const char* e = getenv("HM_YCBCR");
+        if (e != nullptr && strcmp(e, "cpu") == 0) return 0;
+        if (e != nullptr && strcmp(e, "decode") == 0) return 2;
+        return 1;
+    }();
+    return mode;
+}
+
 int Texture::ycbcrTpMode() {
+    if (const int f = gYcbcrTpForce.load(); f >= 0) return f;
+    if (ycbcrMode() == 2) return 0;   // HM_YCBCR=decode fallback
     static const int mode = [] { const char* e = getenv("HM_YCBCR_TP"); return e == nullptr || e[0] == 0 ? 1 : atoi(e); }();
     return mode;
 }
 
-void Texture::ycbcrTpCount(bool inPlace, const std::string* why) {
+void Texture::ycbcrTpCount(bool inPlace, const std::string* why, int kind) {
     static std::atomic<uint64_t> n[2];
     const uint64_t k = n[inPlace ? 0 : 1].fetch_add(1) + 1;
-    if (!inPlace && k <= 4) render::notify("HM_YCBCR_TP: a 540 texture keeps the decoded copy: " + (why != nullptr ? *why : std::string("?")));
+    if (!inPlace && k <= 4)
+        render::notify("HM_YCBCR_TP: a " + std::to_string(kind) + " texture keeps the decoded copy: " + (why != nullptr ? *why : std::string("?")));
     const uint64_t total = n[0].load() + n[1].load();
     if (total == 1 || total == 16 || total % 256 == 0)
-        render::notify("HM_YCBCR_TP: 540 textures read in place " + std::to_string(n[0].load()) + ", decoded " + std::to_string(n[1].load()));
-}
-
-int Texture::ycbcrMode() {
-    static const int mode = [] { const char* e = getenv("HM_YCBCR"); return e != nullptr && strcmp(e, "cpu") == 0 ? 0 : 1; }();
-    return mode;
+        render::notify("HM_YCBCR_TP: YCbCr textures read in place " + std::to_string(n[0].load()) + ", decoded " + std::to_string(n[1].load()));
 }
 
 std::shared_ptr<Texture> Texture::overBuffer(std::shared_ptr<Buffer> buffer, uint64_t offset, uint64_t bytesPerRow, const TextureDesc& desc, std::string* why) {
@@ -2668,6 +2744,9 @@ std::shared_ptr<Texture> Texture::view(const std::shared_ptr<Texture>& parent, P
         if (format == p.format() && type == p.type() && levels == p.levels() && slices == parentSlices) {
             std::shared_ptr<Texture> t = adopt(new Texture(p.buffer_, p.desc_, p.info_, p.pitch_, p.offset_, p.pitchAlign_, p.surface_));
             t->chroma_ = p.chroma_;
+            t->yc_ = p.yc_;
+            t->ycbcrLowerMode_ = p.ycbcrLowerMode_;
+            t->p010Chroma_ = p.p010Chroma_;
             return t;
         }
         // ...or the whole of a single-plane surface's texture in another colour format of as many bytes a pixel, its

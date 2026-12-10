@@ -669,6 +669,17 @@ bool CommandBuffer::dispatchAny(const Kernel& k, const uint32_t* groups, const B
         }
         b = &withScratch;
     }
+    // (GPU-26) Redirect extended-range textures (e.g. HDRProcessing hdr10_packed420_cif10 writing 'w30r' BGR10_XR_sRGB)
+    // through their RGBA16Float companions/copies so stib/sam preserve extended-range + sRGB encoding.
+    Bindings xrBindings;
+    const Bindings* xrUse = b;
+    if (!xrRedirectCompute(k, *b, &xrBindings, &xrUse, &why)) {
+        return refuseWork("an extended-range texture in compute: " + why);
+    }
+    if (xrUse != b) {
+        withScratch = *xrUse;
+        b = &withScratch;
+    }
     // (DSP-13) HM_YCBCR=native in compute dispatches (e.g. HDRProcessing hdr10_packed420_cif10 sampling format 543):
     // substitute the GPU-decoded copy (queued in ycLate_ for ycbcrDecodeDeferred) just like CommandBuffer::draw().
     for (size_t i = 0; i < b->textures.size(); i++) {
@@ -735,14 +746,21 @@ bool CommandBuffer::dispatchAny(const Kernel& k, const uint32_t* groups, const B
     if (scratch != nullptr) use(*scratch, true);
     if (scratch != nullptr) keepAlive(scratch);   // (redfin hm-int4) CommandQueue::trim may let the queue's go
     if (args != nullptr) use(*args, false);   // the CP reads the counts from it as it runs
-    // every texture bound, the kernel's or not (an extra one is harmless to name): its memory is used for the flight and
-    // kept alive until completion, written when the kernel stores through it
-    for (size_t i = 0; i < bindings.textures.size(); i++) {
-        const Texture* t = bindings.textures[i];
+    // every texture bound (substituted companion/copy AND original), kept alive until completion
+    for (size_t i = 0; i < b->textures.size(); i++) {
+        const Texture* t = b->textures[i];
         if (t == nullptr) continue;
         bool writes = i < kMaxTextureSlots && k.textures[i].kind == kTexImage && k.textures[i].write;
         use(*t->buffer(), writes);
         keep(t->buffer());
+    }
+    if (b != &bindings) {
+        for (size_t i = 0; i < bindings.textures.size(); i++) {
+            const Texture* t = bindings.textures[i];
+            if (t == nullptr || (i < b->textures.size() && b->textures[i] == t)) continue;
+            use(*t->buffer(), false);
+            keep(t->buffer());
+        }
     }
     return true;
 }

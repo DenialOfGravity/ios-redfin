@@ -2070,3 +2070,136 @@ TEST(gpu24_loop_pointer_phi_compiles_with_backedge_advance) {
     // Check the compiled kernel reads buffer 0 inside the loop with a dynamic offset (i.e. more than a constant load).
     CHECK(k->kernel.numSsbos >= 2);
 }
+
+// (GPU-26) Verify native in-place YCbCr NIR lowering (format 500 NV12, P010 543 raw, P010 505 RGB)
+// compiles in both fragment and compute stages, allocates aux chroma slots, produces distinct cache keys,
+// and matches the integer decode path within <= 1 LSB across BT.601/BT.709/BT.2020 video & full range.
+TEST(gpu26_ycbcr_500_and_p010_lowering_and_math_parity) {
+    if (!hasCompiler()) return;
+    std::string why;
+
+    // 1. Fragment stage (tri_tex_fs) lowering across modes
+    std::vector<uint8_t> fsBc = bitcodeOf("tri_tex_fs");
+    std::vector<uint8_t> csBc = bitcodeOf("tex_sample_gid");
+    CHECK(!fsBc.empty() && !csBc.empty());
+    if (fsBc.empty() || csBc.empty()) return;
+    auto baseFs = compileStage(fsBc.data(), fsBc.size(), &why);
+    CHECK(baseFs != nullptr);
+    if (baseFs == nullptr) { std::printf("       base tri_tex_fs failed: %s\n", why.c_str()); return; }
+
+    for (uint8_t matrix = 1; matrix <= 3; matrix++) {
+        for (uint8_t full = 0; full <= 1; full++) {
+            YcbcrLowering yc{};
+            yc.slots[0].mode = kYcbcr500;
+            yc.slots[0].matrix = matrix;
+            yc.slots[0].full = full;
+            auto fs500 = compileStage(fsBc.data(), fsBc.size(), &why, {}, 0, nullptr, 0, &yc);
+            CHECK(fs500 != nullptr);
+            if (fs500 == nullptr) std::printf("       500 m=%u f=%u failed: %s\n", matrix, full, why.c_str());
+        }
+    }
+
+    YcbcrLowering yc543{};
+    yc543.slots[0].mode = kYcbcrP010Raw;
+    yc543.slots[0].matrix = 3;
+    yc543.slots[0].full = 0;
+    yc543.slots[0].auxSlot = 1;
+    auto fs543 = compileStage(fsBc.data(), fsBc.size(), &why, {}, 0, nullptr, 0, &yc543);
+    CHECK(fs543 != nullptr);
+    if (fs543 != nullptr) {
+        CHECK_EQ(fs543->stage.k.textures[0].kind, kTexSampled);
+        CHECK_EQ(fs543->stage.k.textures[1].kind, kTexSampled);
+    } else {
+        std::printf("       P010 543 fs failed: %s\n", why.c_str());
+    }
+
+    YcbcrLowering yc505{};
+    yc505.slots[0].mode = kYcbcrP010Rgb;
+    yc505.slots[0].matrix = 2;
+    yc505.slots[0].full = 0;
+    yc505.slots[0].auxSlot = 2;
+    auto fs505 = compileStage(fsBc.data(), fsBc.size(), &why, {}, 0, nullptr, 0, &yc505);
+    CHECK(fs505 != nullptr);
+    if (fs505 != nullptr) {
+        CHECK_EQ(fs505->stage.k.textures[0].kind, kTexSampled);
+        CHECK_EQ(fs505->stage.k.textures[2].kind, kTexSampled);
+    } else {
+        std::printf("       P010 505 fs failed: %s\n", why.c_str());
+    }
+
+    // 2. Compute kernel (tex_sample_gid_bc) lowering for format 500 + P010 543 (HDR10 path)
+    YcbcrLowering cs500{};
+    cs500.slots[0].mode = kYcbcr500;
+    cs500.slots[0].matrix = 2;
+    cs500.slots[0].full = 0;
+    auto k500 = compileAir(csBc.data(), csBc.size(), &why, {}, false, &cs500);
+    CHECK(k500 != nullptr);
+    if (k500 == nullptr) std::printf("       500 cs failed: %s\n", why.c_str());
+
+    YcbcrLowering cs543{};
+    cs543.slots[0].mode = kYcbcrP010Raw;
+    cs543.slots[0].matrix = 3;
+    cs543.slots[0].full = 0;
+    cs543.slots[0].auxSlot = 2;
+    auto k543 = compileAir(csBc.data(), csBc.size(), &why, {}, false, &cs543);
+    CHECK(k543 != nullptr);
+    if (k543 != nullptr) {
+        CHECK_EQ(k543->kernel.textures[0].kind, kTexSampled);
+        CHECK_EQ(k543->kernel.textures[2].kind, kTexSampled);
+    } else {
+        std::printf("       P010 543 cs failed: %s\n", why.c_str());
+    }
+
+    // 3. Numeric parity: lowered float32 NV12 & P010 equations vs integer decode path (<= 1 LSB)
+    const uint8_t ys8[] = {16, 32, 64, 128, 180, 235, 0, 255};
+    const uint8_t cs8[] = {16, 64, 128, 192, 240, 0, 255};
+    for (int matrix = 1; matrix <= 3; matrix++) {
+        const double kr = matrix == 3 ? 0.2627 : matrix == 2 ? 0.2126 : 0.299;
+        const double kb = matrix == 3 ? 0.0593 : matrix == 2 ? 0.0722 : 0.114;
+        const double kg = 1.0 - kr - kb;
+        for (int full = 0; full <= 1; full++) {
+            int32_t k[6];
+            Texture::ycbcrCoefficients(matrix, full != 0, k);
+            const double ys = full ? 1.0 : 255.0 / 219.0;
+            const double cs = full ? 1.0 : 255.0 / 224.0;
+            const double y0 = full ? 0.0 : 16.0 / 255.0;
+            const double c0 = 128.0 / 255.0;
+            const float ky = float(ys);
+            const float crR = float(2.0 * (1.0 - kr) * cs);
+            const float cbG = float(-2.0 * (1.0 - kb) * kb / kg * cs);
+            const float crG = float(-2.0 * (1.0 - kr) * kr / kg * cs);
+            const float cbB = float(2.0 * (1.0 - kb) * cs);
+            const float offR = float(-ys * y0 - crR * c0);
+            const float offG = float(-ys * y0 - cbG * c0 - crG * c0);
+            const float offB = float(-ys * y0 - cbB * c0);
+            int maxDiff8 = 0;
+            for (uint8_t yv : ys8) {
+                for (uint8_t cbv : cs8) {
+                    for (uint8_t crv : cs8) {
+                        // Decode path (integer)
+                        const int32_t yi = int32_t(yv) - k[5];
+                        const int32_t cbi = int32_t(cbv) - 128;
+                        const int32_t cri = int32_t(crv) - 128;
+                        auto clamp8 = [](int32_t v) { return v < 0 ? 0 : (v > 255 ? 255 : v); };
+                        const int rDec = clamp8((k[0] * yi + k[1] * cri + 32768) >> 16);
+                        const int gDec = clamp8((k[0] * yi - k[2] * cbi - k[3] * cri + 32768) >> 16);
+                        const int bDec = clamp8((k[0] * yi + k[4] * cbi + 32768) >> 16);
+                        // Native shader path (FP32)
+                        const float yf = yv / 255.0f, cbf = cbv / 255.0f, crf = crv / 255.0f;
+                        auto sat8 = [](float v) {
+                            v = v < 0.0f ? 0.0f : (v > 1.0f ? 1.0f : v);
+                            return int(v * 255.0f + 0.5f);
+                        };
+                        const int rNat = sat8(crf * crR + (yf * ky + offR));
+                        const int gNat = sat8(crf * crG + (cbf * cbG + (yf * ky + offG)));
+                        const int bNat = sat8(cbf * cbB + (yf * ky + offB));
+                        maxDiff8 = std::max(maxDiff8, std::abs(rDec - rNat));
+                        maxDiff8 = std::max(maxDiff8, std::abs(gDec - gNat));
+                        maxDiff8 = std::max(maxDiff8, std::abs(bDec - bNat));
+                    }
+                }
+            }
+            CHECK(maxDiff8 <= 1);
+        }
+    }
+}

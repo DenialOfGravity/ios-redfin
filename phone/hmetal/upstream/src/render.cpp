@@ -4266,6 +4266,103 @@ bool CommandBuffer::xrRedirect(const RenderPass& given, RenderPass* out, const R
     return true;
 }
 
+// (GPU-26) Redirect extended-range textures (BGR10_XR / BGR10_XR_sRGB / BGRA10_XR / b3a8) bound to compute kernels:
+//   - image writes (e.g. HDRProcessing hdr10_packed420_cif10 writing linear half4 into 'w30r' BGR10_XR_sRGB):
+//     redirect into the RGBA16Float XrTarget companion and queue xrEncodeAppend() at commit (loads prior surface
+//     contents first if the kernel also reads the image).
+//   - sampled/read textures: redirect to the live companion or decoded RGBA16Float copy, matching draw().
+bool CommandBuffer::xrRedirectCompute(const Kernel& k, const Bindings& given, Bindings* out, const Bindings** use, std::string* why) {
+    *use = &given;
+    if (xrMode() != 1) return true;
+    for (size_t i = 0; i < given.textures.size(); i++) {
+        const Texture* t = given.textures[i];
+        if (t == nullptr || t->info().xr == 0) continue;
+        const bool isImgWrite = i < kMaxTextureSlots && k.textures[i].kind == kTexImage && k.textures[i].write != 0;
+        const bool isImgRead = i < kMaxTextureSlots && k.textures[i].kind == kTexImage && k.textures[i].read != 0;
+        const Texture* sub = nullptr;
+        if (isImgWrite) {
+            std::shared_ptr<const Texture> srcRef;
+            bool gpuLoad = false;
+            if (isImgRead && xrGpuOn() && hasCompiler() &&
+                t->bytesPerRow() % 4 == 0 && t->buffer() != nullptr && !t->compressed()) {
+                srcRef = Texture::byResourceId(t->resourceId());
+                gpuLoad = srcRef != nullptr;
+            }
+            std::shared_ptr<Texture::XrTarget> x = t->xrTarget(queue_.gpu(), isImgRead && !gpuLoad, why);
+            if (x == nullptr) return false;
+            if (gpuLoad && !x->live()) {
+                if (x->tex->width() == t->width() && x->tex->height() == t->height() && x->tex->bytesPerRow() % 8 == 0) {
+                    XrLate l;
+                    l.source = std::move(srcRef);
+                    l.copy = x->tex;
+                    l.isTarget = true;
+                    xrLate_.push_back(std::move(l));
+                } else {
+                    x = t->xrTarget(queue_.gpu(), true, why);
+                    if (x == nullptr) return false;
+                }
+            }
+            recordXrDrawn(*t, x);
+            keepAlive(x);
+            sub = t->xrRenderView(*x);
+        } else {
+            for (const auto& [src, copy] : xrDecoded_) {
+                if (src == t) sub = copy.get();
+            }
+            if (sub == nullptr) {
+                if (std::shared_ptr<Texture::XrTarget> live = t->xrLive()) {
+                    keepAlive(live);
+                    std::shared_ptr<Texture> view = t->xrSampleView(*live);
+                    xrDecoded_.emplace_back(t, view);
+                    sub = view.get();
+                }
+            }
+            if (sub == nullptr && t->surface() != 0 && xrLateOn()) {
+                bool decode = true;
+                Texture::XrReuseKey key;
+                std::shared_ptr<Texture> c = Texture::xrReuseMode() != 0 ? t->xrDecodeReuse(queue_.gpu(), &decode, &key, why)
+                                                                         : t->xrDecode(queue_.gpu(), why, false);
+                if (c == nullptr) return false;
+                if (Texture::xrReuseMode() == 0) Texture::xrReuseCount(0);
+                keepAlive(c);
+                if (decode) {
+                    XrLate l;
+                    l.source = Texture::byResourceId(t->resourceId());
+                    l.copy = c;
+                    l.key = key;
+                    xrLate_.push_back(std::move(l));
+                    gXrStats[5]++;
+                }
+                xrDecoded_.emplace_back(t, c);
+                sub = c.get();
+            }
+            if (sub == nullptr) {
+                if (t->surface() != 0 && !xrSynced_ && xrSyncMs() > 0) {
+                    xrSynced_ = true;
+                    const uint64_t t0 = queue_.gpu().transport().nowNs();
+                    const int e = queue_.ringBarrier(int64_t(xrSyncMs()) * 1000000);
+                    gXrStats[2]++;
+                    gXrStats[3] += (queue_.gpu().transport().nowNs() - t0) / 1000;
+                    if (e != 0) gXrStats[4]++;
+                }
+                gXrStats[0]++;
+                if (t->surface() != 0) gXrStats[1]++;
+                std::shared_ptr<Texture> c = t->xrDecode(queue_.gpu(), why);
+                if (c == nullptr) return false;
+                keepAlive(c);
+                xrDecoded_.emplace_back(t, c);
+                sub = c.get();
+            }
+        }
+        if (*use != out) {
+            *out = given;
+            *use = out;
+        }
+        out->textures[i] = sub;
+    }
+    return true;
+}
+
 // (redfin hm-int4) HM_DEADFILL=1 (default; 0: every draw recorded, as hm-int3): SweetMetal2's SWEET_DEADFILL mode 1 in
 // the pass recording. A draw that a later draw of the same pass overwrites completely is taken back out of the stream:
 // the later one has the same geometry (the same program, the same vertex bindings, or vertex bytes equal, the same draw
