@@ -3,11 +3,10 @@
 Generated from the task files by `pa tasks` tooling (track.py index) on every state change: do not edit it.
 The task file is the truth. Live view with activity and STALE flags: `pa tasks` (`--all` for done ones).
 
-## doing (4)
+## doing (3)
 
 | Task | Title | Owner | Priority | Value / complexity | Phone | Owner needed | Depends on |
 |---|---|---|---|---|---|---|---|
-| [GPU-27](GPU-27.md) | Shader translator and draw coverage: Maps stencil refusals, feedback loops, depth/stencil reads, indirect draws, GPU-24 leftovers | GPU-27/pi | tier 2 of 4 | 3/5 (Maps draws that are dropped today; whatever else live apps are refused; Photos analysis memory errors) / 3/5 (part 1 small; part 2 sized by its triage) | medium (Maps and app runs with hm logs, then A/B checks; mostly host-testable) | no (optional glance at Maps after part 1) | nothing |
 | [KMV-09](KMV-09.md) | Native kernel IOAudio2 driver and VideoToolbox encoder slot (retire RedwoodAudio audio/haptics and vtvenc injection) | KMV-09/pi | tier 3 of 4 | 3/5 (moves audio, haptics, and video encoder discovery to Apple-native kernel/plug-in boundaries inside mediaserverd) / 5/5 | none for Phase 1 (research & ABI spec); heavy for Phase 2 (audio/call/haptic/video-encode regression tests) | yes (Phase 2 audio/call/haptic listening check) | nothing (KMV-01 done; coordinates with KMV-06 / MED-06) |
 | [MED-08](MED-08.md) | QuickLook video scrubber thumbnails: ThumbnailExtension killed at its memory limit | MED-08/claude | tier 3 of 4 | 3/5 (thumbnails in the QuickLook scrubber and Files) / 3/5 | light | yes (confirm thumbnails) | nothing |
 | [SYS-07](SYS-07.md) | Research & design: Hardware-backed AppleKeyStore (SEP replacement) via QSEE / Titan M | SYS-07/gemini | tier 4 of 4 | 3/5 (real hardware-sealed Keychain / Data Protection keys instead of stub keystore) / 5/5 | none for Phase 1 (research & security design); heavy for Phase 2 (QSEE/Titan M integration + boot/lock tests) | yes (sign-off on any key-wrapping / data-protection migration before touching persisted keychain data) | KMV-02 (kernel QSEECOM path makes QSEE Keymaster/Gatekeeper access much cleaner; helpful, not required for Phase 1) |
@@ -43,7 +42,7 @@ The task file is the truth. Live view with activity and STALE flags: `pa tasks` 
 | [NET-05](NET-05.md) | AirDrop / AWDL research | NET-05/pi | tier 4 of 4 | 2/5 / 5/5 | none | no | nothing |
 | [NET-06](NET-06.md) | Research & design: native Bluetooth host transport (Skywalk and stock BlueTool) | NET-06/pi | tier 4 of 4 | 2/5 (eliminates the last 2 Bluetooth userland plist overrides: custom bluetool stub and BT_HCI_TRANSPORT env var) / 4/5 | none for Phase 1 (desk research); light for Phase 2 if Go | no | NET-04 (validate current kernel BT bridge first) |
 
-## done (107)
+## done (108)
 
 | Task | Title | Owner | Priority | Value / complexity | Phone | Owner needed | Depends on |
 |---|---|---|---|---|---|---|---|
@@ -76,6 +75,7 @@ The task file is the truth. Live view with activity and STALE flags: `pa tasks` 
 | [GPU-18](GPU-18.md) | Photos media playback & thumbnail glitch, >360p Safari video, and Google Maps blank vector canvas | GPU-18/antigravity | tier 2 of 4 | 4/5 (fixes remaining everyday media/app rendering regressions in Photos, Safari & Google Maps after GPU-16) / 3/5 | medium (oslog + sweettrace + RAM boot / HakiosMetal hot-reload + Photos/Safari/Google Maps eyeball) | light (eyeball Google Maps vector map, Photos grid scrolling, Photos video playback, and Safari YouTube >360p) | GPU-16 (merged `a37e3c35`, `rgpu16c`), DSP-06 (merged `5301f322`) |
 | [GPU-21](GPU-21.md) | Google Maps: map tiles not displayed (rendering or tile-load investigation) | GPU-21/mcp | tier 2 of 4 | 3/5 (restores Google Maps tile/vector display) / 3/5 | medium (Google Maps launch, `maps.log` / oslog / screenshot inspection, HakiosMetal or network/subsystem diagnosis) | optional (final eyeball check of Google Maps panning/zooming once fixed) | nothing |
 | [GPU-23](GPU-23.md) | IOSurface parity with iPhone: native YCbCr sampling, purgeable and ownership, shared events, release traps | GPU-23/mcp | tier 2 of 4 | 4/5 (no decode copy for every video frame and its 96 MB cache; reclaimable surface memory; surfaces behaving as iOS expects) / 4/5 | heavy (A/B benches, video playback, memory checks) | One glance at video colours (Photos, Safari, Camera) after part 2. | nothing |
+| [GPU-27](GPU-27.md) | Shader translator and draw coverage: Maps stencil refusals, feedback loops, depth/stencil reads, indirect draws, GPU-24 leftovers | GPU-27/pi | tier 2 of 4 | 3/5 (Maps draws that are dropped today; whatever else live apps are refused; Photos analysis memory errors) / 3/5 (part 1 small; part 2 sized by its triage) | medium (Maps and app runs with hm logs, then A/B checks; mostly host-testable) | no (optional glance at Maps after part 1) | nothing |
 | [HK-04](HK-04.md) | Manifest: [boot] (baseline) and [flashed] (boot slot) as separate sections | HK-04/claude | tier 2 of 4 | 3/5 / 2/5 | light (state diff reads) | no | nothing |
 | [HK-05](HK-05.md) | Multi-agent phone CI/CD pipeline (resource locks, overlays, kernel trains, test runner) | HK-05/antigravity | tier 2 of 4 | 5/5 / 4/5 | light (validation of overlays, train boots, and fast verify after host unit tests pass) | yes (spec review before implementation; `build-apt` / `ccache` install once; final review before merge to `main`) | nothing |
 | [HK-06](HK-06.md) | Full HK-05 multi-agent support in redfin-mcp and sticky kernel-train co-residency | HK-06/antigravity | tier 2 of 4 | 4/5 / 2/5 | none (host MCP E2E + unit tests) | no (launch `Launch-Redfin-MCP.cmd` when ready) | HK-05 |

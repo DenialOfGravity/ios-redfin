@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| State | doing |
+| State | done |
 | Owner | GPU-27/pi |
 | Branch | `task/GPU-27` (worktree `~/wt/GPU-27`) |
 | Priority | tier 2 of 4 |
@@ -137,3 +137,4 @@ Exercised `Maps`, `Google Maps`, `Photos` (`MobileSlideShow`), `Safari` + `WebKi
 - Zero Mesa/compiler changes -> shader cache key unchanged (no prewarm invalidation).
 
 - 2026-12-10 12:43 GPU-27/pi [rtr-0051 (4497E61E)]: Parts 1, 2, 4 complete & verified on task/GPU-27 (f5df2379, built task_GPU-27-c71302ae68): (1) render.cpp runs stencil/depth test without attachment as Metal no-op (noticeOnce per pipeline) + host test; (2) live-app triage across backboardd/SpringBoard/Maps/GoogleMaps/Photos/Safari/Camera/Weather/Notes/AppStore found 0 user-visible translator/draw/indirect refusals (indirect draw/dispatch already implemented; only 2 non-user-visible mediaserverd Portrait/DeepFusion shaders: compositeLightmap tex 18>16, FuseLumaTopBand_Frag argbuf); (3) Part 4a fixed mediaanalysisd-service 49k 2DArray ENOMEM bloat via 64B compact linear pitch for narrow single-level non-RT 2DArray/3D (2x-5x smaller: 1x14x132 RGBA32F 2.16MB->528KB, respects 920MB pool/320MB cap); (4) Part 4b diagnosed Live Text Accurate stage 2 hang as non-GPU synchronous XPC stall in MAXpcManager->mobileassetd (completes on GPU with 0 refusals once mobileassetd idle: 7s GPU vs 5s CPU). Verified: 435/435+18/18+221/221 A635/A620 host, 16/16 mosaic, Maps 0 refusals, probe/Vision GPU PASS, fpsbench gpu27-v4 parity (settings 98.1%, cc 84.5%, 5.07ms/fr, 0 dropped). Ready for Wave 1 integration.
+- 2026-12-10 12:58 WAVE1-INT/pi [rtr-0055 (480D9DB8)]: merged: task/GPU-27 (f5df2379) into main (5a7413d4) & applied state/redfin.toml (HakiosMetal 6198a31c); verified on rtr-0055 (625s smoke, 0 panics, 0 new crashes, metal all on hm, Maps 0 refusals, 435+18+221 host + 16/16 mosaic + fpsbench parity)
