@@ -45,6 +45,8 @@ static uint8_t keys_pon_type, keys_pon_sub, keys_gpio_type, keys_gpio_sub;
 static bool keys_pon_id, keys_gpio_id;
 static int keys_check = 1;
 static unsigned keys_dropped;
+static volatile uint32_t keys_sleep_wake_pending;
+static volatile uint32_t keys_sleep_wake_rd;
 
 static uint32_t
 keys_rd(vm_offset_t base, uint32_t off)
@@ -52,6 +54,48 @@ keys_rd(vm_offset_t base, uint32_t off)
 	uint32_t v = *(volatile uint32_t *)(base + off);
 	__asm__ volatile("dmb oshld" ::: "memory");
 	return v;
+}
+
+/* PWR-09: lock-free SPMI observer read of PM8150 PON KPDPWR while AP sleeps on CPU0. */
+bool sweet_keys_power_pressed_nosleep(void);
+bool
+sweet_keys_power_pressed_nosleep(void)
+{
+	if (keys_obs == 0 || keys_pon_apid == KEYS_NO_APID) {
+		return false;
+	}
+	uint32_t off = 0x80u * keys_pon_apid;
+	uint32_t cmd = (1u << 27) | ((uint32_t)(KEYS_PON_RT & 0xffu) << 4);
+	__asm__ volatile("dmb oshst" ::: "memory");
+	*(volatile uint32_t *)(keys_obs + off) = cmd;
+	__asm__ volatile("dsb osh" ::: "memory");
+	for (unsigned i = 0; i < 4000; ++i) {
+		uint32_t st = keys_rd(keys_obs, off + 0x08u);
+		if (st & 1u) {
+			if (!(st & 0x0eu)) {
+				uint8_t pon = (uint8_t)keys_rd(keys_obs, off + 0x18u);
+				return (pon & 1u) != 0;
+			}
+			return false;
+		}
+		__asm__ volatile("yield");
+	}
+	return false;
+}
+
+void sweet_keys_mark_wake_pending(void);
+void
+sweet_keys_mark_wake_pending(void)
+{
+	__atomic_store_n(&keys_sleep_wake_pending, 1u, __ATOMIC_RELEASE);
+	__atomic_store_n(&keys_sleep_wake_rd, 1u, __ATOMIC_RELEASE);
+}
+
+bool sweet_keys_consume_rd_wake(void);
+bool
+sweet_keys_consume_rd_wake(void)
+{
+	return __atomic_exchange_n(&keys_sleep_wake_rd, 0u, __ATOMIC_ACQ_REL) != 0;
 }
 
 /* v5 can map one PPID more than once; prefer the apps-owned entry. */
@@ -173,6 +217,16 @@ keys_thread(void *arg, wait_result_t result)
 				    gpio, t, keys_gpio_type, s, keys_gpio_sub, again);
 			}
 			gok = false;
+		}
+		if (__atomic_load_n(&keys_sleep_wake_pending, __ATOMIC_ACQUIRE) != 0) {
+			__atomic_store_n(&keys_sleep_wake_pending, 0u, __ATOMIC_RELEASE);
+			if (pok && now[0] == 0 && state[0] == 0) {
+				/* Short power-button tap released before keys_thread resumed: synthesize tap. */
+				printf("SWEET KEYS: synthesizing power key tap after sleep wake\n");
+				sweet_hid_key(0, 1);
+				keys_wait(true);
+				sweet_hid_key(0, 0);
+			}
 		}
 		for (int k = 0; k < 3; ++k) {
 			if ((k == 1 ? gok : pok) && now[k] != state[k]) {

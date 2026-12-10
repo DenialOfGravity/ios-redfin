@@ -1315,6 +1315,17 @@ sweet_rpmh_sw_pre_collapse(void)
 	}
 }
 
+/* PWR-09: program SLEEP/WAKE TCS banks 2..7 on AP system sleep entry if dirty/unflushed. */
+int sweet_rpmh_sw_syssleep_flush(void);
+int
+sweet_rpmh_sw_syssleep_flush(void)
+{
+	if (rh_sw_cnt == 0 || (!rh_sw_dirty && rh_sw_flushes > 0)) {
+		return 0;
+	}
+	return sweet_rpmh_sw_flush();
+}
+
 int sweet_rpmh_sw_flush(void);
 int
 sweet_rpmh_sw_flush(void)

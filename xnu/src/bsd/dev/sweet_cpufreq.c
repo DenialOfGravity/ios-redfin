@@ -391,6 +391,115 @@ sysctl_sweet_idle_stats SYSCTL_HANDLER_ARGS
 SYSCTL_PROC(_kern, OID_AUTO, sweet_idle_stats, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED,
     0, 0, sysctl_sweet_idle_stats, "A", "1621: PSCI CPU/cluster idle collapse counters");
 
+/* PWR-09: System sleep (AP suspend) controls and telemetry (default 0 = off). */
+extern int sweet_syssleep_mode_get(void);
+extern int sweet_syssleep_mode_set(int mode);
+extern uint32_t sweet_syssleep_wake_get(void);
+extern int sweet_syssleep_wake_set(uint32_t mask);
+extern int sweet_syssleep_poll_ms_get(void);
+extern int sweet_syssleep_poll_ms_set(int ms);
+extern uint32_t sweet_syssleep_alarm_rel_get(void);
+extern void sweet_syssleep_set_alarm_rel(uint32_t secs);
+extern void sweet_syssleep_clear_alarm(void);
+extern void sweet_syssleep_stats(char *buf, size_t len);
+
+static int
+sysctl_sweet_syssleep SYSCTL_HANDLER_ARGS
+{
+#pragma unused(oidp, arg1, arg2)
+	int val = sweet_syssleep_mode_get(), changed = 0;
+	int err = sysctl_io_number(req, val, sizeof(val), &val, &changed);
+	if (err || !changed) {
+		return err;
+	}
+	return sweet_syssleep_mode_set(val) == 0 ? 0 : EINVAL;
+}
+SYSCTL_PROC(_kern, OID_AUTO, sweet_syssleep, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED,
+    0, 0, sysctl_sweet_syssleep, "I",
+    "PWR-09: AP system sleep mode (0=off, 1=WFI, 2=PSCI cluster 0x41002244, 3=PSCI AOSS 0x4100c244)");
+
+static int
+sysctl_sweet_syssleep_wake SYSCTL_HANDLER_ARGS
+{
+#pragma unused(oidp, arg1, arg2)
+	uint32_t val = sweet_syssleep_wake_get();
+	int changed = 0;
+	int err = sysctl_io_number(req, (int)val, sizeof(val), &val, &changed);
+	if (err || !changed) {
+		return err;
+	}
+	return sweet_syssleep_wake_set(val) == 0 ? 0 : EINVAL;
+}
+SYSCTL_PROC(_kern, OID_AUTO, sweet_syssleep_wake, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED,
+    0, 0, sysctl_sweet_syssleep_wake, "I",
+    "PWR-09: wake source mask (1=pwrkey, 2=alarm, 4=modem IPCC, 8=USB DWC3, 16=WLAN CE; default 0x1f)");
+
+static int
+sysctl_sweet_syssleep_poll_ms SYSCTL_HANDLER_ARGS
+{
+#pragma unused(oidp, arg1, arg2)
+	int val = sweet_syssleep_poll_ms_get(), changed = 0;
+	int err = sysctl_io_number(req, val, sizeof(val), &val, &changed);
+	if (err || !changed) {
+		return err;
+	}
+	return sweet_syssleep_poll_ms_set(val) == 0 ? 0 : EINVAL;
+}
+SYSCTL_PROC(_kern, OID_AUTO, sweet_syssleep_poll_ms, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED,
+    0, 0, sysctl_sweet_syssleep_poll_ms, "I",
+    "PWR-09: power-key poll interval during AP sleep in ms (0=IRQ-only, default 200)");
+
+static int
+sysctl_sweet_syssleep_alarm_s SYSCTL_HANDLER_ARGS
+{
+#pragma unused(oidp, arg1, arg2)
+	int val = (int)sweet_syssleep_alarm_rel_get(), changed = 0;
+	int err = sysctl_io_number(req, val, sizeof(val), &val, &changed);
+	if (err || !changed) {
+		return err;
+	}
+	if (val < 0 || val > 86400) {
+		return EINVAL;
+	}
+	if (val == 0) {
+		sweet_syssleep_clear_alarm();
+	} else {
+		sweet_syssleep_set_alarm_rel((uint32_t)val);
+	}
+	return 0;
+}
+SYSCTL_PROC(_kern, OID_AUTO, sweet_syssleep_alarm_s, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED,
+    0, 0, sysctl_sweet_syssleep_alarm_s, "I",
+    "PWR-09: arm/clear relative wake alarm in seconds from next AP sleep entry");
+
+static int
+sysctl_sweet_syssleep_stats SYSCTL_HANDLER_ARGS
+{
+#pragma unused(oidp, arg1, arg2)
+	char buf[384];
+	sweet_syssleep_stats(buf, sizeof(buf));
+	return SYSCTL_OUT(req, buf, strlen(buf) + 1);
+}
+SYSCTL_PROC(_kern, OID_AUTO, sweet_syssleep_stats, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED,
+    0, 0, sysctl_sweet_syssleep_stats, "A",
+    "PWR-09: AP system sleep counters, wake reasons, and PSCI/CPU/RPMh telemetry");
+
+extern int sweet_pm_request_sleep(void);
+static int
+sysctl_sweet_syssleep_now SYSCTL_HANDLER_ARGS
+{
+#pragma unused(oidp, arg1, arg2)
+	int val = 0, changed = 0;
+	int err = sysctl_io_number(req, val, sizeof(val), &val, &changed);
+	if (err || !changed || val == 0) {
+		return err;
+	}
+	return sweet_pm_request_sleep();
+}
+SYSCTL_PROC(_kern, OID_AUTO, sweet_syssleep_now, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED,
+    0, 0, sysctl_sweet_syssleep_now, "I",
+    "PWR-09: write 1 to request immediate IOPMrootDomain::sleepSystem() (requires kern.sweet_syssleep != 0)");
+
 /* 1037: the lowest choosable position at or above PCT % of the top (0 = no hold) */
 static unsigned
 cf_hold_pos(const struct cf_dom *d, int pct)

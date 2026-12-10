@@ -9,9 +9,18 @@
 #include <IOKit/IOPlatformExpert.h>
 #include <IOKit/IODeviceTreeSupport.h>
 #include <IOKit/IOLib.h>
+#include <IOKit/pwr_mgt/RootDomain.h>
+#include <IOKit/pwr_mgt/IOPM.h>
+#include <IOKit/pwr_mgt/IOPMPrivate.h>
+#include <kern/clock.h>
+
+extern "C" void sweet_syssleep_set_alarm_rel(uint32_t secs);
+extern "C" void sweet_syssleep_set_alarm_delta(uint32_t delta_s);
+extern "C" void sweet_syssleep_clear_alarm(void);
 
 class SweetPlatformExpert : public IODTPlatformExpert {
 	OSDeclareDefaultStructors(SweetPlatformExpert);
+	OSObject *pmSettingHandle = NULL;
 
 public:
 	bool start(IOService *provider) APPLE_KEXT_OVERRIDE;
@@ -20,6 +29,10 @@ public:
 	const char *excludeList(void) APPLE_KEXT_OVERRIDE;
 	long getGMTTimeOfDay(void) APPLE_KEXT_OVERRIDE;
 	void setGMTTimeOfDay(long secs) APPLE_KEXT_OVERRIDE;
+	IOReturn callPlatformFunction(const OSSymbol *functionName, bool waitForFunction,
+	    void *param1, void *param2, void *param3, void *param4) APPLE_KEXT_OVERRIDE;
+	static IOReturn handlePMSetting(OSObject *target, const OSSymbol *type,
+	    OSObject *val, uintptr_t refcon);
 };
 
 OSDefineMetaClassAndStructors(SweetPlatformExpert, IODTPlatformExpert);
@@ -58,6 +71,50 @@ flame_wdt_thread(void *arg)
 	}
 }
 
+static volatile uint32_t *sweet_wdt_va;
+
+/* PWR-09: pause APSS WDT across system sleep (as Linux qcom-wdt.c) and restore+pet on wake. */
+extern "C" uint32_t sweet_wdt_suspend(void);
+extern "C" uint32_t
+sweet_wdt_suspend(void)
+{
+	volatile uint32_t *wdt = sweet_wdt_va;
+	if (wdt == NULL) {
+		return 0;
+	}
+	uint32_t en = wdt[FLAME_WDT_EN / 4];
+	if (en & 1u) {
+		wdt[FLAME_WDT_RST / 4] = 1;
+		wdt[FLAME_WDT_EN / 4] = 0;
+		__asm__ volatile ("dsb sy" ::: "memory");
+	}
+	return en;
+}
+
+extern "C" void sweet_wdt_resume(uint32_t saved_en);
+extern "C" void
+sweet_wdt_resume(uint32_t saved_en)
+{
+	volatile uint32_t *wdt = sweet_wdt_va;
+	if (wdt == NULL || !(saved_en & 1u)) {
+		return;
+	}
+	wdt[FLAME_WDT_RST / 4] = 1;
+	wdt[FLAME_WDT_EN / 4] = saved_en;
+	__asm__ volatile ("dsb sy" ::: "memory");
+}
+
+extern "C" void sweet_wdt_pet_nosleep(void);
+extern "C" void
+sweet_wdt_pet_nosleep(void)
+{
+	volatile uint32_t *wdt = sweet_wdt_va;
+	if (wdt != NULL) {
+		wdt[FLAME_WDT_RST / 4] = 1;
+		__asm__ volatile ("dsb sy" ::: "memory");
+	}
+}
+
 static void
 flame_wdt_start(void)
 {
@@ -78,6 +135,7 @@ flame_wdt_start(void)
 		IOLog("FLAME WDT: disabled (flamewdt=0)\n");
 		return;
 	}
+	sweet_wdt_va = wdt;
 	IOCreateThread(flame_wdt_thread, (void *)wdt);
 	IOLog("FLAME WDT: petting every %d s\n", FLAME_WDT_PET_S);
 }
@@ -248,9 +306,102 @@ SweetPlatformExpert::start(IOService *provider)
 	} else {
 		IOLog("SWEET RTC: PM8150 RTC not readable; no time of day\n");
 	}
+	IOPMrootDomain *rd = IOService::getPMRootDomain();
+	if (rd != NULL) {
+		const OSSymbol *settings[] = {
+			OSSymbol::withCString(kIOPMSettingAutoWakeSecondsKey),
+			OSSymbol::withCString(kIOPMSettingAutoWakeCalendarKey),
+			OSSymbol::withCString(kIOPMSettingDebugWakeRelativeKey),
+			OSSymbol::withCString(kIOPMSettingMaintenanceWakeCalendarKey),
+			OSSymbol::withCString(kIOPMSettingSleepServiceWakeCalendarKey),
+			NULL
+		};
+		IOReturn sret = rd->registerPMSettingController(settings,
+		    &SweetPlatformExpert::handlePMSetting, this, 0, &pmSettingHandle);
+		IOLog("SWEET POWER: registered PMSettingController for wake alarms rc=0x%x\n", sret);
+		for (unsigned i = 0; settings[i] != NULL; i++) {
+			settings[i]->release();
+		}
+	}
 	registerService();
 	IOLog("SWEET: platform expert registered\n");
 	return true;
+}
+
+static uint64_t
+sweet_cal_to_utc_secs(const IOPMCalendarStruct *cs)
+{
+	/* Civil date (year, month 1..12, day 1..31, hour, min, sec) -> Unix UTC seconds. */
+	if (cs == NULL || cs->year < 1970 || cs->month < 1 || cs->month > 12 || cs->day < 1 || cs->day > 31) {
+		return 0;
+	}
+	int64_t y = (int64_t)cs->year - (cs->month <= 2 ? 1 : 0);
+	int64_t era = (y >= 0 ? y : y - 399) / 400;
+	uint64_t yoe = (uint64_t)(y - era * 400);
+	uint64_t m = cs->month;
+	uint64_t doy = (153 * (m + (m > 2 ? (uint64_t)-3 : 9)) + 2) / 5 + cs->day - 1;
+	uint64_t doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+	int64_t days = era * 146097 + (int64_t)doe - 719468;
+	if (days < 0) {
+		return 0;
+	}
+	return (uint64_t)days * 86400ULL + (uint64_t)cs->hour * 3600ULL +
+	    (uint64_t)cs->minute * 60ULL + (uint64_t)cs->second;
+}
+
+IOReturn
+SweetPlatformExpert::handlePMSetting(OSObject *target __unused, const OSSymbol *type,
+    OSObject *val, uintptr_t refcon __unused)
+{
+	if (type == NULL || val == NULL) {
+		return kIOReturnSuccess;
+	}
+	const char *name = type->getCStringNoCopy();
+	if (type->isEqualTo(kIOPMSettingDebugWakeRelativeKey) ||
+	    type->isEqualTo(kIOPMSettingAutoWakeSecondsKey)) {
+		OSNumber *n = OSDynamicCast(OSNumber, val);
+		if (n != NULL) {
+			uint32_t secs = n->unsigned32BitValue();
+			if (secs == 0) {
+				sweet_syssleep_clear_alarm();
+			} else if (type->isEqualTo(kIOPMSettingDebugWakeRelativeKey)) {
+				sweet_syssleep_set_alarm_rel(secs);
+			} else {
+				sweet_syssleep_set_alarm_delta(secs);
+			}
+			IOLog("SWEET POWER: PMSetting %s = %u s\n", name ? name : "?", secs);
+		}
+		return kIOReturnSuccess;
+	}
+	OSData *data = OSDynamicCast(OSData, val);
+	if (data != NULL && data->getLength() == sizeof(IOPMCalendarStruct)) {
+		const IOPMCalendarStruct *cs = (const IOPMCalendarStruct *)data->getBytesNoCopy();
+		if (cs->year == 0) {
+			sweet_syssleep_clear_alarm();
+			IOLog("SWEET POWER: PMSetting %s cleared\n", name ? name : "?");
+		} else {
+			uint64_t target_utc = sweet_cal_to_utc_secs(cs);
+			clock_sec_t now_s = 0;
+			clock_nsec_t now_ns = 0;
+			clock_get_calendar_nanotime(&now_s, &now_ns);
+			uint32_t delta = (target_utc > (uint64_t)now_s) ? (uint32_t)(target_utc - (uint64_t)now_s) : 1u;
+			sweet_syssleep_set_alarm_delta(delta);
+			IOLog("SWEET POWER: PMSetting %s %04u-%02u-%02u %02u:%02u:%02u UTC (in %u s)\n",
+			    name ? name : "?", cs->year, cs->month, cs->day, cs->hour, cs->minute, cs->second, delta);
+		}
+	}
+	return kIOReturnSuccess;
+}
+
+IOReturn
+SweetPlatformExpert::callPlatformFunction(const OSSymbol *functionName, bool waitForFunction,
+    void *param1, void *param2, void *param3, void *param4)
+{
+	if (functionName != NULL && functionName->isEqualTo("IOPMSetSleepSupported")) {
+		return kIOReturnSuccess;
+	}
+	return IODTPlatformExpert::callPlatformFunction(functionName, waitForFunction,
+	    param1, param2, param3, param4);
 }
 
 const char *

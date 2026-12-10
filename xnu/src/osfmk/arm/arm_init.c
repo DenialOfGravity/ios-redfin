@@ -737,6 +737,12 @@ arm_init_cpu(
 	 * drivers use mach_absolute_time() to implement rate control
 	 */
 	cpu_timebase_init(FALSE);
+#if defined(SWEET)
+	if (cpu_data_ptr == &BootCpuData) {
+		extern void sweet_bc_resync_offset(void);
+		sweet_bc_resync_offset();
+	}
+#endif
 
 #if KPERF
 	/* kptimer_curcpu_up() must be called after cpu_timebase_init */

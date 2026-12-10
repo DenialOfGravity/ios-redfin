@@ -853,6 +853,609 @@ sweet_idle_stats(char *buf, size_t len)
 	    sweet_idle_cl_res, sweet_idle_cl_enters, sweet_idle_aoss_res, sweet_idle_aoss_enters,
 	    sweet_idle_denied, x, sweet_psci_smode_rc, sweet_idle_err);
 }
+
+/*
+ * PWR-09: System sleep (AP suspend via IOPMrootDomain / IOCPUSleepKernel).
+ * Controlled by kern.sweet_syssleep (boot-arg sweetsyssleep, default 0):
+ *   0 = off (baseline; IOPMrootDomain refuses sleep)
+ *   1 = WFI sleep on CPU 0 (CPUs 1..7 PSCI CPU_OFF)
+ *   2 = PSCI Cluster PC (0x41002244) on CPU 0 (WFI fallback)
+ *   3 = PSCI AOSS Sleep (0x4100c244) + RPMh SLEEP/WAKE TCS flush on CPU 0 (WFI fallback)
+ */
+#define SWEET_SYSSLEEP_WAKE_PWRKEY  (1u << 0)
+#define SWEET_SYSSLEEP_WAKE_ALARM   (1u << 1)
+#define SWEET_SYSSLEEP_WAKE_MODEM   (1u << 2)
+#define SWEET_SYSSLEEP_WAKE_USB     (1u << 3)
+#define SWEET_SYSSLEEP_WAKE_WLAN    (1u << 4)
+#define SWEET_SYSSLEEP_WAKE_ALL     0x1fu
+
+#define SWEET_WAKE_NONE   0u
+#define SWEET_WAKE_PWRKEY 1u
+#define SWEET_WAKE_ALARM  2u
+#define SWEET_WAKE_MODEM  3u
+#define SWEET_WAKE_USB    4u
+#define SWEET_WAKE_WLAN   5u
+#define SWEET_WAKE_OTHER  6u
+
+#define SWEET_PSCI_CPU_OFF       0x84000002ULL
+#define SWEET_PSCI_AFFINITY_INFO 0xC4000004ULL
+
+extern void sweet_syssleep_psci_resume_entry(void);
+extern int64_t sweet_syssleep_psci_suspend(uint32_t state, uint64_t entry_pa,
+    uint64_t context_id, uint64_t *ctx_buf);
+extern void sweet_gic_syssleep_enter(uint32_t wake_mask);
+extern void sweet_gic_syssleep_cpu0_reinit(void);
+extern void sweet_gic_syssleep_exit(void);
+extern bool sweet_gic_is_wlan_intid(uint32_t intid);
+extern bool sweet_keys_power_pressed_nosleep(void);
+extern void sweet_keys_mark_wake_pending(void);
+extern bool sweet_ipcc_pending_nosleep(void);
+extern uint32_t sweet_wdt_suspend(void);
+extern void sweet_wdt_resume(uint32_t saved_en);
+extern void sweet_wdt_pet_nosleep(void);
+extern int sweet_rpmh_sw_syssleep_flush(void);
+extern void sweet_pm_notify_syssleep_changed(void);
+extern uint32_t sweet_vtimer_intid;
+
+/* Saved callee-saved registers + SP + TPIDR_EL1 for PSCI resume in start.s */
+uint64_t sweet_syssleep_ctx[16] __attribute__((aligned(64)));
+static uint8_t sweet_syssleep_tramp_stack[2048] __attribute__((aligned(64)));
+
+static volatile int sweet_syssleep_on;
+static bool sweet_syssleep_inited;
+static volatile uint32_t sweet_syssleep_wake_mask = SWEET_SYSSLEEP_WAKE_ALL;
+static volatile int sweet_syssleep_poll_ms = 200;
+static volatile uint64_t sweet_syssleep_alarm_hw;    /* absolute CNTVCT_EL0 deadline, 0 = none */
+static volatile uint32_t sweet_syssleep_rel_alarm_s; /* relative alarm from sleep entry, 0 = none */
+
+static uint64_t syssleep_cnt, syssleep_total_ms, syssleep_last_ms;
+static uint32_t syssleep_last_wake, syssleep_last_intid;
+static uint64_t syssleep_w_pwr, syssleep_w_alm, syssleep_w_ipcc, syssleep_w_usb, syssleep_w_wlan, syssleep_w_other;
+static uint64_t syssleep_psci_aoss, syssleep_psci_cl, syssleep_wfi_iters, syssleep_psci_denied, syssleep_psci_err;
+static int syssleep_last_psci_err;
+static uint64_t syssleep_cpu_off_err, syssleep_cpu_on_err, syssleep_aff_to, syssleep_rpmh_flushes;
+
+static uint64_t
+sweet_bc_read_cnt(void)
+{
+	if (!sweet_bc) {
+		return 0;
+	}
+	uint32_t hi1, lo, hi2;
+	do {
+		hi1 = *(volatile uint32_t *)(sweet_bc + 0x04);
+		lo  = *(volatile uint32_t *)(sweet_bc + 0x00);
+		hi2 = *(volatile uint32_t *)(sweet_bc + 0x04);
+	} while (hi1 != hi2);
+	return ((uint64_t)hi1 << 32) | lo;
+}
+
+/* Re-sync broadcast timer offset after cpu_timebase_init(FALSE) shifts rtclock_base_abstime. */
+void sweet_bc_resync_offset(void);
+void
+sweet_bc_resync_offset(void)
+{
+	if (!sweet_bc) {
+		return;
+	}
+	uint64_t cnt = sweet_bc_read_cnt();
+	if (cnt != 0) {
+		sweet_bc_off = mach_absolute_time() - cnt;
+	}
+}
+
+int32_t sweet_psci_affinity_info(uint64_t mpidr);
+int32_t
+sweet_psci_affinity_info(uint64_t mpidr)
+{
+	return (int32_t)sweet_psci(SWEET_PSCI_AFFINITY_INFO, mpidr, 0, 0);
+}
+
+void sweet_syssleep_note_cpu_on_err(void);
+void
+sweet_syssleep_note_cpu_on_err(void)
+{
+	os_atomic_inc(&syssleep_cpu_on_err, relaxed);
+}
+
+int sweet_syssleep_mode_get(void);
+int
+sweet_syssleep_mode_get(void)
+{
+	if (!sweet_syssleep_inited) {
+		int want = 0;
+		(void)PE_parse_boot_argn("sweetsyssleep", &want, sizeof(want));
+		if (want < 0 || want > 3) {
+			want = 0;
+		}
+		sweet_syssleep_on = want;
+		sweet_syssleep_inited = true;
+	}
+	return sweet_syssleep_on;
+}
+
+int sweet_syssleep_mode_set(int mode);
+int
+sweet_syssleep_mode_set(int mode)
+{
+	if (mode < 0 || mode > 3) {
+		return -1;
+	}
+	sweet_syssleep_inited = true;
+	__builtin_arm_dmb(DMB_ISH);
+	sweet_syssleep_on = mode;
+	printf("SWEET SYSSLEEP: mode=%d (wake_mask=%#x poll_ms=%d)\n",
+	    mode, sweet_syssleep_wake_mask, sweet_syssleep_poll_ms);
+	sweet_pm_notify_syssleep_changed();
+	return 0;
+}
+
+uint32_t sweet_syssleep_wake_get(void);
+uint32_t
+sweet_syssleep_wake_get(void)
+{
+	return sweet_syssleep_wake_mask;
+}
+
+int sweet_syssleep_wake_set(uint32_t mask);
+int
+sweet_syssleep_wake_set(uint32_t mask)
+{
+	if (mask > SWEET_SYSSLEEP_WAKE_ALL) {
+		return -1;
+	}
+	sweet_syssleep_wake_mask = mask;
+	return 0;
+}
+
+int sweet_syssleep_poll_ms_get(void);
+int
+sweet_syssleep_poll_ms_get(void)
+{
+	return sweet_syssleep_poll_ms;
+}
+
+int sweet_syssleep_poll_ms_set(int ms);
+int
+sweet_syssleep_poll_ms_set(int ms)
+{
+	if (ms < 0 || ms > 60000) {
+		return -1;
+	}
+	sweet_syssleep_poll_ms = ms;
+	return 0;
+}
+
+void sweet_syssleep_set_alarm_rel(uint32_t secs);
+void
+sweet_syssleep_set_alarm_rel(uint32_t secs)
+{
+	sweet_syssleep_rel_alarm_s = secs;
+	if (secs == 0) {
+		return;
+	}
+	uint64_t ticks = 0;
+	nanoseconds_to_absolutetime((uint64_t)secs * NSEC_PER_SEC, &ticks);
+	uint64_t dl = ml_get_hwclock() + ticks;
+	uint64_t cur = sweet_syssleep_alarm_hw;
+	if (cur == 0 || dl < cur) {
+		sweet_syssleep_alarm_hw = dl;
+	}
+}
+
+void sweet_syssleep_set_alarm_delta(uint32_t delta_s);
+void
+sweet_syssleep_set_alarm_delta(uint32_t delta_s)
+{
+	if (delta_s == 0) {
+		delta_s = 1;
+	}
+	uint64_t ticks = 0;
+	nanoseconds_to_absolutetime((uint64_t)delta_s * NSEC_PER_SEC, &ticks);
+	uint64_t dl = ml_get_hwclock() + ticks;
+	uint64_t cur = sweet_syssleep_alarm_hw;
+	if (cur == 0 || dl < cur) {
+		sweet_syssleep_alarm_hw = dl;
+	}
+}
+
+void sweet_syssleep_clear_alarm(void);
+void
+sweet_syssleep_clear_alarm(void)
+{
+	sweet_syssleep_alarm_hw = 0;
+	sweet_syssleep_rel_alarm_s = 0;
+}
+
+uint32_t sweet_syssleep_alarm_rel_get(void);
+uint32_t
+sweet_syssleep_alarm_rel_get(void)
+{
+	return sweet_syssleep_rel_alarm_s;
+}
+
+static const char *
+sweet_wake_name(uint32_t w)
+{
+	switch (w) {
+	case SWEET_WAKE_PWRKEY: return "pwrkey";
+	case SWEET_WAKE_ALARM:  return "alarm";
+	case SWEET_WAKE_MODEM:  return "modem";
+	case SWEET_WAKE_USB:    return "usb";
+	case SWEET_WAKE_WLAN:   return "wlan";
+	case SWEET_WAKE_OTHER:  return "other";
+	default:                return "none";
+	}
+}
+
+void sweet_syssleep_stats(char *buf, size_t len);
+void
+sweet_syssleep_stats(char *buf, size_t len)
+{
+	uint64_t now_hw = ml_get_hwclock();
+	uint64_t alm_s = 0;
+	if (sweet_syssleep_alarm_hw > now_hw) {
+		uint64_t ns = 0;
+		absolutetime_to_nanoseconds(sweet_syssleep_alarm_hw - now_hw, &ns);
+		alm_s = (ns + NSEC_PER_SEC - 1) / NSEC_PER_SEC;
+	} else if (sweet_syssleep_rel_alarm_s) {
+		alm_s = sweet_syssleep_rel_alarm_s;
+	}
+	snprintf(buf, len,
+	    "mode=%d wake=%#x poll=%dms sleeps=%llu total_ms=%llu last_ms=%llu last_wake=%s intid=%u | "
+	    "wakes pwr=%llu alm=%llu ipcc=%llu usb=%llu wlan=%llu oth=%llu | "
+	    "psci aoss=%llu cl=%llu wfi=%llu den=%llu err=%llu(%d) | "
+	    "cpu off_e=%llu on_e=%llu aff_to=%llu | rpmh_fl=%llu alm_s=%llu",
+	    sweet_syssleep_mode_get(), sweet_syssleep_wake_mask, sweet_syssleep_poll_ms,
+	    syssleep_cnt, syssleep_total_ms, syssleep_last_ms,
+	    sweet_wake_name(syssleep_last_wake), syssleep_last_intid,
+	    syssleep_w_pwr, syssleep_w_alm, syssleep_w_ipcc, syssleep_w_usb, syssleep_w_wlan, syssleep_w_other,
+	    syssleep_psci_aoss, syssleep_psci_cl, syssleep_wfi_iters, syssleep_psci_denied,
+	    syssleep_psci_err, syssleep_last_psci_err,
+	    syssleep_cpu_off_err, syssleep_cpu_on_err, syssleep_aff_to,
+	    syssleep_rpmh_flushes, alm_s);
+}
+
+/* Called on secondary CPUs (1..7) from SweetCPU::quiesceCPU() with DAIF masked. */
+void __attribute__((noreturn)) sweet_secondary_cpu_off(void);
+void __attribute__((noreturn))
+sweet_secondary_cpu_off(void)
+{
+	cpu_data_t *cdp = getCpuDatap();
+	__builtin_arm_wsr64("CNTV_CTL_EL0", 0);
+	__builtin_arm_isb(ISB_SY);
+	cdp->cpu_sleep_token = ARM_CPU_ON_SLEEP_PATH;
+	CleanPoC_DcacheRegion_Force((vm_offset_t)cdp, sizeof(cpu_data_t));
+	__builtin_arm_dsb(DSB_SY);
+	int64_t rc = sweet_psci(SWEET_PSCI_CPU_OFF, 0, 0, 0);
+	/* PSCI_CPU_OFF does not return on success. */
+	os_atomic_inc(&syssleep_cpu_off_err, relaxed);
+	(void)rc;
+	for (;;) {
+		__builtin_arm_wfi();
+	}
+}
+
+static void
+sweet_syssleep_ack_timer_intid(uint32_t expected_intid)
+{
+	uint64_t hppir = __builtin_arm_rsr64("ICC_HPPIR1_EL1") & 0xFFFFFFULL;
+	if ((uint32_t)hppir == expected_intid) {
+		uint64_t iar = __builtin_arm_rsr64("ICC_IAR1_EL1");
+		uint32_t id = (uint32_t)(iar & 0xFFFFFFULL);
+		if (id < 1020) {
+			__builtin_arm_wsr64("ICC_EOIR1_EL1", iar);
+			__builtin_arm_isb(ISB_SY);
+		}
+	}
+}
+
+static uint32_t
+sweet_syssleep_classify_intid(uint32_t intid, uint32_t wake_mask)
+{
+	if (intid == 261 && (wake_mask & SWEET_SYSSLEEP_WAKE_MODEM)) {
+		return SWEET_WAKE_MODEM;
+	}
+	if (intid == 272 && (wake_mask & SWEET_SYSSLEEP_WAKE_USB)) {
+		return SWEET_WAKE_USB;
+	}
+	if ((wake_mask & SWEET_SYSSLEEP_WAKE_WLAN) && sweet_gic_is_wlan_intid(intid)) {
+		return SWEET_WAKE_WLAN;
+	}
+	return SWEET_WAKE_NONE;
+}
+
+/* Called on boot CPU 0 from SweetCPU::quiesceCPU() with DAIF masked and CPUs 1..7 offline. */
+void __attribute__((noreturn)) sweet_boot_cpu_sleep(void);
+void __attribute__((noreturn))
+sweet_boot_cpu_sleep(void)
+{
+	cpu_data_t *cdp = getCpuDatap();
+	int max_cpu = ml_get_max_cpu_number();
+	const ml_topology_info_t *topo = ml_get_topology_info();
+
+	/* Wait for all secondary CPUs to mark sleep token and finish PSCI CPU_OFF. */
+	for (int cpu = 0; cpu <= max_cpu; cpu++) {
+		cpu_data_t *tcdp = (cpu_data_t *)CpuDataEntries[cpu].cpu_data_vaddr;
+		if (tcdp == NULL || tcdp == cdp) {
+			continue;
+		}
+		while (tcdp->cpu_sleep_token != ARM_CPU_ON_SLEEP_PATH) {
+			__builtin_arm_yield();
+		}
+		if (topo && (unsigned)cpu < topo->num_cpus) {
+			uint64_t mpidr = topo->cpus[cpu].phys_id;
+			uint64_t lim = 0;
+			nanoseconds_to_absolutetime(50ULL * NSEC_PER_MSEC, &lim);
+			uint64_t dl = ml_get_hwclock() + lim;
+			while (sweet_psci_affinity_info(mpidr) != 1) {
+				if (ml_get_hwclock() >= dl) {
+					syssleep_aff_to++;
+					break;
+				}
+				__builtin_arm_yield();
+			}
+		}
+	}
+
+	/* Freeze mach_absolute_time across sleep; hwclock (CNTVCT_EL0) keeps ticking. */
+	wake_abstime = ml_get_timebase();
+	ml_set_reset_time(UINT64_MAX);
+	cdp->cpu_sleep_token = ARM_CPU_ON_SLEEP_PATH;
+
+	uint64_t sleep_start_hw = ml_get_hwclock();
+	int wdt_poll_ms = sweet_syssleep_poll_ms;
+	bool wdt_paused = (wdt_poll_ms <= 0 || wdt_poll_ms > 5000);
+	uint32_t saved_wdt_en = 0;
+	if (wdt_paused) {
+		saved_wdt_en = sweet_wdt_suspend();
+	} else {
+		sweet_wdt_pet_nosleep();
+	}
+	uint64_t wdt_pet_interval = 0;
+	nanoseconds_to_absolutetime(4ULL * NSEC_PER_SEC, &wdt_pet_interval);
+	uint64_t last_wdt_pet_hw = sleep_start_hw;
+
+	/* Stop per-CPU idle broadcast timer and clear stale idle deadlines. */
+	if (sweet_bc) {
+		sweet_bc_wr(SWEET_BC_CTL, 0);
+		sweet_bc_armed = EndOfAllTime;
+	}
+	sweet_idle_mask = 0;
+	for (unsigned i = 0; i < MAX_CPUS; i++) {
+		sweet_idle_deadline[i] = 0;
+		sweet_idle_req_state[i] = 0;
+	}
+	__builtin_arm_wsr64("CNTV_CTL_EL0", 0);
+	__builtin_arm_isb(ISB_SY);
+
+	int mode = sweet_syssleep_mode_get();
+	uint32_t wake_mask = sweet_syssleep_wake_mask;
+	int poll_ms = sweet_syssleep_poll_ms;
+
+	/* Resolve relative alarm (WakeRelativeToSleep or kern.sweet_syssleep_alarm_s) from sleep entry. */
+	uint64_t alarm_hw = sweet_syssleep_alarm_hw;
+	if (sweet_syssleep_rel_alarm_s > 0) {
+		uint64_t rel_ticks = 0;
+		nanoseconds_to_absolutetime((uint64_t)sweet_syssleep_rel_alarm_s * NSEC_PER_SEC, &rel_ticks);
+		uint64_t rel_dl = sleep_start_hw + rel_ticks;
+		if (alarm_hw == 0 || rel_dl < alarm_hw) {
+			alarm_hw = rel_dl;
+		}
+	}
+
+	uint64_t poll_ticks = 0;
+	if (poll_ms > 0) {
+		nanoseconds_to_absolutetime((uint64_t)poll_ms * NSEC_PER_MSEC, &poll_ticks);
+	}
+
+	uint32_t wake_reason = SWEET_WAKE_NONE;
+	uint32_t wake_intid = 0;
+
+	/* Race checks right before entering sleep: pending modem IPCC or held power key. */
+	if ((wake_mask & SWEET_SYSSLEEP_WAKE_MODEM) && sweet_ipcc_pending_nosleep()) {
+		wake_reason = SWEET_WAKE_MODEM;
+		wake_intid = 261;
+	} else if ((wake_mask & SWEET_SYSSLEEP_WAKE_PWRKEY) && sweet_keys_power_pressed_nosleep()) {
+		sweet_keys_mark_wake_pending();
+		wake_reason = SWEET_WAKE_PWRKEY;
+	}
+
+	sweet_gic_syssleep_enter(wake_mask);
+
+	/* Drain any stale pre-sleep vtimer / broadcast timer interrupt. */
+	sweet_syssleep_ack_timer_intid(sweet_vtimer_intid);
+	sweet_syssleep_ack_timer_intid(SWEET_BC_INTID);
+
+	uint64_t entry_pa = sweet_idle_entry_pa ? sweet_idle_entry_pa :
+	    ml_static_vtop((vm_offset_t)&sweet_secondary_entry);
+	vm_offset_t resume_paddr = ml_static_vtop((vm_offset_t)&sweet_syssleep_psci_resume_entry);
+	vm_offset_t saved_intstack_top = cdp->intstack_top;
+
+	if (wake_reason == SWEET_WAKE_NONE && mode >= 3) {
+		if (sweet_rpmh_sw_syssleep_flush() == 0) {
+			syssleep_rpmh_flushes++;
+		}
+	}
+
+	unsigned psci_empty_streak = 0;
+	while (wake_reason == SWEET_WAKE_NONE) {
+		uint64_t now_hw = ml_get_hwclock();
+		if (!wdt_paused && (now_hw - last_wdt_pet_hw) >= wdt_pet_interval) {
+			sweet_wdt_pet_nosleep();
+			last_wdt_pet_hw = now_hw;
+		}
+
+		/* Check alarm before sleeping again. */
+		if ((wake_mask & SWEET_SYSSLEEP_WAKE_ALARM) && alarm_hw != 0 && now_hw >= alarm_hw) {
+			sweet_syssleep_alarm_hw = 0;
+			sweet_syssleep_rel_alarm_s = 0;
+			wake_reason = SWEET_WAKE_ALARM;
+			break;
+		}
+
+		/* Peek if a wake SPI is already pending (without acking it!). */
+		uint32_t pre_hppir = (uint32_t)(__builtin_arm_rsr64("ICC_HPPIR1_EL1") & 0xFFFFFFULL);
+		uint32_t pre_cls = sweet_syssleep_classify_intid(pre_hppir, wake_mask);
+		if (pre_cls != SWEET_WAKE_NONE) {
+			wake_reason = pre_cls;
+			wake_intid = pre_hppir;
+			break;
+		}
+
+		/* Compute next timer delta (0 = no timer armed, sleep purely on wake SPIs). */
+		uint64_t delta_ticks = 0;
+		if ((wake_mask & SWEET_SYSSLEEP_WAKE_PWRKEY) && poll_ticks > 0) {
+			delta_ticks = poll_ticks;
+		}
+		if ((wake_mask & SWEET_SYSSLEEP_WAKE_ALARM) && alarm_hw > now_hw) {
+			uint64_t rem = alarm_hw - now_hw;
+			if (delta_ticks == 0 || rem < delta_ticks) {
+				delta_ticks = rem;
+			}
+		}
+
+		bool try_psci = (mode >= 2) && (sweet_bc != 0) && (entry_pa != 0) && (psci_empty_streak < 2);
+		bool used_psci_pd = false;
+
+		if (try_psci) {
+			uint32_t pstate = (mode >= 3) ? SWEET_IDLE_AOSS_SLEEP : SWEET_IDLE_CLUSTER_PC;
+			if (delta_ticks > 0) {
+				uint64_t bc_dl = sweet_bc_read_cnt() + delta_ticks;
+				sweet_bc_wr(SWEET_BC_CTL, 0);
+				sweet_bc_wr(SWEET_BC_CVAL_LO, (uint32_t)bc_dl);
+				sweet_bc_wr(SWEET_BC_CVAL_HI, (uint32_t)(bc_dl >> 32));
+				sweet_bc_wr(SWEET_BC_CTL, 1);
+			} else {
+				sweet_bc_wr(SWEET_BC_CTL, 0);
+			}
+			cdp->cpu_reset_handler = (uintptr_t)resume_paddr;
+			cdp->intstack_top = (vm_offset_t)(sweet_syssleep_tramp_stack + sizeof(sweet_syssleep_tramp_stack));
+			CleanPoC_DcacheRegion_Force((vm_offset_t)cdp, sizeof(cpu_data_t));
+			CleanPoC_DcacheRegion_Force((vm_offset_t)sweet_syssleep_ctx, sizeof(sweet_syssleep_ctx));
+			__builtin_arm_dsb(DSB_SY);
+
+			int64_t prc = sweet_syssleep_psci_suspend(pstate, entry_pa, 0, sweet_syssleep_ctx);
+
+			cdp->intstack_top = saved_intstack_top;
+			cdp->cpu_reset_handler = (uintptr_t)start_cpu_paddr;
+			CleanPoC_DcacheRegion_Force((vm_offset_t)cdp, sizeof(cpu_data_t));
+			__builtin_arm_dsb(DSB_SY);
+
+			if (prc == 1) {
+				/* Resumed from real PSCI power collapse! Restore CPU0 minimal EL1 + GIC state. */
+#if __ARM_PAN_AVAILABLE__
+				__builtin_arm_wsr("pan", 1);
+#endif
+				pmap_clear_user_ttb();
+				flush_mmu_tlb();
+				sweet_gic_syssleep_cpu0_reinit();
+				used_psci_pd = true;
+				if (pstate == SWEET_IDLE_AOSS_SLEEP) {
+					syssleep_psci_aoss++;
+				} else {
+					syssleep_psci_cl++;
+				}
+			} else if (prc == -3) {
+				syssleep_psci_denied++;
+			} else if (prc < 0) {
+				syssleep_psci_err++;
+				syssleep_last_psci_err = (int)prc;
+			}
+			if (sweet_bc) {
+				sweet_bc_wr(SWEET_BC_CTL, 0);
+			}
+			sweet_syssleep_ack_timer_intid(SWEET_BC_INTID);
+		}
+
+		if (!used_psci_pd) {
+			/* WFI sleep (mode 1, or clean fallback when PSCI denied/non-wake SPI pending). */
+			if (delta_ticks > 0) {
+				__builtin_arm_wsr64("CNTV_CVAL_EL0", ml_get_hwclock() + delta_ticks);
+				__builtin_arm_wsr64("CNTV_CTL_EL0", 1);
+				__builtin_arm_isb(ISB_SY);
+			} else {
+				__builtin_arm_wsr64("CNTV_CTL_EL0", 0);
+				__builtin_arm_isb(ISB_SY);
+			}
+			__builtin_arm_dsb(DSB_SY);
+			__builtin_arm_wfi();
+			syssleep_wfi_iters++;
+			__builtin_arm_wsr64("CNTV_CTL_EL0", 0);
+			__builtin_arm_isb(ISB_SY);
+			sweet_syssleep_ack_timer_intid(sweet_vtimer_intid);
+			psci_empty_streak = 0;
+		}
+
+		/* Check wake sources after WFI / PSCI wake. */
+		uint32_t hppir = (uint32_t)(__builtin_arm_rsr64("ICC_HPPIR1_EL1") & 0xFFFFFFULL);
+		uint32_t cls = sweet_syssleep_classify_intid(hppir, wake_mask);
+		if (cls != SWEET_WAKE_NONE) {
+			wake_reason = cls;
+			wake_intid = hppir;
+			break;
+		}
+		if ((wake_mask & SWEET_SYSSLEEP_WAKE_PWRKEY) && sweet_keys_power_pressed_nosleep()) {
+			sweet_keys_mark_wake_pending();
+			wake_reason = SWEET_WAKE_PWRKEY;
+			break;
+		}
+		if ((wake_mask & SWEET_SYSSLEEP_WAKE_ALARM) && alarm_hw != 0 && ml_get_hwclock() >= alarm_hw) {
+			sweet_syssleep_alarm_hw = 0;
+			sweet_syssleep_rel_alarm_s = 0;
+			wake_reason = SWEET_WAKE_ALARM;
+			break;
+		}
+		if (used_psci_pd && hppir >= 1020) {
+			/* PSCI woke on a non-wake priority-0xA0 SPI; avoid tight PSCI loop if it persists. */
+			psci_empty_streak++;
+		} else {
+			psci_empty_streak = 0;
+		}
+	}
+
+	/* Clean up timers, GIC priority/routing, WDT, and record telemetry. */
+	__builtin_arm_wsr64("CNTV_CTL_EL0", 0);
+	__builtin_arm_isb(ISB_SY);
+	if (sweet_bc) {
+		sweet_bc_wr(SWEET_BC_CTL, 0);
+	}
+	sweet_syssleep_ack_timer_intid(sweet_vtimer_intid);
+	sweet_syssleep_ack_timer_intid(SWEET_BC_INTID);
+
+	cdp->intstack_top = saved_intstack_top;
+	cdp->cpu_reset_handler = (uintptr_t)start_cpu_paddr;
+
+	uint64_t slept_hw = ml_get_hwclock() - sleep_start_hw;
+	uint64_t slept_ns = 0;
+	absolutetime_to_nanoseconds(slept_hw, &slept_ns);
+	uint64_t slept_ms = slept_ns / NSEC_PER_MSEC;
+
+	syssleep_cnt++;
+	syssleep_total_ms += slept_ms;
+	syssleep_last_ms = slept_ms;
+	syssleep_last_wake = wake_reason;
+	syssleep_last_intid = wake_intid;
+	switch (wake_reason) {
+	case SWEET_WAKE_PWRKEY: syssleep_w_pwr++; break;
+	case SWEET_WAKE_ALARM:  syssleep_w_alm++; break;
+	case SWEET_WAKE_MODEM:  syssleep_w_ipcc++; break;
+	case SWEET_WAKE_USB:    syssleep_w_usb++; break;
+	case SWEET_WAKE_WLAN:   syssleep_w_wlan++; break;
+	default:                syssleep_w_other++; break;
+	}
+
+	sweet_gic_syssleep_exit();
+	if (wdt_paused) {
+		sweet_wdt_resume(saved_wdt_en);
+	} else {
+		sweet_wdt_pet_nosleep();
+	}
+
+	/* Return through XNU's standard S2R warm-wake path (updates timebase, GIC, timers, slave_main). */
+	arm_init_cpu(cdp);
+	__builtin_unreachable();
+}
 #endif /* SWEET */
 
 /*
