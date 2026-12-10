@@ -20,11 +20,12 @@ The task file is the truth. Live view with activity and STALE flags: `pa tasks` 
 | [SEN-05](SEN-05.md) | Research & design: AppleSPU / AppleSPUTimesync offload backed by ADSP SEE | SEN-05/pi | tier 3 of 4 | 3/5 (hardware-timestamped sensor sync, FIFO batching, low-power motion/wake gestures via ADSP SEE) / 4/5 | none for Phase 1 (research & design); light/heavy for Phase 2 (kernel driver + power/wakeup tests) | no (motion/raise-to-wake eyeball test in Phase 2) | LOC-03 (gyroscope + compass validation on `sweet_sensors`) |
 | [NET-06](NET-06.md) | Research & design: native Bluetooth host transport (Skywalk and stock BlueTool) | NET-06/pi | tier 4 of 4 | 2/5 (eliminates the last 2 Bluetooth userland plist overrides: custom bluetool stub and BT_HCI_TRANSPORT env var) / 4/5 | none for Phase 1 (desk research); light for Phase 2 if Go | no | NET-04 (validate current kernel BT bridge first) |
 
-## paused (1)
+## paused (2)
 
 | Task | Title | Owner | Priority | Value / complexity | Phone | Owner needed | Depends on |
 |---|---|---|---|---|---|---|---|
 | [TEL-06b](TEL-06b.md) | Bluetooth HFP call audio | unassigned | tier 4 of 4 | 3/5 / 5/5 | heavy | Several calls with a BT headset. | TEL-06a |
+| [TEL-10](TEL-10.md) | VoLTE / Wi-Fi calling research | TEL-10/pi | tier 4 of 4 | 2/5 / 5/5 | none | no | nothing |
 
 ## todo (12)
 
@@ -43,7 +44,7 @@ The task file is the truth. Live view with activity and STALE flags: `pa tasks` 
 | [NET-08](NET-08.md) | WCN3990 Wi-Fi IRQ + STA PS beacon-miss, push latency & WoWLAN validation | unassigned | Tier 3 | 3/5 / 2/5 | medium | no | NET-03 (done) |
 | [PWR-10](PWR-10.md) | PM7250B BCL active voltage/current throttling hook into sweet_cpufreq | unassigned | Tier 3 | 3/5 / 2/5 | light | no | PWR-08 (done) |
 
-## done (105)
+## done (104)
 
 | Task | Title | Owner | Priority | Value / complexity | Phone | Owner needed | Depends on |
 |---|---|---|---|---|---|---|---|
@@ -134,7 +135,6 @@ The task file is the truth. Live view with activity and STALE flags: `pa tasks` 
 | [PWR-05](PWR-05.md) | Wireless and reverse charging research | unassigned | tier 4 of 4 | 1/5 / 4/5 | none | no | PWR-04 |
 | [PWR-07](PWR-07.md) | Research & design: ApplePPM Peak Power Manager backed by SM7250 PMIC BCL | unassigned | tier 4 of 4 | 2/5 (battery peak-current protection and clean `thermalmonitord`/`powerd` integration) / 3/5 | none for Phase 1 (research & DT/ABI inspection); light for Phase 2 (PMIC BCL readback + load tests) | no | nothing (`PWR-04` helpful for charger/PM7250B coordination) |
 | [TEL-09](TEL-09.md) | Visual Voicemail revisit | unassigned | tier 4 of 4 | 1/5 / 2/5 | light | no | nothing |
-| [TEL-10](TEL-10.md) | VoLTE / Wi-Fi calling research | TEL-10/pi | tier 4 of 4 | 2/5 / 5/5 | none | no | nothing |
 | [DSP-03](DSP-03.md) | Center Control Center portrait grid at native 1080x2340 (360 pt) | unassigned | - | 1/5 (superseded at 375 pt) / 1/5 | none | no | DSP-02 |
 | [DSP-05](DSP-05.md) | DSP-04 follow-ups: scaler features, DMA2, M2Scaler, tooling, status bar | DSP-05/gemini | - | 4/5 / 4/5 (per item below; take them one at a time) | heavy (RAM boots, fpsbench, poke reads/writes of MDP registers) | yes: eyeball checks for items 2, 3, 4 and 7; item 5 needs a video/JPEG test pass | DSP-04 (merged 4d1b9652, baseline rdsp04b, kern.uuid C2A1817F) |
 | [DSP-06](DSP-06.md) | AppleM2ScalerCSCDriver on SM7250 VIG1 + WB2 + CDM0 | DSP-06/gemini | - | 4/5 / 4/5 | heavy (RAM boots, VideoToolbox / AppleJPEG / Photos / Camera test passes) | yes: video/JPEG/Camera eyeball test pass | DSP-05 (M2Scaler WB2+CDM0 hardware proof GO on `rdsp05d`, `b768c290`) |

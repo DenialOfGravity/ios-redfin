@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| State | done |
+| State | paused |
 | Owner | TEL-10/pi |
 | Branch | `task/TEL-10` (worktree `~/wt/TEL-10`) |
 | Priority | tier 4 of 4 (2026-11-26 ranking) |
@@ -74,3 +74,4 @@ Implementation.
   - Verify `NAS` LTE `VoPS` reporting, concurrent `pdp_ip0` (internet) + `pdp_ip1` (`ims`, IPv6) QMAP v5 muxing, `ipsec-3gpp` `PF_KEY` SIP SAs, modem-IMS non-interference, `QOS` QCI=1 bearer forwarding, and `AVConference` VoLTE call audio.
 - **Total estimate (both VoWiFi + VoLTE):** ~8–15 agent-days (heavily dependent on carrier entitlement & whether the stock SM7250 modem firmware allows AP-owned `ims` PDN without MBN conflict).
 - 2026-12-10 02:17 TEL-10/pi [rtr-0025 (6606E940)]: Research report complete (closing as done; implementation out of scope): Recommend Apple's native AP-side IMS stack (CommCenter + libIPTelephony.dylib + AVConference + XNU ipsec/if_ipsec, all already built in rootfs/MASTER.arm64.sweet), NOT modem-side QMI IMSA/IMSS. Suggest phased bring-up: (1) Wi-Fi Calling first (3-5d: UIM AKA + neagent IKEv2 ipsec0 over en0 + AVConference RTP, zero modem MBN/multi-PDP risk); (2) VoLTE second (5-10d after TEL-07 multi-PDP: NAS VoPS + pdp_ip1 ims APN + ipsec-3gpp PF_KEY + QOS QCI=1 + ensuring stock SM7250 modem IMS doesn't collide with WDS ims PDN).
+- 2026-12-10 09:42 owner-sync/pi [rtr-0046 (32F582F7)]: Owner update (2026-12-10): carrier supports VoLTE & Wi-Fi Calling, but phone is currently roaming so not testable yet. Holding (paused) rather than No-Go; will open VoWiFi-first implementation task once back on home network.
