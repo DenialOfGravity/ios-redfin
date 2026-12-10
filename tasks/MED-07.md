@@ -2,8 +2,8 @@
 
 | | |
 |---|---|
-| State | todo |
-| Owner | unassigned |
+| State | doing |
+| Owner | MED-07/pi |
 | Branch | `task/MED-07` (worktree `~/wt/MED-07`) |
 | Priority | tier 4 of 4 |
 | Value / complexity | 2/5 (hardware JPEG offload for 12 MP Camera bursts & Photos; Kryo 475 NEON CPU JPEG is already fast) / 4/5 |
@@ -58,3 +58,4 @@ Conduct a **Phase 1 feasibility & ROI study** to measure the real CPU JPEG basel
 - `TITAN_TOP_GDSC` / Camera SMMU sharing creates unsafe lock/power races with `MED-04b` / `KMV-06`.
 
 ## Result log
+- 2026-12-10 02:07 MED-07/pi [rtr-0025 (6606E940)]: starting Phase 1 research: AppleJPEGDriver ABI, SM7250 cam_jpeg DT/hardware audit, and ROI vs NEON CPU
