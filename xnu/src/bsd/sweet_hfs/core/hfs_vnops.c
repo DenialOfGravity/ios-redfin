@@ -1154,6 +1154,19 @@ hfs_vnop_getattr(struct vnop_getattr_args *ap)
     		vap->va_dataprotect_class = cp->c_cpentry ? CP_CLASS(cp->c_cpentry->cp_pclass) : 0;
     		VATTR_SET_SUPPORTED(vap, va_dataprotect_class);
     	} 	
+#else
+	if (VATTR_IS_ACTIVE(vap, va_dataprotect_class)) {
+		/*
+		 * Unencrypted SWEET HFS volume: all files are always accessible
+		 * (NSFileProtectionNone / PROTECTION_CLASS_D = 4). Returning ENOTSUP
+		 * from F_GETPROTECTIONCLASS makes Foundation's NSDataReadingMappedIfSafe
+		 * fall back from mmap() to malloc+read(), turning LaunchServices CSStore
+		 * and other mapped files into dirty anonymous phys_footprint in every
+		 * process.
+		 */
+		vap->va_dataprotect_class = 4; /* PROTECTION_CLASS_D */
+		VATTR_SET_SUPPORTED(vap, va_dataprotect_class);
+	}
 #endif
 	if (VATTR_IS_ACTIVE(vap, va_write_gencount)) {
 		if (ubc_is_mapped_writable(vp)) {
