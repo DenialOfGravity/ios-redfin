@@ -9,3 +9,7 @@ Evidence: AOSP lito-redfin-wcharger.dtsi + lito-redfin-usb.dtsi (PWR-05)
 ### L2 · 2026-12-09 11:50 · PWR-07/gemini · rsys10b-cold (4CDD48C0) · observed
 ApplePPM is NOT needed on Pixel 5: live klog + thermalmonitord oslog show only backboardd (1x) and CommCenter (2x) query ApplePPM at boot with 0 retries/crashes, and thermalmonitord does not poll it. SM7250 PM7250B hardware BCL lives at SPMI SID 2 0x1d00 (bcl-v5: monitor_en 0x1d46, irq_status 0x1d08, vbat 0x1d76, ibat 0x1d86; redfin trips 3200/3100/3000mV & 5500/6000mA).
 Evidence: rsys10b-cold klog + thermalmonitord oslog + AOSP pm7250b.dtsi/lito-redbull-thermal.dtsi (PWR-07)
+
+### L3 · 2026-12-10 14:02 · PWR-09/pi · rtr-0057 (C0D7BE00) · observed
+iOS powerd requests idle sleep via IOPMrootDomain::setAggressiveness(kPMMinutesToSleep, 0x7fffffff) + System Idle Milliseconds=3000; because SWEET builds with XNU_TARGET_OS_OSX && !DISPLAY_WRANGLER_PRESENT, stock IOPMrootDomain took the macOS-headless path and overflowed (0x7fffffff - inactive_min)*60000 to 4292567296 ms (49.7 days), preventing idle sleep entirely until guarded with defined(SWEET)
+Evidence: live kernel oslog PMRD on rtr-0055 (4292567296 ms) vs rtr-0057 (3000 ms) after IOPMrootDomain.cpp fix
