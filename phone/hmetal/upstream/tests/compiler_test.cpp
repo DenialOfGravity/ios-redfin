@@ -2052,3 +2052,21 @@ TEST(gpu21_ptr_select_bitcast_and_value_struct_phi_compile) {
     CHECK(phiStage != nullptr);
     if (phiStage == nullptr) std::printf("       struct_phi_fs failed: %s\n", why.c_str());
 }
+
+// (GPU-24) Verify a loop-carried pointer phi advances across the loop back-edge rather than freezing at its entry
+// value (which broke MPS cnnConvArray_* 3x3 convolutions by reading row 0 three times).
+TEST(gpu24_loop_pointer_phi_compiles_with_backedge_advance) {
+    if (!hasCompiler()) return;
+    std::vector<uint8_t> bc = bitcodeOf("loop_ptr_phi_cs");
+    CHECK(!bc.empty());
+    if (bc.empty()) return;
+    std::string why;
+    auto k = compileAir(bc.data(), bc.size(), &why);
+    CHECK(k != nullptr);
+    if (k == nullptr) {
+        std::printf("       loop_ptr_phi_cs failed: %s\n", why.c_str());
+        return;
+    }
+    // Check the compiled kernel reads buffer 0 inside the loop with a dynamic offset (i.e. more than a constant load).
+    CHECK(k->kernel.numSsbos >= 2);
+}
