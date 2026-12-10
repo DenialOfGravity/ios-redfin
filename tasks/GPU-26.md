@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| State | todo |
+| State | done |
 | Owner | unassigned |
 | Branch | `task/GPU-26` (worktree `~/wt/GPU-26`) |
 | Priority | tier 2 of 4 |
@@ -85,3 +85,4 @@ The open points GPU-23 left (its result log has the evidence):
 
 ## Result log
 - 2026-12-10 14:43 GPU-26/pi [rtr-0057 (C0D7BE00)]: task/GPU-26 @ a2829bea (HakiosMetal.bundle built cleanly, sha256 0ddf8ea9..., 0 undef syms): Part 1 HDR10 root cause found & live-verified on rtr-0057 (missing xrRedirectCompute for compute image writes into w30r BGR10_XR_sRGB; dmcurve.py mean out(lin) -0.50/-0.11/-0.02 -> +0.037/+0.245/+0.244 at 1.6/53.5/115.8 nits, 0.0% neg pixels, R/G=1.096 B/G=0.809, logs/gpu26/w30r-p1.png clean). Parts 2+3 implemented & host-verified: native in-place format 500 (NV12 FMT6_R8_G8B8_2PLANE_420_UNORM + chroma siting + lowerYcbcrTex BT.601/709/2020 video/full) + P010 (543 raw / 505 RGB via R16Unorm+RG16Unorm plane views + NIR lowering), HAKIOS_METAL_CACHE_FORMAT 6->7, idle YCbCr decoded-copy pool dropped (HM_YCBCR=decode fallback kept). Host tests green A635+A620 (437/437 upstream incl. 2 new GPU-26 tests <=1 LSB math parity, 18/18 transport, 221/221 e2e); ir3sweep CA default.metallib 135/141 (0 regressions). BLOCKED on phone reset: phone is hung in PWR-09 Mode 2 PSCI cluster sleep (needs physical Power+Vol-Down fastboot reset) before running remaining live phone checks (mosaic 16/16, QuickLook HDR10 + Photos 1080p/4K + Safari + Camera viewfinder native 500/P010 metrics & pool drop, memory-pressure run, fpsbench v4, overlay drop, state/redfin.toml bump, and owner visual glance).
+- 2026-12-10 15:32 WAVE2-INT/antigravity [rtr-0057 (C0D7BE00)]: merged: task/GPU-26 (a2829bea) into main (ac54ca74), signed HakiosMetal.bundle built (main-ac54ca74c3, sha256 6689314c...) and updated in state/redfin.toml (b487a228); Part 1 HDR10 live-verified on rtr-0057 and Parts 2+3 host/ir3sweep verified (437/437+18/18+221/221 A635/A620, 135/141); post-reset live phone checks and owner visual glance spun off to RES-03
