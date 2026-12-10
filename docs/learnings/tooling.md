@@ -42,3 +42,7 @@ Evidence: Observed 2026-11-30 on WSL x86_64; migrated from Claude-only memory so
 ### L10 · 2026-12-09 19:46 · scan/claude · rtr-0014 (CD376B41) · observed
 Upstream clang (localbuild, clang 24.0.0git) never defines __ARM_ARCH_8_2__ (Apple clang does), so XNU's os_atomic stays on LL/SC (OS_ATOMIC_USE_LLSC=1), the ticket lock skips CASA and cswitch skips UAO save/restore, though the CPUs have LSE; FP16 reporting is unaffected (it reads ID_AA64PFR0_EL1). Fix: -D__ARM_ARCH_8_2__=1 in MACHINE_FLAGS_ARM64_SWEET (SYS-11).
 Evidence: clang -target arm64-apple-macos14.0 -mcpu=cortex-a55+crypto -dM -E: __ARM_ARCH 8, __ARM_FEATURE_ATOMICS 1, no __ARM_ARCH_8_2__; built DEVELOPMENT_ARM64_SWEET kernel (2026-12-06): 159 CAS, 856 LD<op>, 148 SWP, 272 LDXR, 212 STXR in __TEXT_EXEC
+
+### L11 · 2026-12-10 02:29 · SYS-11/pi · rtr-0025 (6606E940) · observed
+xnu-clang-ccache must bypass ccache for .s/.S files: Darwin clang treats lowercase .s as assembler-with-cpp, whereas ccache treats .s as plain assembler and ignores -D macro changes, serving stale cached .o files
+Evidence: SYS-11 2026-12-10: first build with -D__ARM_ARCH_8_2__=1 served cached cswitch.o (0 UAO) and machine_routines_asm.o (ldaxr/stxr instead of casa); rebuilding with PA_CCACHE=0 emitted 6 UAO ops and casa in _hw_lck_ticket_reserve_orig_allow_invalid
