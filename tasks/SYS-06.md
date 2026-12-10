@@ -2,8 +2,8 @@
 
 | | |
 |---|---|
-| State | todo |
-| Owner | unassigned |
+| State | doing |
+| Owner | SYS-06/pi |
 | Branch | `task/SYS-06` (worktree `~/wt/SYS-06`) |
 | Priority | tier 3 of 4 (2026-11-26 ranking) |
 | Category | Implemented, not finished/validated |
@@ -43,3 +43,4 @@ GPU pool, LLCC.
 ## Result log
 - 2026-12-08 MED-04b/antigravity: **unblocked `pil_camera_mem` (5 MB at `0x86000000`)** — `MED-04b` (`xnu/src/bsd/dev/sweet_icp.c`, merged to `main`) backs all ICP A5 firmware and HFI/shared regions from on-demand XNU wired kernel pages (`sweet_vmmu_alloc_kbuf`, 0 B idle RAM) mapped via Apps-SMMU translating bank. `pil_camera_mem` is no longer needed as a static carve-out and can be reclaimed safely in `SYS-06`.
 - 2026-12-09 19:46 scan/claude [rtr-0014 (CD376B41)]: Upstream scan 2026-12-09: the kernel has no CONFIG_JETSAM or CONFIG_FREEZE (macOS-style memorystatus, XNU_TARGET_OS_OSX), so with more RAM handed back there are still no band-based jetsam kills; see RES-01 step 4 for the pressure test.
+- 2026-12-10 03:05 SYS-06/pi [rtr-0030 (100FD15B)]: starting: building complete 8 GB physical memory & reserved-memory carve-out map from live.dtb, shim, boot-args, and XNU
