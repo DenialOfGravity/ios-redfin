@@ -13,3 +13,7 @@ Evidence: rsys10b-cold klog + thermalmonitord oslog + AOSP pm7250b.dtsi/lito-red
 ### L3 · 2026-12-10 14:02 · PWR-09/pi · rtr-0057 (C0D7BE00) · observed
 iOS powerd requests idle sleep via IOPMrootDomain::setAggressiveness(kPMMinutesToSleep, 0x7fffffff) + System Idle Milliseconds=3000; because SWEET builds with XNU_TARGET_OS_OSX && !DISPLAY_WRANGLER_PRESENT, stock IOPMrootDomain took the macOS-headless path and overflowed (0x7fffffff - inactive_min)*60000 to 4292567296 ms (49.7 days), preventing idle sleep entirely until guarded with defined(SWEET)
 Evidence: live kernel oslog PMRD on rtr-0055 (4292567296 ms) vs rtr-0057 (3000 ms) after IOPMrootDomain.cpp fix
+
+### L4 · 2026-12-10 14:02 · PWR-09/pi · rtr-0057 (C0D7BE00) · observed
+osfmk/arm64/start.s reset_vector strictly whitelists cpu_reset_handler against only resume_idle_cpu and start_cpu (jumping to Lskip_cpu_reset_handler: b . on anything else); any custom PSCI CPU_SUSPEND resume entry must be added to that whitelist, and the APSS WDT (0x17c10000) should stay armed and petted in the sleep poll loop whenever poll_ms<=5000 so a resume hang still auto-recovers to fastboot
+Evidence: rtr-0057 Mode 2 PSCI Cluster PC hang at reset_vector whitelist with WDT paused; fixed in task/PWR-09 commit e2af32e5
