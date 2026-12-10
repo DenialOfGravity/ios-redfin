@@ -5,27 +5,37 @@
 | State | todo |
 | Owner | unassigned |
 | Branch | `task/PWR-10` (worktree `~/wt/PWR-10`) |
-| Priority | - |
-| Value / complexity | ?/5 / ?/5 |
-| Phone use | none / light / heavy |
+| Priority | Tier 3 |
+| Value / complexity | 3/5 / 2/5 |
+| Phone use | light |
 | Owner needed | no |
-| Depends on | nothing |
-| Related | - |
-| Kernel changes | commits on `task/PWR-10` in `xnu/src` |
+| Depends on | PWR-08 (done) |
+| Related | PWR-08, PWR-09 |
+| Kernel changes | commits on `task/PWR-10` in `xnu/src` (`sweet_cpufreq.c`, `SweetBattery.cpp` / `sweet_spmi.c`) |
 
 ## Problem
 
-(what is wrong or missing, with the evidence)
+`PWR-08` exposed live PM7250B BCL (`SID 2, 0x1d00`) voltage/current/IRQ telemetry in `kern.sweet_chg_state` (`bcl=en:80,irq:10,v:...,i:...`), but nothing acts on it. On an aging battery or at low SoC (<15%) under peak CPU+GPU+modem load, transient voltage sag can trigger hardware UVLO/brownout resets if prime/gold cores stay uncapped.
 
 ## Goal
 
+Wire PM7250B BCL trip state (low-voltage / high-current latches + vbat threshold) into `sweet_cpufreq` (and GPU cap if appropriate) behind `kern.sweet_bcl_throttle` (default on once verified):
+- Poll or handle BCL level 0/1/2 trip states cleanly without SPMI storms.
+- Apply proportional prime/gold frequency caps with hysteresis and clear logging/sysctl counters (`kern.sweet_bcl_state`) when BCL trips, and immediately release caps when battery voltage/current recovers.
+- Never throttle during normal healthy battery operation (`fpsbench` v4 shows 0 regression and 0 spurious trips).
+
 ## Steps
 
-1. 
+1. Audit PM7250B BCL register definitions (`0x1d00`: `IBAT_HIGH`, `VBAT_LOW`, `LVL0/1/2` thresholds & status) and `sweet_cpufreq.c` thermal/LMh capping hooks.
+2. Implement hysteresis-based BCL frequency capping in `sweet_cpufreq.c` behind `kern.sweet_bcl_throttle` (with a safe synthetic test trigger via sysctl to verify cap apply/release without draining the phone).
+3. Verify on-device: synthetic trip caps & releases prime/gold cleanly, zero false triggers under `fpsbench` v4 / heavy load at healthy SoC, 10-min clean smoke, merge to `main`.
 
 ## Done when
 
+- Active BCL throttling wired behind `kern.sweet_bcl_throttle=1`, verified via synthetic trip + zero false trips under load, 10-min smoke passed, merged to `main`.
+
 ## Stop and report if
 
-## Result log
+- PM7250B BCL registers trigger spurious false-positive trips at healthy battery voltage (>3.8 V).
 
+## Result log

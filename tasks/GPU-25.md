@@ -5,27 +5,36 @@
 | State | todo |
 | Owner | unassigned |
 | Branch | `task/GPU-25` (worktree `~/wt/GPU-25`) |
-| Priority | - |
-| Value / complexity | ?/5 / ?/5 |
-| Phone use | none / light / heavy |
+| Priority | Tier 3 |
+| Value / complexity | 4/5 / 3/5 |
+| Phone use | medium |
 | Owner needed | no |
-| Depends on | nothing |
-| Related | - |
-| Kernel changes | commits on `task/GPU-25` in `xnu/src` |
+| Depends on | GPU-24 (done) |
+| Related | GPU-23, GPU-24 |
+| Kernel changes | commits on `task/GPU-25` in `xnu/src` (`sweet_gpu.c` / `SweetAccelerator`) + `phone/hmetal/` |
 
 ## Problem
 
-(what is wrong or missing, with the evidence)
+`GPU-24` fixed silent all-zero/corrupt CoreML/Vision GPU outputs by staging writable `newBufferWithBytesNoCopy:` caller pages into/out of the GPU pool on every compute/blit command buffer. While correct and already 5–20× faster on CPU than CPU inference, every CB still pays a CPU memcpy of writable NoCopy input/output tensors.
 
 ## Goal
 
+Eliminate the staging memcpy for page-aligned `newBufferWithBytesNoCopy:` buffers by mapping the caller's user pages directly into the Adreno 620 SMMU page tables (with proper DMA cache clean/invalidate around GPU submits and safe wire/unwire lifecycle), falling back to the `GPU-24` staging copy only for unaligned or non-mappable allocations. Gate behind a sysctl / Metal env flag (default on once verified).
+
 ## Steps
 
-1. 
+1. Inspect existing user-memory / IOSurface SMMU mapping paths in `xnu/src/bsd/dev/sweet_gpu.c` and `SweetAccelerator.cpp` (`kMapUser` / `vm_map_wire` / `pmap_find_phys` patterns) and `phone/hmetal/bench/plugin.py` (`newBufferWithBytesNoCopy:`).
+2. Design safe page-wire + SMMU map + cache maintenance (`dcache_clean_invalidate`) + teardown-on-buffer-dealloc/process-exit lifecycle.
+3. Implement behind a toggle (`kern.sweet_gpu_nocopy_map` / `HM_NOCOPY_MAP=1`), run host unit tests + Vision (`VNClassifyImageRequest`, `VNDetectFaceRectanglesRequest`) + `MPSCNNConvolution` + `fpsbench` v4 A/B comparing wall time, CPU time, and correctness against `GPU-24`.
+4. Run 10-min clean smoke, install `HakiosMetal.bundle` via `pa state apply`, and merge to `main`.
 
 ## Done when
 
+- `VNClassifyImageRequest` & `VNDetectFaceRectanglesRequest` match CPU reference with zero staging memcpy on page-aligned writable NoCopy buffers, measurably lower wall/CPU latency, 0 SMMU faults, and 0 `fpsbench` regression.
+- 10-min smoke passed and merged to `main`.
+
 ## Stop and report if
 
-## Result log
+- Adreno SMMU coherency / cacheability attributes on wired user pages cause visual corruption or SMMU faults that cannot be cleanly bounded.
 
+## Result log
