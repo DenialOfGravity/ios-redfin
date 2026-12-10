@@ -1425,3 +1425,70 @@ TEST(narrow_2d_array_uses_64_byte_pitch_to_avoid_slice_bloat) {
         CHECK_EQ(ts->sliceBytes(), 4096u);
     }
 }
+
+// (GPU-26) Verify native wrapSurface500 (FMT6_R8_G8B8_2PLANE_420_UNORM + chroma siting) and
+// wrapSurfaceP010 (R16Unorm luma + RG16Unorm chroma view) + HM_YCBCR=decode fallback switch.
+TEST(gpu26_native_500_and_p010_surface_wrap) {
+    using namespace a6xx;
+    auto fgPtr = std::make_unique<FakeGpu>();
+    FakeGpu& fg = *fgPtr;
+    Gpu gpu(std::move(fgPtr));
+    std::string why;
+
+    // 1. NV12 / format 500 surface (64x64, luma 64 B/row at 0, chroma 64 B/row at 4096)
+    const uint32_t sid500 = 2601;
+    fg.addSurface(sid500, 64, 64, 64, 0x34323076u, 0, 2);
+    Texture::Ycbcr yc500;
+    yc500.matrix = 2;      // BT.709
+    yc500.full = false;    // video range ('420v')
+    yc500.planes = 0;      // format 500
+    yc500.chromaLoc = 2;   // Left (midpoint Y)
+    yc500.lumaOffset = 0;
+    yc500.lumaRow = 64;
+    yc500.chromaOffset = 4096;
+    yc500.chromaRow = 64;
+    auto t500 = Texture::wrapSurface500(gpu, sid500, 64, 64, yc500, &why);
+    CHECK(t500 != nullptr);
+    if (t500 != nullptr) {
+        CHECK_EQ(t500->ycbcrLowerMode(), 1u);
+        CHECK(!t500->ycbcrDecoded());
+        const TexConst sc = t500->sampledDescriptor();
+        CHECK((sc.dword[0] & A6XX_TEX_CONST_0_CHROMA_MIDPOINT_X) == 0);
+        CHECK((sc.dword[0] & A6XX_TEX_CONST_0_CHROMA_MIDPOINT_Y) != 0);
+        // Non-identity swizzle is refused on in-place YCbCr (falls back cleanly)
+        const uint8_t sw[4] = {4, 2, 3, 1};
+        CHECK(Texture::swizzled(t500, sw, &why) == nullptr);
+    }
+
+    // 2. P010 ('x420') surface (64x64: luma 128 B/row at 0 = 8192 B, chroma 128 B/row at 8192 = 4096 B)
+    const uint32_t sidP010 = 2602;
+    fg.addSurface(sidP010, 64, 64, 128, 0x78343230u, 0, 2);
+    Texture::Ycbcr yc543;
+    yc543.matrix = 3;      // BT.2020
+    yc543.full = false;
+    yc543.planes = 2;      // format 543 (raw)
+    yc543.lumaOffset = 0;
+    yc543.lumaRow = 128;
+    yc543.chromaOffset = 8192;
+    yc543.chromaRow = 128;
+    auto t543 = Texture::wrapSurfaceP010(gpu, sidP010, 64, 64, yc543, &why);
+    CHECK(t543 != nullptr);
+    if (t543 != nullptr) {
+        CHECK_EQ(t543->ycbcrLowerMode(), 2u);
+        CHECK(!t543->ycbcrDecoded());
+        CHECK(t543->format() == PixelFormat::kR16Unorm);
+        CHECK(t543->p010Chroma() != nullptr);
+        if (t543->p010Chroma() != nullptr) {
+            CHECK(t543->p010Chroma()->format() == PixelFormat::kRG16Unorm);
+            CHECK_EQ(t543->p010Chroma()->width(), 32u);
+            CHECK_EQ(t543->p010Chroma()->height(), 32u);
+        }
+    }
+
+    // 3. Fallback switch (setYcbcrTpModeForTesting(0) disables native TP mode)
+    Texture::setYcbcrTpModeForTesting(0);
+    CHECK_EQ(Texture::ycbcrTpMode(), 0);
+    Texture::setYcbcrTpModeForTesting(1);
+    CHECK_EQ(Texture::ycbcrTpMode(), 1);
+    Texture::setYcbcrTpModeForTesting(-1);
+}

@@ -519,9 +519,10 @@ public:
     // two planes, in a buffer of its own sent just before the drawing one (as HM_XR_GPU). The copy is kept and decoded
     // again only when the plug-in says the surface changed (ycbcrTouch, its seed): a still picture is converted once.
     struct Ycbcr {
-        uint8_t matrix = 0;        // 1 BT.601, 2 BT.709 (0: not such a texture)
-        bool full = true;          // full range ('420f'), else video range ('420v': luma 16-235, chroma 16-240)
-        uint8_t planes = 0;        // 1 (540): raw 8-bit R Cr, G Y, B Cb; 2 (543): raw 10-bit P010 -> RGBA16Unorm (DSP-13)
+        uint8_t matrix = 0;        // 1 BT.601, 2 BT.709, 3 BT.2020 (0: not such a texture)
+        bool full = true;          // full range ('420f'/'xf20'), else video range ('420v'/'x420')
+        uint8_t planes = 0;        // 0 (500 NV12 RGB), 1 (540 raw 8b), 2 (543 raw P010), 3 (505 P010 RGB)
+        uint8_t chromaLoc = 0;     // bit 0: midpoint X, bit 1: midpoint Y (0 = TopLeft cosited)
         uint64_t lumaOffset = 0, chromaOffset = 0;   // in the surface's memory
         uint32_t lumaRow = 0, chromaRow = 0;
     };
@@ -529,7 +530,9 @@ public:
     // starts that are multiples of 4 bytes (the kernel reads words) and rows that hold the width
     static std::shared_ptr<Texture> wrapSurfaceYcbcr(Gpu& gpu, uint32_t surfaceId, uint32_t width, uint32_t height, const Ycbcr& yc,
                                                      std::string* why);
-    bool ycbcrDecoded() const { return yc_.matrix != 0; }
+    bool ycbcrDecoded() const { return yc_.matrix != 0 && ycbcrLowerMode_ == 0; }
+    uint8_t ycbcrLowerMode() const { return ycbcrLowerMode_; }
+    const std::shared_ptr<Texture>& p010Chroma() const { return p010Chroma_; }
     const Ycbcr& ycbcr() const { return yc_; }
     // the surface's contents are GEN now (the plug-in's IOSurface seed): the next draw decodes again if it moved
     void ycbcrTouch(uint64_t gen) const;
@@ -557,7 +560,12 @@ public:
     // (GPU-23 part 2) a 540 texture over a '420f'/'420v' surface's two planes, read by the TP in place: R Cr, G Y, B Cb, A one;
     // nullptr (and WHY) when the TP cannot take the planes, the caller then decodes as before
     static std::shared_ptr<Texture> wrapSurface540(Gpu& gpu, uint32_t surfaceId, uint32_t width, uint32_t height, const Ycbcr& yc, std::string* why);
-    static void ycbcrTpCount(bool inPlace, const std::string* why = nullptr);
+    // (GPU-26) Native in-place format 500 (NV12 FMT6_R8_G8B8_2PLANE_420_UNORM + shader YUV->RGB lowering)
+    static std::shared_ptr<Texture> wrapSurface500(Gpu& gpu, uint32_t surfaceId, uint32_t width, uint32_t height, const Ycbcr& yc, std::string* why);
+    // (GPU-26) Native in-place P010 (x420/xf20: R16Unorm luma + RG16Unorm chroma view + shader lowering)
+    static std::shared_ptr<Texture> wrapSurfaceP010(Gpu& gpu, uint32_t surfaceId, uint32_t width, uint32_t height, const Ycbcr& yc, std::string* why);
+    static void ycbcrTpCount(bool inPlace, const std::string* why = nullptr, int kind = 540);
+    static void setYcbcrTpModeForTesting(int mode);   // -1: environment's; 0: decode fallback; 1: native in-place
     // (redfin hm-ycsync) HM_YCBCR_SYNC (bits; 1 = 3 = both, 0 = as hmyc): 1 three RGBA8 copies by turns, each decoded
     // again in place once no buffer holds it, instead of a new buffer from the kernel whenever the other of two slots is
     // still in flight (a fresh copy every such frame); 2 a decode published (ycbcrDone: later draws take the copy undecoded) only once its decode buffer
@@ -622,7 +630,9 @@ private:
     mutable std::atomic<bool> xrSaid_{false};   // (redfin hm-int5) HM_XR_TRACE: said once a texture
     void xrCompanionSize(uint32_t* w, uint32_t* h) const;
     void xrTrace(const XrTarget& t, bool load) const;   // the rows decoded as RGBA16Float texels
-    Ycbcr yc_;                                       // (redfin hmyc) wrapSurfaceYcbcr's
+    Ycbcr yc_;                                       // (redfin hmyc) wrapSurfaceYcbcr / wrapSurface500 / wrapSurfaceP010
+    uint8_t ycbcrLowerMode_ = 0;                     // (GPU-26) YcbcrLowerMode (0 = none/decoded, 1 = 500, 2 = P010 raw, 3 = P010 RGB)
+    std::shared_ptr<Texture> p010Chroma_;            // (GPU-26) RG16Unorm plane-1 view for in-place P010
     mutable std::mutex ycLock_;
     mutable uint64_t ycGen_ = 0;                     // the surface's contents (ycbcrTouch)
     static constexpr int kYcSlots = 3;               // (redfin hm-ycsync) HM_YCBCR_SYNC bit 1: three; else slots 0 and 1 alone

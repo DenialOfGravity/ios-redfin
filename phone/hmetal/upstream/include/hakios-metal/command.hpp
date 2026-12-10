@@ -229,6 +229,8 @@ public:
     void encoderEnd();
     // (redfin hmv4) PASS with its extended-range attachments drawn through their companions (render.cpp); false with *why
     bool xrRedirect(const RenderPass& given, RenderPass* out, const RenderPass** use, std::string* why);
+    // (GPU-26) Compute bindings with extended-range textures redirected through their RGBA16Float companions/copies
+    bool xrRedirectCompute(const Kernel& k, const Bindings& given, Bindings* out, const Bindings** use, std::string* why);
     void recordXrDrawn(const Texture& dst, const std::shared_ptr<void>& targetVoid);
     // -copyFromTexture:...toTexture:... and the scaled copies under it: rectangle S of SRC's mip level SL into rectangle D
     // of DST's level DL by the 2D engine, a pass of its own (render::encodeBlit says what it takes)
