@@ -1046,15 +1046,15 @@ note = "AirFair moved aside (FairPlay off; KNOWN-GOOD rk3a notes)"
 
 [[bundle]]
 path = "/var/local/hmetal/lib/HakiosMetal.bundle"
-source = "builds/hmetal-mesa/task_GPU-27-c71302ae68/bench/HakiosMetal.bundle"
+source = "builds/hmetal-mesa/main-ac54ca74c3/bench/HakiosMetal.bundle"
 target = "hmetal-mesa"
-ref = "task/GPU-27"
-sha = "c71302ae68"
-note = "2026-12-10 (GPU-27): Metal-spec no-op for stencil/depth test without attachment (noticeOnce per pipeline) + compact 64B linear pitch for narrow single-level non-RT 2DArray/3D textures (2x-5x smaller MPS/Espresso slices, fixes mediaanalysisd-service ENOMEM bloat); host 435/435+18/18+221/221 A635/A620. Previous 8f35f95ebb (GPU-25)."
+ref = "main"
+sha = "ac54ca74c3"
+note = "2026-12-10 (GPU-26): CommandBuffer::xrRedirectCompute() fixes HDR10 dark/orange cast in CoreAnimation hdr10_packed420_cif10 compute pass (0.0% neg pixels on rtr-0057) + native in-place format 500 (FMT6_R8_G8B8_2PLANE_420_UNORM + chroma siting) and P010 (R16Unorm + RG16Unorm plane views) via NIR lowerYcbcrTex() (cache format 6->7, idle YCbCr copy pool dropped, HM_YCBCR=decode fallback kept); host 437/437+18/18+221/221 A635/A620, ir3sweep 135/141; live phone checks & visual glance tracked in RES-03. Previous c71302ae68 (GPU-27)."
 restart = "backboardd"
 CFBundleIdentifier = "org.redfin.hakios-metal-bench"
 CFBundleVersion = "1"
-files = { HakiosMetal = "6198a31cfe9844155c7fc5e06bc24698eb4c190dea785bd1ac9fb8ae759eba95", "Info.plist" = "4e5e31dbeee1dddbe8cee3b74cbe495dd24ffeb0849aeca21fc9b0405417aebe", "_CodeSignature/CodeResources" = "08ed929aa84c1892829cf94caa37dc6ebe92873fc979a595f6e75427173dbb29" }
+files = { HakiosMetal = "6689314cb51845f7114c2b5394e5f2eacca4cb40994ced6495da2cc741327bac", "Info.plist" = "4e5e31dbeee1dddbe8cee3b74cbe495dd24ffeb0849aeca21fc9b0405417aebe", "_CodeSignature/CodeResources" = "65a35f5db54614aead332be95ae6046fe87dc1e889be76a51094a7ba7a3e775a" }
 [[bundle]]
 path = "/var/local/hmetal/lib/SweetMetal2.bundle"
 source = "builds/metal2/da1d8a3bf8542d5db1e29ae6c70b7816cd3fde87-da1d8a3bf8/SweetMetal2.bundle"
