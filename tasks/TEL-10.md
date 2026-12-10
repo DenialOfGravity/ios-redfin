@@ -2,8 +2,8 @@
 
 | | |
 |---|---|
-| State | todo |
-| Owner | unassigned |
+| State | doing |
+| Owner | TEL-10/pi |
 | Branch | `task/TEL-10` (worktree `~/wt/TEL-10`) |
 | Priority | tier 4 of 4 (2026-11-26 ranking) |
 | Category | Not implemented |
@@ -35,3 +35,4 @@ Report with a recommendation and size.
 Implementation.
 
 ## Result log
+- 2026-12-10 02:15 TEL-10/pi [rtr-0025 (6606E940)]: starting desk research: VoLTE / Wi-Fi calling architecture (modem QMI IMS vs CommCenter AP-side IMS)
