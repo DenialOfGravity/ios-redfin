@@ -719,7 +719,31 @@ sweet_blt_fmt(const OSObject *co, char *buf, size_t len)
 		if (v != NULL) {
 			snprintf(buf, len, "{%u keys, brightness.value %u}", dict->getCount(), v->unsigned32BitValue());
 		} else {
-			snprintf(buf, len, "{%u keys}", dict->getCount());
+			/* GPU-23: name the keys and their numbers (CoreBrightness's DisplayBrightness during an EDR ramp) */
+			size_t at = (size_t)snprintf(buf, len, "{%u keys:", dict->getCount());
+			OSCollectionIterator *it = OSCollectionIterator::withCollection(dict);
+			while (it != NULL && at + 2 < len) {
+				OSSymbol *k = OSDynamicCast(OSSymbol, it->getNextObject());
+				if (k == NULL) {
+					break;
+				}
+				OSNumber *kn = OSDynamicCast(OSNumber, dict->getObject(k));
+				OSDictionary *kd = OSDynamicCast(OSDictionary, dict->getObject(k));
+				OSNumber *kv = kd ? OSDynamicCast(OSNumber, kd->getObject("value")) : NULL;
+				if (kn != NULL) {
+					at += (size_t)snprintf(buf + at, len - at, " %s=%#llx", k->getCStringNoCopy(), kn->unsigned64BitValue());
+				} else if (kv != NULL) {
+					at += (size_t)snprintf(buf + at, len - at, " %s.value=%#llx", k->getCStringNoCopy(), kv->unsigned64BitValue());
+				} else {
+					at += (size_t)snprintf(buf + at, len - at, " %s", k->getCStringNoCopy());
+				}
+			}
+			if (it != NULL) {
+				it->release();
+			}
+			if (at + 2 < len) {
+				strlcat(buf, "}", len);
+			}
 		}
 	} else {
 		snprintf(buf, len, "<%s>", o->getMetaClass()->getClassName());
@@ -781,7 +805,7 @@ sweet_blt_prop(const char *svc, const char *what, const char *key, const OSObjec
 	if (what[0] == 'r' && !sweet_blt_first(pid, svc, key, value != NULL || what[4] == '-')) {
 		return;         /* 1100: reads once each */
 	}
-	char name[32], v[96];
+	char name[32], v[240];
 	proc_selfname(name, sizeof(name));
 	sweet_blt_fmt(value, v, sizeof(v));
 	if (dropped != 0) {
@@ -5701,6 +5725,12 @@ static struct {
  *          then answers the stored matrix (identity before the first one, or for another location) and GetGammaTable
  *          (27) the table last set by 17 (zeros before one). With 0 both answer zeros as before 1116. Writing 0
  *          disables PCC (bypass = identity) at the next frame.
+ *   bit 1  (GPU-23, default on) gamma-domain matrix: QuartzCore's matrix is for linear light (Apple's display pipe
+ *          degammas, multiplies, regammas), but the DSPP PCC here works on the gamma-encoded pixels (no IGC/GC is
+ *          programmed), so a True Tone diag(0.88, 0.79, 0.63) warmed about twice as much as on an iPhone (blue 0.63
+ *          is 0.36 in linear light). Each row r is scaled by g_r / s_r, where s_r is the row sum (its gain on a grey)
+ *          and g_r = s_r^(1/2.2): greys and white come out exactly as Apple's linear path, the cross terms keep their
+ *          proportions. 0: the matrix as received (before GPU-23).
  * The matrix is stored (and guarded) with kern.sweet_cm 0 too, so turning it on applies CoreBrightness's current state.
  * Guard (always): a matrix with a coefficient outside [-2, 2], every row sum < 0.15 (nearly black), or a row sum > 1.6 /
  * a row's positive terms > 2 (clipping) is refused and logged, the previous one stays; identity is always taken.
@@ -5732,7 +5762,7 @@ static struct {
 
 extern "C" {
 uint32_t sweet_cm_trace = 0;    /* kern.sweet_cm_trace (bsd/dev/sweet_gpu.c) */
-uint32_t sweet_cm = 1;          /* kern.sweet_cm (KMV-08: default 1) */
+uint32_t sweet_cm = 3;          /* kern.sweet_cm (KMV-08: default 1; GPU-23: + 2 gamma-domain matrix) */
 void sweet_cm_ctl(uint32_t what);
 }
 
@@ -5885,6 +5915,41 @@ sweet_cm_enc(int32_t c, uint32_t *clamped)
 	}
 }
 
+/* GPU-23: x^(1/2.2) for x = i / 128 (i = 0..208, x up to 1.625), in PCC units (1.0 = 0x8000) */
+static const uint16_t sweet_cm_root22[209] = {
+	0, 3611, 4948, 5950, 6781, 7505, 8153, 8745, 9292, 9803, 10284, 10740, 11173, 11587, 11984, 12366, 12734,
+	13089, 13434, 13768, 14093, 14409, 14717, 15017, 15311, 15597, 15878, 16153, 16422, 16686, 16945, 17200,
+	17450, 17695, 17937, 18175, 18409, 18640, 18867, 19091, 19312, 19530, 19745, 19958, 20167, 20375, 20579,
+	20781, 20981, 21179, 21374, 21567, 21758, 21948, 22135, 22320, 22504, 22686, 22866, 23044, 23221, 23396,
+	23570, 23742, 23912, 24081, 24249, 24415, 24580, 24744, 24906, 25067, 25227, 25386, 25543, 25700, 25855,
+	26009, 26162, 26314, 26465, 26615, 26763, 26911, 27058, 27204, 27349, 27493, 27636, 27779, 27920, 28061,
+	28201, 28340, 28478, 28615, 28751, 28887, 29022, 29156, 29290, 29423, 29555, 29686, 29817, 29947, 30076,
+	30205, 30333, 30460, 30587, 30713, 30838, 30963, 31087, 31211, 31334, 31457, 31579, 31700, 31821, 31941,
+	32061, 32180, 32299, 32417, 32534, 32651, 32768, 32884, 33000, 33115, 33230, 33344, 33457, 33571, 33684,
+	33796, 33908, 34019, 34130, 34241, 34351, 34461, 34570, 34679, 34788, 34896, 35003, 35111, 35218, 35324,
+	35430, 35536, 35641, 35746, 35851, 35955, 36059, 36163, 36266, 36369, 36471, 36574, 36675, 36777, 36878,
+	36979, 37079, 37179, 37279, 37379, 37478, 37577, 37675, 37774, 37872, 37969, 38067, 38164, 38261, 38357,
+	38453, 38549, 38645, 38740, 38835, 38930, 39024, 39119, 39212, 39306, 39400, 39493, 39586, 39678, 39771,
+	39863, 39955, 40046, 40137, 40229, 40319, 40410, 40500, 40591, 40680, 40770, 40859,
+};
+
+/* GPU-23 (kern.sweet_cm & 2): a linear-light matrix -> its gamma-domain equivalent for greys (see the block above) */
+static void
+sweet_cm_gamma_domain(int32_t c[9])
+{
+	for (uint32_t r = 0; r < 3; r++) {
+		int32_t s = c[3 * r] + c[3 * r + 1] + c[3 * r + 2];
+		if (s <= SWEET_CM_ONE / 64 || s >= 208 * 256) {
+			continue;       /* nearly black or past the table: as received (the guard judges the result) */
+		}
+		uint32_t i = (uint32_t)s >> 8, f = (uint32_t)s & 0xffu;
+		int64_t g = sweet_cm_root22[i] + (((int64_t)(sweet_cm_root22[i + 1] - sweet_cm_root22[i]) * f) >> 8);
+		for (uint32_t k = 0; k < 3; k++) {
+			c[3 * r + k] = (int32_t)(((int64_t)c[3 * r + k] * g + s / 2) / s);
+		}
+	}
+}
+
 /* What PCC should hold now (fLock). False: bypass. */
 static bool
 sweet_cm_want_locked(int32_t c[9], const char **src)
@@ -5897,6 +5962,9 @@ sweet_cm_want_locked(int32_t c[9], const char **src)
 	if ((sweet_cm & 1) && sweet_cm_st.have) {
 		for (uint32_t i = 0; i < 9; i++) {
 			c[i] = sweet_cm_to_pcc(sweet_cm_st.m[i]);
+		}
+		if (sweet_cm & 2) {
+			sweet_cm_gamma_domain(c);
 		}
 		if (!sweet_cm_is_ident(c)) {
 			*src = "SetMatrix";

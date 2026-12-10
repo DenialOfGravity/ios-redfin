@@ -2816,6 +2816,19 @@ IOSurfaceRootUserClient::externalMethod(uint32_t selector, IOExternalMethodArgum
 			return kIOReturnNotFound;
 		}
 		uint32_t mat = (uint32_t)args->scalarInput[1];
+		{
+			/* GPU-23: each distinct value once, with its caller and surface, to pin the encoding down */
+			static volatile uint32_t sel5_seen;
+			uint32_t bit = mat < 31 ? (1u << mat) : (1u << 31);
+			if ((__atomic_fetch_or(&sel5_seen, bit, __ATOMIC_RELAXED) & bit) == 0) {
+				char pn[32];
+				proc_selfname(pn, sizeof(pn));
+				IOLog("SWEET SURF: sel 5 SetYCbCrMatrix %u from %s on surface %u fmt %#x %ux%u (bulk matrix byte %u)
+",
+				    mat, pn, s->id, s->pixelFormat, s->width, s->height,
+				    s->state != NULL ? ((uint8_t *)s->state->getBytesNoCopy())[0x30 + 0x3a] : 0xffu);
+			}
+		}
 		__atomic_store_n(&s->ycbcrMatrix, (uint8_t)mat, __ATOMIC_RELEASE);
 		uint8_t *st = (s->state != NULL) ? (uint8_t *)s->state->getBytesNoCopy() : NULL;
 		if (st != NULL) {

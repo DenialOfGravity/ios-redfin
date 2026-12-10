@@ -3905,8 +3905,9 @@ SYSCTL_UINT(_kern, OID_AUTO, sweet_touch_trace, CTLFLAG_RW | CTLFLAG_LOCKED, &sw
 /*
  * 1116: colour management (SweetFramebuffer.cpp sweet_cm_st). kern.sweet_cm_trace (default 0): 1 "SWEET CM:" lines for
  * the IOMFB colour selectors (17/27/50/54/55/57/68/84 ...) and PCC commits, 2 (on write) a DSPP0/1 + CTL0 dump.
- * kern.sweet_cm (default 0): 1 CoreBrightness's SetMatrix (sel 55) on DSPP0/1 PCC at the next frame and GetMatrix /
- * GetGammaTable answer what was set; 0 PCC bypass (identity) at the next frame.
+ * kern.sweet_cm (default 3): 1 CoreBrightness's SetMatrix (sel 55) on DSPP0/1 PCC at the next frame and GetMatrix /
+ * GetGammaTable answer what was set; + 2 (GPU-23) the linear-light matrix turned into its gamma-domain equivalent
+ * (PCC runs on gamma-encoded pixels); 0 PCC bypass (identity) at the next frame.
  */
 extern uint32_t sweet_cm_trace, sweet_cm;
 extern void sweet_cm_ctl(uint32_t what);
@@ -3942,7 +3943,7 @@ sysctl_sweet_cm SYSCTL_HANDLER_ARGS
 	if (error || !changed) {
 		return error;
 	}
-	if (value < 0 || value > 1) {
+	if (value < 0 || value > 3) {
 		return EINVAL;
 	}
 	sweet_cm = (uint32_t)value;
@@ -3950,7 +3951,7 @@ sysctl_sweet_cm SYSCTL_HANDLER_ARGS
 	return 0;
 }
 SYSCTL_PROC(_kern, OID_AUTO, sweet_cm, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, 0, 0, sysctl_sweet_cm, "I",
-    "SWEET CM: 1 SetMatrix (sel 55) on DSPP0/1 PCC + GetMatrix/GetGammaTable read-back; 0 PCC bypass (1116, default 1)");
+    "SWEET CM: 1 SetMatrix (sel 55) on DSPP0/1 PCC + GetMatrix/GetGammaTable read-back, +2 gamma-domain matrix (GPU-23); 0 PCC bypass (1116, default 3)");
 
 /*
  * 1111: UBWC display surfaces (iokit/Kernel/arm/SweetSurface.cpp, SweetFramebuffer.cpp, SweetAccelerator.cpp). Inert
