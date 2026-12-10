@@ -5,27 +5,83 @@
 | State | todo |
 | Owner | unassigned |
 | Branch | `task/GPU-26` (worktree `~/wt/GPU-26`) |
-| Priority | - |
-| Value / complexity | ?/5 / ?/5 |
-| Phone use | none / light / heavy |
-| Owner needed | no |
-| Depends on | nothing |
-| Related | - |
-| Kernel changes | commits on `task/GPU-26` in `xnu/src` |
+| Priority | tier 2 of 4 |
+| Value / complexity | 4/5 (HDR10 video looks right; no decode copy for every video frame and its 96 MB cache) / 4/5 |
+| Phone use | heavy (HDR playback, surface dumps, A/B benches) |
+| Owner needed | One look at HDR10 and SDR video colours and UI brightness during HDR (Files/QuickLook, Photos, Safari) |
+| Depends on | GPU-23 (done) |
+| Related | GPU-23, DSP-12, DSP-13, DSP-14, MED-03, MED-08, RES-01, `docs/learnings/iosurface.md` |
+| Kernel changes | mostly `phone/hmetal/`; `xnu/src` only if the decoder attachments or VIG CSC need it |
 
 ## Problem
 
-(what is wrong or missing, with the evidence)
+The open points GPU-23 left (its result log has the evidence):
+
+1. **HDR10 video is dark and orange-tinted.** On the phone it looks crushed next to a reference.
+   - The Venus decode is correct: P010 `x420`, MSB-aligned, median 53 nits.
+   - CoreAnimation's HDR pass (`hdr10_packed420_cif10`) produces the 'w30r' "CA Forward DM" frame (BGR10_XR: 0.0=384,
+     1.0=894). Its output is mostly **below black**: mean linear -0.50 at 1 nit, -0.11 at 54, -0.02 at 113.
+   - The result is the same with `HM_YCBCR=cpu`. That points at the format-543 hand-over: HakiosMetal samples P010
+     through an RGBA16Unorm copy, and its scale, bit alignment or channel order is not what the shader expects.
+   - The decoder also attaches no `MasteringDisplayColorVolume` / `ContentLightLevelInfo`.
+   - Tools in `~/redfin-scratch/gpu23/` (not in git; copy what's needed into the repo):
+     - `hdrgrab.sh` dumps the w30r frame;
+     - `w30r2png.py` and `dmcurve.py` turn it into a PNG and an input/output curve;
+     - `surfdump.m`, `playstat.sh`.
+2. **CoreAnimation's video format 500 (YCbCr8_420_2P) is still decoded to RGBA by a GPU pass, plus a copy.**
+   - On Apple hardware the texture unit converts YCbCr to RGB.
+   - Here the YCbCr-to-RGB conversion must be lowered into the compiled shader, with per-texture pipeline variants.
+   - GPU-23 only did format 540 (raw planes, VideoToolbox/posters): `Texture::wrapSurface540`, `HM_YCBCR_TP=1`,
+     bit-identical to the decode path.
+3. **P010 (`x420`/`xf20`) is not sampled natively** (two plane views plus shader maths).
+4. **Phone checks GPU-23 never ran:**
+   - Photos, Safari and Camera viewfinder video;
+   - the memory-pressure run (GPU-23 step l / RES-01 step 4);
+   - the owner's look at colours and at UI brightness while HDR plays (`kern.sweet_edr`).
 
 ## Goal
 
+- HDR10 playback matches the reference: no crushed blacks or orange cast, with the UI at SDR brightness.
+- NV12/500 and P010 sampled in place by default.
+- The 96 MB decoded-copy LRU is gone; `HM_YCBCR=decode` stays as the fallback switch.
+
 ## Steps
 
-1. 
+1. **Tonemap input.** Rebuild `p010_decode` / the format-543 path with variants: LSB-aligned values, other channel
+   orders, other scales.
+   - Find the variant where the HDR pass output becomes positive and sane, comparing curves with `dmcurve.py`.
+   - Optionally attach mastering-display and content-light metadata in the decoder.
+   - Owner glance.
+2. **Format 500 in place.** Wrap the surface as `FMT6_R8_G8B8_2PLANE_420_UNORM` (UBWC when the producer wrote it
+   compressed).
+   - Emit the YCbCr-to-RGB conversion at every sample site: the matrix from the attachments, video or full range,
+     chroma siting.
+   - Model it on Mesa's `nir_lower_tex` external-YUV options.
+   - Add the lowering to the pipeline specialization key.
+3. **P010 in place:** R16 luma + RG16 chroma views, converted in the shader. Shares step 1's channel and scale findings.
+4. **Tests.**
+   - Host tests: known NV12 and P010 patterns against the decode path, max error 1-2 LSB.
+   - Mosaic gate.
+   - `ir3sweep` over CoreAnimation's video shaders.
+5. **Phone checks.**
+   - Photos 1080p/4K, Safari video, Camera viewfinder and HDR10 in QuickLook: GPU ms per frame and drops against main,
+     pool memory.
+   - The memory-pressure run.
+   - A 10-minute smoke test.
+   - Owner glance.
 
 ## Done when
 
+- The owner confirms HDR10 and SDR colours, and UI brightness during HDR.
+- 500 and P010 are sampled in place by default; the LRU is removed; fps the same or better.
+- Merged with the switches defaulted on.
+
 ## Stop and report if
+
+- A tonemap fix needs patching Apple's shaders or binaries (not allowed): find the hardware behaviour to emulate instead.
+- Colour or chroma-siting differences against the decode path that the owner can see.
+- UBWC-compressed Venus output can't be sampled natively: keep decode for it and report.
+- New backboardd, SpringBoard or mediaserverd crashes in CoreAnimation or `IOSurfaceClient*`.
 
 ## Result log
 
