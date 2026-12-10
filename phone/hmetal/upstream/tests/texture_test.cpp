@@ -1348,3 +1348,80 @@ TEST(an_a620_compressed_texture_takes_the_kernels_ubwc_and_fdl6s_layout) {
     }
     a6xx::selectChip(before);
 }
+
+// (GPU-27) Narrow single-level non-RT 2DArray/3D textures (e.g. MPS/Espresso 1x14 RGBA32Float or 12x12 RGBA16Float)
+// use 64-byte pitch (PITCHALIGN=0) when it saves 4096-byte ARRAY_PITCH pages per slice, avoiding 2x-5x pool bloat.
+TEST(narrow_2d_array_uses_64_byte_pitch_to_avoid_slice_bloat) {
+    using namespace a6xx;
+    Rig r;
+    std::string why;
+
+    // 1x14 RGBA32Float x 132 slices (mediaanalysisd-service's top ENOMEM shape): 1024 B/row -> 16 KB/slice (2.16 MB)
+    // drops to 64 B/row -> 4 KB/slice (528 KB, 4x smaller)
+    TextureDesc d;
+    d.type = TextureType::k2DArray;
+    d.format = PixelFormat::kRGBA32Float;
+    d.width = 1;
+    d.height = 14;
+    d.depth = 132;
+    d.usage = kTextureUsageRead | kTextureUsageWrite;
+    auto t = Texture::make(r.gpu, d, &why);
+    CHECK(t != nullptr);
+    if (t == nullptr) { std::printf("       %s\n", why.c_str()); return; }
+    CHECK_EQ(t->bytesPerRow(), 64u);
+    CHECK_EQ(t->sliceBytes(), 4096u);
+    CHECK_EQ(t->buffer()->length(), 132u * 4096u);
+    const TexConst sc = t->sampledDescriptor();
+    CHECK_EQ((sc.dword[2] & A6XX_TEX_CONST_2_PITCH__MASK) >> A6XX_TEX_CONST_2_PITCH__SHIFT, 64u);
+    CHECK_EQ((sc.dword[2] & A6XX_TEX_CONST_2_PITCHALIGN__MASK) >> A6XX_TEX_CONST_2_PITCHALIGN__SHIFT, 0u);
+    CHECK_EQ((sc.dword[3] & A6XX_TEX_CONST_3_ARRAY_PITCH__MASK) >> A6XX_TEX_CONST_3_ARRAY_PITCH__SHIFT, 1u);
+    const TexConst ic = t->storageDescriptor();
+    CHECK_EQ((ic.dword[2] & A6XX_TEX_CONST_2_PITCH__MASK) >> A6XX_TEX_CONST_2_PITCH__SHIFT, 64u);
+    // Round-trip slice 131 through replaceSlices / readSlices
+    float in[14 * 4], out[14 * 4] = {};
+    for (int i = 0; i < 14 * 4; i++) in[i] = float(i + 1);
+    CHECK(t->replaceSlices(0, 0, 0, 131, 1, 14, 1, in, 16, 14 * 16, &why));
+    CHECK(t->readSlices(0, 0, 0, 131, 1, 14, 1, out, 16, 14 * 16, &why));
+    CHECK(memcmp(in, out, sizeof(in)) == 0);
+
+    // 12x12 RGBA16Float x 16 slices: 512 B/row -> 8 KB/slice drops to 128 B/row (PITCHALIGN=1) -> 4 KB/slice (2x smaller)
+    TextureDesc d2 = d;
+    d2.format = PixelFormat::kRGBA16Float;
+    d2.width = 12;
+    d2.height = 12;
+    d2.depth = 16;
+    auto t2 = Texture::make(r.gpu, d2, &why);
+    CHECK(t2 != nullptr);
+    if (t2 != nullptr) {
+        CHECK_EQ(t2->bytesPerRow(), 128u);
+        CHECK_EQ(t2->sliceBytes(), 4096u);
+        const TexConst sc2 = t2->sampledDescriptor();
+        CHECK_EQ((sc2.dword[2] & A6XX_TEX_CONST_2_PITCHALIGN__MASK) >> A6XX_TEX_CONST_2_PITCHALIGN__SHIFT, 1u);
+    }
+
+    // Twin 1: render target usage keeps full 64*cpp pitch
+    TextureDesc rt = d;
+    rt.depth = 2;
+    rt.usage = kTextureUsageRead | kTextureUsageRenderTarget;
+    auto trt = Texture::make(r.gpu, rt, &why);
+    CHECK(trt != nullptr);
+    if (trt != nullptr) {
+        CHECK_EQ(trt->bytesPerRow(), 1024u);
+        CHECK_EQ(trt->sliceBytes(), 16384u);
+    }
+
+    // Twin 2: 4x4 RGBA8Unorm x 2 (already fits in 4096 B/slice at 64*cpp) keeps standard 256 B pitch
+    TextureDesc small;
+    small.type = TextureType::k2DArray;
+    small.format = PixelFormat::kRGBA8Unorm;
+    small.width = 4;
+    small.height = 4;
+    small.depth = 2;
+    small.usage = kTextureUsageRead | kTextureUsageWrite;
+    auto ts = Texture::make(r.gpu, small, &why);
+    CHECK(ts != nullptr);
+    if (ts != nullptr) {
+        CHECK_EQ(ts->bytesPerRow(), 256u);
+        CHECK_EQ(ts->sliceBytes(), 4096u);
+    }
+}

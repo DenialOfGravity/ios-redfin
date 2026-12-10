@@ -1848,17 +1848,23 @@ bool encodeDraw(pm4::Stream& stream, const Program& program, const RenderPass& p
     }
     const bool depthTest = draw.depth.compare != 7 || draw.depth.write;
     const StencilState& st = draw.stencil;
-    if (st.enabled && pass.stencil == nullptr) {
-        return refuse(why, "a stencil test with no stencil attachment");
-    }
     for (const StencilFace* f : {&st.front, &st.back}) {
         if (st.enabled && (f->compare > 7 || f->stencilFail > 7 || f->depthFail > 7 || f->pass > 7)) {
             return refuse(why, "a stencil face of compare " + n(f->compare) + " and operations " + n(f->stencilFail) + " / " + n(f->depthFail) + " / " + n(f->pass) +
                                    ": MTLCompareFunction and MTLStencilOperation run 0 to 7");
         }
     }
-    if (depthTest && pass.depth == nullptr) {
-        return refuse(why, "a depth test (compare " + n(draw.depth.compare) + (draw.depth.write ? ", write" : "") + ") with no depth attachment");
+    // (GPU-27) Per Metal spec, stencil/depth tests without a corresponding attachment have no effect: run the draw
+    // with the missing test disabled and notice once per pipeline instead of refusing (e.g. Maps VectorKit).
+    const bool stencilOn = st.enabled && pass.stencil != nullptr;
+    if (st.enabled && !stencilOn) {
+        noticeOnce(&program, 0x100u, 0u, std::string(stageName(vs)) + "+" + stageName(fs) +
+                                             ": stencil test enabled with no stencil attachment; running with stencil test disabled");
+    }
+    const bool depthOn = depthTest && pass.depth != nullptr;
+    if (depthTest && !depthOn) {
+        noticeOnce(&program, 0x100u, 1u, std::string(stageName(vs)) + "+" + stageName(fs) +
+                                             ": depth test enabled with no depth attachment; running with depth test disabled");
     }
     // --- the draw ---
     pc_di_primtype prim = DI_PT_TRILIST;
@@ -2738,14 +2744,14 @@ bool encodeDraw(pm4::Stream& stream, const Program& program, const RenderPass& p
     if (o.blendZsa) {
         // (redfin hm-perf) HM_GROUP_SKIP: by the words themselves (cheap to make; writing them through the deduplication is not)
         const StencilFace &stf = st.front, &stb = st.back;
-        const bool stencilWrites = st.enabled && (stf.writeMask != 0 || stb.writeMask != 0);
+        const bool stencilWrites = stencilOn && (stf.writeMask != 0 || stb.writeMask != 0);
         const a6xx_ztest_mode zmode = pass.depth == nullptr ? A6XX_EARLY_Z
-                                      : (!depthTest && !st.enabled) || (fs.hasKill && (draw.depth.write || stencilWrites)) || fs.depthRegid != kRegidNone
+                                      : (!depthOn && !stencilOn) || (fs.hasKill && (draw.depth.write || stencilWrites)) || fs.depthRegid != kRegidNone
                                           ? A6XX_LATE_Z
                                           : A6XX_EARLY_Z;
         const uint32_t depthCntl = pass.depth == nullptr ? 0u
-                                   : (depthTest ? A6XX_RB_DEPTH_CNTL_Z_TEST_ENABLE | A6XX_RB_DEPTH_CNTL_Z_READ_ENABLE : 0u) |
-                                         (depthTest && draw.depth.write ? A6XX_RB_DEPTH_CNTL_Z_WRITE_ENABLE : 0u) |
+                                   : (depthOn ? A6XX_RB_DEPTH_CNTL_Z_TEST_ENABLE | A6XX_RB_DEPTH_CNTL_Z_READ_ENABLE : 0u) |
+                                         (depthOn && draw.depth.write ? A6XX_RB_DEPTH_CNTL_Z_WRITE_ENABLE : 0u) |
                                          A6XX_RB_DEPTH_CNTL_ZFUNC(adreno_compare_func(draw.depth.compare));
         uint32_t bz[48];
         uint32_t nbz = 0;
@@ -2756,9 +2762,9 @@ bool encodeDraw(pm4::Stream& stream, const Program& program, const RenderPass& p
         for (int i = 0; i < 4; i++) bz[nbz++] = fui(draw.blendColor[i]);
         bz[nbz++] = uint32_t(zmode);
         bz[nbz++] = depthCntl;
-        bz[nbz++] = depthTest && pass.depth != nullptr ? 1u : 0u;
-        bz[nbz++] = st.enabled ? 1u : 0u;
-        if (st.enabled) {
+        bz[nbz++] = depthOn ? 1u : 0u;
+        bz[nbz++] = stencilOn ? 1u : 0u;
+        if (stencilOn) {
             const uint32_t sf[11] = {stf.compare, stf.stencilFail, stf.pass, stf.depthFail, stb.compare, stb.stencilFail, stb.pass, stb.depthFail,
                                      (st.frontReference & 0xffu) | (st.backReference & 0xffu) << 8, (stf.readMask & 0xffu) | (stb.readMask & 0xffu) << 8,
                                      (stf.writeMask & 0xffu) | (stb.writeMask & 0xffu) << 8};
@@ -2785,12 +2791,12 @@ bool encodeDraw(pm4::Stream& stream, const Program& program, const RenderPass& p
         // and the Z mode (tu6_build_depth_plane_z_mode, tu_cmd_buffer.cc:5538-5583: LATE_Z with the test off or a kill
         // that writes depth, EARLY_Z otherwise); with no depth attachment r3d's zeros and EARLY_Z, as measured
         regs(stream, REG_A6XX_RB_DEPTH_PLANE_CNTL, {A6XX_RB_DEPTH_PLANE_CNTL_Z_MODE(zmode), depthCntl});   // ..., RB_DEPTH_CNTL
-        regs(stream, REG_A6XX_GRAS_SU_DEPTH_CNTL, {depthTest && pass.depth != nullptr ? A6XX_GRAS_SU_DEPTH_CNTL_Z_TEST_ENABLE : 0u,
-                                                  st.enabled ? A6XX_GRAS_SU_STENCIL_CNTL_STENCIL_ENABLE : 0u});   // ..., GRAS_SU_STENCIL_CNTL
+        regs(stream, REG_A6XX_GRAS_SU_DEPTH_CNTL, {depthOn ? A6XX_GRAS_SU_DEPTH_CNTL_Z_TEST_ENABLE : 0u,
+                                                  stencilOn ? A6XX_GRAS_SU_STENCIL_CNTL_STENCIL_ENABLE : 0u});   // ..., GRAS_SU_STENCIL_CNTL
         reg(stream, REG_A6XX_GRAS_SU_DEPTH_PLANE_CNTL, A6XX_GRAS_SU_DEPTH_PLANE_CNTL_Z_MODE(zmode));
         // the stencil test (tu6_emit_stencil_*, tu_pipeline.cc: both faces enabled and read, each face's function and
         // three operations; the references, read masks and write masks front | back << 8)
-        if (st.enabled) {
+        if (stencilOn) {
             const StencilFace &f = st.front, &bk = st.back;
             reg(stream, REG_A6XX_RB_STENCIL_CONTROL,
                 A6XX_RB_STENCIL_CONTROL_STENCIL_ENABLE | A6XX_RB_STENCIL_CONTROL_STENCIL_ENABLE_BF | A6XX_RB_STENCIL_CONTROL_STENCIL_READ |

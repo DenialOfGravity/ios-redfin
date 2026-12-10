@@ -436,9 +436,9 @@ struct Draw {
     Viewport viewport{};
     Scissor scissor{};                           // width 0: the whole target
     float blendColor[4] = {0, 0, 0, 0};          // -setBlendColorRed:green:blue:alpha: (RB_BLEND_*_F32), read by the BlendColor/BlendAlpha factors
-    DepthState depth{};                          // -setDepthStencilState: (refused with a depth test and no depth attachment)
+    DepthState depth{};                          // -setDepthStencilState: (Metal no-op when pass has no depth attachment)
     DepthBias depthBias{};                       // (redfin hm-int5) -setDepthBias:slopeScale:clamp:
-    StencilState stencil{};                      // ...its stencil half (refused enabled with no stencil attachment)
+    StencilState stencil{};                      // ...its stencil half (Metal no-op when pass has no stencil attachment)
     // -setVisibilityResultMode:offset: over the pass's visibilityResultBuffer: VISIBILITY_MODE an MTLVisibilityResultMode
     // (Disabled 0, Boolean 1, Counting 2). Either kept mode adds the samples the draw lets through (depth and stencil
     // tests passed) to the 64-bit word at VISIBILITY_OFFSET, which a Boolean reader takes as "any"; VISIBILITY_RESET

@@ -4009,7 +4009,13 @@ TEST(a_draw_refuses_a_depth_setup_it_cannot_serve) {
     pass.color0 = t.get();
     Draw dr = wholeDraw();
     dr.depth = DepthState{1, true};
-    refused(r, flatProgram(), pass, dr, "a depth test (compare 1, write) with no depth attachment");
+    // (GPU-27) Metal spec: depth test with no depth attachment runs with depth test disabled
+    {
+        Encoded eNoDepth(r, flatProgram(), pass, dr);
+        CHECK(eNoDepth.ok);
+        CHECK_EQ(eNoDepth.reg(a6xx::REG_A6XX_RB_DEPTH_CNTL), 0u);
+        CHECK_EQ(eNoDepth.reg(a6xx::REG_A6XX_GRAS_SU_DEPTH_CNTL), 0u);
+    }
     pass.depth = colour.get();
     refused(r, flatProgram(), pass, dr, "a RGBA8Unorm texture as the depth attachment: Depth32Float (252) and Depth16Unorm (250) are served");
     pass.depth = small.get();
@@ -5424,12 +5430,13 @@ TEST(a_stencil_attachment_is_the_s8_plane_and_its_test_the_draws_state) {
     CHECK(cb->status() == CommandBuffer::kCompleted);
     if (cb->status() != CommandBuffer::kCompleted) std::printf("       %s | %s\n", cb->error().c_str(), r.fake->stats().lastFault.c_str());
     CHECK_EQ(r.fake->stats().tiledFills - tiledBefore, 1u);
-    // refusals: a stencil test with no attachment, a stencil attachment of another texture
+    // (GPU-27) Metal spec: stencil test with no stencil attachment runs with stencil disabled; a mismatched stencil attachment is still refused
     RenderPass noStencil = pass;
     noStencil.stencil = nullptr;
     Encoded e2(r, flatProgram(), noStencil, d);
-    CHECK(!e2.ok);
-    expectRefusal(e2.error, "a stencil test with no stencil attachment");
+    CHECK(e2.ok);
+    CHECK_EQ(e2.reg(REG_A6XX_RB_STENCIL_CONTROL), 0u);
+    CHECK_EQ(e2.reg(REG_A6XX_GRAS_SU_STENCIL_CNTL), 0u);
     TextureDesc d32 = dd;
     d32.format = PixelFormat::kDepth32Float;
     auto plain = Texture::make(*r.gpu, d32, &why);
@@ -9778,4 +9785,77 @@ TEST(dsp15_rotated_pass_viewport_scissor_and_fs_driver_params) {
         CHECK(cb->status() == CommandBuffer::kCompleted);
         CHECK_EQ(r.fake->stats().faults, 0u);
     }
+}
+
+// (GPU-27) Per Metal spec, stencil/depth tests without the corresponding attachment act as disabled and notice once per pipeline.
+TEST(stencil_and_depth_without_attachment_match_disabled_draws) {
+    using namespace a6xx;
+    Rig r;
+    auto c = target(r);
+    auto d = depthTarget(r);
+    // Dedicated heap Program instance so noticeOnce(&*prog, ...) starts unseen regardless of earlier tests' stack frames
+    auto progPtr = std::make_unique<Program>(flatProgram());
+    const Program& prog = *progPtr;
+
+    static std::vector<std::string> notices;
+    notices.clear();
+    render::setNotice([](const char* msg) { notices.emplace_back(msg); });
+
+    // 1. Stencil enabled with depth attachment only (pass.stencil == nullptr) must match stencil disabled word-for-word
+    RenderPass depthOnly;
+    depthOnly.color0 = c.get();
+    depthOnly.depth = d.get();
+    Draw off = wholeDraw();
+    off.depth = DepthState{1, true};
+    Draw withSt = off;
+    withSt.stencil.enabled = true;
+    withSt.stencil.front = StencilFace{3, 0, 0, 2, 0xff, 0xff};
+    withSt.stencil.back = withSt.stencil.front;
+    withSt.stencil.frontReference = 7;
+    withSt.stencil.backReference = 7;
+
+    Encoded refSt(r, prog, depthOnly, off);
+    Encoded runSt(r, prog, depthOnly, withSt);
+    Encoded runSt2(r, prog, depthOnly, withSt);
+    CHECK(refSt.ok && runSt.ok && runSt2.ok);
+    CHECK_EQ(runSt.reg(REG_A6XX_RB_STENCIL_CONTROL), 0u);
+    CHECK_EQ(runSt.reg(REG_A6XX_GRAS_SU_STENCIL_CNTL), 0u);
+    CHECK_EQ(runSt.reg(REG_A6XX_RB_DEPTH_PLANE_CNTL), refSt.reg(REG_A6XX_RB_DEPTH_PLANE_CNTL));
+    CHECK_EQ(runSt.reg(REG_A6XX_RB_DEPTH_CNTL), refSt.reg(REG_A6XX_RB_DEPTH_CNTL));
+    CHECK_EQ(notices.size(), size_t(1));
+    if (!notices.empty()) CHECK(has(notices[0], "stencil test enabled with no stencil attachment"));
+    auto cbSt = drawOnce(r, prog, depthOnly, withSt);
+    CHECK(cbSt->status() == CommandBuffer::kCompleted);
+
+    // 2. Both depth and stencil enabled with colour-only pass (no depth, no stencil) must match both disabled
+    RenderPass colorOnly;
+    colorOnly.color0 = c.get();
+    Draw bothOff = wholeDraw();
+    Draw bothOn = withSt;
+    Encoded refCol(r, prog, colorOnly, bothOff);
+    Encoded runCol(r, prog, colorOnly, bothOn);
+    Encoded runCol2(r, prog, colorOnly, bothOn);
+    CHECK(refCol.ok && runCol.ok && runCol2.ok);
+    CHECK_EQ(runCol.reg(REG_A6XX_RB_DEPTH_CNTL), 0u);
+    CHECK_EQ(runCol.reg(REG_A6XX_GRAS_SU_DEPTH_CNTL), 0u);
+    CHECK_EQ(runCol.reg(REG_A6XX_RB_STENCIL_CONTROL), 0u);
+    CHECK_EQ(runCol.reg(REG_A6XX_GRAS_SU_STENCIL_CNTL), 0u);
+    CHECK_EQ(runCol.reg(REG_A6XX_RB_DEPTH_PLANE_CNTL), refCol.reg(REG_A6XX_RB_DEPTH_PLANE_CNTL));
+    // Stencil already noticed for prog; depth noticed once now -> 2 total
+    CHECK_EQ(notices.size(), size_t(2));
+    if (notices.size() >= 2) CHECK(has(notices[1], "depth test enabled with no depth attachment"));
+    auto cbCol = drawOnce(r, prog, colorOnly, bothOn);
+    CHECK(cbCol->status() == CommandBuffer::kCompleted);
+    CHECK_EQ(r.fake->stats().faults, 0u);
+
+    // 3. Invalid stencil/depth enum values are still refused even without an attachment
+    Rig r2;
+    auto c2 = target(r2);
+    RenderPass colorOnly2;
+    colorOnly2.color0 = c2.get();
+    Draw badSt = withSt;
+    badSt.stencil.front.compare = 9;
+    refused(r2, prog, colorOnly2, badSt,
+            "a stencil face of compare 9 and operations 0 / 0 / 2: MTLCompareFunction and MTLStencilOperation run 0 to 7");
+    render::setNotice(nullptr);
 }
