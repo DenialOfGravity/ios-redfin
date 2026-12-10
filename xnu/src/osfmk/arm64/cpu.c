@@ -892,6 +892,7 @@ extern void sweet_keys_mark_wake_pending(void);
 extern bool sweet_ipcc_pending_nosleep(void);
 extern uint32_t sweet_wdt_suspend(void);
 extern void sweet_wdt_resume(uint32_t saved_en);
+extern void sweet_wdt_pet_nosleep(void);
 extern int sweet_rpmh_sw_syssleep_flush(void);
 extern void sweet_pm_notify_syssleep_changed(void);
 extern uint32_t sweet_vtimer_intid;
@@ -1203,7 +1204,17 @@ sweet_boot_cpu_sleep(void)
 	cdp->cpu_sleep_token = ARM_CPU_ON_SLEEP_PATH;
 
 	uint64_t sleep_start_hw = ml_get_hwclock();
-	uint32_t saved_wdt_en = sweet_wdt_suspend();
+	int wdt_poll_ms = sweet_syssleep_poll_ms;
+	bool wdt_paused = (wdt_poll_ms <= 0 || wdt_poll_ms > 5000);
+	uint32_t saved_wdt_en = 0;
+	if (wdt_paused) {
+		saved_wdt_en = sweet_wdt_suspend();
+	} else {
+		sweet_wdt_pet_nosleep();
+	}
+	uint64_t wdt_pet_interval = 0;
+	nanoseconds_to_absolutetime(4ULL * NSEC_PER_SEC, &wdt_pet_interval);
+	uint64_t last_wdt_pet_hw = sleep_start_hw;
 
 	/* Stop per-CPU idle broadcast timer and clear stale idle deadlines. */
 	if (sweet_bc) {
@@ -1270,6 +1281,10 @@ sweet_boot_cpu_sleep(void)
 	unsigned psci_empty_streak = 0;
 	while (wake_reason == SWEET_WAKE_NONE) {
 		uint64_t now_hw = ml_get_hwclock();
+		if (!wdt_paused && (now_hw - last_wdt_pet_hw) >= wdt_pet_interval) {
+			sweet_wdt_pet_nosleep();
+			last_wdt_pet_hw = now_hw;
+		}
 
 		/* Check alarm before sleeping again. */
 		if ((wake_mask & SWEET_SYSSLEEP_WAKE_ALARM) && alarm_hw != 0 && now_hw >= alarm_hw) {
@@ -1431,7 +1446,11 @@ sweet_boot_cpu_sleep(void)
 	}
 
 	sweet_gic_syssleep_exit();
-	sweet_wdt_resume(saved_wdt_en);
+	if (wdt_paused) {
+		sweet_wdt_resume(saved_wdt_en);
+	} else {
+		sweet_wdt_pet_nosleep();
+	}
 
 	/* Return through XNU's standard S2R warm-wake path (updates timebase, GIC, timers, slave_main). */
 	arm_init_cpu(cdp);

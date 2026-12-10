@@ -175,7 +175,14 @@ Lfound_cpu_data_entry:
 	adrp	x2, EXT(start_cpu)@page
 	add		x2, x2, EXT(start_cpu)@pageoff
 	cmp		x0, x2
-	bne		Lskip_cpu_reset_handler
+	beq		1f
+#if defined(SWEET)
+	adrp	x2, EXT(sweet_syssleep_psci_resume_entry)@page
+	add		x2, x2, EXT(sweet_syssleep_psci_resume_entry)@pageoff
+	cmp		x0, x2
+	beq		1f
+#endif
+	b		Lskip_cpu_reset_handler
 1:
 
 #if HAS_BP_RET
@@ -992,6 +999,9 @@ LEXT(sweet_syssleep_psci_suspend)
 	mov		x9, sp
 	mrs		x10, TPIDR_EL1
 	stp		x9, x10, [x3, #96]
+	dc		cvac, x3
+	add		x9, x3, #64
+	dc		cvac, x9
 	dsb		sy
 	mov		x9, x0
 	mov		x10, x1

@@ -104,6 +104,17 @@ sweet_wdt_resume(uint32_t saved_en)
 	__asm__ volatile ("dsb sy" ::: "memory");
 }
 
+extern "C" void sweet_wdt_pet_nosleep(void);
+extern "C" void
+sweet_wdt_pet_nosleep(void)
+{
+	volatile uint32_t *wdt = sweet_wdt_va;
+	if (wdt != NULL) {
+		wdt[FLAME_WDT_RST / 4] = 1;
+		__asm__ volatile ("dsb sy" ::: "memory");
+	}
+}
+
 static void
 flame_wdt_start(void)
 {
