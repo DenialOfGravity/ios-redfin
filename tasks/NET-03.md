@@ -36,3 +36,4 @@ Wakeups ≤ 1309 numbers and ping within ~2 ms of no-polling baseline; throughpu
 
 ## Result log
 - 2026-12-10 02:55 NET-03/pi [rtr-0028 (06AA2F98)]: starting: auditing SM7250 WCN3990 CE IRQ lines, XNU GICv3 SPI registration, and sweet_wlan.c CE/WMI PS paths
+- 2026-12-10 03:04 NET-03/pi [rtr-0030 (100FD15B)]: implemented & built task/NET-03 (878a55e5, 19s, ISA check ok): SM7250 WCN3990 CE0..11 GIC SPI IRQs (kern.sweet_wlan_irq, default 1, polling fallback 0) + lockless ISR-safe wake + ath10k WMI STA_PS_PARAM + DTIM listen interval (kern.sweet_wlan_ps=1, ps_listen=3). Next: RAM-boot, A/B ping RTT / wakeups / SSH throughput.
