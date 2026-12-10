@@ -476,7 +476,7 @@ static int
 sysctl_sweet_syssleep_stats SYSCTL_HANDLER_ARGS
 {
 #pragma unused(oidp, arg1, arg2)
-	char buf[384];
+	char buf[512];
 	sweet_syssleep_stats(buf, sizeof(buf));
 	return SYSCTL_OUT(req, buf, strlen(buf) + 1);
 }

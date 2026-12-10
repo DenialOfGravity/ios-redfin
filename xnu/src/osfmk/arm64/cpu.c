@@ -912,6 +912,8 @@ static uint64_t syssleep_cnt, syssleep_total_ms, syssleep_last_ms;
 static uint32_t syssleep_last_wake, syssleep_last_intid;
 static uint64_t syssleep_w_pwr, syssleep_w_alm, syssleep_w_ipcc, syssleep_w_usb, syssleep_w_wlan, syssleep_w_other;
 static uint64_t syssleep_psci_aoss, syssleep_psci_cl, syssleep_wfi_iters, syssleep_psci_denied, syssleep_psci_err;
+static uint64_t syssleep_psci_skip;        /* PWR-11: PSCI skipped, non-wake interrupt pending -> WFI */
+static uint32_t syssleep_last_nonwake;     /* PWR-11: INTID of the last pending non-wake interrupt */
 static int syssleep_last_psci_err;
 static uint64_t syssleep_cpu_off_err, syssleep_cpu_on_err, syssleep_aff_to, syssleep_rpmh_flushes;
 
@@ -1030,17 +1032,12 @@ void sweet_syssleep_set_alarm_rel(uint32_t secs);
 void
 sweet_syssleep_set_alarm_rel(uint32_t secs)
 {
+	/*
+	 * PWR-11: only remember the delay. sweet_boot_cpu_sleep() turns it into a deadline at the next
+	 * AP sleep entry. Setting the absolute deadline here as well counted from the sysctl write, so
+	 * powerd's 30-45 s sleep notification phase used up the delay and the alarm fired at once.
+	 */
 	sweet_syssleep_rel_alarm_s = secs;
-	if (secs == 0) {
-		return;
-	}
-	uint64_t ticks = 0;
-	nanoseconds_to_absolutetime((uint64_t)secs * NSEC_PER_SEC, &ticks);
-	uint64_t dl = ml_get_hwclock() + ticks;
-	uint64_t cur = sweet_syssleep_alarm_hw;
-	if (cur == 0 || dl < cur) {
-		sweet_syssleep_alarm_hw = dl;
-	}
 }
 
 void sweet_syssleep_set_alarm_delta(uint32_t delta_s);
@@ -1105,7 +1102,7 @@ sweet_syssleep_stats(char *buf, size_t len)
 	    "mode=%d wake=%#x poll=%dms sleeps=%llu total_ms=%llu last_ms=%llu last_wake=%s intid=%u | "
 	    "wakes pwr=%llu alm=%llu ipcc=%llu usb=%llu wlan=%llu oth=%llu | "
 	    "psci aoss=%llu cl=%llu wfi=%llu den=%llu err=%llu(%d) | "
-	    "cpu off_e=%llu on_e=%llu aff_to=%llu | rpmh_fl=%llu alm_s=%llu",
+	    "cpu off_e=%llu on_e=%llu aff_to=%llu | rpmh_fl=%llu alm_s=%llu | skip=%llu nwk=%u",
 	    sweet_syssleep_mode_get(), sweet_syssleep_wake_mask, sweet_syssleep_poll_ms,
 	    syssleep_cnt, syssleep_total_ms, syssleep_last_ms,
 	    sweet_wake_name(syssleep_last_wake), syssleep_last_intid,
@@ -1113,7 +1110,7 @@ sweet_syssleep_stats(char *buf, size_t len)
 	    syssleep_psci_aoss, syssleep_psci_cl, syssleep_wfi_iters, syssleep_psci_denied,
 	    syssleep_psci_err, syssleep_last_psci_err,
 	    syssleep_cpu_off_err, syssleep_cpu_on_err, syssleep_aff_to,
-	    syssleep_rpmh_flushes, alm_s);
+	    syssleep_rpmh_flushes, alm_s, syssleep_psci_skip, syssleep_last_nonwake);
 }
 
 /* Called on secondary CPUs (1..7) from SweetCPU::quiesceCPU() with DAIF masked. */
@@ -1233,7 +1230,11 @@ sweet_boot_cpu_sleep(void)
 	uint32_t wake_mask = sweet_syssleep_wake_mask;
 	int poll_ms = sweet_syssleep_poll_ms;
 
-	/* Resolve relative alarm (WakeRelativeToSleep or kern.sweet_syssleep_alarm_s) from sleep entry. */
+	/*
+	 * Resolve relative alarm (WakeRelativeToSleep or kern.sweet_syssleep_alarm_s) from this sleep entry.
+	 * PWR-11: convert it once into the absolute deadline, so later short sleeps (USB/WLAN wakes) keep
+	 * the original deadline instead of restarting the delay at every entry.
+	 */
 	uint64_t alarm_hw = sweet_syssleep_alarm_hw;
 	if (sweet_syssleep_rel_alarm_s > 0) {
 		uint64_t rel_ticks = 0;
@@ -1242,6 +1243,8 @@ sweet_boot_cpu_sleep(void)
 		if (alarm_hw == 0 || rel_dl < alarm_hw) {
 			alarm_hw = rel_dl;
 		}
+		sweet_syssleep_alarm_hw = alarm_hw;
+		sweet_syssleep_rel_alarm_s = 0;
 	}
 
 	uint64_t poll_ticks = 0;
@@ -1315,12 +1318,31 @@ sweet_boot_cpu_sleep(void)
 			}
 		}
 
-		bool try_psci = (mode >= 2) && (sweet_bc != 0) && (entry_pa != 0) && (psci_empty_streak < 2);
+		/*
+		 * PWR-11: a pending non-wake interrupt sits at priority 0xA0, below ICC_PMR_EL1 (0x80), so it
+		 * never wakes WFI. Once CPU0 is powered down its CPU interface and PMR are gone, and the GIC
+		 * wakes it at once for any enabled pending interrupt. Nothing services that interrupt while
+		 * asleep, so PSCI bounced thousands of times a second (rtr-0058, wake 0x3: 522506 AOSS entries
+		 * in ~140 s). Sleep in WFI while one is pending; drivers' enables stay untouched (PWR-09).
+		 */
+		bool nonwake_pending = (pre_hppir < 1020) && (pre_hppir != sweet_vtimer_intid) &&
+		    (pre_hppir != SWEET_BC_INTID);
+		if (nonwake_pending) {
+			syssleep_last_nonwake = pre_hppir;
+		}
+
+		bool try_psci = (mode >= 2) && (sweet_bc != 0) && (entry_pa != 0) && (psci_empty_streak < 2) &&
+		    !nonwake_pending;
+		if ((mode >= 2) && nonwake_pending) {
+			syssleep_psci_skip++;
+		}
 		bool used_psci_pd = false;
+		uint64_t psci_dl_hw = 0;
 
 		if (try_psci) {
 			uint32_t pstate = (mode >= 3) ? SWEET_IDLE_AOSS_SLEEP : SWEET_IDLE_CLUSTER_PC;
 			if (delta_ticks > 0) {
+				psci_dl_hw = now_hw + delta_ticks;
 				uint64_t bc_dl = sweet_bc_read_cnt() + delta_ticks;
 				sweet_bc_wr(SWEET_BC_CTL, 0);
 				sweet_bc_wr(SWEET_BC_CVAL_LO, (uint32_t)bc_dl);
@@ -1406,8 +1428,10 @@ sweet_boot_cpu_sleep(void)
 			wake_reason = SWEET_WAKE_ALARM;
 			break;
 		}
-		if (used_psci_pd && hppir >= 1020) {
-			/* PSCI woke on a non-wake priority-0xA0 SPI; avoid tight PSCI loop if it persists. */
+		/* PWR-11: a wake at the poll/alarm deadline is our own timer, not an empty wake. */
+		bool timer_wake = (psci_dl_hw != 0) && (ml_get_hwclock() >= psci_dl_hw);
+		if (used_psci_pd && hppir >= 1020 && !timer_wake) {
+			/* PSCI woke with nothing pending (consumed or spurious); avoid a tight PSCI loop. */
 			psci_empty_streak++;
 		} else {
 			psci_empty_streak = 0;
