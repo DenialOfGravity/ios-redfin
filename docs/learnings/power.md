@@ -26,3 +26,7 @@ Evidence: rtr-0057 Mode 1 WFI passed 54 consecutive sleep/wake cycles (57.1s asl
 ### L6 · 2026-12-10 21:49 · PWR-11/mcp · rtr-0059 (4D17DEEE) · observed
 SM7250 GICv3: ICC_PMR_EL1 masking keeps non-wake SPIs from waking WFI, but NOT from waking CPU0 out of PSCI CPU_SUSPEND power-down (CPU interface/PMR are off; the GIC wakes the PE for any enabled pending interrupt). An unserviced non-wake SPI then bounces PSCI thousands of times a second. ICC_HPPIR1_EL1 still reports the PMR-masked pending INTID, so check it before PSCI and use WFI while one is pending (PWR-11). Dark wakes from powerd WakeByCalendarDate keep the screen off and powerd re-sleeps within ~15-80 ms of kernel time, too fast for a userland watcher; plan test exits around a later wake.
 Evidence: rtr-0058 Mode 3 wake 0x3: psci aoss 522506 in ~140 s; rtr-0059 (PWR-11 e81f8d00) same test: 102 aoss + 800 wfi, skip=794, nwk=113 (WCN3990 CE), 0 errors
+
+### L7 · 2026-12-10 21:49 · PWR-11/mcp · rtr-0059 (4D17DEEE) · observed
+Every syssleep entry so far kills CacheDeleteExtension (sig 9, ns 7 code 3 extension check-in timeout) right as powerd starts the sleep; harmless so far but a candidate for a launchd/extension timer that keeps counting across AP sleep.
+Evidence: rtr-0058 CRASH CacheDeleteExten[578] at 364 s (Mode 3 run), rtr-0059 CacheDeleteExten[669] at 233 s (Mode 3 run)
