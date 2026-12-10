@@ -2,8 +2,8 @@
 
 | | |
 |---|---|
-| State | todo |
-| Owner | unassigned |
+| State | doing |
+| Owner | SYS-12/pi |
 | Branch | `task/SYS-12` (worktree `~/wt/SYS-12`) |
 | Priority | Tier 2 |
 | Value / complexity | 4/5 / 2/5 |
@@ -48,3 +48,4 @@ On `rtr-0040` (when `cpu2`/`cpu6` bus-stalled on a TrustZone XPU-locked page whi
 - PSCI `SYSTEM_RESET` from `hardreboot` fails to land in fastboot or corrupts HFS journal during normal `reboot`.
 
 ## Result log
+- 2026-12-10 09:00 SYS-12/pi [rtr-0044 (DAD9B870)]: starting: auditing SWEET CMD reboot/sync path in sweet_usb.c and SWEET STALL stuck-core detection

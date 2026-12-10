@@ -3,13 +3,14 @@
 Generated from the task files by `pa tasks` tooling (track.py index) on every state change: do not edit it.
 The task file is the truth. Live view with activity and STALE flags: `pa tasks` (`--all` for done ones).
 
-## doing (3)
+## doing (4)
 
 | Task | Title | Owner | Priority | Value / complexity | Phone | Owner needed | Depends on |
 |---|---|---|---|---|---|---|---|
 | [GPU-23](GPU-23.md) | IOSurface parity with iPhone: native YCbCr sampling, purgeable and ownership, shared events, release traps | GPU-23/mcp | tier 2 of 4 | 4/5 (no decode copy for every video frame and its 96 MB cache; reclaimable surface memory; surfaces behaving as iOS expects) / 4/5 | heavy (A/B benches, video playback, memory checks) | One glance at video colours (Photos, Safari, Camera) after part 2. | nothing |
 | [MED-08](MED-08.md) | QuickLook video scrubber thumbnails: ThumbnailExtension killed at its memory limit | MED-08/claude | tier 3 of 4 | 3/5 (thumbnails in the QuickLook scrubber and Files) / 3/5 | light | yes (confirm thumbnails) | nothing |
 | [SYS-07](SYS-07.md) | Research & design: Hardware-backed AppleKeyStore (SEP replacement) via QSEE / Titan M | SYS-07/gemini | tier 4 of 4 | 3/5 (real hardware-sealed Keychain / Data Protection keys instead of stub keystore) / 5/5 | none for Phase 1 (research & security design); heavy for Phase 2 (QSEE/Titan M integration + boot/lock tests) | yes (sign-off on any key-wrapping / data-protection migration before touching persisted keychain data) | KMV-02 (kernel QSEECOM path makes QSEE Keymaster/Gatekeeper access much cleaner; helpful, not required for Phase 1) |
+| [SYS-12](SYS-12.md) | SWEET CMD non-blocking hardreboot/bounded sync and stuck-core SWEET STALL detection | SYS-12/pi | Tier 2 | 4/5 / 2/5 | light | no | nothing |
 
 ## blocked (4)
 
@@ -26,7 +27,7 @@ The task file is the truth. Live view with activity and STALE flags: `pa tasks` 
 |---|---|---|---|---|---|---|---|
 | [TEL-06b](TEL-06b.md) | Bluetooth HFP call audio | unassigned | tier 4 of 4 | 3/5 / 5/5 | heavy | Several calls with a BT headset. | TEL-06a |
 
-## todo (15)
+## todo (14)
 
 | Task | Title | Owner | Priority | Value / complexity | Phone | Owner needed | Depends on |
 |---|---|---|---|---|---|---|---|
@@ -39,12 +40,11 @@ The task file is the truth. Live view with activity and STALE flags: `pa tasks` 
 | [NET-07](NET-07.md) | Bluetooth HID devices: keyboards, mice and game controllers through IOHIDResource | unassigned | tier 3 of 4 | 3/5 (Bluetooth keyboards, mice and game controllers usable in iOS) / 3/5 | light | Owner pairs a Bluetooth keyboard and, if available, a game controller. | NET-04 (helps: Bluetooth on the kernel bridge validated) |
 | [TEL-07](TEL-07.md) | MMS send and receive | unassigned | tier 3 of 4 | 3/5 / 3/5 | heavy | Owner sends an MMS to the port and receives one (SFR data cap: tiny images). | nothing |
 | [TEL-08](TEL-08.md) | Personal Hotspot | unassigned | tier 3 of 4 | 3/5 / 4/5 | heavy | Owner connects a second device to the hotspot. | NET-02 (helps) |
-| [GPU-25](GPU-25.md) | HakiosMetal zero-copy SMMU page-mapping for newBufferWithBytesNoCopy | unassigned | - | ?/5 / ?/5 | none / light / heavy | no | nothing |
-| [KMV-11](KMV-11.md) | IMX363 PDAF / Titan 175 IFE BAF hardware focus stats for fast directional AF | unassigned | - | ?/5 / ?/5 | none / light / heavy | no | nothing |
-| [NET-08](NET-08.md) | WCN3990 Wi-Fi IRQ + STA PS beacon-miss, push latency & WoWLAN validation | unassigned | - | ?/5 / ?/5 | none / light / heavy | no | nothing |
-| [PWR-10](PWR-10.md) | PM7250B BCL active voltage/current throttling hook into sweet_cpufreq | unassigned | - | ?/5 / ?/5 | none / light / heavy | no | nothing |
-| [SYS-12](SYS-12.md) | SWEET CMD non-blocking hardreboot/bounded sync and stuck-core SWEET STALL detection | unassigned | - | ?/5 / ?/5 | none / light / heavy | no | nothing |
-| [SYS-13](SYS-13.md) | Probe cdsp_sec 12 MB RAM reclaim and audit GPU pool peak usage | unassigned | - | ?/5 / ?/5 | none / light / heavy | no | nothing |
+| [GPU-25](GPU-25.md) | HakiosMetal zero-copy SMMU page-mapping for newBufferWithBytesNoCopy | unassigned | Tier 3 | 4/5 / 3/5 | medium | no | GPU-24 (done) |
+| [KMV-11](KMV-11.md) | IMX363 PDAF / Titan 175 IFE BAF hardware focus stats for fast directional AF | unassigned | Tier 3 | 4/5 / 4/5 | heavy | no (final visual check optional) | KMV-06 (done) |
+| [NET-08](NET-08.md) | WCN3990 Wi-Fi IRQ + STA PS beacon-miss, push latency & WoWLAN validation | unassigned | Tier 3 | 3/5 / 2/5 | medium | no | NET-03 (done) |
+| [PWR-10](PWR-10.md) | PM7250B BCL active voltage/current throttling hook into sweet_cpufreq | unassigned | Tier 3 | 3/5 / 2/5 | light | no | PWR-08 (done) |
+| [SYS-13](SYS-13.md) | Probe cdsp_sec 12 MB RAM reclaim and audit GPU pool peak usage | unassigned | Tier 3 | 3/5 / 2/5 | medium | no | SYS-06 (done) |
 
 ## done (101)
 
