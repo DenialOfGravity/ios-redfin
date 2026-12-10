@@ -28,6 +28,7 @@ Made by `tools/docs-gen.py redfin` from [devices/redfin/device.conf](../../devic
 | cpu | works | cpufreq with readback and a DVFS governor; idle wakeup gates (PWR-01) |
 | thermal | works | TSENS temperature readout and caps |
 | storage | works | HFS+ root on userdata (journaled, 109 GiB), Files > On My iPhone and iPhone Storage |
+| memory | works | 8 GB DRAM (8123 MB DT); `xram=15` + `xram_extra=0x5f` (SYS-06/SYS-13) reclaims +220 MB unused carve-outs (`pil_camera` 5 MB, `pil_npu` 3 MB, `pil_cdsp` 30 MB, `cdsp_sec` 12 MB, retired `venusd` window 158 MB, `rmtfs..GPU_TRAIL` 12 MB -> `hw.memsize=7028260864`, 578 MB extra in 8 ranges, `memtouch 5792 MB` 0 errs); `0xc8000000..0xc8400000` kept permanently reserved (`kregistry` + TrustZone XPU-locked Adreno 620 ZAP at `0xc8100000`); 920 MB static GPU pool kept full-size (`gpool_peak=773/920 MB` under stacked Photos+Settings+Safari+Camera+Vision) |
 | backlight | works | panel brightness in nits for CoreBrightness |
 | torch | works | camera flash LED as the torch, Control Center button with auto-off UI sync; shared SPMI lock |
 | haptics | works | TI DRV2624 on QUP I2C SE3 |
