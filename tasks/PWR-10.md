@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| State | doing |
+| State | done |
 | Owner | PWR-10/pi |
 | Branch | `task/PWR-10` (worktree `~/wt/PWR-10`) |
 | Priority | Tier 3 |
@@ -40,3 +40,4 @@ Wire PM7250B BCL trip state (low-voltage / high-current latches + vbat threshold
 
 ## Result log
 - 2026-12-10 09:46 PWR-10/pi [rtr-0046 (32F582F7)]: starting: PM7250B BCL active CPU frequency throttling hook (kern.sweet_bcl_throttle) in sweet_cpufreq.c + sweet_charger.c
+- 2026-12-10 09:58 PWR-10/pi [rtr-0047 (D63E98B6)]: merged: task/PWR-10 (0462fbb8, doc update) into main. Wired PM7250B BCL (SID 2, 0x1d00) 1 Hz monitoring in sweet_charger.c into orthogonal bcl_cap_khz ceiling in sweet_cpufreq.c (min of thermal & BCL caps, immediate governor kick). Levels: L1 (<3400 mV or >4500 mA discharge) -> 0/1800/1800 MHz, L2 (<3200 mV or >5500 mA) -> 1500/1200/1200 MHz, 3-tick recovery hysteresis; gated behind kern.sweet_bcl_throttle=1 (default, boot-arg sweetbcl), synthetic test kern.sweet_bcl_test 0..2, RO status kern.sweet_bcl_state. Verified on rtr-0047 (kern.uuid D63E98B6): 624.9 s clean smoke (0 panics, 0 stalls, 0 spurious trips at 4434 mV, temp 43.1 C); 8-core 100% spin capped cleanly at silver 5=1363 MHz under L2 and boosted immediately back to 8=1804 MHz on release; display/touch/Wi-Fi HTTPS 200/cellular link state 2 OK. Left on phone: none.
