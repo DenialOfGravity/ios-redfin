@@ -2,8 +2,8 @@
 
 | | |
 |---|---|
-| State | todo |
-| Owner | unassigned |
+| State | doing |
+| Owner | PWR-10/pi |
 | Branch | `task/PWR-10` (worktree `~/wt/PWR-10`) |
 | Priority | Tier 3 |
 | Value / complexity | 3/5 / 2/5 |
@@ -39,3 +39,4 @@ Wire PM7250B BCL trip state (low-voltage / high-current latches + vbat threshold
 - PM7250B BCL registers trigger spurious false-positive trips at healthy battery voltage (>3.8 V).
 
 ## Result log
+- 2026-12-10 09:46 PWR-10/pi [rtr-0046 (32F582F7)]: starting: PM7250B BCL active CPU frequency throttling hook (kern.sweet_bcl_throttle) in sweet_cpufreq.c + sweet_charger.c
