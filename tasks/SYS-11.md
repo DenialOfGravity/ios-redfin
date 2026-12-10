@@ -2,8 +2,8 @@
 
 | | |
 |---|---|
-| State | todo |
-| Owner | unassigned |
+| State | doing |
+| Owner | SYS-11/pi |
 | Branch | `task/SYS-11` (worktree `~/wt/SYS-11`) |
 | Priority | tier 3 of 4 |
 | Value / complexity | 2/5 (XNU's own atomics on LSE instead of LL/SC on 8 cores; starvation-free read-modify-write) / 1/5 |
@@ -55,3 +55,4 @@ An undefined-instruction panic early in boot (UAO or CASA on a core), or any new
 ## Result log
 
   `clang -dM -E -mcpu=cortex-a55+crypto`; atomics counted in the built kernel's `__TEXT_EXEC`).
+- 2026-12-10 02:21 SYS-11/pi [rtr-0025 (6606E940)]: starting: auditing __ARM_ARCH_8_2__ across xnu/src and adding -D__ARM_ARCH_8_2__=1 to MACHINE_FLAGS_ARM64_SWEET
