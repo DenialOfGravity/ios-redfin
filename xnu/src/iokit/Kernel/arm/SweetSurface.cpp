@@ -2823,8 +2823,7 @@ IOSurfaceRootUserClient::externalMethod(uint32_t selector, IOExternalMethodArgum
 			if ((__atomic_fetch_or(&sel5_seen, bit, __ATOMIC_RELAXED) & bit) == 0) {
 				char pn[32];
 				proc_selfname(pn, sizeof(pn));
-				IOLog("SWEET SURF: sel 5 SetYCbCrMatrix %u from %s on surface %u fmt %#x %ux%u (bulk matrix byte %u)
-",
+				IOLog("SWEET SURF: sel 5 SetYCbCrMatrix %u from %s on surface %u fmt %#x %ux%u (bulk matrix byte %u)\n",
 				    mat, pn, s->id, s->pixelFormat, s->width, s->height,
 				    s->state != NULL ? ((uint8_t *)s->state->getBytesNoCopy())[0x30 + 0x3a] : 0xffu);
 			}
