@@ -17,6 +17,7 @@ Evidence: live kernel oslog PMRD on rtr-0055 (4292567296 ms) vs rtr-0057 (3000 m
 ### L4 · 2026-12-10 14:02 · PWR-09/pi · rtr-0057 (C0D7BE00) · observed
 osfmk/arm64/start.s reset_vector strictly whitelists cpu_reset_handler against only resume_idle_cpu and start_cpu (jumping to Lskip_cpu_reset_handler: b . on anything else); any custom PSCI CPU_SUSPEND resume entry must be added to that whitelist, and the APSS WDT (0x17c10000) should stay armed and petted in the sleep poll loop whenever poll_ms<=5000 so a resume hang still auto-recovers to fastboot
 Evidence: rtr-0057 Mode 2 PSCI Cluster PC hang at reset_vector whitelist with WDT paused; fixed in task/PWR-09 commit e2af32e5
+- confirmed 2026-12-10 21:26 by RES-03/mcp on rtr-0058 (2C04C766)
 
 ### L5 · 2026-12-10 14:02 · PWR-09/pi · rtr-0057 (C0D7BE00) · observed
 On SWEET (SM7250), sweet_spi_attach() routes SPIs to whichever CPU ran the driver init thread; before system sleep powers off CPUs 1..7 via PSCI CPU_OFF, wake SPIs (IPCC 261, USB DWC3 272, WCN3990 CE RX, broadcast timer 40) must be routed to CPU 0 (GICD_IROUTER=0) and raised to priority 0x40 with ICC_PMR_EL1=0x80 (leaving GICD_ISENABLER untouched), and sweet_bc_off must be resynced after cpu_timebase_init(FALSE) shifts rtclock_base_abstime
