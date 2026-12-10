@@ -1541,8 +1541,9 @@ sweet_bl_level_for_nits(uint64_t nits_q16)
  * the DMA (UI) pipes, so the driver does the other half of the same arithmetic: while an EDR layer is on a VIG pipe
  * the panel is held at the SDR level and the VIG pipe's RGB matrix multiplies that layer by the boost it was drawn
  * for (in the gamma domain, ^(1/2.2); highlights above the panel's range clip, as on a display with no headroom).
- * The UI keeps its brightness, the video its levels. The SDR level is the lowest request of the last 30 s (the ramp
- * may finish while a paused HDR frame is still composited, before the layer reaches a VIG pipe). The hold lasts while
+ * The UI keeps its brightness, the video its levels. The SDR level is the plateau CoreBrightness ramped up from,
+ * found in the last 30 s of requests (the ramp may finish while a paused HDR frame is still composited, before the
+ * layer reaches a VIG pipe; the lowest request is not it, a wake fades in from 0-2 nits). The hold lasts while
  * the layer comes and goes (controls over the video send it back to composition) and ends once CoreBrightness has
  * ramped back near the SDR level, or 10 s after the layer was last seen. 0: the panel follows CoreBrightness as before
  * (UI blown out, video dark).
@@ -1639,14 +1640,36 @@ sweet_edr_seen(uint64_t now)
 	if (sweet_edr == 0 || sweet_edr_st.active || sweet_edr_st.reqQ16 == 0) {
 		return;
 	}
-	/* the SDR level: the lowest request of the last 30 s (the ramp only goes up from it) */
-	uint64_t sdr = sweet_edr_st.reqQ16, win = 0;
+	/*
+	 * The SDR level: walking back from now through the requests (one per 250 ms), past the boosted plateau (within
+	 * 20% of now), down the ramp while each older request is lower still, to the level the ramp started from. The
+	 * lowest request is not it: a wake fades in from 0-2 nits before the SDR plateau. No ramp in 30 s: no boost.
+	 */
+	uint64_t req = sweet_edr_st.reqQ16, sdr = req, win = 0;
 	nanoseconds_to_absolutetime(30000000000ULL, &win);
-	for (uint32_t i = 0; i < 128u; i++) {
-		if (sweet_edr_st.hist[i].abs != 0 && now - sweet_edr_st.hist[i].abs < win && sweet_edr_st.hist[i].q16 != 0 &&
-		    sweet_edr_st.hist[i].q16 < sdr) {
-			sdr = sweet_edr_st.hist[i].q16;
+	uint32_t k = 0;
+	bool onRamp = false;
+	for (; k < 128u; k++) {
+		const auto &h = sweet_edr_st.hist[(sweet_edr_st.hpos + 127u - k) % 128u];
+		if (h.abs == 0 || now - h.abs > win || h.q16 == 0) {
+			break;
 		}
+		if (!onRamp) {
+			if (h.q16 * 5u >= req * 4u) {
+				continue;               /* still on the boosted plateau */
+			}
+			onRamp = true;
+			sdr = h.q16;
+			continue;
+		}
+		if (h.q16 * 100u < sdr * 97u) {
+			sdr = h.q16;                /* older and lower: still the ramp */
+			continue;
+		}
+		break;                          /* older and not lower: the plateau the ramp left */
+	}
+	if (sdr * 16u < req) {
+		sdr = req / 16u;                /* at most the gain the table holds (16x): never a black panel */
 	}
 	sweet_edr_st.sdrQ16 = sdr;
 	sweet_edr_st.gainQ9 = sweet_edr_gain_q9(sweet_edr_st.reqQ16, sdr);
