@@ -759,15 +759,32 @@ time_photo_encoder(id output, CMSampleBufferRef sample_buffer)
  */
 #define VC_NODES        4
 
-static bool venus_encoder;              /* (ws-vt-venc; set by register_venus_encoder below) */
-
-/* ws-vt-venc: Venus's encoder registered AND venusd answering (its socket there): without venusd the encoder refuses
- * (VideoToolbox then takes the next one: VCPHEVC for hvc1, and for avc1 its rtvc, which fails here), so the old
- * behaviour (avc1 made hvc1, gate, cap) applies */
+/* KMV-09: VideoToolbox natively loads /System/Library/VideoEncoders/ExampleIPB.videoencoder (MED-02).
+ * Venus hardware encoding is active when the plug-in is present, not disabled by vtvenc-off,
+ * kern.sweet_venus_on != 0 (or legacy /private/var/local/venus.on), and either kernel SweetVenus
+ * (kern.sweet_venus_kernel != 0) or legacy venusd (/private/var/run/venusd.sock) is ready.
+ * Otherwise the software-encoder guards (avc1 -> hvc1, drop gate, 3 Mbit/s cap) apply. */
 static bool
 venus_up(void)
 {
-	return venus_encoder && access("/private/var/run/venusd.sock", F_OK) == 0;
+	int on = 0, kern = 0;
+	size_t sz = sizeof(on);
+
+	if (access("/System/Library/VideoEncoders/ExampleIPB.videoencoder", F_OK) != 0 ||
+	    access("/private/var/local/vtvenc-off", F_OK) == 0) {
+		return false;
+	}
+	if (sysctlbyname("kern.sweet_venus_on", &on, &sz, NULL, 0) != 0) {
+		on = 0;
+	}
+	if (!on && access("/private/var/local/venus.on", F_OK) != 0) {
+		return false;
+	}
+	sz = sizeof(kern);
+	if (sysctlbyname("kern.sweet_venus_kernel", &kern, &sz, NULL, 0) == 0 && kern != 0) {
+		return true;
+	}
+	return access("/private/var/run/venusd.sock", F_OK) == 0;
 }
 
 extern id objc_retain(id object);
@@ -1153,7 +1170,6 @@ emit_sample_buffer(id self, SEL selector, CMSampleBufferRef sample_buffer)
 #endif
 
 static bool avc_encoder;                /* a software encoder for 'avc1' is there (VideoToolbox's or registered here) */
-static bool venus_encoder;              /* ws-vt-venc: Venus's hardware encoders registered (vtvenc.dylib) */
 
 typedef int (*encoder_create)(uint32_t, CFAllocatorRef, void *);
 
@@ -1358,33 +1374,6 @@ register_hevc_encoder(void)
 		    create);
 		say("redwood: mediaserverd: the software HEVC encoder of VCPHEVC.videocodec registered for 'hvc1' (%d)\n", status);
 	}
-}
-
-/*
- * redfin (ws-vt-venc): Venus's hardware encoders, 'avc1' and 'hvc1' (phone/video/vtvenc.c, a venusd client), registered
- * as hardware encoders as the iPhone's AVE ones are, so a recording encodes on Venus in real time instead of in VCPHEVC's
- * software encoder (~1 s a 1080p frame). It registers nothing with kern.sweet_venus_on=0 (and no /private/var/local/venus.on) or with
- * /private/var/local/vtvenc-off; /private/var/local/camera-no-venc: not loaded at all (the software encoder as before).
- * With it, a recording's avc1 stays avc1, the bit rate is not capped and the compressor's drop gate is off (below).
- */
-static void
-register_venus_encoder(void)
-{
-	static const char path[] = "/private/var/local/lib/vtvenc.dylib";
-	void *lib;
-	int (*reg)(void);
-	int n;
-
-	if (access("/private/var/local/camera-no-venc", F_OK) == 0 || access(path, F_OK) != 0) {
-		say("redwood: mediaserverd: no Venus video encoder (%s)\n", access(path, F_OK) != 0 ? "no vtvenc.dylib" : "camera-no-venc");
-		return;
-	}
-	lib = dlopen(path, RTLD_NOW | RTLD_LOCAL);
-	reg = lib != NULL ? (int (*)(void))dlsym(lib, "VTVenusEncRegister") : NULL;
-	n = reg != NULL ? reg() : -1;
-	venus_encoder = n > 0;
-	say("redwood: mediaserverd: Venus video encoder: %s (%d registered)\n", lib == NULL ? dlerror() : reg == NULL ?
-	    "no VTVenusEncRegister" : venus_encoder ? "registered for avc1/hvc1" : "not registered (kern.sweet_venus_on=0? vtvenc-off?)", n);
 }
 
 /*
@@ -2066,7 +2055,7 @@ redwood_media_init(void)
 		    replacements[i].selector);
 	}
 	register_hevc_encoder();
-	register_venus_encoder();
+	say("redwood: mediaserverd: Venus video encoder %s (native ExampleIPB.videoencoder)\n", venus_up() ? "active" : "inactive");
 	_dyld_register_func_for_add_image(image_added);         /* also called for every image already there */
 	say("redwood: mediaserverd: the replacements armed\n");
 	if (access("/private/var/local/camera-encoder-scan", F_OK) == 0) {
