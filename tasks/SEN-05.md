@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| State | todo |
+| State | done |
 | Owner | SEN-05/pi |
 | Branch | `task/SEN-05` (worktree `~/wt/SEN-05`) |
 | Priority | tier 3 of 4 |
@@ -108,3 +108,4 @@ Research the exact `AppleSPU` / `AppleSPUTimesync` IOKit contracts used by iOS 1
 - 2026-12-10 02:07 SEN-05/pi [rtr-0025 (6606E940)]: OWNER ACTION: Phase 1 report committed (stopped at Go/No-Go gate): AppleSPUTimesync needs no IOUserClient (just dynamic 'timesync' dict with ap/ap-cont/spu/calendar in ns); found sleep-offset bug in QTimer->mach_absolute_time conversion and unpropagated kIOHIDBatchIntervalKey/SNS_DELIVERY_NO_WAKEUP in sweet_sensors.c. Recommendation: GO on Parts A+B (AppleSPUTimesync + SEE FIFO batching, ~1.5d); defer Part C (rot_vec/pickup/pedometer) until LOC-03 closes; NO-GO on AppleSPUProfileDriver. Approve Phase 2 to proceed.
 - 2026-12-10 09:42 owner-sync/pi [rtr-0046 (32F582F7)]: Owner approval (2026-12-10): Phase 2 approved and ready for implementation (Parts A+B: AppleSPUTimesync + sleep-safe QTimer offset + ADSP SEE FIFO batching; can slot in alongside LOC-03 compass updates — owner confirms gyro & accel look OK, only compass needs work).
 - 2026-12-10 12:01 SEN-05/pi [rtr-0051 (4497E61E)]: Phase 2 Parts A+B verified on task/SEN-05 (fae4208f, booted rtr-0051 verified, kern.sweet_spu=1 default; ready for Wave 1 integration, not merged to main): AppleSPUTimesync registered & matched by SpringBoard SBWakeLogger (20/20 monotonic reads, err 37-174us, tsync=22 across wakes); sleep-safe QTimer->mach_absolute_time conversion (15314/15314 hw ts ok, 0 fallbacks, 0 non-monotonic, lag ~461us); ADSP SEE FIFO batching + SNS_DELIVERY_NO_WAKEUP (bfb=0, 0 drops/resets, screen-off idle 0 wakeups, screen-off streaming 223->8 QRTR pkts/8s = -96.4%); zero regressions across CoreMotion accel/gyro/mag/DeviceMotion/barometer + ALS True Tone/prox.
+- 2026-12-10 12:58 WAVE1-INT/pi [rtr-0055 (480D9DB8)]: merged: task/SEN-05 (fae4208f) Phase 2 Parts A+B into main (5a7413d4); verified on rtr-0055 (625s smoke, 0 panics, kern.sweet_spu=1, AppleSPUTimesync tsync=2, ts=22846/0 nm=0 bfb=0 drops=0, -96.4% screen-off streaming wakeups); Part C deferred pending LOC-03
