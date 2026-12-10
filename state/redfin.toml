@@ -1027,15 +1027,15 @@ files = { "AppIcon60x60@2x.png" = "bafb34036ef3e903128e7e839af6f71074a1befc211a4
 
 [[bundle]]
 path = "/System/Library/Audio/Plug-Ins/HAL/RedwoodAudio.driver"
-source = "builds/userland/task_KMV-06-a7f9cc8c35/RedwoodAudio.driver"
+source = "builds/userland/task_KMV-11-a60649e767/RedwoodAudio.driver"
 target = "userland"
-ref = "task/KMV-06"
-sha = "a7f9cc8c35"
-note = "2026-12-10 (KMV-06): FocusPosition key parsing in focus_of(), default camera_afdone=true (AFOperationCompleted), snappier AF_WATCH re-trigger, and high-frequency 2-px Brenner gradient in isp_sharpness_nv12()."
+ref = "task/KMV-11"
+sha = "a60649e767"
+note = "2026-12-10 (KMV-11): 3x3 center-weighted multi-zone HF Brenner sharpness + fast bidirectional climb-first tap-to-focus + 3-point parabolic peak interpolation."
 restart = "mediaserverd"
 CFBundleIdentifier = "com.redwood.audio"
 CFBundleVersion = "1"
-files = { "Info.plist" = "8737f502b722742a6a37bce8c512220fabc18add88717f4eb8fae5524a08d6fd", RedwoodAudio = "257a11f0b0d5c491cfa12c9a679cdc90e9ee4de73f127b363e2c2426cf79ab50", "_CodeSignature/CodeResources" = "d2e2111153b1577826830721700db06230437bdd60d4373f633f81f227ab3155" }
+files = { "Info.plist" = "8737f502b722742a6a37bce8c512220fabc18add88717f4eb8fae5524a08d6fd", RedwoodAudio = "e926377de13ab2337275d749e882611d6454420a189f13649b0f05082dafbb9b", "_CodeSignature/CodeResources" = "d2e2111153b1577826830721700db06230437bdd60d4373f633f81f227ab3155" }
 
 [[bundle]]
 path = "/System/Library/Extensions/SweetMetal2.bundle"

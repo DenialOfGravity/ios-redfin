@@ -1525,6 +1525,15 @@ cap_smmu_down(void)
 #define CSID_RDI0_STATUS        0x250
 #define CSID_RDI0_BYTES_PING    0x2e0
 #define CSID_RDI0_BYTES_PONG    0x2e4
+#define CSID_RDI1_IRQ_STATUS    0x040
+#define CSID_RDI1_IRQ_MASK      0x044
+#define CSID_RDI1_IRQ_CLEAR     0x048
+#define CSID_RDI1_CFG0          0x300
+#define CSID_RDI1_CFG1          0x304
+#define CSID_RDI1_CTRL          0x308
+#define CSID_RDI1_STATUS        0x350
+#define CSID_RDI1_BYTES_PING    0x3e0
+#define CSID_RDI1_BYTES_PONG    0x3e4
 #define CSID_TPG_CTRL           0x600
 #define CSID_TPG_VC_CFG0        0x604
 #define CSID_TPG_VC_CFG1        0x608
@@ -1629,6 +1638,10 @@ csid_reset(void)
 	return true;
 }
 
+/* KMV-11: optional CSID RDI1 sniffer for IMX363 Type-2 PDAF / embedded CSI-2 packets (default DT 0x30; 0 = off) */
+static int sweet_cam_pdaf_dt = 0x30;
+static uint32_t pdaf_rdi1_irq, pdaf_rdi1_ping, pdaf_rdi1_pong;
+
 /* RX from PHY `phy' (-1: the test pattern), RDI 0 for RAW10 of vc, written packed as it comes */
 static bool
 csid_config(int phy, unsigned lanes, uint32_t lane_cfg, uint32_t vc, uint32_t width, uint32_t height)
@@ -1656,6 +1669,15 @@ csid_config(int phy, unsigned lanes, uint32_t lane_cfg, uint32_t vc, uint32_t wi
 	    !bput(c, "CSID", CSID_RDI0_LINE_DROP_PAT, 0, true) || !bput(c, "CSID", CSID_RDI0_LINE_DROP_PER, 1, true) ||
 	    !bput(c, "CSID", CSID_RDI0_CTRL, 0, true) || !bput(c, "CSID", CSID_RDI0_CFG0, cfg0 | 1u << 31, true)) {
 		return false;
+	}
+	if (phy >= 0 && sweet_cam_pdaf_dt > 0 && sweet_cam_pdaf_dt <= 0x3f) {
+		uint32_t pcfg0 = vc << 22 | ((uint32_t)sweet_cam_pdaf_dt) << 16 | 0xfu << 12 | 1u << 2 | 3u;
+		wr(c, CSID_RDI1_CFG0, pcfg0);
+		wr(c, CSID_RDI1_CFG1, 2);
+		wr(c, CSID_RDI1_CTRL, 0);
+		wr(c, CSID_RDI1_CFG0, pcfg0 | 1u << 31);
+		wr(c, CSID_RDI1_CTRL, 1);
+		wr(c, CSID_RDI1_IRQ_MASK, 1u << 1 | 1u << 2 | 1u << 3 | 1u << 4 | 1u << 5 | 1u << 6);
 	}
 	cap.csid_on = true;
 	return bput(c, "CSID", CSID_RDI0_CTRL, 1, true) &&
@@ -1697,6 +1719,13 @@ static void
 show_paths(const char *when)
 {
 	vm_offset_t c = cap.csid, f = cap.ife;
+	if (sweet_cam_pdaf_dt > 0) {
+		pdaf_rdi1_irq = rd(c, CSID_RDI1_IRQ_STATUS);
+		pdaf_rdi1_ping = rd(c, CSID_RDI1_BYTES_PING);
+		pdaf_rdi1_pong = rd(c, CSID_RDI1_BYTES_PONG);
+		printf("SWEET CAM: %s: PDAF RDI1 (dt %#x) irq %#x status %#x bytes %u/%u\n",
+		    when, (unsigned)sweet_cam_pdaf_dt, pdaf_rdi1_irq, rd(c, CSID_RDI1_STATUS), pdaf_rdi1_ping, pdaf_rdi1_pong);
+	}
 	printf("SWEET CAM: %s: CSID rx irq %#x pkts %u ecc %#x crc %u; RDI0 irq %#x status %#x bytes %u/%u; IFE irq %#x %#x "
 	    "violation %#x; bus irq %#x %#x %#x comp err %#x; WM0 status %#x %#x\n", when, rd(c, CSID_RX_IRQ_STATUS),
 	    rd(c, CSID_RX_PKTS), rd(c, CSID_RX_ECC), rd(c, CSID_RX_CRC), rd(c, CSID_RDI0_IRQ_STATUS), rd(c, CSID_RDI0_STATUS),
@@ -1715,6 +1744,8 @@ paths_down(void)
 	if (cap.csid_on) {
 		wr(cap.csid, CSID_RDI0_IRQ_MASK, 0);
 		wr(cap.csid, CSID_RDI0_CTRL, (rd(cap.csid, CSID_RDI0_CTRL) & ~3u) | 2u);
+		wr(cap.csid, CSID_RDI1_IRQ_MASK, 0);
+		wr(cap.csid, CSID_RDI1_CTRL, (rd(cap.csid, CSID_RDI1_CTRL) & ~3u) | 2u);
 		wr(cap.csid, CSID_RDI0_CFG0, rd(cap.csid, CSID_RDI0_CFG0) & ~(1u << 31));
 		wr(cap.csid, CSID_RX_CFG0, 0);
 		cap.csid_on = false;
@@ -4181,6 +4212,23 @@ sysctl_sweet_cam_af SYSCTL_HANDLER_ARGS
 }
 SYSCTL_PROC(_kern, OID_AUTO, sweet_cam_af, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, NULL, 0,
     sysctl_sweet_cam_af, "A", "KMV-06: camera actuator calibration, focus position, and SOF 3A counters");
+
+SYSCTL_INT(_kern, OID_AUTO, sweet_cam_pdaf_dt, CTLFLAG_RW | CTLFLAG_LOCKED, &sweet_cam_pdaf_dt, 0,
+    "KMV-11: CSI-2 Data Type for CSID RDI1 PDAF stream sniffer (default 0x30, 0 = off)");
+
+static int
+sysctl_sweet_cam_pdaf SYSCTL_HANDLER_ARGS
+{
+#pragma unused(oidp, arg1, arg2)
+	char buf[160];
+	int n = snprintf(buf, sizeof(buf), "dt=%#x rdi1_irq=%#x bytes=%u/%u",
+	    (unsigned)sweet_cam_pdaf_dt, pdaf_rdi1_irq, pdaf_rdi1_ping, pdaf_rdi1_pong);
+	if (n < 0) return EINVAL;
+	if (n >= (int)sizeof(buf)) n = (int)sizeof(buf) - 1;
+	return SYSCTL_OUT(req, buf, (size_t)n + 1);
+}
+SYSCTL_PROC(_kern, OID_AUTO, sweet_cam_pdaf, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, NULL, 0,
+    sysctl_sweet_cam_pdaf, "A", "KMV-11: CSID RDI1 PDAF stream diagnostics");
 
 void
 sweet_cam_init(void)
