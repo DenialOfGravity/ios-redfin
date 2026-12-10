@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| State | blocked |
+| State | todo |
 | Owner | SEN-05/pi |
 | Branch | `task/SEN-05` (worktree `~/wt/SEN-05`) |
 | Priority | tier 3 of 4 |
@@ -106,3 +106,4 @@ Research the exact `AppleSPU` / `AppleSPUTimesync` IOKit contracts used by iOS 1
 - **Part C — SEE virtual sensors (`rot_vec` / `pedometer` / `pickup` Raise-to-Wake) -> DEFER until `LOC-03` closes:** Wait for owner's `LOC-03` compass validation first so we don't collide on `DeviceMotion` fusion, then optionally offload `rot_vec` and add `{0xFF0C, 0x03}` Raise-to-Wake behind `kern.sweet_spu`.
 - **Full `AppleSPUHIDDevice` / `AppleSPUProfileDriver` emulation -> NO-GO:** Diagnostics/SPI-only; unnecessary overhead.
 - 2026-12-10 02:07 SEN-05/pi [rtr-0025 (6606E940)]: OWNER ACTION: Phase 1 report committed (stopped at Go/No-Go gate): AppleSPUTimesync needs no IOUserClient (just dynamic 'timesync' dict with ap/ap-cont/spu/calendar in ns); found sleep-offset bug in QTimer->mach_absolute_time conversion and unpropagated kIOHIDBatchIntervalKey/SNS_DELIVERY_NO_WAKEUP in sweet_sensors.c. Recommendation: GO on Parts A+B (AppleSPUTimesync + SEE FIFO batching, ~1.5d); defer Part C (rot_vec/pickup/pedometer) until LOC-03 closes; NO-GO on AppleSPUProfileDriver. Approve Phase 2 to proceed.
+- 2026-12-10 09:42 owner-sync/pi [rtr-0046 (32F582F7)]: Owner approval (2026-12-10): Phase 2 approved and ready for implementation (Parts A+B: AppleSPUTimesync + sleep-safe QTimer offset + ADSP SEE FIFO batching; can slot in alongside LOC-03 compass updates — owner confirms gyro & accel look OK, only compass needs work).
