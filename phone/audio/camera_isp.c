@@ -1741,26 +1741,54 @@ isp_sharpness_nv12(const struct redwood_camera_frame *f, const struct isp_nv12 *
 		if (level != NULL) *level = 0;
 		return 0;
 	}
+	/* KMV-11: 3x3 center-weighted multi-zone 2-px HF Brenner gradient on NV12 luma.
+	 * Peak-weighted zone combination (0.65 * max_zone + 0.35 * mean_zone) prevents flat
+	 * background corners inside the AF ROI from diluting sharp foreground focus peaks. */
 	const float scale = WHITE / (v->wb[1] > 0 ? v->wb[1] : 256.0f);
-	double grad = 0, sum = 0;
-	uint32_t n = 0;
+	const uint32_t rw = px1 - px0, rh = py1 - py0;
+	static const float zw[9] = { 0.70f, 1.00f, 0.70f, 1.00f, 1.50f, 1.00f, 0.70f, 1.00f, 0.70f };
+	double zgrad[9] = { 0 }, zsum[9] = { 0 };
+	uint32_t zn[9] = { 0 };
+	double total_sum = 0;
+	uint32_t total_n = 0;
 	for (uint32_t y = py0; y + 2 < py1; y += 4) {
 		const uint8_t *r0 = v->y + (size_t)y * v->y_stride;
 		const uint8_t *r2 = v->y + (size_t)(y + 2) * v->y_stride;
+		uint32_t zy = ((y - py0) * 3u) / rh;
+		if (zy > 2) zy = 2;
 		for (uint32_t x = px0; x + 2 < px1; x += 4) {
+			uint32_t zx = ((x - px0) * 3u) / rw;
+			if (zx > 2) zx = 2;
+			uint32_t zi = zy * 3u + zx;
 			float c = nv12_lin[r0[x]] * scale;
 			float dx = nv12_lin[r0[x + 2]] * scale - c;
 			float dy = nv12_lin[r2[x]] * scale - c;
-			grad += (double)dx * dx + (double)dy * dy;
-			sum += c;
-			n++;
+			zgrad[zi] += (double)dx * dx + (double)dy * dy;
+			zsum[zi] += c;
+			zn[zi]++;
+			total_sum += c;
+			total_n++;
 		}
 	}
-	double mean = n ? sum / n : 0;
+	double mean = total_n ? total_sum / total_n : 0;
 	if (level != NULL) {
 		*level = (float)mean;
 	}
-	return mean > 1e-3 ? (float)(grad / n / (mean * mean)) : 0;
+	if (mean <= 1e-3) {
+		return 0;
+	}
+	double best_z = 0, wsum_z = 0, wtot = 0;
+	for (int zi = 0; zi < 9; zi++) {
+		if (zn[zi] == 0) continue;
+		double zm = zsum[zi] / zn[zi];
+		double denom = zm > 1e-3 ? zm : mean;
+		double zs = (zgrad[zi] / zn[zi]) / (denom * denom) * zw[zi];
+		if (zs > best_z) best_z = zs;
+		wsum_z += zs;
+		wtot += zw[zi];
+	}
+	double avg_z = wtot > 0 ? wsum_z / wtot : 0;
+	return (float)(0.65 * best_z + 0.35 * avg_z);
 }
 
 /* the part of the frame the picture shows, in pixels: as crop() has it in cells */

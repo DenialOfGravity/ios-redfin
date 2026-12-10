@@ -2808,6 +2808,10 @@ struct af {
 	unsigned        unlike, steady, steps;
 	bool            now;            /* asked for: no waiting for the picture to keep still */
 	bool            sweep;          /* ... and the whole travel measured */
+	bool            sweep_fallback; /* KMV-11: tap-to-focus tries fast climb first; sweeps only if flat */
+	float           best_prev_s, best_next_s;  /* KMV-11: 3-point parabolic peak bracket */
+	float           prev_s;         /* sharpness at the previous coarse step */
+	bool            has_prev, has_bracket;
 	float           sum_sharpness, sum_level;
 	unsigned        measured;
 	/* redfin (B5) */
@@ -2977,19 +2981,17 @@ af_frame(int device, struct af *af, const struct redwood_camera_frame *f, const 
 			return;
 		}
 		af->now = false;
-		if (af->sweep) {
-			af->sweep = false;
-			af->state = AF_SWEEP;
-			af->best_sharpness = -1;
-			af->worse = 0;
-			af->steps = 0;
-			af->way = af->at - AF_NEAR < AF_FAR - af->at ? 1 : -1;
-			af_go(device, af, af->way > 0 ? AF_NEAR : AF_FAR);     /* (walked there a step at a time) */
-			return;
-		}
+		/* KMV-11: even on tap-to-focus (af->sweep), try fast bidirectional climb first; only fall back to
+		 * full-travel sweep if the initial +/-AF_STEP probe sees a flat sharpness curve (deeply defocused). */
+		af->sweep_fallback = af->sweep;
+		af->sweep = false;
 		af->state = AF_CLIMB;
 		af->best = af->start = af->at;
 		af->best_sharpness = sharpness;
+		af->prev_s = sharpness;
+		af->best_prev_s = af->best_next_s = 0;
+		af->has_prev = true;
+		af->has_bracket = false;
 		af->way = af->at + AF_STEP > AF_FAR ? -1 : 1;
 		af->turned = false;
 		af->worse = 0;
@@ -3001,12 +3003,19 @@ af_frame(int device, struct af *af, const struct redwood_camera_frame *f, const 
 		bool end = next < AF_NEAR || next > AF_FAR;
 
 		if (sharpness > af->best_sharpness * 1.02f) {
+			af->best_prev_s = af->prev_s;
 			af->best = af->at;
 			af->best_sharpness = sharpness;
+			af->has_bracket = false;
 			af->worse = 0;
 		} else {
+			if (af->worse == 0 && af->best != af->start && af->best_prev_s > 0 && sharpness < af->best_sharpness) {
+				af->best_next_s = sharpness;
+				af->has_bracket = true;
+			}
 			af->worse++;
 		}
+		af->prev_s = sharpness;
 		if (af->worse < 2 && !end) {
 			af_go(device, af, (uint32_t)next);
 			return;
@@ -3017,30 +3026,89 @@ af_frame(int device, struct af *af, const struct redwood_camera_frame *f, const 
 			af->turned = true;
 			af->way = -af->way;
 			af->worse = 0;
+			af->prev_s = af->best_sharpness;
+			af->has_bracket = false;
 			af_go(device, af, (uint32_t)next);
 			return;
 		}
+		if (af->sweep_fallback && af->best == af->start && af->best_sharpness < sharpness * 1.06f) {
+			/* Tap-to-focus on a flat defocused region: fall back to full-travel sweep. */
+			af->sweep_fallback = false;
+			af->state = AF_SWEEP;
+			af->best_sharpness = -1;
+			af->best_prev_s = af->best_next_s = 0;
+			af->has_prev = false;
+			af->has_bracket = false;
+			af->worse = 0;
+			af->way = af->at - AF_NEAR < AF_FAR - af->at ? 1 : -1;
+			af_go(device, af, af->way > 0 ? AF_NEAR : AF_FAR);
+			return;
+		}
+		af->sweep_fallback = false;
+		if (af->has_bracket) {
+			/* KMV-11: 3-point parabolic vertex jump straight to sub-step peak (1 move vs 5 fine steps). */
+			float denom = 2.0f * (af->best_prev_s - 2.0f * af->best_sharpness + af->best_next_s);
+			int est = (int)af->best;
+			if (denom < -1e-6f) {
+				float delta = (float)AF_STEP * (af->best_prev_s - af->best_next_s) / denom;
+				if (delta > (float)AF_STEP) delta = (float)AF_STEP;
+				if (delta < -(float)AF_STEP) delta = -(float)AF_STEP;
+				est = (int)af->best + af->way * (int)lroundf(delta);
+			}
+			if (est < (int)AF_NEAR) est = (int)AF_NEAR;
+			if (est > (int)AF_FAR) est = (int)AF_FAR;
+			af->best = (uint32_t)est;
+			af->state = AF_SETTLE;
+			af_go(device, af, af->best);
+			return;
+		}
 		af->state = AF_FINE_SEARCH;
-		af->fine_to = af->best + 2 * AF_FINE > AF_FAR ? AF_FAR : af->best + 2 * AF_FINE;
-		af_go(device, af, af->best > 2 * AF_FINE + AF_NEAR ? af->best - 2 * AF_FINE : AF_NEAR);
+		af->fine_to = af->best + AF_FINE > AF_FAR ? AF_FAR : af->best + AF_FINE;
+		af_go(device, af, af->best > AF_FINE + AF_NEAR ? af->best - AF_FINE : AF_NEAR);
 		return;
 	}
 	case AF_SWEEP:
 		say("focus: sweep: %u %.4f", af->at, sharpness);
 		if (sharpness > af->best_sharpness) {
+			af->best_prev_s = af->has_prev ? af->prev_s : 0;
 			af->best = af->at;
 			af->best_sharpness = sharpness;
+			af->has_bracket = false;
 			af->worse = 0;
-		} else if (sharpness < af->best_sharpness * 0.85f) {
-			af->worse++;
+		} else {
+			if (!af->has_bracket && af->best_prev_s > 0 && sharpness < af->best_sharpness) {
+				af->best_next_s = sharpness;
+				af->has_bracket = true;
+			}
+			if (sharpness < af->best_sharpness * 0.85f) {
+				af->worse++;
+			}
 		}
+		af->prev_s = sharpness;
+		af->has_prev = true;
 		if (af->worse < 2 && (int)af->at + af->way * AF_STEP >= AF_NEAR && (int)af->at + af->way * AF_STEP <= AF_FAR) {
 			af_go(device, af, (uint32_t)((int)af->at + af->way * AF_STEP));
 			return;
 		}
+		if (af->has_bracket) {
+			float denom = 2.0f * (af->best_prev_s - 2.0f * af->best_sharpness + af->best_next_s);
+			int est = (int)af->best;
+			if (denom < -1e-6f) {
+				float delta = (float)AF_STEP * (af->best_prev_s - af->best_next_s) / denom;
+				if (delta > (float)AF_STEP) delta = (float)AF_STEP;
+				if (delta < -(float)AF_STEP) delta = -(float)AF_STEP;
+				est = (int)af->best + af->way * (int)lroundf(delta);
+			}
+			if (est < (int)AF_NEAR) est = (int)AF_NEAR;
+			if (est > (int)AF_FAR) est = (int)AF_FAR;
+			af->best = (uint32_t)est;
+			af->state = AF_SETTLE;
+			af_go(device, af, af->best);
+			return;
+		}
 		af->state = AF_FINE_SEARCH;
-		af->fine_to = af->best + 2 * AF_FINE > AF_FAR ? AF_FAR : af->best + 2 * AF_FINE;
-		af_go(device, af, af->best > 2 * AF_FINE + AF_NEAR ? af->best - 2 * AF_FINE : AF_NEAR);
+		af->fine_to = af->best + AF_FINE > AF_FAR ? AF_FAR : af->best + AF_FINE;
+		af_go(device, af, af->best > AF_FINE + AF_NEAR ? af->best - AF_FINE : AF_NEAR);
 		return;
 	case AF_FINE_SEARCH:
 		if (sharpness > af->best_sharpness) {
