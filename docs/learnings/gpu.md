@@ -103,3 +103,7 @@ Evidence: SYS-13 2026-12-10 rtr-0045 kern.sweet_gpu_pool_info: baseline used=234
 ### L25 · 2026-12-10 12:43 · GPU-27/pi · rtr-0051 (4497E61E) · observed
 Narrow single-level non-RT 2DArray/3D textures (e.g. MPS/Espresso 1x14 RGBA32Float x 132) can use 64-byte linear pitch (PITCHALIGN=0) on A620 TP+IBO per fd6_layout.c:180-182; combined with A620's fixed 4 KB ARRAY_PITCH granularity, avoiding 64*cpp (512/1024 B) row padding cuts mediaanalysisd-service slice allocations 2x-5x without raising kern.sweet_gpu_cap_mb
 Evidence: task/GPU-27 c71302ae68: 1x14x132 RGBA32F 2,162,688->540,672 B, 12x12x360 RGBA16F 2,949,120->1,474,560 B; probe tex_fill_arr/3d 0 faults; Vision GPU PASS
+
+### L26 · 2026-12-10 14:43 · GPU-26/pi · rtr-0057 (C0D7BE00) · observed
+CoreAnimation HDRProcessing hdr10_packed420_cif10 writes linear half4 into w30r (BGR10_XR_sRGB) via a compute kernel; without CommandBuffer::xrRedirectCompute() redirecting compute image writes through the RGBA16Float XrTarget companion + xrEncodeAppend(), raw UNORM10 values (<384) land directly in w30r and decode as negative/crushed-black linear light.
+Evidence: GPU-26 task/GPU-26@a2829bea live rtr-0057 capture logs/gpu26/w30r-p1.bin: dmcurve.py mean out(lin) jumped from -0.50/-0.11/-0.02 to +0.037/+0.245/+0.244 at 1.6/53.5/115.8 nits with 0.0% negative pixels and R/G=1.096 B/G=0.809
