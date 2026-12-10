@@ -2,8 +2,8 @@
 
 | | |
 |---|---|
-| State | todo |
-| Owner | unassigned |
+| State | doing |
+| Owner | PWR-12/claude |
 | Branch | `task/PWR-12` (worktree `~/wt/PWR-12`) |
 | Priority | tier 1 (blocks turning `kern.sweet_syssleep` on by default) |
 | Value / complexity | 5/5 / 3/5 |
@@ -88,3 +88,4 @@ with no reboot.
 - Always reboot after syssleep tests before handing the phone back, until this is done.
 
 ## Result log
+- 2026-12-11 00:07 PWR-12/claude [rtr-0059 (4D17DEEE)]: started (claude). rtr-0059 boot of 12-10 23:39 was already broken before any test: CPUs 3+5 wedged in kernel_task from ~50 s (STALL mask, stability L2), UDP command server blocked after 944 s, sweetctl reboot stuck in Killing all processes: waiting for a hands-on reset to fastboot. Code reading: kernel timebase/continuous-time wake path is stock XNU (HAS_CONTINUOUS_HWCLOCK, commpage_update_timebase after cpu_timebase_init, sweet_bc_resync_offset). Triage shot y3 shows landscape cell frames with portrait-wrapped text: layer geometry updates, CPU-drawn layer contents stale -> suspect memory coherency (GPU LLCC slices 11/12: sweet_llcc.c activates once behind the software flag llcc_slices_on, never re-checks hardware after an AOSS collapse) over clocks. Next: Mode 1 vs Mode 3 split; after the bug, toggle kern.sweet_gpu_llcc 0->1 (forces re-activation) and see if rendering heals.
