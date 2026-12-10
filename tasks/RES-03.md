@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| State | doing |
+| State | todo |
 | Owner | RES-03/mcp |
 | Branch | `task/RES-03` (worktree `~/wt/RES-03`, or close directly on `main` once validated) |
 | Priority | tier 1 of 4 |
@@ -98,3 +98,4 @@ falls back to WFI while a non-wake interrupt is pending (drain follow-up if test
 - 2026-12-10 21:26 RES-03/mcp [rtr-0058 (2C04C766)]: Step 3 partial (claude): PWR-09 Mode 2 fix (e2af32e5) verified on rtr-0058 (main 5abdf18e, kern.uuid 2C04C766): 57 sleeps, 162 PSCI cluster power-downs resumed, 0 PSCI errors, wakes alm 1/usb 8/wlan 39, 0 s clock drift, 0 panics/CRASH; kern.sweet_syssleep back to 0. Root cause of the 12-10 13:55 hang on rtr-0057 = reset_vector whitelist (pre-fix). Separate: rtr-0058 first boot wedged CPUs 1+3 at boot (intermittent, 1 of 2 boots), which blocks syssleep. Still to do: Mode 3 (AOSS), drain, owner call/SMS wake, default-on flip.
 - 2026-12-10 21:34 RES-03/mcp [rtr-0058 (2C04C766)]: Step 3 Mode 3 (claude, owner present): AOSS syssleep verified on rtr-0058 (2C04C766). Run A wake 0x1f alarm 30: 52 sleeps, 198 PSCI AOSS power-downs resumed, 45 RPMh flushes, 0 PSCI err. Run B wake 0x3: one 92 s AOSS sleep woken by calendar alarm (rel alarm_s 45 did NOT fire first: check why), powerd re-slept at once with next alarm +42933 s, owner power key woke it after 45.8 s. Total 119 sleeps, 0 panics/barks/stuck CPUs, 0 s clock drift, only CRASH CacheDeleteExtension ns 7 code 3 (extension check-in timeout at sleep entry). Drain hint: with wake 0x3 psci aoss count jumped to 522506 in ~140 s asleep (~3.7k/s), so non-wake SPIs (likely USB/WLAN traffic) still pull CPU0 out of PSCI; fix before drain measurement. kern.sweet_syssleep back to 0, wake 0x1f. Left: rel alarm bug, non-wake SPI churn, unplugged drain, owner call/SMS wake, default-on flip.
 - 2026-12-10 21:50 PWR-11/claude [rtr-0059 (4D17DEEE)]: PWR-11 merged (4d28dda1): rel alarm + PSCI bounce fixes for Mode 2/3; RES-03 Step 3 left: unplugged drain, owner call/SMS wake, default-on flip (boot main incl. 4d28dda1 first).
+- 2026-12-10 21:58 RES-03/claude [rtr-0059 (4D17DEEE)]: Step 3 now an owner checklist (tests 1-6); agent parts of Mode 2/3 done; waiting for an owner session (boot main incl. 4d28dda1 first). Steps 0-2 (MED-08, GPU-26) untouched.
