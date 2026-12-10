@@ -889,18 +889,6 @@ sha = "5d999d6192"
 note = "2026-12-04 (KMV-01): uses SweetVenus kernel IOUserClient (venus_xport.h) when kern.sweet_venus_kernel=1, socket fallback when 0"
 
 [[file]]
-path = "/var/local/lib/vtvenc.dylib"
-source = "builds/userland/task_MED-01-6378535559/vtvenc.dylib"
-sha256 = "c4b5c362e773b1c897c4fe14018e38d1b0fc848f81df4415b9b1ee2633b084a5"
-mode = "644"
-owner = "0:0"
-target = "userland"
-ref = "task/MED-01"
-sha = "6378535559"
-restart = "mediaserverd"
-note = "2026-12-04 (KMV-01): uses SweetVenus kernel IOUserClient (venus_xport.h) when kern.sweet_venus_kernel=1, socket fallback when 0. Previous 4fe8b6a1. 2026-11-27 (KMV-05): settings from kern.sweet_venus_on / kern.sweet_venus_hevc / kern.sweet_venus_hwrc (kernel defaults 1)."
-
-[[file]]
 path = "/var/local/bin/vtenc_test"
 source = "builds/userland/redfin-int-8008c6a77b/vtenc_test"
 sha256 = "16073deb4611f4e10c5bb9aab32848f1c4df7182abeec9d076a8cc865a0aecff"
@@ -1027,15 +1015,15 @@ files = { "AppIcon60x60@2x.png" = "bafb34036ef3e903128e7e839af6f71074a1befc211a4
 
 [[bundle]]
 path = "/System/Library/Audio/Plug-Ins/HAL/RedwoodAudio.driver"
-source = "builds/userland/task_KMV-11-a60649e767/RedwoodAudio.driver"
+source = "builds/userland/task_KMV-09-742c21fa03/RedwoodAudio.driver"
 target = "userland"
-ref = "task/KMV-11"
-sha = "a60649e767"
-note = "2026-12-10 (KMV-11): 3x3 center-weighted multi-zone HF Brenner sharpness + fast bidirectional climb-first tap-to-focus + 3-point parabolic peak interpolation."
+ref = "task/KMV-09"
+sha = "742c21fa03"
+note = "2026-12-10 (KMV-09 Piece A): drop vtvenc.dylib dlopen from inject_media.c (rely on native ExampleIPB.videoencoder) and fix venus_up() to check kern.sweet_venus_on + kern.sweet_venus_kernel (or venusd.sock). Previous a60649e767 (KMV-11)."
 restart = "mediaserverd"
 CFBundleIdentifier = "com.redwood.audio"
 CFBundleVersion = "1"
-files = { "Info.plist" = "8737f502b722742a6a37bce8c512220fabc18add88717f4eb8fae5524a08d6fd", RedwoodAudio = "e926377de13ab2337275d749e882611d6454420a189f13649b0f05082dafbb9b", "_CodeSignature/CodeResources" = "d2e2111153b1577826830721700db06230437bdd60d4373f633f81f227ab3155" }
+files = { "Info.plist" = "8737f502b722742a6a37bce8c512220fabc18add88717f4eb8fae5524a08d6fd", RedwoodAudio = "418bd07bef4e57174179bfbc2d2be1347ff7a08bc77541c2cf33f0f3d49cb3c4", "_CodeSignature/CodeResources" = "d2e2111153b1577826830721700db06230437bdd60d4373f633f81f227ab3155" }
 
 [[bundle]]
 path = "/System/Library/Extensions/SweetMetal2.bundle"
@@ -4576,3 +4564,7 @@ reason = "2026-11-29 SYS-03/LOC-02: kernel GNSS bridge 1307 supersedes legacy us
 [[retired]]
 path = "/var/local/sweetcell.conf"
 reason = "2026-12-06 KMV-10: SweetCell.m removed from SweetFPS.dylib; nothing reads /var/local/sweetcell.conf"
+
+[[retired]]
+path = "/var/local/lib/vtvenc.dylib"
+reason = "2026-12-10 KMV-09 Piece A (owner OK): VideoToolbox natively loads /System/Library/VideoEncoders/ExampleIPB.videoencoder (MED-02); inject_media.c no longer dlopens vtvenc.dylib"
