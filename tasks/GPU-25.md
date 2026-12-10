@@ -2,8 +2,8 @@
 
 | | |
 |---|---|
-| State | todo |
-| Owner | unassigned |
+| State | doing |
+| Owner | GPU-25/pi |
 | Branch | `task/GPU-25` (worktree `~/wt/GPU-25`) |
 | Priority | Tier 3 |
 | Value / complexity | 4/5 / 3/5 |
@@ -38,3 +38,4 @@ Eliminate the staging memcpy for page-aligned `newBufferWithBytesNoCopy:` buffer
 - Adreno SMMU coherency / cacheability attributes on wired user pages cause visual corruption or SMMU faults that cannot be cleanly bounded.
 
 ## Result log
+- 2026-12-10 09:20 GPU-25/pi [rtr-0045 (5A231973)]: starting: wiring zero-copy SMMU page-mapping (kHakiosUserMemory 0x7d) for page-aligned newBufferWithBytesNoCopy buffers behind HM_NOCOPY_MAP=1, with read-only dc cvac optimization and BoFree-ordered deallocator
