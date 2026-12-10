@@ -4376,6 +4376,44 @@ TEST(a_two_plane_surface_is_one_ycbcr_texture) {
     CHECK(has(why, "two planes of different sizes"));
 }
 
+// (GPU-23 part 2) RGB8_420_2P (540) over a '420v' surface is read in place: the NV12 two-plane descriptor (luma at the
+// surface's rows, chroma where the caller says) seen through the swizzle that gives R Cr, G Y, B Cb, A one -- the TP's
+// WZYX NV12 read puts Y in x, Cb in y, Cr in z, so SWIZ_X..W are Z, X, Y, ONE; a luma plane that is not the surface's
+// own rows is refused (the caller then decodes as before)
+TEST(a_540_texture_reads_both_planes_in_place) {
+    using namespace a6xx;
+    Rig r;
+    const uint32_t k420v = 0x34323076u;
+    r.fake->addSurface(13, 64, 64, 128, k420v, 0, 2);
+    Texture::Ycbcr yc;
+    yc.matrix = 2;
+    yc.planes = 1;
+    yc.lumaOffset = 0;
+    yc.lumaRow = 128;
+    yc.chromaOffset = 128 * 64;
+    yc.chromaRow = 128;
+    std::string why;
+    auto t = Texture::wrapSurface540(*r.gpu, 13, 64, 64, yc, &why);
+    CHECK(t != nullptr);
+    if (t == nullptr) {
+        std::fprintf(stderr, "  %s\n", why.c_str());
+        return;
+    }
+    const TexConst c = t->sampledDescriptor();
+    CHECK_EQ((c.dword[0] & A6XX_TEX_CONST_0_FMT__MASK) >> A6XX_TEX_CONST_0_FMT__SHIFT, uint32_t(FMT6_R8_G8B8_2PLANE_420_UNORM));
+    CHECK_EQ((c.dword[0] & A6XX_TEX_CONST_0_SWIZ_X__MASK) >> A6XX_TEX_CONST_0_SWIZ_X__SHIFT, uint32_t(A6XX_TEX_Z));
+    CHECK_EQ((c.dword[0] & A6XX_TEX_CONST_0_SWIZ_Y__MASK) >> A6XX_TEX_CONST_0_SWIZ_Y__SHIFT, uint32_t(A6XX_TEX_X));
+    CHECK_EQ((c.dword[0] & A6XX_TEX_CONST_0_SWIZ_Z__MASK) >> A6XX_TEX_CONST_0_SWIZ_Z__SHIFT, uint32_t(A6XX_TEX_Y));
+    CHECK_EQ((c.dword[0] & A6XX_TEX_CONST_0_SWIZ_W__MASK) >> A6XX_TEX_CONST_0_SWIZ_W__SHIFT, uint32_t(A6XX_TEX_ONE));
+    CHECK_EQ(c.dword[6], 128u << 8);
+    CHECK_EQ(c.dword[7], uint32_t(t->buffer()->gpuAddress() + 128 * 64));
+    Texture::Ycbcr off = yc;
+    off.lumaOffset = 64;
+    std::string w;
+    CHECK(Texture::wrapSurface540(*r.gpu, 13, 64, 64, off, &w) == nullptr);
+    CHECK(has(w, "is not its own rows"));
+}
+
 TEST(a_texture_over_an_iosurface_refuses_what_the_gpu_cannot_take) {
     Rig r;
     const uint32_t kBGRA = 0x42475241u, kRGBA = 0x52474241u;
