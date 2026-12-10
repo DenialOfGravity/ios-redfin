@@ -3,13 +3,12 @@
 Generated from the task files by `pa tasks` tooling (track.py index) on every state change: do not edit it.
 The task file is the truth. Live view with activity and STALE flags: `pa tasks` (`--all` for done ones).
 
-## doing (5)
+## doing (4)
 
 | Task | Title | Owner | Priority | Value / complexity | Phone | Owner needed | Depends on |
 |---|---|---|---|---|---|---|---|
 | [GPU-23](GPU-23.md) | IOSurface parity with iPhone: native YCbCr sampling, purgeable and ownership, shared events, release traps | GPU-23/mcp | tier 2 of 4 | 4/5 (no decode copy for every video frame and its 96 MB cache; reclaimable surface memory; surfaces behaving as iOS expects) / 4/5 | heavy (A/B benches, video playback, memory checks) | One glance at video colours (Photos, Safari, Camera) after part 2. | nothing |
 | [MED-08](MED-08.md) | QuickLook video scrubber thumbnails: ThumbnailExtension killed at its memory limit | MED-08/claude | tier 3 of 4 | 3/5 (thumbnails in the QuickLook scrubber and Files) / 3/5 | light | yes (confirm thumbnails) | nothing |
-| [NET-03](NET-03.md) | Wi-Fi: interrupt-driven CE path and WMI power save | NET-03/pi | tier 3 of 4 | 3/5 / 4/5 | heavy | no | nothing |
 | [SYS-06](SYS-06.md) | Give iOS all 8 GB of RAM | SYS-06/pi | tier 3 of 4 | 3/5 / 4/5 | heavy (boots) | no | nothing |
 | [SYS-07](SYS-07.md) | Research & design: Hardware-backed AppleKeyStore (SEP replacement) via QSEE / Titan M | SYS-07/gemini | tier 4 of 4 | 3/5 (real hardware-sealed Keychain / Data Protection keys instead of stub keystore) / 5/5 | none for Phase 1 (research & security design); heavy for Phase 2 (QSEE/Titan M integration + boot/lock tests) | yes (sign-off on any key-wrapping / data-protection migration before touching persisted keychain data) | KMV-02 (kernel QSEECOM path makes QSEE Keymaster/Gatekeeper access much cleaner; helpful, not required for Phase 1) |
 
@@ -44,7 +43,7 @@ The task file is the truth. Live view with activity and STALE flags: `pa tasks` 
 | [TEL-07](TEL-07.md) | MMS send and receive | unassigned | tier 3 of 4 | 3/5 / 3/5 | heavy | Owner sends an MMS to the port and receives one (SFR data cap: tiny images). | nothing |
 | [TEL-08](TEL-08.md) | Personal Hotspot | unassigned | tier 3 of 4 | 3/5 / 4/5 | heavy | Owner connects a second device to the hotspot. | NET-02 (helps) |
 
-## done (97)
+## done (98)
 
 | Task | Title | Owner | Priority | Value / complexity | Phone | Owner needed | Depends on |
 |---|---|---|---|---|---|---|---|
@@ -115,6 +114,7 @@ The task file is the truth. Live view with activity and STALE flags: `pa tasks` 
 | [MED-04b](MED-04b.md) | Camera back end M1: ICP alive | MED-04b/antigravity | tier 3 of 4 | 4/5 / 5/5 | heavy | no | MED-04a |
 | [MED-04d](MED-04d.md) | Camera back end M3: IPE hardware IQ & live camera pipeline | MED-04d/antigravity | tier 3 of 4 | 4/5 / 5/5 | heavy | yes (visual photo/video quality A/B sign-off) | MED-04c (done) |
 | [MED-06](MED-06.md) | Speaker sound quality (tuning / CS35L41 DSP) | antigravity | tier 3 of 4 | 3/5 / 4/5 | light | Owner listening tests (Phase 1 A/B sweep + Phase 3/4 sign-off). | nothing |
+| [NET-03](NET-03.md) | Wi-Fi: interrupt-driven CE path and WMI power save | NET-03/pi | tier 3 of 4 | 3/5 / 4/5 | heavy | no | nothing |
 | [PWR-08](PWR-08.md) | Calibrate SweetBattery with Pixel 5 OCV/impedance curve and PMIC BCL telemetry | PWR-08/pi | tier 3 of 4 | 3/5 (accurate battery % under load/low SOC, Settings Battery Health, and brownout diagnostics) / 2/5 | light (kernel RAM-boot + discharge/load spot check) | no | PWR-04 |
 | [SEN-02](SEN-02.md) | True Tone feasibility | unassigned | tier 3 of 4 | 2/5 / 3/5 | light | no | SEN-01 |
 | [SEN-04](SEN-04.md) | Torch: UI state sync + shared SPMI lock | unassigned | tier 3 of 4 | 2/5 / 2/5 | light | no | nothing |
