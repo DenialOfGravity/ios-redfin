@@ -2,8 +2,8 @@
 
 | | |
 |---|---|
-| State | todo |
-| Owner | unassigned |
+| State | doing |
+| Owner | SYS-13/pi |
 | Branch | `task/SYS-13` (worktree `~/wt/SYS-13`) |
 | Priority | Tier 3 |
 | Value / complexity | 3/5 / 2/5 |
@@ -41,3 +41,4 @@
 - `cdsp_sec_regions` triggers an XPU fault/stall (drop immediately, record learning, proceed to GPU pool audit).
 
 ## Result log
+- 2026-12-10 09:32 SYS-13/pi [rtr-0045 (5A231973)]: starting: auditing sweet_gpu.c gpool telemetry and probing cdsp_sec (0x9f400000..0xa0000000, 12 MB)

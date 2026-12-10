@@ -3,12 +3,13 @@
 Generated from the task files by `pa tasks` tooling (track.py index) on every state change: do not edit it.
 The task file is the truth. Live view with activity and STALE flags: `pa tasks` (`--all` for done ones).
 
-## doing (2)
+## doing (3)
 
 | Task | Title | Owner | Priority | Value / complexity | Phone | Owner needed | Depends on |
 |---|---|---|---|---|---|---|---|
 | [MED-08](MED-08.md) | QuickLook video scrubber thumbnails: ThumbnailExtension killed at its memory limit | MED-08/claude | tier 3 of 4 | 3/5 (thumbnails in the QuickLook scrubber and Files) / 3/5 | light | yes (confirm thumbnails) | nothing |
 | [SYS-07](SYS-07.md) | Research & design: Hardware-backed AppleKeyStore (SEP replacement) via QSEE / Titan M | SYS-07/gemini | tier 4 of 4 | 3/5 (real hardware-sealed Keychain / Data Protection keys instead of stub keystore) / 5/5 | none for Phase 1 (research & security design); heavy for Phase 2 (QSEE/Titan M integration + boot/lock tests) | yes (sign-off on any key-wrapping / data-protection migration before touching persisted keychain data) | KMV-02 (kernel QSEECOM path makes QSEE Keymaster/Gatekeeper access much cleaner; helpful, not required for Phase 1) |
+| [SYS-13](SYS-13.md) | Probe cdsp_sec 12 MB RAM reclaim and audit GPU pool peak usage | SYS-13/pi | Tier 3 | 3/5 / 2/5 | medium | no | SYS-06 (done) |
 
 ## blocked (4)
 
@@ -25,7 +26,7 @@ The task file is the truth. Live view with activity and STALE flags: `pa tasks` 
 |---|---|---|---|---|---|---|---|
 | [TEL-06b](TEL-06b.md) | Bluetooth HFP call audio | unassigned | tier 4 of 4 | 3/5 / 5/5 | heavy | Several calls with a BT headset. | TEL-06a |
 
-## todo (13)
+## todo (12)
 
 | Task | Title | Owner | Priority | Value / complexity | Phone | Owner needed | Depends on |
 |---|---|---|---|---|---|---|---|
@@ -41,7 +42,6 @@ The task file is the truth. Live view with activity and STALE flags: `pa tasks` 
 | [KMV-11](KMV-11.md) | IMX363 PDAF / Titan 175 IFE BAF hardware focus stats for fast directional AF | unassigned | Tier 3 | 4/5 / 4/5 | heavy | no (final visual check optional) | KMV-06 (done) |
 | [NET-08](NET-08.md) | WCN3990 Wi-Fi IRQ + STA PS beacon-miss, push latency & WoWLAN validation | unassigned | Tier 3 | 3/5 / 2/5 | medium | no | NET-03 (done) |
 | [PWR-10](PWR-10.md) | PM7250B BCL active voltage/current throttling hook into sweet_cpufreq | unassigned | Tier 3 | 3/5 / 2/5 | light | no | PWR-08 (done) |
-| [SYS-13](SYS-13.md) | Probe cdsp_sec 12 MB RAM reclaim and audit GPU pool peak usage | unassigned | Tier 3 | 3/5 / 2/5 | medium | no | SYS-06 (done) |
 
 ## done (105)
 
