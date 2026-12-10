@@ -2,8 +2,8 @@
 
 | | |
 |---|---|
-| State | todo |
-| Owner | unassigned |
+| State | doing |
+| Owner | SEN-05/pi |
 | Branch | `task/SEN-05` (worktree `~/wt/SEN-05`) |
 | Priority | tier 3 of 4 |
 | Value / complexity | 3/5 (hardware-timestamped sensor sync, FIFO batching, low-power motion/wake gestures via ADSP SEE) / 4/5 |
@@ -62,3 +62,4 @@ Research the exact `AppleSPU` / `AppleSPUTimesync` IOKit contracts used by iOS 1
 
 ## Result log
 - 2026-12-09 19:46 scan/claude [rtr-0014 (CD376B41)]: Upstream scan 2026-12-09: reference implementation in hakios-xnu-kernel c094016b (drivers/board/ssc.c + board/fastrpc.c + include/board/motion.h): the SSC registry over FastRPC on the ADSP, with accel, gyro, mag, light, proximity plus the step counter and pick-up gesture streams. Their delivery into iOS is an injection into backboardd (06ac0061, userland/src/inject.c), which this repo's rules forbid: reuse only the SEE stream and kernel side.
+- 2026-12-10 02:04 SEN-05/pi [rtr-0025 (65B16E92)]: starting Phase 1 research: AppleSPU/AppleSPUTimesync ABI and SM7250 ADSP SEE capabilities
