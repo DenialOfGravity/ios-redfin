@@ -2,8 +2,8 @@
 
 | | |
 |---|---|
-| State | todo |
-| Owner | unassigned |
+| State | doing |
+| Owner | NET-03/pi |
 | Branch | `task/NET-03` (worktree `~/wt/NET-03`) |
 | Priority | tier 3 of 4 (2026-11-26 ranking) |
 | Category | Userland -> kernel |
@@ -35,3 +35,4 @@ CE interrupts drive rx/tx completion (polling only as a fallback), WMI power sav
 Wakeups ≤ 1309 numbers and ping within ~2 ms of no-polling baseline; throughput unchanged.
 
 ## Result log
+- 2026-12-10 02:55 NET-03/pi [rtr-0028 (06AA2F98)]: starting: auditing SM7250 WCN3990 CE IRQ lines, XNU GICv3 SPI registration, and sweet_wlan.c CE/WMI PS paths
