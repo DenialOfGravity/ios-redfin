@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| State | doing |
+| State | todo |
 | Owner | KMV-09/pi |
 | Branch | `task/KMV-09` (worktree `~/wt/KMV-09`) |
 | Priority | tier 3 of 4 |
@@ -100,3 +100,4 @@ From the 2026-12-06 kernel-completeness audit (`main` `82ba1b25`):
 - 2026-12-10 02:04 KMV-09/pi [rtr-0025 (65B16E92)]: OWNER ACTION: Phase 1 report committed (stopped at Go/No-Go gate): (1) vtvenc.dylib decouple from inject_media.c = GO (ExampleIPB.videoencoder already deployed in MED-02; also fixes stale venusd.sock check in venus_up); (2) AppleAVE2/AppleAVD in kernel = NO-GO; (3) Kernel IOAudio2Device = CONDITIONAL GO (compact 12-selector + trap-0 ABI verified in CoreAudio, compatible with VirtualAudio.plugin, 3-5d). Approve Phase 2 scope to proceed.
 - 2026-12-10 09:50 owner-sync/pi [rtr-0047 (D63E98B6)]: Owner approval (2026-12-10): Phase 2 GO for Piece A (drop vtvenc.dylib dlopen from inject_media.c, fix stale venusd.sock check in venus_up(), owner OK to retire /var/local/lib/vtvenc.dylib from state/redfin.toml once Piece A is verified) and Piece C (native kernel IOAudio2Device behind kern.sweet_ioaudio2); Piece B (AppleAVE2/AppleAVD) remains NO-GO. Ready for implementation.
 - 2026-12-10 11:46 KMV-09/pi [rtr-0049 (CAC565C8)]: Piece A complete & verified on task/KMV-09 (ec090a76, built task_KMV-09-742c21fa03): removed vtvenc.dylib dlopen from phone/audio/inject_media.c, fixed venus_up() to check ExampleIPB.videoencoder + kern.sweet_venus_on + kern.sweet_venus_kernel (or venusd.sock), updated state/redfin.toml (RedwoodAudio.driver + retired /var/local/lib/vtvenc.dylib). Verified via overlay KMV-09: mediaserverd PID 2976 started cleanly with 0 crashes, zero vtvenc.dylib references; vtenc_test -R -N avc1 (30/30, 34.5 fps) & hvc1 (30/30, 34.8 fps) + Camera 4K30 recording (avc1 3840x2160 45 Mbps, 117/117 frames 30.6 fps, 0 dropped, 0 refused) all encoded natively via ExampleIPB.videoencoder + SweetVenus. Ready for Piece A integration; Piece C (IOAudio2) remains.
+- 2026-12-10 12:58 WAVE1-INT/pi [rtr-0055 (480D9DB8)]: merged Piece A: task/KMV-09 (ec090a76) into main (5a7413d4) & applied state/redfin.toml (RedwoodAudio 418bd07b, ExampleIPB.videoencoder installed, /var/local/lib/vtvenc.dylib retired); verified on rtr-0055 (vtenc_test -R -N 300/300 frames 31.0 fps, 0 errors, 625s smoke clean). Piece C (kernel IOAudio2Device) remains todo.
