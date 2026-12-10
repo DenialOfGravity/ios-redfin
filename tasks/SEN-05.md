@@ -63,3 +63,45 @@ Research the exact `AppleSPU` / `AppleSPUTimesync` IOKit contracts used by iOS 1
 ## Result log
 - 2026-12-09 19:46 scan/claude [rtr-0014 (CD376B41)]: Upstream scan 2026-12-09: reference implementation in hakios-xnu-kernel c094016b (drivers/board/ssc.c + board/fastrpc.c + include/board/motion.h): the SSC registry over FastRPC on the ADSP, with accel, gyro, mag, light, proximity plus the step counter and pick-up gesture streams. Their delivery into iOS is an injection into backboardd (06ac0061, userland/src/inject.c), which this repo's rules forbid: reuse only the SEE stream and kernel side.
 - 2026-12-10 02:04 SEN-05/pi [rtr-0025 (65B16E92)]: starting Phase 1 research: AppleSPU/AppleSPUTimesync ABI and SM7250 ADSP SEE capabilities
+
+### Report: Phase 1 ABI Spec, ADSP SEE Audit & Go/No-Go (2026-12-10)
+
+#### 1. `AppleSPUTimesync` & `AppleSPU` iOS 16.7 ABI (DSC verified)
+
+- **Callers in iOS 16.7 dyld shared cache:**
+  - `AppleSPUTimesync` is matched by **`SpringBoardFoundation`** (`SBWakeLogger`), **`AppleSPULib`** (`AppleSPUHIDDriverClass::AopTimeToCalendar`), and **`AppleSPUHIDStatistics`** (`spu_log_device_time_to_mach_time`).
+  - `CoreMotion` / `locationd` do **not** directly match `AppleSPUTimesync`; they consume HID event timestamps (`IOHIDEvent` mach_absolute_time) and `{0xFF0C, ...}` `AppleVendorMotion` `IOHIDEventService` instances with `Transport="SPU"` (which `SweetHID.cpp` already publishes for `{0xFF0C, 0x04}` DeviceMotion and `{0xFF0C, 0x08}` DeviceMotion10).
+- **Exact `AppleSPUTimesync` IORegistry contract (no `IOUserClient` required):**
+  - Disassembly of `AppleSPUHIDDriverClass::AopTimeToCalendar` (`0x20a035040`), `SBWakeLogger::_lock_wakeDidBegin:` (`0x18e612148`), and `spu_log_device_time_to_mach_time` (`0x20a068000`) proves clients call `IORegistryEntryCreateCFProperty(service, CFSTR("timesync"), ...)` and read a 4-key `CFDictionary` of `kCFNumberSInt64Type` (`int64_t`) values, **all in nanoseconds**:
+    - `"ap"`: `mach_absolute_time` converted to ns
+    - `"ap-cont"`: `mach_continuous_time` converted to ns
+    - `"spu"`: SPU/AOP monotonic clock in ns
+    - `"calendar"`: calendar wall-clock time in ns (`sec * 1e9 + nsec`)
+  - Conversion formula used by Apple's libs for an SPU timestamp `t_us` (microseconds):
+    - `ap_ns = t_us * 1000 + ap - spu`
+    - `ap_cont_ns = t_us * 1000 + ap_cont - spu`
+    - `calendar_ns = t_us * 1000 + calendar - spu`
+  - Implementing `AppleSPUTimesync` in XNU is ~60 lines: an `IOService` subclass overriding `copyProperty("timesync")` to snapshot `mach_absolute_time`, `mach_continuous_time`, and `clock_get_calendar_nanotime` atomically (setting `"spu" = ap_cont_ns`, since SM7250's ADSP QTimer shares the same 19.2 MHz physical counter as `CNTVCT_EL0`).
+- **Other `AppleSPU` services (`AppleSPUHIDDevice`, `AppleSPUProfileDriver`):**
+  - `AppleSPULib` (`AppleSPUHIDDeviceClass`) and `AppleSPUHIDStatistics` (`AppleSPUProfileDriver`) are Apple-internal AOP diagnostics / SPI raw-mode / AggregateDictionary loggers. Not required for functional sensors.
+  - Functional motion offload uses standard `IOHIDEventService` (`Transport="SPU"`): `{0xFF0C, 0x02}` (`Activity` / pedometer) and `{0xFF0C, 0x03}` (`Gesture` / Raise-to-Wake via `CMWakeGestureManager`), alongside existing `{0xFF0C, 0x04/0x08}` (`DeviceMotion`) and `{0x20, 0x8a}` (`orientation`).
+
+#### 2. SM7250 ADSP SEE Audit (`xnu/src/bsd/dev/sweet_sensors.c` & `SweetHID.cpp`)
+
+- **Hardware QTimer timestamps:**
+  - `sweet_sensors.c` already extracts the 64-bit QTimer tick timestamp `ts` (19.2 MHz) from every `sns_client_event` (field 2) and forwards it in `m.ts_mach` (`sweet_sensors.c:1093`).
+  - **Gap found for `PWR-09` (AP sleep):** `SweetHID.cpp:1573` validates `if (ts == 0 || ts > now || now - ts > sec) ts = now;`. Because `ml_get_timebase()` reads `CNTVCT_EL0` (`19.2 MHz` QTimer), `ts` matches `mach_continuous_time()`, NOT `mach_absolute_time()` once `PWR-09` stops `mach_absolute_time()` across AP suspend. Subtracting the sleep delta (`mach_continuous_time() - mach_absolute_time()`) before calling `SweetHIDSensor::post()` preserves hardware QTimer precision across sleep cycles.
+- **ADSP SEE FIFO batching & wakeup control (`PWR-03` / `PWR-09`):**
+  - `SweetHID.cpp:1312` stores `kIOHIDBatchIntervalKey` / `kIOHIDSensorPropertyMaxFIFOEventsKey` in the IORegistry but **does not propagate them to `sweet_sensors.c`**.
+  - `sweet_sensors.c:506` hardcodes `SNS_DELIVERY_WAKEUP` and omits `sns_std_request.batching` (`field 1: batch_spec { 1 uint32 batch_period_us; 2 uint32 flush_period_us; 3 bool flush_only; 4 uint32 max_batch; }`).
+  - Wiring `kIOHIDBatchIntervalKey` into `sns_std_request.batching` and switching background/screen-off streaming requests to `SNS_DELIVERY_NO_WAKEUP` lets ADSP SEE buffer samples in its FIFO without waking the AP — directly aiding `PWR-09` sleep residency.
+- **ADSP SEE virtual sensors available on SM7250:**
+  - Queryable via `SNS_MSG_SUID_REQ` (same path as `mag_cal`/`gyro_cal`): `rot_vec`, `game_rv`, `geomag_rv`, `gravity`, `pedometer`, `sig_motion`/`smd`, `tilt`, `device_orient`, `pickup` (see also `hakios-xnu-kernel` `c094016b` SSC stream inventory).
+  - Replacing AP-side Q16 attitude fusion (`sweet_sensors.c`) with ADSP `rot_vec` / `geomag_rv` is attractive if `LOC-03`'s owner check confirms compass drift/bugs, and `pickup` / `pedometer` can back `{0xFF0C, 0x03}` (Raise-to-Wake) and `{0xFF0C, 0x02}` (Activity) through native `IOHIDEventService` (no `backboardd` injection).
+
+#### 3. Incremental Phase 2 Plan & Go/No-Go Recommendation
+
+- **Part A — `AppleSPUTimesync` + sleep-safe QTimer timestamp conversion -> GO (low complexity, ~0.5 day, zero risk):** ~60-line `AppleSPUTimesync` `IOService` with dynamic `"timesync"` dict (`ap`, `ap-cont`, `spu`, `calendar` in ns) + sleep-offset adjustment on SEE QTimer `ts` before `SweetHIDSensor::post()`. Unblocks `SBWakeLogger` signposts and keeps hardware sensor timestamps valid across `PWR-09` suspend.
+- **Part B — ADSP SEE FIFO batching (`batch_period` + `SNS_DELIVERY_NO_WAKEUP`) -> GO (medium-low complexity, ~1 day):** Propagate `kIOHIDBatchIntervalKey` from `SweetHID.cpp` into `sweet_sensors.c` behind `kern.sweet_spu`; high value alongside `PWR-09` system sleep.
+- **Part C — SEE virtual sensors (`rot_vec` / `pedometer` / `pickup` Raise-to-Wake) -> DEFER until `LOC-03` closes:** Wait for owner's `LOC-03` compass validation first so we don't collide on `DeviceMotion` fusion, then optionally offload `rot_vec` and add `{0xFF0C, 0x03}` Raise-to-Wake behind `kern.sweet_spu`.
+- **Full `AppleSPUHIDDevice` / `AppleSPUProfileDriver` emulation -> NO-GO:** Diagnostics/SPI-only; unnecessary overhead.
