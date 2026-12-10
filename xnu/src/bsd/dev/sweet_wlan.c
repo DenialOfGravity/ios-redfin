@@ -30,6 +30,7 @@
 #include <kern/sched_prim.h>
 #include <kern/thread.h>
 #include <libkern/libkern.h>
+#include <os/atomic_private.h>
 #include <mach/mach_types.h>
 #include <pexpert/pexpert.h>
 #include <vm/pmap.h>
@@ -48,6 +49,8 @@ extern int sweet_rpmh_write(const char *res, unsigned n, const uint32_t *offsets
 extern void sweet_smc(uint64_t x[8]);
 extern int sweet_qmp_send(const char *msg);
 extern volatile int sweet_display_off;
+extern bool sweet_spi_attach(uint32_t intid, bool edge, void (*fn)(void *arg), void *arg);
+extern void sweet_spi_mask(uint32_t intid, bool masked);
 
 /* Exported by flame_wlan.c */
 extern void flame_wlan_kern_hello(const uint8_t addr[6]);
@@ -845,19 +848,36 @@ wlan_hyp_assign(uint64_t pa, uint64_t size, const uint32_t *src, uint32_t nsrc, 
 
 static LCK_GRP_DECLARE(sw_grp, "sweet_wlan");
 static LCK_MTX_DECLARE(sw_q_lock, &sw_grp);
-static LCK_MTX_DECLARE(sw_wait_lock, &sw_grp);
 static LCK_MTX_DECLARE(sw_lock, &sw_grp);
 
 static int sw_wake_tok;
-static bool sw_wake_pend;
+static volatile uint32_t sw_woken;
 
 static void
 sw_kick(void)
 {
-	lck_mtx_lock(&sw_wait_lock);
-	sw_wake_pend = true;
-	wakeup(&sw_wake_tok);
-	lck_mtx_unlock(&sw_wait_lock);
+	os_atomic_store(&sw_woken, 1u, release);
+	thread_wakeup(&sw_wake_tok);
+}
+
+static bool
+sw_wait_ms(uint32_t sl_ms)
+{
+	bool kicked = (os_atomic_xchg(&sw_woken, 0u, acq_rel) != 0);
+	if (!kicked) {
+		uint64_t dl;
+		clock_interval_to_deadline(sl_ms, NSEC_PER_MSEC, &dl);
+		if (assert_wait_deadline(&sw_wake_tok, THREAD_UNINT, dl) == THREAD_WAITING) {
+			if (os_atomic_xchg(&sw_woken, 0u, acq_rel) != 0) {
+				clear_wait(current_thread(), THREAD_AWAKENED);
+				kicked = true;
+			} else {
+				thread_block(THREAD_CONTINUE_NULL);
+				kicked = (os_atomic_xchg(&sw_woken, 0u, acq_rel) != 0);
+			}
+		}
+	}
+	return kicked;
 }
 
 #define SW_Q_CAP    16
@@ -1119,13 +1139,7 @@ wlfw_request(struct qmi_buf *q, uint8_t *resp_buf, uint32_t *resp_n, unsigned ms
 		if (wlfw_pend.done) {
 			break;
 		}
-		lck_mtx_lock(&sw_wait_lock);
-		if (!sw_wake_pend) {
-			struct timespec ts = { 0, 2000000 };
-			msleep(&sw_wake_tok, &sw_wait_lock, PZERO, "wlfwq", &ts);
-		}
-		sw_wake_pend = false;
-		lck_mtx_unlock(&sw_wait_lock);
+		(void)sw_wait_ms(2);
 	}
 	wlfw_pend.waiting = false;
 	if (!wlfw_pend.done) {
@@ -1323,13 +1337,7 @@ wlfw_start(void)
 			if (wlfw_fw_ready) {
 				break;
 			}
-			lck_mtx_lock(&sw_wait_lock);
-			if (!sw_wake_pend) {
-				struct timespec ts = { 0, 5000000 };
-				msleep(&sw_wake_tok, &sw_wait_lock, PZERO, "wlfwfwr", &ts);
-			}
-			sw_wake_pend = false;
-			lck_mtx_unlock(&sw_wait_lock);
+			(void)sw_wait_ms(5);
 		}
 		if (!wlfw_fw_ready) {
 			WLOG("wlfw: no FW READY");
@@ -1407,6 +1415,13 @@ wlfw_mode_off(void)
 #define DR_BASE_HI      0x10U
 #define DR_SIZE         0x14U
 #define CTRL1           0x18U
+#define CE_HOST_IE      0x2cU
+#define CE_HOST_IS      0x30U
+#define CE_MISC_IE      0x34U
+#define CE_MISC_IS      0x38U
+#define CE_HOST_IE_CC   0x01U
+#define CE_HOST_IS_ALL  0x1fU
+#define CE_MISC_IS_ALL  0x3e0U
 #define SR_WR_IDX       0x3cU
 #define DR_WR_IDX       0x40U
 #define CUR_DRRI        0x48U
@@ -1441,6 +1456,16 @@ static struct ce_state ce[CE_COUNT];
 static uint64_t rri_pa;
 static bool ce_up;
 
+/* NET-03: SM7250 WCN3990 CE0..CE11 GIC SPI INTIDs (32 + SPI from live.dtb qcom,icnss@18800000). */
+static const uint32_t ce_intid[CE_COUNT] = {
+	164, 113, 447, 448, 449, 118, 126, 128, 114, 151, 152, 119,
+};
+static int sw_irq_cfg = 1;
+static uint32_t sw_irq_attached_mask;
+static uint32_t sw_irq_armed_mask;
+static volatile uint32_t sw_irq_pending_mask;
+static volatile uint64_t sw_irq_count;
+
 static int ce_host_rx(uint32_t c) { return ce_attr[c].dst_n != 0 && c != 7; }
 static int ce_host_tx(uint32_t c) { return c == 0 || c == 3 || c == 4; }
 static uint32_t ce_tx_slots(uint32_t c) { return MIN(ce[c].src_n, (uint32_t)TX_SLOTS_MAX); }
@@ -1448,6 +1473,94 @@ static uint32_t ce_tx_sz(uint32_t c) { return ce_attr[c].src_max; }
 static uint32_t ce_pow2(uint32_t n) { uint32_t p = 1; while (p < n) p <<= 1; return p; }
 static uint32_t ce_rd(uint32_t c, uint32_t o) { return rd32(CE_PA + (uint64_t)c * 0x1000ULL + o); }
 static void ce_wr(uint32_t c, uint32_t o, uint32_t v) { wr32(CE_PA + (uint64_t)c * 0x1000ULL + o, v); }
+
+static void
+sw_ce_irq(void *arg)
+{
+	uint32_t c = (uint32_t)(uintptr_t)arg;
+	if (c < CE_COUNT) {
+		sweet_spi_mask(ce_intid[c], true);
+		os_atomic_or(&sw_irq_pending_mask, 1u << c, release);
+	}
+	os_atomic_inc(&sw_irq_count, relaxed);
+	sw_kick();
+}
+
+static void
+sw_ce_irq_attach_once(void)
+{
+	if (sw_irq_attached_mask != 0) {
+		return;
+	}
+	uint32_t mask = 0;
+	for (uint32_t c = 0; c < CE_COUNT; c++) {
+		if (!ce_host_rx(c)) {
+			continue;
+		}
+		ce_wr(c, CE_HOST_IE, 0);
+		ce_wr(c, CE_MISC_IE, 0);
+		ce_wr(c, CE_HOST_IS, CE_HOST_IS_ALL);
+		ce_wr(c, CE_MISC_IS, CE_MISC_IS_ALL);
+		if (sweet_spi_attach(ce_intid[c], false, sw_ce_irq, (void *)(uintptr_t)c)) {
+			sweet_spi_mask(ce_intid[c], true);
+			mask |= (1u << c);
+		}
+	}
+	sw_irq_attached_mask = mask;
+	sw_irq_armed_mask = 0;
+	WLOG("ce: attached RX CE IRQs mask=%#x", mask);
+}
+
+static void
+sw_ce_irq_disarm(void)
+{
+	for (uint32_t c = 0; c < CE_COUNT; c++) {
+		if (sw_irq_attached_mask & (1u << c)) {
+			sweet_spi_mask(ce_intid[c], true);
+		}
+		if (ce_up && ce_host_rx(c)) {
+			ce_wr(c, CE_HOST_IE, 0);
+			ce_wr(c, CE_HOST_IS, CE_HOST_IS_ALL);
+		}
+	}
+	sw_irq_armed_mask = 0;
+}
+
+static void
+sw_ce_irq_arm(void)
+{
+	if (!ce_up || sw_irq_attached_mask == 0) {
+		return;
+	}
+	for (uint32_t c = 0; c < CE_COUNT; c++) {
+		if (!(sw_irq_attached_mask & (1u << c))) {
+			continue;
+		}
+		ce_wr(c, CE_HOST_IS, CE_HOST_IS_ALL);
+		ce_wr(c, CE_MISC_IS, CE_MISC_IS_ALL);
+		ce_wr(c, CE_HOST_IE, CE_HOST_IE_CC);
+		(void)ce_rd(c, CE_HOST_IE);
+	}
+	/* Re-check RRI after clearing HOST_IS to close any race before unmasking GIC SPIs. */
+	uint32_t rri[CE_COUNT];
+	mem_rd(rri_pa, rri, sizeof(rri));
+	for (uint32_t c = 0; c < CE_COUNT; c++) {
+		if (!(sw_irq_attached_mask & (1u << c))) {
+			continue;
+		}
+		if (((rri[c] >> 16) & (ce[c].dst_n - 1)) != ce[c].dst_sw) {
+			sw_kick();
+			return;
+		}
+	}
+	os_atomic_store(&sw_irq_pending_mask, 0u, relaxed);
+	for (uint32_t c = 0; c < CE_COUNT; c++) {
+		if (sw_irq_attached_mask & (1u << c)) {
+			sweet_spi_mask(ce_intid[c], false);
+		}
+	}
+	sw_irq_armed_mask = sw_irq_attached_mask;
+}
 
 static void
 desc_put(uint64_t pa, uint64_t addr, uint16_t nbytes, uint16_t flags)
@@ -1524,6 +1637,13 @@ ce_start(void)
 		}
 		ce_wr(c, DR_WR_IDX, ce[c].dst_wr);
 	}
+	for (uint32_t c = 0; c < CE_COUNT; c++) {
+		ce_wr(c, CE_HOST_IE, 0);
+		ce_wr(c, CE_MISC_IE, 0);
+		ce_wr(c, CE_HOST_IS, CE_HOST_IS_ALL);
+		ce_wr(c, CE_MISC_IS, CE_MISC_IS_ALL);
+	}
+	sw_ce_irq_attach_once();
 	ce_up = true;
 	WLOG("ce: %u rings programmed", CE_COUNT);
 	return 0;
@@ -2259,6 +2379,7 @@ htt_start(void)
 #define CMD_VDEV_UP          0x5005U
 #define CMD_VDEV_STOP        0x5006U
 #define CMD_VDEV_DOWN        0x5007U
+#define CMD_VDEV_SET_PARAM   0x5008U
 #define CMD_VDEV_INSTALL_KEY 0x5009U
 #define CMD_PEER_CREATE      0x6001U
 #define CMD_PEER_DELETE      0x6002U
@@ -2266,6 +2387,7 @@ htt_start(void)
 #define CMD_PEER_ASSOC       0x6005U
 #define CMD_MGMT_TX_SEND     0x7008U
 #define CMD_STA_PS_MODE      0x9001U
+#define CMD_STA_PS_PARAM     0x9002U
 #define EV_VDEV_START_RESP   0x5001U
 #define EV_PEER_STA_KICKOUT  0x6001U
 #define EV_ROAM              0xb001U
@@ -2273,6 +2395,7 @@ htt_start(void)
 #define TAG_VDEV_UP          0x5cU
 #define TAG_VDEV_STOP        0x5dU
 #define TAG_VDEV_DOWN        0x5eU
+#define TAG_VDEV_SET_PARAM   0x5fU
 #define TAG_VDEV_INSTALL_KEY 0x60U
 #define TAG_PEER_CREATE      0x61U
 #define TAG_PEER_DELETE      0x62U
@@ -2280,6 +2403,12 @@ htt_start(void)
 #define TAG_PEER_ASSOC       0x65U
 #define TAG_VHT_RATE_SET     0x66U
 #define TAG_STA_PS_MODE      0x6cU
+#define TAG_STA_PS_PARAM     0x6dU
+#define VDEV_PARAM_LISTEN_INTERVAL  0x04U
+#define STA_PS_PARAM_RX_WAKE_POLICY 0U
+#define STA_PS_PARAM_TX_WAKE_THRESH 1U
+#define STA_PS_PARAM_PSPOLL_COUNT   2U
+#define STA_PS_PARAM_INACT_TIME_MS  3U
 #define TAG_MGMT_TX          0x1a6U
 
 #define PEER_FLAG_AUTH          0x1U
@@ -2339,7 +2468,7 @@ static uint64_t sw_last_act_ms;
  * other HTC endpoints / HTT messages, nor broadcast/multicast data rx'd while S_UP.
  */
 static int sw_hold_ms = 50, sw_busy_ms = 2, sw_up_ms = 15, sw_off_ms = 50, sw_act_mode = 1;
-static int sw_ps_cfg = 0, sw_ps_cur = 0;
+static int sw_ps_cfg = 1, sw_ps_cur = 0, sw_ps_listen = 3;
 static uint32_t sw_ps_toggles = 0;
 enum { SW_BK_BUSY = 0, SW_BK_UP, SW_BK_OFF, SW_BK_SETUP, SW_BK_N };
 static uint32_t sw_last_bucket = SW_BK_SETUP;
@@ -2545,12 +2674,44 @@ w_peer_param(uint32_t param, uint32_t value)
 }
 
 static int
+w_vdev_set_param(uint32_t param_id, uint32_t val)
+{
+	uint8_t m[16], *p = put_tlv(m, TAG_VDEV_SET_PARAM, 12);
+	p = put32(p, 0);
+	p = put32(p, param_id);
+	put32(p, val);
+	return wmi_send(CMD_VDEV_SET_PARAM, m, sizeof(m));
+}
+
+static int
+w_sta_ps_param(uint32_t param_id, uint32_t val)
+{
+	uint8_t m[16], *p = put_tlv(m, TAG_STA_PS_PARAM, 12);
+	p = put32(p, 0);
+	p = put32(p, param_id);
+	put32(p, val);
+	return wmi_send(CMD_STA_PS_PARAM, m, sizeof(m));
+}
+
+static int
 w_ps_set(bool on)
 {
+	if (on) {
+		/* NET-03: ath10k STA PS tuning: wake on RX/TX immediately, 100 ms inactivity, DTIM listen interval. */
+		(void)w_sta_ps_param(STA_PS_PARAM_RX_WAKE_POLICY, 0U);
+		(void)w_sta_ps_param(STA_PS_PARAM_TX_WAKE_THRESH, 1U);
+		(void)w_sta_ps_param(STA_PS_PARAM_PSPOLL_COUNT, 0U);
+		(void)w_sta_ps_param(STA_PS_PARAM_INACT_TIME_MS, 100U);
+		(void)w_vdev_set_param(VDEV_PARAM_LISTEN_INTERVAL, (uint32_t)(sw_ps_listen > 0 ? sw_ps_listen : 1));
+	}
 	uint8_t m[12], *p = put_tlv(m, TAG_STA_PS_MODE, 8);
 	p = put32(p, 0);
 	put32(p, on ? 1U : 0U);
-	return wmi_send(CMD_STA_PS_MODE, m, sizeof(m));
+	int rc = wmi_send(CMD_STA_PS_MODE, m, sizeof(m));
+	if (!on) {
+		(void)w_vdev_set_param(VDEV_PARAM_LISTEN_INTERVAL, 1U);
+	}
+	return rc;
 }
 
 static int
@@ -3355,7 +3516,7 @@ ce_poll(void)
 			continue;
 		}
 		int posted = 0;
-		for (int k = 0; k < 16; k++) {
+		for (int k = 0; k < 64; k++) {
 			uint32_t slot = s->dst_sw;
 			uint32_t w = rd32(s->dst_pa + (uint64_t)slot * CE_DESC + 8);
 			uint32_t n = w & 0xffffU;
@@ -3809,26 +3970,27 @@ static uint64_t radio_start_ms;
 static uint32_t
 sw_pick_sleep_ms(uint64_t now)
 {
+	bool irq_live = (ce_up && sw_irq_cfg != 0 && sw_irq_armed_mask != 0);
 	sw_last_bucket = SW_BK_SETUP;
 	if (!wlfw_done || !ce_up || !htc_ready || !wmi_ready || htt_state != 2 || !scan_started) {
-		return 10;
+		return irq_live ? 100U : 10U;
 	}
 	if (scanning || s_join_asked || (s_state >= S_START && s_state < S_UP)) {
-		return 2;
+		return irq_live ? 100U : 2U;
 	}
 	if (now - sw_last_act_ms < (uint64_t)sw_hold_ms) {
 		sw_last_bucket = SW_BK_BUSY;
-		return (uint32_t)sw_busy_ms;
+		return irq_live ? 100U : (uint32_t)sw_busy_ms;
 	}
 	if (s_state == S_UP) {
 		if (sweet_display_off) {
 			sw_last_bucket = SW_BK_OFF;
-			return (uint32_t)sw_off_ms;
+			return irq_live ? 1000U : (uint32_t)sw_off_ms;
 		}
 		sw_last_bucket = SW_BK_UP;
-		return (uint32_t)sw_up_ms;
+		return irq_live ? 500U : (uint32_t)sw_up_ms;
 	}
-	return 100U;
+	return irq_live ? 500U : 100U;
 }
 
 static void
@@ -3837,11 +3999,7 @@ sweet_wlan_thread(void *arg __unused, wait_result_t wr __unused)
 	WLOG("thread started");
 
 	while (rootvnode == NULLVP) {
-		lck_mtx_lock(&sw_wait_lock);
-		struct timespec ts = { 0, 100000000 };
-		msleep(&sw_wake_tok, &sw_wait_lock, PZERO, "swroot", &ts);
-		sw_wake_pend = false;
-		lck_mtx_unlock(&sw_wait_lock);
+		(void)sw_wait_ms(100);
 	}
 
 	sw_read_configs();
@@ -3852,11 +4010,7 @@ sweet_wlan_thread(void *arg __unused, wait_result_t wr __unused)
 			sw_rails_ok = true;
 			break;
 		}
-		lck_mtx_lock(&sw_wait_lock);
-		struct timespec ts = { 0, 100000000 };
-		msleep(&sw_wake_tok, &sw_wait_lock, PZERO, "swpwr", &ts);
-		sw_wake_pend = false;
-		lck_mtx_unlock(&sw_wait_lock);
+		(void)sw_wait_ms(100);
 	}
 
 	for (;;) {
@@ -3884,6 +4038,7 @@ sweet_wlan_thread(void *arg __unused, wait_result_t wr __unused)
 				WLOG("recover #%u: Wi-Fi-only WLFW mode OFF/ON (reason=%s)", sw_recover_cnt, sw_recover_reason);
 				sweet_stall_idle(SWEET_STALL_WLAN, "wlan:recover");
 				lck_mtx_lock(&sw_lock);
+				sw_ce_irq_disarm();
 				ce_up = false;
 				radio_start_ms = 0;
 				if (s_state == S_UP) {
@@ -3996,6 +4151,13 @@ sweet_wlan_thread(void *arg __unused, wait_result_t wr __unused)
 		}
 		SWEET_WHERE(SWEET_STALL_WLAN, "wlan:reqs_timers");       /* 1311 */
 		sw_process_reqs_and_timers_locked(now);
+		if (ce_up) {
+			if (sw_irq_cfg != 0 && sw_irq_attached_mask != 0) {
+				sw_ce_irq_arm();
+			} else if (sw_irq_armed_mask != 0) {
+				sw_ce_irq_disarm();
+			}
+		}
 		uint32_t sl_ms = sw_pick_sleep_ms(now_ms());
 		uint32_t bk = sw_last_bucket;
 		sw_last_sleep_ms = sl_ms;
@@ -4005,22 +4167,14 @@ sweet_wlan_thread(void *arg __unused, wait_result_t wr __unused)
 		sw_flush_events_unlocked();
 
 		SWEET_WHERE(SWEET_STALL_WLAN, "wlan:sleep");             /* 1311 */
-		lck_mtx_lock(&sw_wait_lock);
-		if (!sw_wake_pend) {
-			struct timespec ts;
-			ts.tv_sec = sl_ms / 1000U;
-			ts.tv_nsec = (long)(sl_ms % 1000U) * 1000000L;
-			msleep(&sw_wake_tok, &sw_wait_lock, PZERO, "sweetwlan", &ts);
-		}
-		if (sw_wake_pend) {
+		bool kicked = sw_wait_ms(sl_ms);
+		if (kicked) {
 			sw_wake_kick++;
 		} else {
 			sw_wake_tmo++;
 		}
 		sw_wake_bk[bk < SW_BK_N ? bk : SW_BK_SETUP]++;
-		sw_wake_pend = false;
 		sw_wake_count++;
-		lck_mtx_unlock(&sw_wait_lock);
 	}
 }
 
@@ -4128,7 +4282,7 @@ sysctl_sweet_wlan_stats SYSCTL_HANDLER_ARGS
 	char buf[640];
 	int n = snprintf(buf, sizeof(buf),
 	    "on %d smmu %d rails %d crypto %d wlfw %d/%d ce %d htc %d/%d wmi %d htt %u hello %d | state %u ht %d qos %d bss %u scans %u | tx %u/%u fail %u rx %u msdus %u qdrop %u rxdrop %u | sleep %u ms wakes %llu"
-	    " | kick %llu tmo %llu | bk busy %llu up %llu off %llu setup %llu | ps %d/%d/%u | rec %u wd %u/%u/%u",
+	    " | kick %llu tmo %llu | bk busy %llu up %llu off %llu setup %llu | irq %d/%#x/%llu | ps %d/%d/%u/%d | rec %u wd %u/%u/%u",
 	    sweet_wlan_on() ? 1 : 0, sw_smmu_ok ? 1 : 0, sw_rails_ok ? 1 : 0, sw_crypto_ok ? 1 : 0,
 	    wlfw_up ? 1 : 0, wlfw_done ? 1 : 0, ce_up ? 1 : 0, htc_ready, htc_setup, wmi_ready, htt_state,
 	    sw_hello_sent ? 1 : 0, (unsigned)s_state, s_ht, s_qos, nbss, scans, tx_sent, tx_done, tx_fail,
@@ -4136,7 +4290,8 @@ sysctl_sweet_wlan_stats SYSCTL_HANDLER_ARGS
 	    (unsigned long long)sw_wake_kick, (unsigned long long)sw_wake_tmo,
 	    (unsigned long long)sw_wake_bk[SW_BK_BUSY], (unsigned long long)sw_wake_bk[SW_BK_UP],
 	    (unsigned long long)sw_wake_bk[SW_BK_OFF], (unsigned long long)sw_wake_bk[SW_BK_SETUP],
-	    sw_ps_cur, sw_ps_cfg, sw_ps_toggles,
+	    sw_irq_cfg, sw_irq_armed_mask, (unsigned long long)os_atomic_load(&sw_irq_count, relaxed),
+	    sw_ps_cur, sw_ps_cfg, sw_ps_toggles, sw_ps_listen,
 	    sw_recover_cnt, sw_wd_scan_tmo, sw_wd_wmi_tmo, sw_wd_ce_tmo);
 	if (n < 0) {
 		return EINVAL;
@@ -4150,13 +4305,15 @@ SYSCTL_PROC(_kern, OID_AUTO, sweet_wlan_stats, CTLTYPE_STRING | CTLFLAG_RD | CTL
     NULL, 0, sysctl_sweet_wlan_stats, "A", "redfin 1308: kernel Wi-Fi driver status and counters");
 
 /* 1309: poll tuning knobs; arg2 = index into sw_tune_lim (min, max). Out-of-range writes are clamped. */
-static const int sw_tune_lim[6][2] = {
+static const int sw_tune_lim[8][2] = {
 	{ 0, 5000 },    /* hold_ms */
 	{ 1, 1000 },    /* busy_ms */
 	{ 1, 1000 },    /* up_ms */
 	{ 1, 1000 },    /* off_ms */
 	{ 0, 1 },       /* act_mode */
 	{ 0, 2 },       /* ps */
+	{ 0, 1 },       /* irq */
+	{ 1, 10 },      /* ps_listen */
 };
 
 static int
@@ -4169,7 +4326,7 @@ sysctl_sweet_wlan_tune SYSCTL_HANDLER_ARGS
 	if (err || req->newptr == USER_ADDR_NULL) {
 		return err;
 	}
-	if (arg2 < 0 || arg2 >= 6) {
+	if (arg2 < 0 || arg2 >= 8) {
 		return EINVAL;
 	}
 	if (v < sw_tune_lim[arg2][0]) {
@@ -4193,7 +4350,11 @@ SYSCTL_PROC(_kern, OID_AUTO, sweet_wlan_off_ms, CTLTYPE_INT | CTLFLAG_RW | CTLFL
 SYSCTL_PROC(_kern, OID_AUTO, sweet_wlan_act_mode, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED,
     &sw_act_mode, 4, sysctl_sweet_wlan_tune, "I", "redfin 1309: 0 any CE rx is activity (1308), 1 data path only");
 SYSCTL_PROC(_kern, OID_AUTO, sweet_wlan_ps, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED,
-    &sw_ps_cfg, 5, sysctl_sweet_wlan_tune, "I", "redfin 1622: WMI STA_PS_MODE (0=off, 1=on when display off, 2=always on)");
+    &sw_ps_cfg, 5, sysctl_sweet_wlan_tune, "I", "redfin 1622/NET-03: WMI STA_PS_MODE (0=off, 1=on when display off, 2=always on)");
+SYSCTL_PROC(_kern, OID_AUTO, sweet_wlan_irq, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED,
+    &sw_irq_cfg, 6, sysctl_sweet_wlan_tune, "I", "NET-03: WCN3990 CE interrupt-driven RX path (1=IRQ, 0=polling fallback)");
+SYSCTL_PROC(_kern, OID_AUTO, sweet_wlan_ps_listen, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED,
+    &sw_ps_listen, 7, sysctl_sweet_wlan_tune, "I", "NET-03: WMI STA PS DTIM listen interval in beacons (1..10, default 3)");
 
 static int
 sysctl_sweet_wlan_recover SYSCTL_HANDLER_ARGS
