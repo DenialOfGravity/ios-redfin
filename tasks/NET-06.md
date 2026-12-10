@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| State | blocked |
+| State | todo |
 | Owner | NET-06/pi |
 | Branch | `task/NET-06` (worktree `~/wt/NET-06`) |
 | Priority | tier 4 of 4 |
@@ -78,3 +78,4 @@ Phase 1 finishes (stop at Go/No-Go gate before changing `SweetBTNub`, `RedwoodWL
 - **Stock `/usr/sbin/BlueTool` (Broadcom spoofing): NO-GO.** Keep `phone/bt/bluetool.c` (and optionally replace `/private/var/tmp/btd-bridge.pid` with `kern.sweet_bt_ready`).
 - **Skywalk `com.apple.uart.sk.bluetooth` (retire `BT_HCI_TRANSPORT` env var): GO (~1–2 agent-days, opt-in sysctl/boot-arg, gated on `NET-04` validation first).**
 - 2026-12-10 02:13 NET-06/pi [rtr-0025 (6606E940)]: OWNER ACTION: Phase 1 report committed (stopped at Go/No-Go gate): (1) Stock BlueTool = NO-GO (requires AppleOLYHAL Broadcom WifiVendor + ~7 MB Broadcom patchram VSC emulation; keep bluetool.c, optionally switch btd-bridge.pid -> kern.sweet_bt_ready); (2) Skywalk com.apple.uart.sk.bluetooth = GO (clean 2-sockopt 0x800c5414/0x40105412 -> NEXUS_TYPE_KERNEL_PIPE handshake verified in bluetoothd, and CONFIG_SKYWALK + kpipe are already compiled in MASTER.arm64.sweet). Approve Phase 2 (after NET-04) to proceed.
+- 2026-12-10 09:50 owner-sync/pi [rtr-0047 (D63E98B6)]: Owner approval (2026-12-10): Phase 2 GO for Skywalk com.apple.uart.sk.bluetooth (NEXUS_TYPE_KERNEL_PIPE behind opt-in switch; remove BT_HCI_TRANSPORT from com.apple.bluetoothd.plist once verified while keeping POSIX com.apple.uart.bluetooth as fallback; keep phone/bt/bluetool.c and switch btd-bridge.pid -> kern.sweet_bt_ready; stock BlueTool remains NO-GO). Ready for implementation.
