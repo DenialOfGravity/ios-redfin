@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| State | doing |
+| State | done |
 | Owner | SYS-06/pi |
 | Branch | `task/SYS-06` (worktree `~/wt/SYS-06`) |
 | Priority | tier 3 of 4 (2026-11-26 ranking) |
@@ -45,3 +45,4 @@ GPU pool, LLCC.
 - 2026-12-09 19:46 scan/claude [rtr-0014 (CD376B41)]: Upstream scan 2026-12-09: the kernel has no CONFIG_JETSAM or CONFIG_FREEZE (macOS-style memorystatus, XNU_TARGET_OS_OSX), so with more RAM handed back there are still no band-based jetsam kills; see RES-01 step 4 for the pressure test.
 - 2026-12-10 03:05 SYS-06/pi [rtr-0030 (100FD15B)]: starting: building complete 8 GB physical memory & reserved-memory carve-out map from live.dtb, shim, boot-args, and XNU
 - 2026-12-10 03:08 SYS-06/pi [rtr-0030 (100FD15B)]: built task/SYS-06 (9f9f12ab, 24s, ISA check ok): exact 8 GB memory map from live.dtb + arm_vm_init.c; added boot-arg xram_extra (default 0x77 = +211.88 MB: bit0 pil_camera 5 MB, bit1 pil_npu 3 MB, bit2 pil_cdsp 30 MB, bit4 retired venusd static window 158 MB with SV_FIXED_HI->0xa2a00000 & SV_NP_SLOT_PA->0xa2a00000, bit5 kregistry slack 3.88 MB, bit6 rmtfs..GPU_TRAIL gap 12 MB; bit3 cdsp_sec 12 MB testable via xram_extra=127). Next: RAM-boot + verify hw.memsize, Venus decode/encode, camera, Wi-Fi, modem, 10-min smoke.
+- 2026-12-10 04:04 SYS-06/pi [rtr-0034 (680276C4)]: merged: task/SYS-06 (9f9f12ab) into main. Exact 8 GB physical map (8123 MB DT DRAM = 955 + 3072 + 4096 MB) audited from live.dtb + arm_vm_init.c. Changes: bumped HAKIOS_EXTRA_RAM_MAX 12->16 (pmap.h); shrunk SweetVenus SV_FIXED_HI 0xaca00000->0xa2a00000 (4 MB QBLK only, buffers use sweet_vmmu) and moved SV_NP_SLOT_PA to 0xa2a00000 (2 MB aligned slot in 0xa2a00000..0xa2c00000); added boot-arg bitmask xram_extra (default 0x77 = +211.88 MB: bit0 pil_camera 5 MB unblocked by MED-04b, bit1 pil_npu 3 MB w/ 2 MB Venus guard, bit2 pil_cdsp 30 MB, bit4 retired venusd static window 158 MB 0xa2c00000..0xaca00000, bit5 kregistry slack 3.88 MB 0xc8020000..0xc8400000, bit6 rmtfs..GPU_TRAIL gap 12 MB 0xe1400000..0xe2000000; bit3 cdsp_sec 12 MB left off by default; 920 MB GPU pool untouched). Verified on rtr-0034 (kern.uuid 680276C4): booted verified, 750.2 s (12.5 min) clean smoke (0 panics, 0 new crashes); hw.memsize 6797574144 -> 7019741184 (+222167040 B = +211.88 MB, 570 MB extra in 9 coalesced ranges, refused=0); memtouch allocated+verified 4496 MB (281 chunks, 0 errors); Venus HW H.264 encode 300/300 frames 30.9 fps (CVP secure persist 0xa2a00000+0x10000 OK) + decode 376/376 frames 208.7 fps; Camera + Titan 175 ICP M1 OK 16 ms 0 faults (2016x1512); Wi-Fi state 5 (rxdrop 0), cellular link state 2, display/touch OK. Left on phone: none.

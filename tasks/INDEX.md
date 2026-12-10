@@ -3,14 +3,13 @@
 Generated from the task files by `pa tasks` tooling (track.py index) on every state change: do not edit it.
 The task file is the truth. Live view with activity and STALE flags: `pa tasks` (`--all` for done ones).
 
-## doing (5)
+## doing (4)
 
 | Task | Title | Owner | Priority | Value / complexity | Phone | Owner needed | Depends on |
 |---|---|---|---|---|---|---|---|
 | [GPU-23](GPU-23.md) | IOSurface parity with iPhone: native YCbCr sampling, purgeable and ownership, shared events, release traps | GPU-23/mcp | tier 2 of 4 | 4/5 (no decode copy for every video frame and its 96 MB cache; reclaimable surface memory; surfaces behaving as iOS expects) / 4/5 | heavy (A/B benches, video playback, memory checks) | One glance at video colours (Photos, Safari, Camera) after part 2. | nothing |
 | [GPU-24](GPU-24.md) | CoreML and Vision on the GPU: measure where ML runs (no Neural Engine), then fix the MPS/Espresso refusals and spills that real features hit | GPU-24/pi | tier 3 of 4 | 3/5 (Live Text, Visual Look Up, Photos search and people/scene analysis faster and off the CPU; the GPU is the only ML accelerator iOS can use here) / 3/5 for part 1, unknown for part 2 until part 1 sizes it | medium (part 1: trigger ML features, collect hm logs, oslog and CPU profiles; part 2: A/B runs and v4 bench) | no (optional glance that Live Text and Photos search results look right after part 2) | nothing |
 | [MED-08](MED-08.md) | QuickLook video scrubber thumbnails: ThumbnailExtension killed at its memory limit | MED-08/claude | tier 3 of 4 | 3/5 (thumbnails in the QuickLook scrubber and Files) / 3/5 | light | yes (confirm thumbnails) | nothing |
-| [SYS-06](SYS-06.md) | Give iOS all 8 GB of RAM | SYS-06/pi | tier 3 of 4 | 3/5 / 4/5 | heavy (boots) | no | nothing |
 | [SYS-07](SYS-07.md) | Research & design: Hardware-backed AppleKeyStore (SEP replacement) via QSEE / Titan M | SYS-07/gemini | tier 4 of 4 | 3/5 (real hardware-sealed Keychain / Data Protection keys instead of stub keystore) / 5/5 | none for Phase 1 (research & security design); heavy for Phase 2 (QSEE/Titan M integration + boot/lock tests) | yes (sign-off on any key-wrapping / data-protection migration before touching persisted keychain data) | KMV-02 (kernel QSEECOM path makes QSEE Keymaster/Gatekeeper access much cleaner; helpful, not required for Phase 1) |
 
 ## blocked (4)
@@ -43,7 +42,7 @@ The task file is the truth. Live view with activity and STALE flags: `pa tasks` 
 | [TEL-07](TEL-07.md) | MMS send and receive | unassigned | tier 3 of 4 | 3/5 / 3/5 | heavy | Owner sends an MMS to the port and receives one (SFR data cap: tiny images). | nothing |
 | [TEL-08](TEL-08.md) | Personal Hotspot | unassigned | tier 3 of 4 | 3/5 / 4/5 | heavy | Owner connects a second device to the hotspot. | NET-02 (helps) |
 
-## done (98)
+## done (99)
 
 | Task | Title | Owner | Priority | Value / complexity | Phone | Owner needed | Depends on |
 |---|---|---|---|---|---|---|---|
@@ -120,6 +119,7 @@ The task file is the truth. Live view with activity and STALE flags: `pa tasks` 
 | [SEN-04](SEN-04.md) | Torch: UI state sync + shared SPMI lock | unassigned | tier 3 of 4 | 2/5 / 2/5 | light | no | nothing |
 | [SYS-04](SYS-04.md) | Siri: re-test on the native Metal path | unassigned | tier 3 of 4 | 2/5 / 2/5 | light | no | nothing |
 | [SYS-05](SYS-05.md) | Design: booting the kernel without the PC | unassigned | tier 3 of 4 | 4/5 / 4/5 | none | Owner decision required before ANY implementation (safety rule: boot images RAM-only). | nothing |
+| [SYS-06](SYS-06.md) | Give iOS all 8 GB of RAM | SYS-06/pi | tier 3 of 4 | 3/5 / 4/5 | heavy (boots) | no | nothing |
 | [SYS-11](SYS-11.md) | Build the kernel with __ARM_ARCH_8_2__ (LSE os_atomic, CASA ticket lock, UAO) | SYS-11/pi | tier 3 of 4 | 2/5 (XNU's own atomics on LSE instead of LL/SC on 8 cores; starvation-free read-modify-write) / 1/5 | light (one boot, smoke test, fpsbench A/B) | no | nothing |
 | [DSP-11](DSP-11.md) | SweetControl UI toggles for Display Zoom canvas presets and DMA2 hardware rounded corners | DSP-11/mcp | tier 4 of 4 | 3/5 (on-device UI in SweetControl.app for DSP-09 Display Zoom 320/360/375/390 pt presets and DMA2 HW rounded corners) / 2/5 | light (deploy updated `SweetControl.app` + live toggle verification) | optional (eyeball check of SweetControl UI & switching presets on-device) | DSP-09 (merged `0ddcacd4`, `rdsp09a`) |
 | [GPU-15](GPU-15.md) | Owner decision on `GPU-03` `HM_PREFIX_CACHE` policy & residual `Measure` depth-clear store action | unassigned | tier 4 of 4 | 2/5 / 2/5 | light | yes (decision on `GPU-03` `HM_PREFIX_CACHE` stale-pixel / parallax policy) | GPU-14 |
