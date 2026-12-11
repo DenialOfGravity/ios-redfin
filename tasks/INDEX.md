@@ -3,11 +3,10 @@
 Generated from the task files by `pa tasks` tooling (track.py index) on every state change: do not edit it.
 The task file is the truth. Live view with activity and STALE flags: `pa tasks` (`--all` for done ones).
 
-## doing (2)
+## doing (1)
 
 | Task | Title | Owner | Priority | Value / complexity | Phone | Owner needed | Depends on |
 |---|---|---|---|---|---|---|---|
-| [DSP-16](DSP-16.md) | App launched in landscape stays blank white; launches and rotation stuck afterwards (no sleep needed) | DSP-16/gemini | tier 2 | 4/5 / 3/5 | heavy (launches, rotations, screenshots) | no (remote repro); a final hands-on check | nothing |
 | [SYS-07](SYS-07.md) | Research & design: Hardware-backed AppleKeyStore (SEP replacement) via QSEE / Titan M | SYS-07/gemini | tier 4 of 4 | 3/5 (real hardware-sealed Keychain / Data Protection keys instead of stub keystore) / 5/5 | none for Phase 1 (research & security design); heavy for Phase 2 (QSEE/Titan M integration + boot/lock tests) | yes (sign-off on any key-wrapping / data-protection migration before touching persisted keychain data) | KMV-02 (kernel QSEECOM path makes QSEE Keymaster/Gatekeeper access much cleaner; helpful, not required for Phase 1) |
 
 ## blocked (1)
@@ -39,7 +38,7 @@ The task file is the truth. Live view with activity and STALE flags: `pa tasks` 
 | [TEL-08](TEL-08.md) | Personal Hotspot | unassigned | tier 3 of 4 | 3/5 / 4/5 | heavy | Owner connects a second device to the hotspot. | NET-02 (helps) |
 | [NET-06](NET-06.md) | Research & design: native Bluetooth host transport (Skywalk and stock BlueTool) | NET-06/pi | tier 4 of 4 | 2/5 (eliminates the last 2 Bluetooth userland plist overrides: custom bluetool stub and BT_HCI_TRANSPORT env var) / 4/5 | none for Phase 1 (desk research); light for Phase 2 if Go | no | NET-04 (validate current kernel BT bridge first) |
 
-## done (115)
+## done (116)
 
 | Task | Title | Owner | Priority | Value / complexity | Phone | Owner needed | Depends on |
 |---|---|---|---|---|---|---|---|
@@ -100,6 +99,7 @@ The task file is the truth. Live view with activity and STALE flags: `pa tasks` 
 | [TEL-01](TEL-01.md) | Modem survives offline/LPM (AOSS QMP) | unassigned | tier 2 of 4 | 5/5 / 4/5 | heavy (modem resets need reboots) | no | nothing |
 | [TEL-02](TEL-02.md) | Native SOS / baseband node in the device tree | unassigned | tier 2 of 4 | 4/5 / 3/5 | heavy (boots) | no | nothing |
 | [TEL-03](TEL-03.md) | Signal bars on home and lock screen | unassigned | tier 2 of 4 | 3/5 / 3/5 | light | no | TEL-02 (do after; may fix this) |
+| [DSP-16](DSP-16.md) | App launched in landscape stays blank white; launches and rotation stuck afterwards (no sleep needed) | DSP-16/gemini | tier 2 | 4/5 / 3/5 | heavy (launches, rotations, screenshots) | no (remote repro); a final hands-on check | nothing |
 | [DSP-08](DSP-08.md) | Native 90 Hz IOMobileFramebuffer timing advertisement (retire SweetFPS CADisplayLink swizzle) | DSP-08/antigravity | tier 3 of 4 | 3/5 (eliminates global DYLD_INSERT_LIBRARIES injection of SweetFPS.dylib into every UI app and backboardd env overrides) / 3/5 | light (research first, then RAM boot + v4 fpsbench / scroll-settle 90 Hz check) | no | nothing |
 | [DSP-09](DSP-09.md) | Display unlocked opportunities: DMA2 hardware corners, VIG0 10-bit P010 HDR scanout, and DS0/DS1 Display Zoom | DSP-09/antigravity | tier 3 of 4 | 4/5 (zero-CPU UBWC rounded corners on DMA2, 10-bit P010 HDR video scanout on VIG0, and DS0/DS1 Display Zoom logical canvas) / 4/5 | medium-heavy (RAM boots, live MDP register/pipe checks, P010 test video, pmemsnap/pa shot verification) | light (optional final visual eyeball check on corners, HDR video color/highlights, and Display Zoom) | DSP-07 (merged `e3fb5cec`, `rtr-0007`) |
 | [DSP-10](DSP-10.md) | End-to-end 10-bit video and display: SweetVenus HEVC Main10 decode and S6E3HC2 10-bpc DSC | DSP-10/antigravity | tier 3 of 4 | 4/5 (end-to-end 10-bit HEVC Main10 hardware decode into VIG0 P010 HDR scanout + audit/bring-up of true 10-bpc DSC panel output) / 4/5 | heavy (RAM boots, live Venus Main10 decode tests, `vtdecode` / `avplay` / VideoToolbox 10-bit tests, DPU/DSI DSC register checks) | light (optional visual check of 10-bit gradient / HDR video banding & highlights) | DSP-09 (merged `0ddcacd4`, `rdsp09a`) |
