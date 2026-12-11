@@ -408,12 +408,12 @@ note = "vmd disabled 2026-10-29; job restored into /System/Library/xpc/launchd.p
 
 [[file]]
 path = "/System/Library/xpc/launchd.plist"
-source = "state/files/kmv03/launchd.plist"
-sha256 = "0dbf61856bfa62ce3c0990ed0632e64981f9d03d93104d9b0ce447bb431c9871"
+source = "state/files/dsp16/launchd.plist"
+sha256 = "06d0a24873f9fcb058f1f40d6c2ebd639dd2da24181119ae842a72cf89255818"
 mode = "644"
 owner = "0:0"
 restart = "reboot"
-note = "Apple's launchd.plist (binary) + the org.iosonpixel jobs, com.apple.biometrickitd.mesa (Touch ID, 2026-11-18) and com.redfin.sweetfpcd (phone/fpc, ws-fpcd-d); made by tools/launchd-add-job.py from the phone copy (state/files/tid-i/launchd.plist-phone-1bca506365); 2026-11-19 + org.iosonpixel.sweetlocd; 2026-11-20 + org.iosonpixel.venusd; 2026-11-24 + com.apple.voicemail.vmd restored (9a22e4d834); 2026-11-24 + org.iosonpixel.sweetearly (phone/boot/org.iosonpixel.sweetearly.plist, root Nice -20); 2026-12-06 - org.iosonpixel.fstypeovr (KMV-07: the kernel reports the root as apfs from mountroot); 2026-12-06 - org.iosonpixel.{wland,btd,sweetlocd,sensdprobe,venusd} (KMV-08: each exited at boot since its work moved into the kernel; binaries kept as fallbacks); 2026-12-06 - CA_HEARTBEAT_RATE=90 from com.apple.backboardd.plist (DSP-08: QuartzCore reads AppleCLCD IOMFBDisplayRefresh.displayMinRefreshInterval natively; CA_FORCE_TIMER=1 kept for A11 ChipID VBL gate); 2026-12-09 - org.iosonpixel.fastrpcd (KMV-03: ADSP FastRPC apps_std VFS listener moved into XNU sweet_adsp.c under kern.sweet_fastrpc_kernel=1; binary kept as fallback)"
+note = "Apple's launchd.plist (binary) + the org.iosonpixel jobs, com.apple.biometrickitd.mesa (Touch ID, 2026-11-18) and com.redfin.sweetfpcd (phone/fpc, ws-fpcd-d); made by tools/launchd-add-job.py from the phone copy (state/files/tid-i/launchd.plist-phone-1bca506365); 2026-11-19 + org.iosonpixel.sweetlocd; 2026-11-20 + org.iosonpixel.venusd; 2026-11-24 + com.apple.voicemail.vmd restored (9a22e4d834); 2026-11-24 + org.iosonpixel.sweetearly (phone/boot/org.iosonpixel.sweetearly.plist, root Nice -20); 2026-12-06 - org.iosonpixel.fstypeovr (KMV-07: the kernel reports the root as apfs from mountroot); 2026-12-06 - org.iosonpixel.{wland,btd,sweetlocd,sensdprobe,venusd} (KMV-08: each exited at boot since its work moved into the kernel; binaries kept as fallbacks); 2026-12-06 - CA_HEARTBEAT_RATE=90 from com.apple.backboardd.plist (DSP-08: QuartzCore reads AppleCLCD IOMFBDisplayRefresh.displayMinRefreshInterval natively; CA_FORCE_TIMER=1 kept for A11 ChipID VBL gate); 2026-12-09 - org.iosonpixel.fastrpcd (KMV-03: ADSP FastRPC apps_std VFS listener moved into XNU sweet_adsp.c under kern.sweet_fastrpc_kernel=1; binary kept as fallback); 2026-12-11 - com.apple.fairplayd.H2 (DSP-16: main kernel has no FairPlayIOKit driver; leaving the job registered crash-looped every 10 s and queued MIG requests forever, deadlocking lockdownd -> accountsd -> Notes -> SpringBoard transactions and locationd -> Wikipedia)"
 
 [[file]]
 path = "/var/local/bin/a2s"
