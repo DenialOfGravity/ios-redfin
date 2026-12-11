@@ -15,13 +15,18 @@
 - Merging into main: the task's own agent merges `task/<ID>` into main once (1) its image booted `verified`, (2) a short
   smoke test passed (no panic or new CRASH lines for 10 min; display/touch, Wi-Fi, cellular and whatever the task
   touched still work), and (3) the owner's test passed where the task needs one (calls, headset, NFC tag). Record the
-  evidence with `pa checkpoint <ID> "merged: ..." --state done`. Pushing main to GitHub stays the owner's call.
+  evidence with `pa checkpoint <ID> "merged: task/<ID> (SHA) ..." --state done`. Both that and the `pre-merge-commit`
+  hook run `pa merge-check <ID>`: they refuse a task whose current `xnu/src` files never booted `verified`. Pushing main
+  to GitHub stays the owner's call: `pre-push` refuses agents (the owner confirms at a terminal). Never `--no-verify`.
 - Owner's working rules: alpha build on a spare phone, so fix forward (no simulated runs, no rollback rehearsals, stability
   checks of minutes, not 30-minute soaks). Never patch iOS apps or Apple binaries around a port bug: make the kernel and
   drivers behave like Apple's hardware. Keep alternative paths alive; prefer simpler, more flexible designs. Trigger
   wake/sleep/taps yourself (`pa wake/sleep/tap/swipe/key`); ask the owner only for what needs hands (calls, tags, cables).
   Reading unknown physical addresses through /dev/pmem resets the phone: don't probe them. No automatic return to
-  fastboot from the kernel (battery, thermal or anything else).
+  fastboot from the kernel (battery, thermal or anything else); the watchdog bite of a hung kernel is the exception.
+- Risky experiments (system sleep modes, memory-map or reserved-region changes, boot-args): checkpoint first, run them
+  only while you can recover the phone, and switch them back off before your turn can end. A hung kernel bites into
+  fastboot in ~30 s: `pa status`, then `pa boot` the last verified image. Never leave the phone wedged for the owner.
 - Device bring-up uses temporary `fastboot boot` images. The boot slot holds an older iOS image the owner flashed as a
   fallback (`pa flashed` names it; the manifest records it as `[flashed]`, the image that should run as `[boot]`): flash a boot image only with the owner's explicit approval for that flash.
   Never flash ABL, XBL, TZ, modem or other firmware
@@ -66,6 +71,8 @@
 - `~/ios-redfin` always stays on `main`; `~/bin/pa`, `~/bin/ctx` and the MCP server run from it. Do task work in a
   worktree: `git worktree add ~/wt/<ID> -b task/<ID> main`.
 - `$PF` / `$P` (configured via `~/.config/ios-redfin/env`) holds data only: builds, logs, the state cache.
+- From Windows, run WSL commands as `wsl -e bash -lc '...'` or a script file (`wsl -e bash FILE`): plain `wsl bash -lc`
+  expands `$VARS` in the wrong shell, and PowerShell here-strings add CRLF and a BOM.
 
 ## Phone state (redfin): `state/redfin.toml` is the source of truth
 

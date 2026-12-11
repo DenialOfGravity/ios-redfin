@@ -68,6 +68,19 @@ LOCK_WAIT_PA_ACTIONS = {
 }
 LONG_PA_WAIT_S = 90  # pa_run waits this long for a long action, then hands back a job id
 JOB_WAIT_MAX_S = 90
+
+# HK-07: no call blocks past what its client waits for a reply. The claude.ai connector gives up after ~60 s: by
+# 2026-12-10, 20 of 617 Claude calls ran longer (pa boot 151 s, train boot 90 s, "sleep 50-95; check" polls) and
+# 9 came back as errors although the work finished here. Past the cap the work goes on as a job and the reply
+# carries its id. Gemini web waits longer and is short of calls per turn, so other clients keep 90 s.
+REPLY_CAP_S_DEFAULT = 90
+REPLY_CAP_S_SHORT = 45
+_SHORT_REPLY_CLIENTS_RE = re.compile(r"claude|anthropic", re.IGNORECASE)
+try:
+    REPLY_CAP_S_ENV = int(os.environ.get("REDFIN_MCP_REPLY_CAP_S", "0") or 0)  # > 0: one cap for every client
+except ValueError:
+    REPLY_CAP_S_ENV = 0
+_REPLY_DEADLINE: contextvars.ContextVar[float | None] = contextvars.ContextVar("redfin_reply_deadline", default=None)
 LOCK_WAIT_DEFAULT_TIMEOUT_S = 180  # survives queueing behind an in-progress ~120 s kernel train boot
 
 # fs_search over a whole root: skip the bulky data folders of the workspace (zips, images, firmware, builds).
@@ -128,6 +141,28 @@ provider = RedfinOAuthProvider(
 )
 
 job_manager = JobManager(config.JOBS_DIR)
+
+
+def _client_reply_cap_s() -> int:
+    """Seconds the calling client waits for one reply (HK-07)."""
+    if REPLY_CAP_S_ENV > 0:
+        return REPLY_CAP_S_ENV
+    try:
+        tok = get_access_token()
+        cl = provider.clients.get(tok.client_id) if tok and tok.client_id else None
+        name = (cl.client_name or "") if cl else ""
+    except Exception:
+        name = ""
+    return REPLY_CAP_S_SHORT if _SHORT_REPLY_CLIENTS_RE.search(name) else REPLY_CAP_S_DEFAULT
+
+
+def _reply_cap_s() -> int:
+    """What is left of this reply's time: the client's cap, less what a batch already used."""
+    cap = _client_reply_cap_s()
+    dl = _REPLY_DEADLINE.get()
+    if dl is not None:
+        cap = min(cap, int(dl - time.monotonic()))
+    return max(5, cap)
 
 mcp = MCPServer(
     name="redfin-mcp",
@@ -812,6 +847,60 @@ def _run_subprocess(
         return _cap_output(combined, label=label, full=full)
 
 
+def _run_capped(
+    cmd: list[str] | str,
+    *,
+    cwd: str,
+    timeout_s: int,
+    shell: bool = False,
+    env_extra: dict[str, str] | None = None,
+    label: str = "cmd",
+    full: bool = False,
+) -> str:
+    """_run_subprocess, but never blocks past the client's reply cap (HK-07). A command allowed to run longer
+    starts as a job bounded by timeout_s; if it is still going at the cap, the reply hands back the job id."""
+    cap = _reply_cap_s()
+    if timeout_s <= cap:
+        return _run_subprocess(cmd, cwd=cwd, timeout_s=timeout_s, shell=shell, env_extra=env_extra, label=label,
+                               full=full)
+    if shell:
+        job_cmd: list[str] | str = f"timeout -k 10 {int(timeout_s)} /bin/bash -c {shlex.quote(str(cmd))}"
+    else:
+        job_cmd = ["timeout", "-k", "10", str(int(timeout_s)), *cmd]
+    info = job_manager.start(job_cmd, cwd=cwd, shell=shell, label=label, env=env_extra or None)
+    jid = info["job_id"]
+    deadline = time.monotonic() + max(2, cap - 3)
+    st = job_manager.status(jid, tail_lines=0)
+    while st["status"] == "running" and time.monotonic() < deadline:
+        time.sleep(0.2)
+        st = job_manager.status(jid, tail_lines=0)
+    meta = _CALL_META.get()
+    if st["status"] == "running":
+        if meta is not None:
+            meta["exit"] = "job"
+        tail = job_manager.status(jid, tail_lines=15, delta=True).get("log_tail") or ""
+        tail = "\n".join(l for l in tail.splitlines() if not l.startswith("[redfin-mcp] started="))
+        head = (f"[still running after {cap} s, this client's reply limit; it goes on as {jid} for up to "
+                f"{timeout_s} s: job('status', '{jid}', wait_s={cap})]")
+        return _cap_output(f"{head}\n{tail}".rstrip(), label=label, full=full)
+    try:
+        text = Path(st["log_path"]).read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        text = ""
+    lines = text.splitlines()
+    if lines and lines[0].startswith("[redfin-mcp] started="):
+        lines = lines[1:]
+    rc = st["returncode"]
+    job_manager.forget(jid)  # finished inside the reply: no job left behind
+    if meta is not None:
+        meta["exit"] = "timeout" if rc in (124, 137) else rc
+    body = "\n".join(lines).rstrip("\n")
+    if rc in (124, 137):
+        return _cap_output(f"[timed out after {timeout_s}s]\n{body}".rstrip(), label=label, full=full)
+    parts = ([f"[exit {rc}]"] if rc else []) + ([body] if body else [])
+    return _cap_output("\n".join(parts) if parts else "(ok, exit 0)", label=label, full=full)
+
+
 def _load_image_contents(image_path: Path, meta: dict[str, Any]) -> list[TextContent | ImageContent]:
     if not image_path.is_file():
         raise FileNotFoundError(f"Image file not found: {image_path}")
@@ -1009,6 +1098,7 @@ def pa_run(
     Pass task='TASK' (or actor='TASK/agent') so concurrent MCP agents get distinct PA_ACTOR attribution.
     Long actions (build, cycle, session, trace, fpsbench, train enqueue/boot, test submit --wait, test wait >90s,
     run --class perf|reboot) wait up to 90 s via job_manager then return a job_id for job('status', job_id, wait_s=90).
+    No call waits past the client's reply limit (45 s for Claude, 90 s otherwise): a longer one comes back as a job id.
     Bounded `pa test wait JOB_ID SECS` (SECS <= 90) runs inline without double job-id indirection.
     Lock-taking commands default to 180 s timeout so they queue cleanly behind an in-progress train reboot."""
     eff_args, env_extra = _prepare_pa_call(args, task=task, actor=actor)
@@ -1019,11 +1109,11 @@ def pa_run(
         info, direct_out = _start_pa_job(eff_args, env_extra=env_extra or None)
         if info is None:
             return _cap_output(direct_out or "", label=f"pa-{eff_args[0]}", full=full)
-        return _job_report(info["job_id"], LONG_PA_WAIT_S, 0)
+        return _job_report(info["job_id"], min(LONG_PA_WAIT_S, _reply_cap_s() - 3), 0)
     _check_safe_pa_args(eff_args, allow_long=False)
     raw_timeout = timeout_s if timeout_s > 0 else _default_pa_timeout(eff_args)
     clamped_timeout = max(5, min(raw_timeout, 300))
-    return _run_subprocess(
+    return _run_capped(
         [config.PA_BIN, *eff_args],
         cwd=str(config.PF_ROOT),
         timeout_s=clamped_timeout,
@@ -1426,7 +1516,9 @@ def run_shell(
     background: bool = False,
     label: str = "",
 ) -> str:
-    """Run a bash command in root/subpath synchronously or as a background job."""
+    """Run a bash command in root/subpath synchronously or as a background job. A command still running at the
+    client's reply limit (45 s for Claude, 90 s otherwise) goes on as a job: the reply names it. Don't `sleep N`
+    to wait; job('status', job_id, wait_s=...) waits and reports in one call."""
     cwd_path = _resolve_safe_path(root, subpath)
     if not cwd_path.is_dir():
         raise NotADirectoryError(f"Working directory is not a directory: {subpath}")
@@ -1442,7 +1534,7 @@ def run_shell(
         return f"job_id={info['job_id']} pid={info['pid']} status={info['status']}\nlog={info['log_path']}"
 
     clamped_timeout = max(5, min(timeout_s, 300))
-    out = _run_subprocess(
+    out = _run_capped(
         command,
         cwd=str(cwd_path),
         timeout_s=clamped_timeout,
@@ -1518,7 +1610,7 @@ def job(
     limit: int = 20,
     delta: bool = True,
 ) -> str:
-    """Manage background jobs: action='list' | 'status' (prefer wait_s=90 instead of short polls; delta=True skips
+    """Manage background jobs: action='list' | 'status' (prefer one wait_s up to the reply limit, 45 s Claude / 90 s others, over short polls; delta=True skips
     unchanged log tails while running; tail_lines=0 uses 15 while running / 40 when finished) | 'kill'."""
     if action == "list":
         jobs = job_manager.list_jobs(limit=limit)
@@ -1540,7 +1632,7 @@ def job(
 
 
 def _job_report(job_id: str, wait_s: int, tail_lines: int, *, delta: bool = True) -> str:
-    wait_clamped = max(0, min(wait_s, JOB_WAIT_MAX_S))
+    wait_clamped = max(0, min(wait_s, JOB_WAIT_MAX_S, _reply_cap_s() - 3))
     deadline = time.monotonic() + wait_clamped
     info = job_manager.status(job_id, tail_lines=0)
     while wait_clamped > 0 and info["status"] == "running" and time.monotonic() < deadline:
@@ -1557,7 +1649,7 @@ def _job_report(job_id: str, wait_s: int, tail_lines: int, *, delta: bool = True
         f"log={info['log_path']}"
     )
     if info["status"] == "running":
-        header += f"\nstill running: job('status', '{info['job_id']}', wait_s=90)"
+        header += f"\nstill running: job('status', '{info['job_id']}', wait_s={_client_reply_cap_s()})"
     if info.get("log_unchanged"):
         return f"{header}\n(no new log output since last check)"
     tail = (info.get("log_tail") or "").rstrip("\n")
@@ -1606,7 +1698,32 @@ def _run_batch(
 
     sections: list[str] = []
     n = len(calls)
+    # HK-07: the whole batch is one reply; each call gets what is left of the client's reply limit.
+    deadline = time.monotonic() + _client_reply_cap_s()
+    dl_token = _REPLY_DEADLINE.set(deadline)
+    try:
+        return _run_batch_calls(calls, allowed_tools, label=label, stop_on_error=stop_on_error, n=n,
+                                sections=sections, deadline=deadline)
+    finally:
+        _REPLY_DEADLINE.reset(dl_token)
+
+
+def _run_batch_calls(
+    calls: list[dict[str, Any]],
+    allowed_tools: dict[str, Any],
+    *,
+    label: str,
+    stop_on_error: bool,
+    n: int,
+    sections: list[str],
+    deadline: float,
+) -> str:
+    slack = min(8.0, (deadline - time.monotonic()) * 0.2)  # leave room to send the reply
     for idx, item in enumerate(calls, start=1):
+        if deadline - time.monotonic() < slack:
+            left = ", ".join(str(c.get("tool", "?")) if isinstance(c, dict) else "?" for c in calls[idx - 1:])
+            sections.append(f"[{label}: not run, this reply's time is used up: calls {idx}..{n} ({left}); send them again]")
+            break
         if not isinstance(item, dict):
             msg = f"=== [{idx}/{n}] ERROR: call entry must be a dict ==="
             sections.append(msg)

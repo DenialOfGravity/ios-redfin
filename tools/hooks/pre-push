@@ -1,7 +1,8 @@
 #!/bin/bash
-# pre-push guard (2026-11-30, INT-01; extended 2026-12-04 & 2026-12-08):
+# pre-push guard (2026-11-30, INT-01; extended 2026-12-04, 2026-12-08 & 2026-12-11 HK-07):
 # Keeps private camera overlays, private FairPlay/AppleID/SweetStore code, Apple launchd.plist /
-# staged PF state/files binaries, secrets/PII, and archive/private refs off GitHub.
+# staged PF state/files binaries, secrets/PII, and archive/private refs off GitHub, and asks the
+# owner to confirm every push (agents are refused).
 # Installed for every checkout by `git config core.hooksPath tools/hooks` (see tools/hooks/README.md).
 set -u
 remote=${1:-origin}
@@ -54,4 +55,25 @@ if [ $bad != 0 ]; then
 	echo "pre-push: nothing was pushed. Private camera/store work lives in \$PF/private/{camera,store}; Apple launchd.plist and staged binaries live in \$PF/state/files/ (tools/hooks/README.md)."
 	exit 1
 fi
-exit 0
+
+# Owner gate (HK-07): pushing to GitHub is the owner's call (AGENTS.md). Agents run git with stderr on a
+# pipe, so they are refused; the owner at a terminal confirms. REDFIN_OWNER_PUSH=1 is the owner's approval
+# for one push from a client without a terminal (or an agent told to push by the owner in so many words).
+if [ "${REDFIN_OWNER_PUSH:-}" = 1 ]; then
+	exit 0
+fi
+if [ -t 2 ] && { exec 3</dev/tty; } 2>/dev/null; then
+	printf 'pre-push: push to %s now? Pushing is the owner'"'"'s call. Type yes to push: ' "$remote" >&2
+	ans=
+	read -r -t 300 ans <&3 || true
+	exec 3<&-
+	if [ "$ans" = yes ]; then
+		exit 0
+	fi
+	echo "pre-push: not confirmed; nothing was pushed." >&2
+	exit 1
+fi
+echo "pre-push: REFUSED: pushing to $remote is the owner's call (AGENTS.md); nothing was pushed." >&2
+echo "  Agents: leave the commits local and tell the owner they are ready to push." >&2
+echo "  Owner: push from a terminal (you will be asked to confirm), or set REDFIN_OWNER_PUSH=1 for this push." >&2
+exit 1

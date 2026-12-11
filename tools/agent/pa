@@ -39,7 +39,10 @@
 #   pa tasks [--all]          every task: state, owner, last activity, uncommitted files; STALE = doing but 2 h quiet
 #   pa newtask ID TITLE       a new tasks/ID.md from the template (state todo), committed to main
 #   pa checkpoint ID TEXT [--state todo|doing|blocked|paused|done]   a dated line in tasks/ID.md, committed to main;
-#                             at every milestone (and WIP commits on task/ID), so a dead session loses little
+#                             at every milestone (and WIP commits on task/ID), so a dead session loses little;
+#                             "merged: task/ID (SHA) ..." --state done runs merge-check first (--owner-approved WHY)
+#   pa merge-check ID [--ref REF]   merge rule (1): an image with the task's current xnu/src files booted verified
+#                             (tools/hooks/pre-merge-commit runs it on git merge task/ID into main)
 #   pa learn TOPIC TEXT --evidence E [--status observed|inferred|guess]   a hint for later sessions in
 #                             docs/learnings/TOPIC.md (main); --confirm N / --contradict N WHY on someone else's
 #   pa learnings [TOPIC] [--grep RE]   read them: hints, not facts (flags: confirmed, CONTRADICTED, other kernel)
@@ -938,7 +941,7 @@ case $act in
 	overlay) PHONE_AGENT_INSIDE=1 PF="$P" REPO="$REPO" python3 -I "$T/state.py" overlay "$@";;
 	train) PF="$P" P="$P" REPO="$REPO" python3 -I "$T/train.py" "$@";;
 	test) PF="$P" P="$P" REPO="$REPO" python3 -I "$T/testrunner.py" "$@";;
-	tasks|newtask|checkpoint|learn|learnings) P="$P" python3 -I "$T/track.py" "$act" "$@";;
+	tasks|newtask|checkpoint|merge-check|learn|learnings) P="$P" python3 -I "$T/track.py" "$act" "$@";;
 	q) queue "$@";;
 	sh) [ $# -gt 0 ] || { echo "pa sh CMD"; exit 2; }; ssh_to "$(pick_host)" "$*";;
 	put) pa_put "$@";;

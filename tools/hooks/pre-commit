@@ -1,0 +1,5 @@
+#!/bin/bash
+# pre-commit (HK-07): a merge finished with git commit after conflicts gets the pre-merge-commit check.
+GIT_DIR=$(git rev-parse --git-dir) || exit 0
+[ -f "$GIT_DIR/MERGE_HEAD" ] || exit 0
+exec "$(dirname "$0")/pre-merge-commit"

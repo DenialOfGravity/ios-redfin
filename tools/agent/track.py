@@ -11,6 +11,10 @@ a time (flock), each its own commit touching only that file. Code changes stay o
                                                  blocked|paused|done); run it at each milestone, not only at the end
   track.py resume ID                             what a session needs to pick ID up: last checkpoints, worktree status,
                                                  the task's journal lines (pa start ID --resume calls this)
+  track.py merge-check ID [--ref REF]            merge rule (1): if the task changed xnu/src, an image built with the
+                                                 task's kernel files as they are at REF (default task/ID) booted
+                                                 `verified`. tools/hooks/pre-merge-commit and `checkpoint ... merged
+                                                 --state done` run it; exit 1 with the reason when it fails
   track.py learn TOPIC TEXT... --evidence E [--status observed|inferred|guess]
   track.py learn TOPIC --confirm N | --contradict N WHY...
   track.py learnings [TOPIC] [--grep RE]         topics with counts, or one topic newest first, flagged by age/kernel
@@ -178,10 +182,104 @@ def cmd_tasks(a):
               'you; then: pa start ID --resume')
 
 
+# ---------------------------------------------------------------- merge gate (HK-07)
+# AGENTS.md merge rule (1): merge task/<ID> only once its image booted `verified`. PWR-09 was merged at e2af32e5
+# (2026-12-10) although only c97533d9 (rtr-0057) had booted; e2af32e5 changed xnu/src again and never ran.
+
+def git_rc(*args, cwd=None):
+    r = subprocess.run(['git', '-C', cwd or REPO, *args], capture_output=True, text=True)
+    return r.returncode, r.stdout.strip()
+
+
+def task_kernel_files(tid, ref):
+    """xnu/src files changed by the task's own commits (subject 'ID: ...') reachable from ref."""
+    rc, out = git_rc('log', '--format=%H', '-E', f'--grep=^{re.escape(tid)}[:( ]', ref, '--', 'xnu/src')
+    if rc != 0:
+        return None
+    files = set()
+    for c in out.split():
+        _, f = git_rc('diff-tree', '--no-commit-id', '--name-only', '-r', c, '--', 'xnu/src')
+        files.update(x for x in f.splitlines() if x)
+    return sorted(files)
+
+
+def verified_images():
+    """[(image, source sha, when)] for every image the journal saw boot `verified`, newest first."""
+    seen = {}
+    for jp in sorted(glob.glob(os.path.join(PF, 'logs', 'journal*.jsonl'))):
+        with open(jp, errors='replace') as f:
+            for ln in f:
+                if '"boot-seen"' not in ln or ' verified' not in ln:
+                    continue
+                try:
+                    r = json.loads(ln)
+                except ValueError:
+                    continue
+                m = re.match(r'(\S+) verified\b', r.get('detail') or '')
+                if m:
+                    seen[m.group(1)] = r.get('ts', '')
+    out = []
+    for img, ts in sorted(seen.items(), key=lambda kv: kv[1], reverse=True):
+        src = ''
+        try:
+            m = re.search(r'^\s*(?:build\s+)?source\s+([0-9a-f]{7,40})\b', open(os.path.join(PF, img, 'README.txt')).read(), re.M)
+            src = m.group(1) if m else ''
+        except OSError:
+            pass
+        if not src:
+            try:
+                src = json.load(open(os.path.join(PF, img, 'TRAIN-MANIFEST.json'))).get('train_sha', '')
+            except (OSError, ValueError):
+                pass
+        if src:
+            out.append((img, src, ts))
+    return out
+
+
+def merge_check(tid, ref=None):
+    """(ok, message) for merge rule (1)."""
+    ref = ref or f'task/{tid}'
+    rc, sha = git_rc('rev-parse', '--verify', '--quiet', f'{ref}^{{commit}}')
+    if rc != 0:
+        return False, f'merge-check {tid}: {ref} is not a commit here (pass --ref SHA)'
+    files = task_kernel_files(tid, sha)
+    if files is None:
+        return False, f'merge-check {tid}: git log failed for {ref}'
+    if not files:
+        return True, f'merge-check {tid}: no xnu/src commits of its own at {sha[:8]}; rule (1) is the boot of whatever it changed'
+    imgs = verified_images()
+    for img, src, ts in imgs:
+        if git_rc('cat-file', '-e', f'{src}^{{commit}}')[0] != 0:
+            continue
+        if subprocess.run(['git', '-C', REPO, 'diff', '--quiet', src, sha, '--', *files]).returncode == 0:
+            return True, (f'merge-check {tid}: ok: {img} (built from {src[:8]}) booted verified {ts.replace("T", " ")[:16]} '
+                          f'with the kernel files of {sha[:8]} ({len(files)} files)')
+    return False, (f'merge-check {tid}: REFUSED: no verified boot of the task\'s kernel files as they are at {sha[:8]} '
+                   f'({len(files)} files under xnu/src; checked {len(imgs)} verified images). AGENTS.md merge rule (1): '
+                   f'boot the current task/{tid} (pa train enqueue {tid} + pa train boot, or pa test submit), see it '
+                   f'verified, run the smoke test, then merge.')
+
+
+def cmd_merge_check(a):
+    ok, msg = merge_check(a.id, a.ref)
+    print(msg)
+    sys.exit(0 if ok else 1)
+
+
 def cmd_checkpoint(a):
     check_no_secrets(' '.join(a.text), f'tasks/{a.id}.md')
     p = task_file(a.id)
-    line = f"- {stamp()} {actor()} [{running()}]: {' '.join(a.text)}\n"
+    text = ' '.join(a.text)
+    if a.state == 'done' and re.match(r'\s*merged\b', text, re.I):
+        m = re.search(r'task/' + re.escape(a.id) + r'\s*\(([0-9a-f]{7,40})\)', text)
+        ref = f'task/{a.id}' if git_rc('rev-parse', '--verify', '--quiet', f'task/{a.id}')[0] == 0 else (m.group(1) if m else None)
+        ok, msg = merge_check(a.id, ref) if ref else (False, f'merge-check {a.id}: name the merged commit as '
+                                                             f'"task/{a.id} (SHA)" in the text')
+        if not ok and not a.owner_approved:
+            sys.exit(msg + '\ncheckpoint NOT written. If the owner approved this merge anyway: --owner-approved "WHO: WHY"')
+        if not ok:
+            text += f' [merge gate overridden: {a.owner_approved}]'
+    line = f"- {stamp()} {actor()} [{running()}]: {text}\n"
 
     def write():
         s = open(p).read()
@@ -195,7 +293,7 @@ def cmd_checkpoint(a):
         if a.state:
             write_index()
 
-    commit_to_main(p, f'{a.id}: checkpoint{" (" + a.state + ")" if a.state else ""}: {" ".join(a.text)[:60]}', write,
+    commit_to_main(p, f'{a.id}: checkpoint{" (" + a.state + ")" if a.state else ""}: {text[:60]}', write,
                    also=(INDEX,) if a.state else ())
     print(f'checkpoint in tasks/{a.id}.md (committed to main){"; state " + a.state if a.state else ""}')
 
@@ -427,7 +525,10 @@ def main():
     sp = ap.add_subparsers(dest='cmd', required=True)
     p = sp.add_parser('tasks'); p.add_argument('--all', action='store_true'); p.set_defaults(f=cmd_tasks)
     p = sp.add_parser('checkpoint'); p.add_argument('id'); p.add_argument('text', nargs='+')
-    p.add_argument('--state', choices=STATES); p.set_defaults(f=cmd_checkpoint)
+    p.add_argument('--state', choices=STATES)
+    p.add_argument('--owner-approved', metavar='WHO: WHY', help='record a merge the merge gate refused, approved by the owner')
+    p.set_defaults(f=cmd_checkpoint)
+    p = sp.add_parser('merge-check'); p.add_argument('id'); p.add_argument('--ref'); p.set_defaults(f=cmd_merge_check)
     p = sp.add_parser('resume'); p.add_argument('id'); p.set_defaults(f=cmd_resume)
     p = sp.add_parser('newtask'); p.add_argument('id'); p.add_argument('title', nargs='+'); p.set_defaults(f=cmd_newtask)
     p = sp.add_parser('index'); p.set_defaults(f=cmd_index)
