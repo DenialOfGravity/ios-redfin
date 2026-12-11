@@ -22,7 +22,7 @@ The task file is the truth. Live view with activity and STALE flags: `pa tasks` 
 | [TEL-06b](TEL-06b.md) | Bluetooth HFP call audio | unassigned | tier 4 of 4 | 3/5 / 5/5 | heavy | Several calls with a BT headset. | TEL-06a |
 | [TEL-10](TEL-10.md) | VoLTE / Wi-Fi calling research | TEL-10/pi | tier 4 of 4 | 2/5 / 5/5 | none | no | nothing |
 
-## todo (12)
+## todo (11)
 
 | Task | Title | Owner | Priority | Value / complexity | Phone | Owner needed | Depends on |
 |---|---|---|---|---|---|---|---|
@@ -37,9 +37,8 @@ The task file is the truth. Live view with activity and STALE flags: `pa tasks` 
 | [TEL-07](TEL-07.md) | MMS send and receive | unassigned | tier 3 of 4 | 3/5 / 3/5 | heavy | Owner sends an MMS to the port and receives one (SFR data cap: tiny images). | nothing |
 | [TEL-08](TEL-08.md) | Personal Hotspot | unassigned | tier 3 of 4 | 3/5 / 4/5 | heavy | Owner connects a second device to the hotspot. | NET-02 (helps) |
 | [NET-06](NET-06.md) | Research & design: native Bluetooth host transport (Skywalk and stock BlueTool) | NET-06/pi | tier 4 of 4 | 2/5 (eliminates the last 2 Bluetooth userland plist overrides: custom bluetool stub and BT_HCI_TRANSPORT env var) / 4/5 | none for Phase 1 (desk research); light for Phase 2 if Go | no | NET-04 (validate current kernel BT bridge first) |
-| [HK-08](HK-08.md) | pa boot says where the phone is when it cannot boot; phone-agent.sh finds pf-env.sh when sourced via bash -c | unassigned | - | ?/5 / ?/5 | none / light / heavy | no | nothing |
 
-## done (118)
+## done (119)
 
 | Task | Title | Owner | Priority | Value / complexity | Phone | Owner needed | Depends on |
 |---|---|---|---|---|---|---|---|
@@ -81,6 +80,7 @@ The task file is the truth. Live view with activity and STALE flags: `pa tasks` 
 | [HK-04](HK-04.md) | Manifest: [boot] (baseline) and [flashed] (boot slot) as separate sections | HK-04/claude | tier 2 of 4 | 3/5 / 2/5 | light (state diff reads) | no | nothing |
 | [HK-05](HK-05.md) | Multi-agent phone CI/CD pipeline (resource locks, overlays, kernel trains, test runner) | HK-05/antigravity | tier 2 of 4 | 5/5 / 4/5 | light (validation of overlays, train boots, and fast verify after host unit tests pass) | yes (spec review before implementation; `build-apt` / `ccache` install once; final review before merge to `main`) | nothing |
 | [HK-06](HK-06.md) | Full HK-05 multi-agent support in redfin-mcp and sticky kernel-train co-residency | HK-06/antigravity | tier 2 of 4 | 4/5 / 2/5 | none (host MCP E2E + unit tests) | no (launch `Launch-Redfin-MCP.cmd` when ready) | HK-05 |
+| [HK-08](HK-08.md) | pa boot says where the phone is when it cannot boot; phone-agent.sh finds pf-env.sh when sourced via bash -c | unassigned | tier 2 of 4 | 2/5 / 1/5 | light (one refused pa boot while iOS runs) | no | nothing |
 | [KMV-01](KMV-01.md) | Move venusd into a kernel video driver | antigravity | tier 2 of 4 | 4/5 / 4/5 | heavy | no | nothing |
 | [KMV-07](KMV-07.md) | Native APFS f_fstypename override in kernel (retire fstypeovr and FPAPFS.dylib) | unassigned | tier 2 of 4 | 3/5 (removes a boot-time launchd daemon + fileproviderd restart race in a few lines of XNU) / 1/5 | light (one RAM boot + Files app / Storage smoke check) | no (owner OK only when retiring files from the phone manifest) | nothing |
 | [KMV-08](KMV-08.md) | Bake remaining boot sysctls into kernel defaults and prune retired launchd jobs | unassigned | tier 2 of 4 | 4/5 (eliminates boot-time sysctl race against CommCenter/mediaserverd/GPU + removes 5 dead launchd jobs & leftover shims) / 1/5 | light (one RAM boot + `state diff` + 10-min smoke check) | yes (owner OK before retiring files from the phone manifest) | nothing |
