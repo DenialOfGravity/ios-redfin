@@ -890,9 +890,7 @@ extern bool sweet_gic_is_wlan_intid(uint32_t intid);
 extern bool sweet_keys_power_pressed_nosleep(void);
 extern void sweet_keys_mark_wake_pending(void);
 extern bool sweet_ipcc_pending_nosleep(void);
-extern uint32_t sweet_wdt_suspend(void);
-extern void sweet_wdt_resume(uint32_t saved_en);
-extern void sweet_wdt_pet_nosleep(void);
+extern bool sweet_wdt_pet_nosleep(void);
 extern int sweet_rpmh_sw_syssleep_flush(void);
 extern void sweet_pm_notify_syssleep_changed(void);
 extern uint32_t sweet_vtimer_intid;
@@ -914,6 +912,7 @@ static uint64_t syssleep_w_pwr, syssleep_w_alm, syssleep_w_ipcc, syssleep_w_usb,
 static uint64_t syssleep_psci_aoss, syssleep_psci_cl, syssleep_wfi_iters, syssleep_psci_denied, syssleep_psci_err;
 static uint64_t syssleep_psci_skip;        /* PWR-11: PSCI skipped, non-wake interrupt pending -> WFI */
 static uint32_t syssleep_last_nonwake;     /* PWR-11: INTID of the last pending non-wake interrupt */
+static uint64_t syssleep_wdt_off;          /* PWR-13: sleep-loop pets that found the watchdog disabled */
 static int syssleep_last_psci_err;
 static uint64_t syssleep_cpu_off_err, syssleep_cpu_on_err, syssleep_aff_to, syssleep_rpmh_flushes;
 
@@ -1102,7 +1101,7 @@ sweet_syssleep_stats(char *buf, size_t len)
 	    "mode=%d wake=%#x poll=%dms sleeps=%llu total_ms=%llu last_ms=%llu last_wake=%s intid=%u | "
 	    "wakes pwr=%llu alm=%llu ipcc=%llu usb=%llu wlan=%llu oth=%llu | "
 	    "psci aoss=%llu cl=%llu wfi=%llu den=%llu err=%llu(%d) | "
-	    "cpu off_e=%llu on_e=%llu aff_to=%llu | rpmh_fl=%llu alm_s=%llu | skip=%llu nwk=%u",
+	    "cpu off_e=%llu on_e=%llu aff_to=%llu | rpmh_fl=%llu alm_s=%llu | skip=%llu nwk=%u | wdt_off=%llu",
 	    sweet_syssleep_mode_get(), sweet_syssleep_wake_mask, sweet_syssleep_poll_ms,
 	    syssleep_cnt, syssleep_total_ms, syssleep_last_ms,
 	    sweet_wake_name(syssleep_last_wake), syssleep_last_intid,
@@ -1110,7 +1109,7 @@ sweet_syssleep_stats(char *buf, size_t len)
 	    syssleep_psci_aoss, syssleep_psci_cl, syssleep_wfi_iters, syssleep_psci_denied,
 	    syssleep_psci_err, syssleep_last_psci_err,
 	    syssleep_cpu_off_err, syssleep_cpu_on_err, syssleep_aff_to,
-	    syssleep_rpmh_flushes, alm_s, syssleep_psci_skip, syssleep_last_nonwake);
+	    syssleep_rpmh_flushes, alm_s, syssleep_psci_skip, syssleep_last_nonwake, syssleep_wdt_off);
 }
 
 /* Called on secondary CPUs (1..7) from SweetCPU::quiesceCPU() with DAIF masked. */
@@ -1201,17 +1200,15 @@ sweet_boot_cpu_sleep(void)
 	cdp->cpu_sleep_token = ARM_CPU_ON_SLEEP_PATH;
 
 	uint64_t sleep_start_hw = ml_get_hwclock();
-	int wdt_poll_ms = sweet_syssleep_poll_ms;
-	bool wdt_paused = (wdt_poll_ms <= 0 || wdt_poll_ms > 5000);
-	uint32_t saved_wdt_en = 0;
-	if (wdt_paused) {
-		saved_wdt_en = sweet_wdt_suspend();
-	} else {
-		sweet_wdt_pet_nosleep();
-	}
+	/*
+	 * PWR-13: the APSS watchdog stays armed through system sleep. The loop below wakes at least every
+	 * wdt_pet_interval and pets it, so a hang anywhere in the sleep path bites and resets the phone into
+	 * fastboot, where `pa boot` recovers it. (PWR-09's Mode 2 reset_vector hang on rtr-0057 sat for 7 h
+	 * with the watchdog paused.)
+	 */
+	bool wdt_armed = sweet_wdt_pet_nosleep();
 	uint64_t wdt_pet_interval = 0;
 	nanoseconds_to_absolutetime(4ULL * NSEC_PER_SEC, &wdt_pet_interval);
-	uint64_t last_wdt_pet_hw = sleep_start_hw;
 
 	/* Stop per-CPU idle broadcast timer and clear stale idle deadlines. */
 	if (sweet_bc) {
@@ -1284,9 +1281,8 @@ sweet_boot_cpu_sleep(void)
 	unsigned psci_empty_streak = 0;
 	while (wake_reason == SWEET_WAKE_NONE) {
 		uint64_t now_hw = ml_get_hwclock();
-		if (!wdt_paused && (now_hw - last_wdt_pet_hw) >= wdt_pet_interval) {
-			sweet_wdt_pet_nosleep();
-			last_wdt_pet_hw = now_hw;
+		if (!sweet_wdt_pet_nosleep() && wdt_armed) {
+			syssleep_wdt_off++;
 		}
 
 		/* Check alarm before sleeping again. */
@@ -1316,6 +1312,10 @@ sweet_boot_cpu_sleep(void)
 			if (delta_ticks == 0 || rem < delta_ticks) {
 				delta_ticks = rem;
 			}
+		}
+		/* PWR-13: never sleep past the watchdog pet interval (also with poll 0 or no power-key wake). */
+		if (wdt_armed && (delta_ticks == 0 || delta_ticks > wdt_pet_interval)) {
+			delta_ticks = wdt_pet_interval;
 		}
 
 		/*
@@ -1470,11 +1470,7 @@ sweet_boot_cpu_sleep(void)
 	}
 
 	sweet_gic_syssleep_exit();
-	if (wdt_paused) {
-		sweet_wdt_resume(saved_wdt_en);
-	} else {
-		sweet_wdt_pet_nosleep();
-	}
+	sweet_wdt_pet_nosleep();
 
 	/* Return through XNU's standard S2R warm-wake path (updates timebase, GIC, timers, slave_main). */
 	arm_init_cpu(cdp);
