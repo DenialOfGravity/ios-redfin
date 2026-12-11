@@ -22,6 +22,7 @@
 #include <vm/vm_kern.h>
 #include <pexpert/pexpert.h>
 #include <kern/locks.h>
+#include <kern/kalloc.h>
 #include <sys/kpi_mbuf.h>
 #include <sys/kpi_socket.h>
 #include <sys/sockio.h>
@@ -2330,6 +2331,214 @@ ud_touch_cmd(const char *cmd)
 	printf("SWEET CMD: swipe %d,%d -> %d,%d in %d steps\n", x1, y1, x2, y2, steps);
 }
 
+/*
+ * GPU-28: touch replay. Plays a recorded touch stream (the TOUCH samples of a sweettrace / pa session, or the klog
+ * "SWEET HID: touch" lines) through sweet_hid_touch with its own timing, from a kernel thread that sleeps to each
+ * sample's absolute deadline, so a benchmark repeats exactly what the owner did and no UDP or host jitter reaches it:
+ *   replay begin N                           room for N samples (the old ones freed), N <= UD_RP_MAX
+ *   replay add IDX T F D X Y [T F D X Y ..]  samples IDX, IDX+1, ..: T us after the start, F finger 0..9, D 1 down 0 up,
+ *                                            X Y panel pixels. Idempotent: a resend of the same IDX overwrites it
+ *   replay go [DELAY_MS]                     play once every sample is in, starting DELAY_MS (default 500) from now
+ *   replay stop                              stop now; fingers still down are lifted where they were
+ *   replay status
+ * Log: "SWEET REPLAY: start N samples T0 ABS SPAN us" (ABS = mach absolute time of T 0, the trace/klog clock) and
+ * "SWEET REPLAY: done|stopped K/N late p50/p99/max US" (how late each sample went out against its deadline).
+ */
+extern kern_return_t kernel_thread_start_priority(thread_continue_t continuation, void *parameter,
+    integer_t priority, thread_t *new_thread);
+
+#define UD_RP_MAX       262144u         /* ~24 min of one finger at 180 Hz */
+#define UD_RP_LATE_BINS 512u            /* 50 us bins up to 25.6 ms; the last one: later */
+struct ud_rs {
+	uint32_t t;                     /* us after T 0 */
+	uint16_t x, y;
+	uint8_t  f, d;
+};
+static struct ud_rs *ud_rp;
+static uint8_t *ud_rp_got;
+static uint32_t ud_rp_n, ud_rp_have, ud_rp_pos;
+static uint32_t ud_rp_busy, ud_rp_stop;
+static uint64_t ud_rp_t0;
+static int ud_rp_chan;
+static uint32_t ud_rp_late[UD_RP_LATE_BINS];
+
+static bool
+ud_rp_more(const char **p)
+{
+	while (**p == ' ') {
+		(*p)++;
+	}
+	return **p >= '0' && **p <= '9';
+}
+
+static void
+ud_rp_free(void)
+{
+	if (ud_rp != NULL) {
+		kfree_data(ud_rp, (vm_size_t)ud_rp_n * sizeof(*ud_rp));
+		kfree_data(ud_rp_got, ud_rp_n);
+	}
+	ud_rp = NULL;
+	ud_rp_got = NULL;
+	ud_rp_n = ud_rp_have = ud_rp_pos = 0;
+}
+
+static uint32_t
+ud_rp_late_q(uint32_t k, uint32_t q)    /* the q-th percentile of the late histogram, us */
+{
+	uint32_t need = (uint32_t)(((uint64_t)k * q + 99) / 100), sum = 0;
+	for (uint32_t b = 0; b < UD_RP_LATE_BINS; b++) {
+		sum += ud_rp_late[b];
+		if (sum >= need && need > 0) {
+			return (b + 1) * 50;
+		}
+	}
+	return 0;
+}
+
+static void
+ud_rp_thread(void *arg __unused, wait_result_t wr __unused)
+{
+	bool down[10] = { false };
+	uint16_t lx[10] = { 0 }, ly[10] = { 0 };
+	uint64_t late_max = 0;
+	uint32_t i;
+
+	bzero(ud_rp_late, sizeof(ud_rp_late));
+	for (i = 0; i < ud_rp_n && !__atomic_load_n(&ud_rp_stop, __ATOMIC_ACQUIRE); i++) {
+		const struct ud_rs *s = &ud_rp[i];
+		uint64_t off, dl, now, late_ns;
+		nanoseconds_to_absolutetime((uint64_t)s->t * NSEC_PER_USEC, &off);
+		dl = ud_rp_t0 + off;
+		while ((now = mach_absolute_time()) < dl && !__atomic_load_n(&ud_rp_stop, __ATOMIC_ACQUIRE)) {
+			if (assert_wait_deadline_with_leeway(&ud_rp_chan, THREAD_UNINT, TIMEOUT_URGENCY_SYS_CRITICAL,
+			    dl, 0) == THREAD_WAITING) {
+				thread_block(THREAD_CONTINUE_NULL);
+			}
+		}
+		if (__atomic_load_n(&ud_rp_stop, __ATOMIC_ACQUIRE)) {
+			break;
+		}
+		absolutetime_to_nanoseconds(now > dl ? now - dl : 0, &late_ns);
+		late_max = late_ns > late_max ? late_ns : late_max;
+		uint64_t bin = late_ns / (50 * NSEC_PER_USEC);
+		ud_rp_late[bin < UD_RP_LATE_BINS ? bin : UD_RP_LATE_BINS - 1]++;
+		sweet_hid_touch(s->f, s->d, s->x, s->y);
+		down[s->f] = s->d != 0;
+		lx[s->f] = s->x;
+		ly[s->f] = s->y;
+		__atomic_store_n(&ud_rp_pos, i + 1, __ATOMIC_RELEASE);
+	}
+	for (int f = 0; f < 10; f++) {
+		if (down[f]) {
+			sweet_hid_touch(f, 0, lx[f], ly[f]);
+		}
+	}
+	printf("SWEET REPLAY: %s %u/%u late p50/p99/max %u/%u/%llu us\n", i < ud_rp_n ? "stopped" : "done", i, ud_rp_n,
+	    ud_rp_late_q(i, 50), ud_rp_late_q(i, 99), late_max / NSEC_PER_USEC);
+	__atomic_store_n(&ud_rp_busy, 0u, __ATOMIC_RELEASE);
+	thread_terminate(current_thread());
+}
+
+static void
+ud_replay_cmd(const char *a)
+{
+	const char *p = a;
+	if (strncmp(a, "status", 6) == 0) {
+		printf("SWEET CMD: replay status n %u have %u busy %u pos %u\n", ud_rp_n, ud_rp_have,
+		    __atomic_load_n(&ud_rp_busy, __ATOMIC_ACQUIRE), __atomic_load_n(&ud_rp_pos, __ATOMIC_ACQUIRE));
+		return;
+	}
+	if (strncmp(a, "stop", 4) == 0) {
+		__atomic_store_n(&ud_rp_stop, 1u, __ATOMIC_RELEASE);
+		thread_wakeup(&ud_rp_chan);
+		printf("SWEET CMD: replay stop requested (busy %u)\n", __atomic_load_n(&ud_rp_busy, __ATOMIC_ACQUIRE));
+		return;
+	}
+	if (__atomic_load_n(&ud_rp_busy, __ATOMIC_ACQUIRE)) {
+		printf("SWEET CMD: replay busy (pos %u/%u): replay stop first\n", ud_rp_pos, ud_rp_n);
+		return;
+	}
+	if (strncmp(a, "begin ", 6) == 0) {
+		p = a + 6;
+		uint32_t n = (uint32_t)ud_num(&p);
+		ud_rp_free();
+		if (n == 0 || n > UD_RP_MAX) {
+			printf("SWEET CMD: replay begin: N 1..%u\n", UD_RP_MAX);
+			return;
+		}
+		ud_rp = kalloc_data((vm_size_t)n * sizeof(*ud_rp), Z_WAITOK | Z_ZERO);
+		ud_rp_got = kalloc_data(n, Z_WAITOK | Z_ZERO);
+		if (ud_rp == NULL || ud_rp_got == NULL) {
+			if (ud_rp != NULL) {
+				kfree_data(ud_rp, (vm_size_t)n * sizeof(*ud_rp));
+			}
+			if (ud_rp_got != NULL) {
+				kfree_data(ud_rp_got, n);
+			}
+			ud_rp = NULL;
+			ud_rp_got = NULL;
+			printf("SWEET CMD: replay begin %u: no memory\n", n);
+			return;
+		}
+		ud_rp_n = n;
+		printf("SWEET CMD: replay begin %u ok\n", n);
+		return;
+	}
+	if (strncmp(a, "add ", 4) == 0) {
+		p = a + 4;
+		uint32_t idx = (uint32_t)ud_num(&p), i = idx, bad = 0;
+		while (ud_rp_more(&p)) {
+			uint32_t t = (uint32_t)ud_num(&p);
+			int f = ud_num(&p), d = ud_num(&p), x = ud_num(&p), y = ud_num(&p);
+			if (ud_rp == NULL || i >= ud_rp_n || f > 9 || d > 1 || x > 0xffff || y > 0xffff) {
+				bad++;
+				i++;
+				continue;
+			}
+			ud_rp[i] = (struct ud_rs){ .t = t, .x = (uint16_t)x, .y = (uint16_t)y, .f = (uint8_t)f, .d = (uint8_t)d };
+			if (!ud_rp_got[i]) {
+				ud_rp_got[i] = 1;
+				ud_rp_have++;
+			}
+			i++;
+		}
+		printf("SWEET CMD: replay add %u..%u %s have %u/%u\n", idx, i, bad ? "BAD" : "ok", ud_rp_have, ud_rp_n);
+		return;
+	}
+	if (strncmp(a, "go", 2) == 0) {
+		p = a + 2;
+		uint32_t delay = ud_rp_more(&p) ? (uint32_t)ud_num(&p) : 500;
+		if (ud_rp == NULL || ud_rp_have != ud_rp_n) {
+			printf("SWEET CMD: replay go: have %u/%u samples\n", ud_rp_have, ud_rp_n);
+			return;
+		}
+		for (uint32_t i = 1; i < ud_rp_n; i++) {
+			if (ud_rp[i].t < ud_rp[i - 1].t) {
+				printf("SWEET CMD: replay go: sample %u goes back in time\n", i);
+				return;
+			}
+		}
+		thread_t th = THREAD_NULL;
+		uint64_t off;
+		nanoseconds_to_absolutetime((uint64_t)(delay > 10000 ? 10000 : delay) * NSEC_PER_MSEC, &off);
+		ud_rp_t0 = mach_absolute_time() + off;
+		ud_rp_pos = 0;
+		__atomic_store_n(&ud_rp_stop, 0u, __ATOMIC_RELEASE);
+		__atomic_store_n(&ud_rp_busy, 1u, __ATOMIC_RELEASE);
+		/* 92: the touchscreen thread's priority (sweet_sects.c), so samples go out as a real finger's would */
+		if (kernel_thread_start_priority(ud_rp_thread, NULL, 92, &th) != KERN_SUCCESS) {
+			__atomic_store_n(&ud_rp_busy, 0u, __ATOMIC_RELEASE);
+			printf("SWEET CMD: replay go: no thread\n");
+			return;
+		}
+		thread_deallocate(th);
+		printf("SWEET REPLAY: start %u samples T0 %llu SPAN %u us\n", ud_rp_n, ud_rp_t0, ud_rp[ud_rp_n - 1].t);
+		return;
+	}
+	printf("SWEET CMD: replay begin N | add IDX T F D X Y .. | go [DELAY_MS] | stop | status\n");
+}
+
 static void
 ud_cmd_thread(void *arg __unused, wait_result_t wr __unused)
 {
@@ -2408,6 +2617,14 @@ ud_cmd_thread(void *arg __unused, wait_result_t wr __unused)
 		}
 		if (strncmp(cmd, "tap ", 4) == 0 || strncmp(cmd, "swipe ", 6) == 0) {
 			ud_touch_cmd(cmd);
+			continue;
+		}
+		if (strncmp(cmd, "replay ", 7) == 0) {       /* GPU-28 */
+			size_t l = strlen(cmd);
+			while (l > 0 && (cmd[l - 1] == '\n' || cmd[l - 1] == '\r')) {
+				cmd[--l] = 0;
+			}
+			ud_replay_cmd(cmd + 7);
 			continue;
 		}
 		if (strncmp(cmd, "rtc", 3) == 0) {
