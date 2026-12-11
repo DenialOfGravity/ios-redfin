@@ -1,0 +1,47 @@
+#!/bin/bash
+# pre-merge-commit (HK-07, 2026-12-11): AGENTS.md merge rule (1) for `git merge task/<ID>` into main.
+# Refuses the merge commit when the task changed xnu/src and no image built with the task's kernel files
+# as they are now has booted `verified` (tools/agent/track.py merge-check). pre-commit runs this too, for a
+# merge finished with `git commit` after conflicts. Fast-forward merges run neither; `pa checkpoint ID
+# "merged: ..." --state done` runs the same check. Bypass (--no-verify) only with the owner's approval.
+set -u
+[ "$(git symbolic-ref --quiet --short HEAD 2>/dev/null)" = main ] || exit 0
+GIT_DIR=$(git rev-parse --git-dir) || exit 0
+REPO_ROOT=$(git rev-parse --show-toplevel)
+
+# What is being merged: MERGE_HEAD once git wrote it (git commit after conflicts), else the arguments
+# of the running `git merge` (GIT_REFLOG_ACTION="merge ARGS").
+heads=()
+if [ -f "$GIT_DIR/MERGE_HEAD" ]; then
+	while read -r h; do [ -n "$h" ] && heads+=("$h"); done < "$GIT_DIR/MERGE_HEAD"
+else
+	case ${GIT_REFLOG_ACTION:-} in
+		"merge "*)
+			skip=0
+			for a in ${GIT_REFLOG_ACTION#merge }; do
+				if [ $skip = 1 ]; then skip=0; continue; fi
+				case $a in
+					-m|-F|-s|-X|--strategy|--strategy-option|--file|--message|--cleanup|--into-name) skip=1;;
+					-*) ;;
+					*) heads+=("$a");;
+				esac
+			done;;
+	esac
+fi
+
+rc=0
+for h in ${heads[@]+"${heads[@]}"}; do
+	sha=$(git rev-parse --verify --quiet "$h^{commit}") || continue
+	ids=()
+	case $h in task/*) ids+=("${h#task/}");; esac
+	for b in $(git branch --points-at "$sha" --format='%(refname:short)' --list 'task/*'); do ids+=("${b#task/}"); done
+	for id in $(printf '%s\n' ${ids[@]+"${ids[@]}"} | sort -u); do
+		if ! REPO_MAIN="$REPO_ROOT" python3 -I "$REPO_ROOT/tools/agent/track.py" merge-check "$id" --ref "$sha" >&2; then
+			rc=1
+		fi
+	done
+done
+if [ $rc != 0 ]; then
+	echo "pre-merge-commit: merge refused (AGENTS.md merge rule). Nothing was committed; 'git merge --abort' cleans up." >&2
+fi
+exit $rc
