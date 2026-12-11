@@ -302,3 +302,4 @@ so for the GPU (cosmetic). L4 prints "gold 0 prime 0" for the lowest row (1 kHz 
 ## Result log
 - 2026-12-11 23:48 GPU-30/gemini-neon [rgpu28c (5C8336AD)]: built xnu task/GPU-30 (a7b0c3bb): 5-level thermal stepping + scoped backboardd UBWC>=500x500 + HM_SPEC_ASYNC=1; booting rgpu30a
 - 2026-12-12 00:08 GPU-30/claude [rgpu30a (FEDA2604)]: handover from gemini-neon (quota): results re-checked and recorded; rgpu30a (a7b0c3bb) verified, up 20+ min, 0 panics. task/GPU-30 NOT merged: waiting on owner decisions (UBWC>=500 keep, HM_SPEC_ASYNC left-out draws on rgpu28c, 360 pt re-run, thermal table, merge)
+- 2026-12-12 00:25 GPU-30/claude [rgpu30a (FEDA2604)]: owner: keep UBWC>=500x500, 375 pt locked in. Thermal L0-4 verified live (caps hold, auto back to sensors). HM_SPEC_ASYNC=1 has a 5 s render-thread wait bug (never dispatches the compile); not fixed, still live in the GPU-30 overlay
