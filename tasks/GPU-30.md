@@ -260,7 +260,7 @@ L4 100/90 C). Image `rgpu30a` (kern.uuid `FEDA2604`) booted `verified` 12-11 23:
 
 ### Not done
 
-Part 1 (tooling, `#9` stall, `NTKFaceSnapshotService`), `UbwcRules` 16x16 default fix in `texture.hpp`, `mosaic.sh`
+Part 1 (tooling, `#9` stall, `NTKFaceSnapshotService`), `UbwcRules` 16x16 default (stale premise: the default is 512x512 since `58c1ecfb`; only a log label in `plugin.py:579` says 16x16, moved to GPU-32), `mosaic.sh`
 16/16 (run_mosaic2.sh exists, no result recorded), 3x interleaved A/Bs, App Library/folder/landscape shots, `360 pt` A/B, levels 2-4 live test.
 
 ### Owner decisions (2026-12-12)

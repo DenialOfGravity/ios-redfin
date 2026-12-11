@@ -47,6 +47,10 @@ visible cold-cache freezes without a visible missing layer.
    at the normal rate (SWEET GPU 5 s lines).
 3. Visual check of the same screens for a missing layer while a compile runs (`HM_UBWC_DISPLAY=0` for readable shots).
 4. Compare cold-cache freeze lengths A/B (`HM_SPEC_ASYNC=0` vs `1`); decide whether to promote.
+5. Same file, same build: `plugin.py:579` prints `HM_UBWC_MIN=unset(16x16)` when the key is unset, but the core's
+   default is `512x512` (`texture.hpp:57`, restored by `58c1ecfb` on 2026-11-26 after `1fc19288` lowered it to 16x16;
+   `hm-env.default` sets 512x512 too). Make the label say `unset(512x512)`. GPU-30's brief called this a live 16x16
+   default: it is only this stale log text.
 
 ## Done when
 
