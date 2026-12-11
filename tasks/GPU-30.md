@@ -234,8 +234,8 @@ L4 100/90 C). Image `rgpu30a` (kern.uuid `FEDA2604`) booted `verified` 12-11 23:
 
 - `HM_SPEC_ASYNC=1` on rgpu28c: `backboardd` stopped waiting on `hmv7` specialisation, **but the same draw
   (`fixed_vert_lph_gen+fixed_frag_lph_cpf`) was "left out" every ~6 s, alternating "being compiled (HM_SPEC_ASYNC)"
-  and "failed or is not done in 5 s"** (up to 16 per backboardd start, through 23:44). On rgpu30a: 0 left-out draws and
-  0 `backboardd` waited-for specialisations over 20 min (warm shader cache). The cause of the repeated "failed or not
+  and "failed or is not done in 5 s"** (up to 16 per backboardd start, through 23:44). On rgpu30a: no `backboardd` left-out lines,
+  but its HakiosMetal log stops at 23:51:08 (see the bug analysis below: not evidence). The cause of the repeated "failed or not
   done" is open; it was not checked visually.
 - `close2` `71.9 -> 89.5%` (`gpu30_375_u500` vs `gpu30_base`) is one run each; not attributable to SPEC_ASYNC alone.
 - `360 pt` vs `375 pt` is **not a valid A/B**: in `gpu30_360_u500` the `cc` phase caught 2 frames (the CC swipe
@@ -262,6 +262,42 @@ L4 100/90 C). Image `rgpu30a` (kern.uuid `FEDA2604`) booted `verified` 12-11 23:
 
 Part 1 (tooling, `#9` stall, `NTKFaceSnapshotService`), `UbwcRules` 16x16 default fix in `texture.hpp`, `mosaic.sh`
 16/16 (run_mosaic2.sh exists, no result recorded), 3x interleaved A/Bs, App Library/folder/landscape shots, `360 pt` A/B, levels 2-4 live test.
+
+### Owner decisions (2026-12-12)
+
+- Keep `backboardd:HM_UBWC_RT=1` with the `HM_UBWC_MIN=500x500` floor (and `HM_UBWC_ZERO=12288`).
+- **375 pt (`1125x2436`, DS0/DS1 downscale) is locked in** as the canvas: it keeps Apple's native scaling and
+  everything renders correctly. 360 pt is not to be re-proposed; the `gpu30_360_u500` numbers are void anyway.
+
+### HM_SPEC_ASYNC=1: a control-flow bug, not "clean" (2026-12-12, GPU-30/claude)
+
+`phone/hmetal/bench/plugin.py` (`hakiosProgramFor:`, the `HM_SPEC_ASYNC` edit near line 2332): for a new configuration
+of a program that must not draw unspecialised (`hm_v7_wait`: here `HM_DENY=A2Xghfc` on
+`fixed_vert_lph_gen+fixed_frag_lph_cpf`), the async branch sets `mine = NO; start = YES` and logs "being compiled", then
+falls into the old `if (wait && found == NULL && !mine)` block, which polls `_specialised` for 5 s (2500 x 2 ms) on the
+render thread and returns. The `if (start)` block that would `dispatch_async` the compile is below that `return`, so
+nothing is ever compiled: the asking thread blocks 5 s, logs "failed or is not done in 5 s", the key stays `NSNull`, and
+the draw is left out. Evidence (rgpu28c klog 12-11 23:33:55-23:34:36): the pair repeats every ~5.8 s and backboardd
+submitted 1-2 command buffers per 5 s (normally 60-300): the UI was frozen ~40 s. With `HM_SPEC_ASYNC=0` the same
+configurations specialise synchronously in 1-2 ms each from the stage cache (15 per backboardd start), so with a
+warm cache the synchronous path costs little. Correction to the results above: the "0 left-out on rgpu30a" is not
+evidence: backboardd's HakiosMetal lines in that klog stop at 23:51:08. Likely fix: `&& !start` on the old wait
+block's condition (then the draw is left out only until the queued compile lands). Not fixed yet.
+
+### Thermal levels, live test on rgpu30a (2026-12-12, `pa poke "w cap N"` + home-page swipes / 8x `dd`)
+
+| level | cap (silver/gold/prime MHz) | highest seen under load (silver/gold/prime) | `capped`/5 s |
+|---|---|---|---|
+| 0 (forced) | none | 1804 / 2208 / 2400 | 0 |
+| 1 | - / 2100 / 2200 | 1804 / 2092 / 2188 | 99-127 |
+| 2 | - / 1800 / 1800 | 1804 / 1728 / 1766 | 69-142 |
+| 3 | 1500 / 1200 / 1200 | 1363 / 1094 / 1094 | 112-188 |
+| 4 | 1000 / lowest / lowest | 902 / 652 / 806 | 141-326 |
+| auto | sensors (level 0 at 43-47 C) | 1804 / 1900+ / 1996+ | 0 |
+
+Every cap holds and `w cap auto` returns to the sensors. New L1 costs gold -5% / prime -9% (old L1: -22% / -26%).
+GPU caps are logged ("gpu 2", "gpu 1") but not applied (`sweettcap` bit 1 off, default), and the log line does not say
+so for the GPU (cosmetic). L4 prints "gold 0 prime 0" for the lowest row (1 kHz / 1000, cosmetic).
 
 ## Result log
 - 2026-12-11 23:48 GPU-30/gemini-neon [rgpu28c (5C8336AD)]: built xnu task/GPU-30 (a7b0c3bb): 5-level thermal stepping + scoped backboardd UBWC>=500x500 + HM_SPEC_ASYNC=1; booting rgpu30a
