@@ -289,6 +289,18 @@ static uint64_t sweet_vlock_drift_abs, sweet_vlock_drift_max;
  */
 extern "C" uint32_t sweet_vsyncphase, sweet_vsyncphase_grid;
 uint32_t sweet_vsyncphase = 7000, sweet_vsyncphase_grid;	/* default 5000 since 2026-11-05 (sweetvsyncphase=0 = off) */
+/*
+ * PWR-12: kern.sweet_vsync_cont MASK (default 1). The host time a vsync notification carries (a2) is read by CA as
+ * mach_continuous_time, the display's always-on clock, which it turns into its media time with the continuous-minus-
+ * absolute offset it samples at display wake. Until the first AP system sleep both clocks are equal; after one, a
+ * mach_absolute_time stamp put CA's frame clock behind by the time slept: every animation (rotation, app launch,
+ * keyboard) finished that much later and UIKit's final layout waited for it (stale, half-rotated frames until reboot).
+ *   bit 0  vsync notification host time as mach_continuous_time (0: mach_absolute_time, as before PWR-12)
+ *   bit 1  GetCurrentAbsoluteTime (selector 77) answers mach_continuous_time too (off by default)
+ * The pacing and statistics inside this driver stay on mach_absolute_time.
+ */
+extern "C" uint32_t sweet_vsync_cont;
+uint32_t sweet_vsync_cont = 1;
 /* 1060: RD kern.sweet_fb_frames (frames that reached the panel: statShown + 1044 scanout latches), kern.sweet_fb_hz */
 extern "C" uint64_t sweet_fb_frames;
 extern "C" uint32_t sweet_fb_hz;
@@ -510,6 +522,7 @@ public:
 	IOTimerEventSource *fPaceTimer;       /* mode 3: the notification at last + MIN */
 	bool          fPaceArmed;
 	uint64_t      fPaceLastAbs;           /* the last notification sent */
+	uint64_t      fVsyncContLogged;       /* PWR-12: the continuous - absolute offset last logged */
 	uint32_t      fPaceEarly, fPaceSkipped, fPaceGated, fPaceDog;
 	static void   paceFired(OSObject *owner, IOTimerEventSource *sender);
 	bool          paceGate(void);
@@ -2325,9 +2338,18 @@ AppleCLCD::sendVsync(uint64_t count, uint64_t now)
 	if (sweet_vsyncphase != 0 && fPhasePeriodAbs != 0) {
 		period = fPhasePeriodAbs;       /* 1049: the grid the ticks are on */
 	}
+	uint64_t host = (sweet_vsync_cont & 1) ? absolutetime_to_continuoustime(now) : now;     /* PWR-12 */
+	if (__improbable(host - now != fVsyncContLogged)) {
+		/* PWR-12: once per change of the offset (each AP system sleep): proof of what CA gets */
+		uint64_t ns = 0;
+		absolutetime_to_nanoseconds(host - now, &ns);
+		fVsyncContLogged = host - now;
+		IOLog("SWEET FB: vsync host time %s: +%llu ms over mach_absolute_time (time slept, kern.sweet_vsync_cont %u)\n",
+		    (sweet_vsync_cont & 1) ? "continuous" : "absolute", ns / NSEC_PER_MSEC, sweet_vsync_cont);
+	}
 	uint64_t values[6] = {
 		(uint32_t)count, (uint32_t)(count >> 32),
-		(uint32_t)now, (uint32_t)(now >> 32),
+		(uint32_t)host, (uint32_t)(host >> 32),
 		(uint32_t)period, (uint32_t)(period >> 32),
 	};
 
@@ -11524,7 +11546,7 @@ IOMobileFramebufferUserClient::externalMethod(uint32_t selector, IOExternalMetho
 	case kSweetFBGetCurrentAbsoluteTime:
 		/* 0943 (sweetfbx & 1): was 0 through the default case */
 		if (sweet_fbx & SWEET_FBX_MODES) {
-			out[0] = mach_absolute_time();
+			out[0] = (sweet_vsync_cont & 2) ? mach_continuous_time() : mach_absolute_time();     /* PWR-12 */
 			outCount = 1;
 		}
 		break;
