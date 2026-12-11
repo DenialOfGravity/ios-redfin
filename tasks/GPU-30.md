@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| State | doing |
+| State | paused |
 | Owner | GPU-30/gemini-neon |
 | Branch | `task/GPU-30` (worktree `~/wt/GPU-30`) |
 | Priority | tier 2 of 4 |
@@ -265,3 +265,4 @@ Part 1 (tooling, `#9` stall, `NTKFaceSnapshotService`), `UbwcRules` 16x16 defaul
 
 ## Result log
 - 2026-12-11 23:48 GPU-30/gemini-neon [rgpu28c (5C8336AD)]: built xnu task/GPU-30 (a7b0c3bb): 5-level thermal stepping + scoped backboardd UBWC>=500x500 + HM_SPEC_ASYNC=1; booting rgpu30a
+- 2026-12-12 00:08 GPU-30/claude [rgpu30a (FEDA2604)]: handover from gemini-neon (quota): results re-checked and recorded; rgpu30a (a7b0c3bb) verified, up 20+ min, 0 panics. task/GPU-30 NOT merged: waiting on owner decisions (UBWC>=500 keep, HM_SPEC_ASYNC left-out draws on rgpu28c, 360 pt re-run, thermal table, merge)
