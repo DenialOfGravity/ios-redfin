@@ -153,6 +153,9 @@ def extract(a):
     cold = [n for t, n in execs if n in apps]
     warm = sorted(apps - set(cold))
     w(f'# launch_order {" ".join(cold) or "-"}\n# kill {" ".join(sorted(set(cold))) or "-"}\n')
+    for t, n in execs:
+        if n in apps:
+            w(f'# launch {round((t - org) * 1e6)} {n}\n')
     w(f'# warm {" ".join(warm) or "-"}\n')
     for x in warm:
         if x not in BUNDLE:
@@ -228,6 +231,9 @@ def load(path):
                 gest.append(dict(n=int(n), t_us=int(t), dur_ms=int(dur), app=app, kind=kind))
             elif k == 'rebuilt':
                 hdr.setdefault('rebuilt', []).append(v)
+            elif k == 'launch':
+                t, n = v.split()
+                hdr.setdefault('launches', []).append((int(t) / 1e6, n))
             else:
                 hdr[k] = v
             continue

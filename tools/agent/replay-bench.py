@@ -17,9 +17,12 @@ Per run (RUN = LABEL-HHMMSS):
      gestures, and a ring dump at least every 15 s (the ring holds 2048 frames, ~23 s at 90 Hz) in the idle gaps;
   4. after the replay: a last dump, the ring back to its value, "fpsbench-end RUN", the klog cut to the run
      (logs/replay-bench/RUN/klog.txt), bench-pace.py -> one row per phase in logs/replay-pace.tsv;
-  5. fidelity: the apps the run cold-launched (klog "exec NAME") against the session's launch order, and the replay's
-     own timing ("late p50/p99/max": how late the kernel put samples out). A run whose launches differ went somewhere
-     else (a tap missed): it is marked DIVERGED in logs/replay-bench.tsv and should not be compared.
+  5. fidelity: each app launch of the session (klog "exec NAME") matched in the run, in order, within 1.5 s of its
+     time, and the replay's own timing ("late p50/p99/max": how late the kernel put samples out). At the first launch
+     that does not happen (or an app launching when none is due) the run went somewhere else: a "SWEET PHASE: diverged"
+     mark goes into the run's klog copy at the start of the segment before it, so the phases up to there still count
+     and the rest is pooled apart as phase 'diverged' (logs/replay-bench.tsv: fidelity ok | diverged@Ns). Things the
+     session's phone state decided (an alert answered then, an app's network content) are where replays fork.
   --trace: also a full sweettrace of the run (one file, no chunk gaps) -> session-analyse.py + frame-causes.py in the
      run folder (heavy: ~17 MB/s on the phone, ~3 GB for 3 min; for diagnosis, not for A/B numbers).
 Compare variants: bench-pace.py --summary logs/replay-pace.tsv LABEL_A LABEL_B (counts pooled over the runs; run each
@@ -163,6 +166,41 @@ def dump_times(rows, span_us):
     return out
 
 
+KLOG_HZ = 19.2e6            # klog [s] = mach absolute / 19.2 MHz (the replay's T0 is mach absolute)
+LAUNCH_TOL_S = 1.5
+
+
+def fidelity(h, klog):
+    """('ok' | 'diverged', cut s from T0 or None, launches seen): each launch of the session matched in order within
+    LAUNCH_TOL_S of its time; the first one missing (or an app of the session launched when none was due) makes the
+    run diverge from the start of the segment before it: the earlier phases still count, the rest is 'diverged'"""
+    m = re.search(r'SWEET REPLAY: start \d+ samples T0 (\d+)', klog)
+    if not m:
+        return 'no-start', None, []
+    t0 = int(m.group(1)) / KLOG_HZ
+    names = {n for _, n in h.get('launches', [])} | {x for x in h.get('warm', '-').split() if x != '-'}
+    got = [(float(mm.group(1)) - t0, mm.group(2)) for mm in
+           re.finditer(r'^\[\s*([\d.]+)\]\s*exec (\S+)\s*$', klog, re.M) if mm.group(2) in names]
+    got = [g for g in got if g[0] > -1]
+    exp = sorted(h.get('launches', []))
+    used, fail = set(), None
+    for t, n in exp:
+        i = next((i for i, (gt, gn) in enumerate(got) if i not in used and gn == n and abs(gt - t) <= LAUNCH_TOL_S),
+                 None)
+        if i is None:
+            fail = t
+            break
+        used.add(i)
+    extra = [gt for i, (gt, gn) in enumerate(got) if i not in used and (fail is None or gt < fail)]
+    if extra:
+        fail = min(extra + ([fail] if fail is not None else []))
+    seen = [f'{gn}@{gt:.1f}' for gt, gn in got]
+    if fail is None:
+        return 'ok', None, seen
+    prev = max([t for t, n in exp if t < fail - 0.001], default=0.0)
+    return 'diverged', max(0.0, prev - 0.5), seen, t0
+
+
 def klog_cut(kl_path, pos0, run):
     with open(kl_path, 'rb') as f:
         f.seek(pos0)
@@ -239,13 +277,16 @@ def run_once(a, label):
     klog = klog_cut(kl.path, pos0, run)
     kpath = os.path.join(rdir, 'klog.txt')
     open(kpath, 'w').write(klog)
-    # 5. fidelity
-    want = [x for x in h.get('launch_order', '-').split() if x != '-']
-    names = set(want) | {x for x in h.get('warm', '-').split() if x != '-'}
-    got = [mm.group(1) for mm in re.finditer(r'\]\s*exec (\S+)\s*$', klog, re.M) if mm.group(1) in names]
+    # 5. fidelity: up to where the run did what the session did; the rest becomes phase 'diverged'
+    fr = fidelity(h, klog)
+    fid, cut, got = fr[0], fr[1], fr[2]
     late = re.search(r'late p50/p99/max (\d+)/(\d+)/(\d+) us', done or '')
-    fid = 'ok' if got == want else 'DIVERGED'
     log(f'replay: {(done or "no done line").strip()}')
+    if cut is not None:
+        fid = f'diverged@{cut:.1f}s'
+        with open(kpath, 'a') as f:      # bench-pace: the last mark at or before a frame names its phase
+            f.write(f'\n[{fr[3] + cut:12.3f}] SWEET PHASE: diverged\n')
+    want = [f'{n}@{t:.1f}' for t, n in sorted(h.get('launches', []))]
     log(f'launches: {fid} (want {want}, got {got})')
     # 4. pacing
     out = subprocess.run([sys.executable, '-I', os.path.join(HERE, 'bench-pace.py'), kpath, run, '--tsv',
@@ -291,8 +332,9 @@ def main():
         if r:
             res.append(r)
     ok = [r for r, f in res if f == 'ok']
-    log(f'{len(res)} run(s), {len(ok)} faithful: {", ".join(r for r, f in res)}')
-    if ok:
+    log(f'{len(res)} run(s), {len(ok)} whole: {", ".join(f"{r} {f}" for r, f in res)} (a diverged run counts up to '
+        f'its cut; phase "diverged" is the rest)')
+    if res:
         out = subprocess.run([sys.executable, '-I', os.path.join(HERE, 'bench-pace.py'), '--summary',
                               os.path.join(P, 'logs', 'replay-pace.tsv'), a.label], capture_output=True, text=True)
         print(out.stdout + out.stderr)
