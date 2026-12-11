@@ -6,26 +6,100 @@
 | Owner | unassigned |
 | Branch | `task/GPU-31` (worktree `~/wt/GPU-31`) |
 | Priority | - |
-| Value / complexity | ?/5 / ?/5 |
-| Phone use | none / light / heavy |
+| Value / complexity | 4/5 / 4/5 |
+| Phone use | medium (replay-bench A/Bs, short HM_PERF traces, `hmbench`/`perfrun.sh`) |
 | Owner needed | no |
-| Depends on | nothing |
-| Related | - |
-| Kernel changes | commits on `task/GPU-31` in `xnu/src` |
+| Depends on | GPU-28 (merged: `replay-bench.py`, `touch-replay.py`, `frame-causes.py`, kernel `replay`), GPU-29 (analyses) |
+| Related | **GPU-30 (do not duplicate: UBWC blur RTs, HM_SPEC_ASYNC, 360 pt canvas, launch/thermal, replay-bench fixes)**, GPU-03, GPU-05, GPU-10, GPU-17 |
+| Kernel changes | possibly (`sweet_gpu.c` scanout gate / swap ring for Part 3); commits on `task/GPU-31` in `xnu/src` |
 
 ## Problem
 
-(what is wrong or missing, with the evidence)
+GPU-28 traced a 3-minute owner session (`$P/logs/sessions/gpu28-manual-1211-191732/`, HM_PERF on) and replayed it; GPU-29
+analyses it (`tasks/GPU-29.md`, `$P/logs/analyses/<agent>/`). GPU-30 takes the follow-ups that are switches or policy
+(compressed blur render targets, async CA specialisation, canvas size, launch placement, thermal hysteresis, bench fixes).
+This task takes what GPU-30 leaves open: making backboardd's composition itself cheaper in sysmem, and the tooling defects
+GPU-28 hit. Evidence (GPU-29 gemini section and GPU-28 data; re-check before relying on it):
+
+- **Frame cost tracks pass count and DRAM traffic.** Frames that slipped one vsync had a median of 18 encoders and 81.5 MB
+  DRAM rd+wr, against 8 encoders and 23.3 MB on on-time frames; 86 % of them split the 1125x2436 target into 3+
+  load/store passes (`$P/logs/analyses/gemini/trace_join_and_clients.txt`). Each full-screen load/store pass costs
+  ~1.6 ms (`gpu/c0NN.txt` in the session folder; GPU-28 `cb_split`: over-budget CBs 5.6 full-screen load passes = 9.2 ms
+  vs 2.6 = 4.2 ms).
+- **The blur downsample chain is memory-latency bound, not ALU bound.** 128-500 px multi-tap downsamples (`284x611`,
+  `285x613`, `144x308`, `130x278`, ...) run at 28-49 GB/s with ALU 1.7-2.3 % and TP L1 miss ~92 % (`gpu/c001.txt`,
+  `c011.txt`). GPU-30 changes the target format (UBWC); the sampling itself (taps, source layout, mip use, fetch order)
+  is not covered anywhere.
+- **Render-server CPU and GPU work run in series.** 29 % of slipped frames were "backboardd CPU + GPU together > 1 vsync"
+  (`frame-causes.py`), and backboardd waited on the 3-surface scanout gate 285 times (1.36 s total, p90 9.9 ms) in the
+  session (`SWT_GPU_GATE`, `kern.sweet_scangate_mode=3`).
+- **Tooling defects met during GPU-28 (not in GPU-30):** `pa session` always refuses "phone is busy" through `pa` (palock
+  perf class holds `/tmp/pa-phone.lock`, pa-session.sh flocks it again; workaround `--no-lock`); `pa train boot` fails for
+  every agent since HK-07 (train.py publishes `refs/trains/*` with `git push` into the local repo; the pre-push owner
+  gate refuses it; workaround `pa cycle`); `pa build` started from a one-shot `wsl -e bash -lc` dies with an empty log
+  (`lb_bg` setsid/nohup); the phone's sweettrace is v1, so `pa session` records in chunks with 0.35-0.47 s gaps and a
+  per-chunk exec storm (`docs/learnings/tools.md`).
 
 ## Goal
 
+Lower backboardd's GPU and CPU time per composited frame in sysmem, measured on the owner's replayed session, without
+visual change; and remove the four tooling defects so recording, building and booting work for every agent.
+
 ## Steps
 
-1. 
+### Part 1: blur downsample efficiency (host first, then phone)
+
+1. Identify the CA blur passes in the trace: encoder label hashes (`#5624f77f` and others have no decoded `HM_LABEL`:
+   record a short trace right after a render restart so `HM_LABEL` events are captured), pass sizes, their pipelines and
+   shaders (`HM_COMPILE_LOG`, the `.metallib` / CA pipeline names in klog), and what they sample (source texture size,
+   format, tiling, mip level, filter, tap count, fetch pattern).
+2. Microbenchmark one downsample pass in isolation (`hmbench` / `perfrun.sh` with the counters: TP L1 miss, UCHE reads):
+   linear vs tiled vs UBWC source, tap count, bilinear-folded taps, mip-based reduction, a compute version. Pixel-exact or
+   within CA's tolerance (`mosaic.sh`).
+3. If a variant is clearly cheaper, implement it in HakiosMetal behind an `HM_*` switch, A/B with `replay-bench.py`
+   (render restart before each variant; GPU-30 Part 2's UBWC result may change the baseline: coordinate).
+
+### Part 2: fewer / cheaper full-screen passes
+
+4. From a traced replay, list the encoder sequence of the heaviest command-buffer shapes (`hm-passes.py --cbs N`) and
+   classify each full-screen pass boundary: required by a dependency (a blur reading the target) or not (back-to-back
+   encoders on the same attachments with no read in between).
+5. For boundaries without a dependency, prototype merging the encoders (one tile/sysmem pass, no store/load between) or
+   skipping the load when the first draw covers the target (sysmem analogue of GPU-03's cover detection). Check the
+   Metal semantics that make a merge legal (store/load actions, attachments, barriers). A/B with replay-bench.
+
+### Part 3: CPU/GPU overlap in the render server
+
+6. From the session trace (host only first): for frames classified "CPU + GPU serial", does backboardd's display thread
+   wait for its previous frame's GPU completion (SwapWait, fence waits, scanout gate) before encoding the next? Use
+   `frame-causes.py`, `l9-fence-wait.py`, Perfetto (`perfetto/c0NN.json`).
+7. If the 3-surface swap ring is the limit, test a deeper ring / scanout gate mode (`kern.sweet_scangate_mode`,
+   `sweet_gpu.c`) on a RAM-booted kernel; measure latency (touch -> frame) as well as on-time %.
+
+### Part 4: tooling debt from GPU-28 (small, do early; separate commits)
+
+8. `pa-session.sh`: skip its own flock when the parent palock already holds the phone lock (`PA_LOCK_HELD` / `PA_INNER_LOCKED`).
+9. `train.py publish_train_ref`: publish `refs/trains/rtr-NNNN` with `git update-ref` (local ref, no push), or have the
+   pre-push hook allow a push whose remote is the repository itself; verify `pa train boot` end to end.
+10. `phone-agent.sh lb_bg`: make detached builds survive the end of a one-shot `wsl -e bash -lc` (or document and fail
+    loudly); verify with `pa build xnu main`.
+11. Build and install sweettrace v2 (`-s` rotation, `phone/tools/sweettrace.c`) through the state manifest so `pa
+    session` records without gaps; check `sweettrace -V`.
 
 ## Done when
 
+- Parts 1-3: each idea measured with replay-bench A/Bs (render restart before every variant; repeat only when close),
+  winners promoted with their switch defaulting on in the same merge, losers recorded with numbers; no visual change
+  (`mosaic.sh`, screenshots where readable).
+- Part 4: the four defects fixed and verified (`pa session` without `--no-lock`, `pa train boot`, `pa build` from WSL,
+  gapless `pa session`).
+- Kernel changes, if any: booted `verified`, 10-minute smoke test, merged.
+
 ## Stop and report if
+
+- A pass merge or load skip changes pixels in any CA material (blur, vibrancy, Control Center, folders).
+- A deeper swap ring raises touch -> first-frame latency.
+- The work turns out to need patching Apple binaries rather than the driver or kernel.
 
 ## Result log
 
