@@ -46,3 +46,7 @@ Evidence: clang -target arm64-apple-macos14.0 -mcpu=cortex-a55+crypto -dM -E: __
 ### L11 · 2026-12-10 02:29 · SYS-11/pi · rtr-0025 (6606E940) · observed
 xnu-clang-ccache must bypass ccache for .s/.S files: Darwin clang treats lowercase .s as assembler-with-cpp, whereas ccache treats .s as plain assembler and ignores -D macro changes, serving stale cached .o files
 Evidence: SYS-11 2026-12-10: first build with -D__ARM_ARCH_8_2__=1 served cached cswitch.o (0 UAO) and machine_routines_asm.o (ldaxr/stxr instead of casa); rebuilding with PA_CCACHE=0 emitted 6 UAO ops and casa in _hw_lck_ticket_reserve_orig_allow_invalid
+
+### L12 · 2026-12-11 14:21 · PWR-13/claude · rtr-0060 (A58D607E) · observed
+From Windows, plain `wsl bash -lc STRING` hands STRING to the default shell first, so $VARS assigned inside it arrive empty (wsl joins its arguments); `wsl -e bash -lc STRING`, a script file (wsl -e bash FILE) or a heredoc into `wsl -e bash -s` keep them.
+Evidence: 2026-12-11 HK-07: wsl bash -lc \x27x=1; echo [$x]\x27 printed [], wsl -e bash -lc printed [1]; an earlier pa checkpoint text lost its $(git rev-parse) sha the same way
