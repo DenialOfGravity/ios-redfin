@@ -73,46 +73,21 @@ flame_wdt_thread(void *arg)
 
 static volatile uint32_t *sweet_wdt_va;
 
-/* PWR-09: pause APSS WDT across system sleep (as Linux qcom-wdt.c) and restore+pet on wake. */
-extern "C" uint32_t sweet_wdt_suspend(void);
-extern "C" uint32_t
-sweet_wdt_suspend(void)
-{
-	volatile uint32_t *wdt = sweet_wdt_va;
-	if (wdt == NULL) {
-		return 0;
-	}
-	uint32_t en = wdt[FLAME_WDT_EN / 4];
-	if (en & 1u) {
-		wdt[FLAME_WDT_RST / 4] = 1;
-		wdt[FLAME_WDT_EN / 4] = 0;
-		__asm__ volatile ("dsb sy" ::: "memory");
-	}
-	return en;
-}
-
-extern "C" void sweet_wdt_resume(uint32_t saved_en);
-extern "C" void
-sweet_wdt_resume(uint32_t saved_en)
-{
-	volatile uint32_t *wdt = sweet_wdt_va;
-	if (wdt == NULL || !(saved_en & 1u)) {
-		return;
-	}
-	wdt[FLAME_WDT_RST / 4] = 1;
-	wdt[FLAME_WDT_EN / 4] = saved_en;
-	__asm__ volatile ("dsb sy" ::: "memory");
-}
-
-extern "C" void sweet_wdt_pet_nosleep(void);
-extern "C" void
+/*
+ * PWR-13: pet the APSS watchdog from the system-sleep loop (no locks, no blocking). Returns whether it is
+ * armed; the sleep loop keeps it armed and wakes within its pet interval (osfmk/arm64/cpu.c).
+ */
+extern "C" bool sweet_wdt_pet_nosleep(void);
+extern "C" bool
 sweet_wdt_pet_nosleep(void)
 {
 	volatile uint32_t *wdt = sweet_wdt_va;
-	if (wdt != NULL) {
-		wdt[FLAME_WDT_RST / 4] = 1;
-		__asm__ volatile ("dsb sy" ::: "memory");
+	if (wdt == NULL) {
+		return false;
 	}
+	wdt[FLAME_WDT_RST / 4] = 1;
+	__asm__ volatile ("dsb sy" ::: "memory");
+	return (wdt[FLAME_WDT_EN / 4] & 1u) != 0;
 }
 
 static void
