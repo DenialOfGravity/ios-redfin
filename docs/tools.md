@@ -134,6 +134,7 @@ Output over CTX_MAX (200) lines is cut; the full text goes to logs/ctx-out/ (pat
 | `fb-shot.py` | fb-shot.py RAW PNG [STEP]: panel-buffer dump (/dev/pmem 0xa0000000, 1088x2340 BGRA, stride 4352; same layout as |
 | `fbref/` | files: ccopen.feat, old-page1-widgets.feat, page1.feat, page2.feat, settings-a.feat, settings-tap.feat, settings.feat |
 | `fps-parse.py` | fps-parse.py KLOG RUN [TSV [key=value ...]]: one row from the lines between 'fpsbench-start RUN' and |
+| `frame-causes.py` | frame-causes.py DIR: why frames slipped (>= 2 vsyncs) during gesture animations (GPU-28). |
 | `frames-export.py` | frames-export.py OUT.json LABEL=REPORT [LABEL=REPORT ...] |
 | `gpu-owners.py` | Per-phase, per-process GPU busy from a klog (SWEET PHASE + SWEET GPU: 5s lines). hm-vs-turnip 2026-11-15. |
 | `hfsgrow-backup.sh` | 2026-10-28: raw backup of the iOS root (first 16 GiB of userdata) from TWRP before growing it, |
@@ -169,6 +170,7 @@ Output over CTX_MAX (200) lines is cut; the full text goes to logs/ctx-out/ (pat
 | `quickwins-launchd.py` | Optional boot-time tweaks for the iOS root: launchd.plist jobs and one SpringBoard default. |
 | `rd-summary.py` | rd-summary.py: one submission's command stream (an hm HM_RD_DUMP or Turnip FD_RD_DUMP .rd / .rd.gz), summarised per |
 | `redfin-fpsbench.sh` | redfin-fpsbench.sh LABEL [KLOG_PA]: fixed touch script over the kernel command server, then one row in |
+| `replay-bench.py` | replay-bench.py LABEL --replay FILE [--runs N] [--trace] [--temp-max C] [--no-reset] [--hz 90] |
 | `secret-scan.py` | secret-scan.py: scan repo text, staged changes, or a commit range for accidental PII, secrets, and private files. |
 | `session-analyse.py` | session-analyse.py DIR [options]: slow-moment finder for a free-form UI session (pa session) or any sweettrace. |
 | `spindump-sym.py` | spindump-sym.py REPORT [-o OUT] [--kernel KDIR] [--top N]: symbolicate an on-phone spindump report. |
@@ -186,6 +188,7 @@ Output over CTX_MAX (200) lines is cut; the full text goes to logs/ctx-out/ (pat
 | `tid-bringup.sh` | Touch ID bring-up for ws-tid-g/h kernels. sweetfpcd is started BEFORE biometrickitd's first catacomb load |
 | `token-ledger.py` | token-ledger.py: tokens the phone agent hands back to Claude, per kernel cycle. |
 | `tools-doc.py` | Make docs/tools.md from the tools' own help text, so the list of tools is never out of date. |
+| `touch-replay.py` | touch-replay.py: replay a recorded touch stream on the phone, sample for sample, with its own timing (GPU-28). |
 | `track.py` | track: task checkpoints and learnings, committed straight to main so every session sees them at once. |
 | `train.py` | train.py: Phase 3 ephemeral multi-patch kernel train packer, coalescer, ctx ref publisher, and bounded auto-bisect. |
 | `vendor/` | files: avb, mkbootimg |

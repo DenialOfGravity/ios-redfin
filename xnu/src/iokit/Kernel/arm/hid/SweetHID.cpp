@@ -1841,6 +1841,8 @@ SweetHIDSensor::batch(struct sweet_motion_batch *b)
 	IOLockUnlock(fLock);
 }
 
+extern "C" int sweet_motion_fake_holds(int i);     /* bsd/dev/sweet_motion.c (GPU-28) */
+
 extern "C" int
 sweet_hid_sensor(const struct sweet_motion_sample *s)
 {
@@ -1850,6 +1852,17 @@ sweet_hid_sensor(const struct sweet_motion_sample *s)
 	}
 	if (!gSweetSensors[i]) {
 		return ENODEV;
+	}
+	/* GPU-28: a live accel / orientation sample goes into a sweettrace (a recorded session keeps its rotations), and
+	 * a live sample of a sensor with a fake holding (`m rot`, the touch replay's orientation) is dropped: mixed, iOS
+	 * would see two gravity vectors and turn the UI back and forth */
+	if (!(s->flags & SWEET_MOTION_SYNTHETIC)) {
+		if (s->type == 13 || s->type == 10) {
+			SWEET_TRACE(SWT_MOTION, s->type, s->v[0], s->v[1], s->v[2]);
+		}
+		if (sweet_motion_fake_holds(i)) {
+			return 0;
+		}
 	}
 	struct sweet_motion_sample adj = *s;
 	if (adj.ts_mach != 0) {

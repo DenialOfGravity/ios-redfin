@@ -42,6 +42,14 @@ overlay cleanly from `private/camera` git `HEAD` (`--camera-ref <ref>` for camer
   (`FALLBACK: ...`). The trip survives reboots: check it after every crash or kernel change (`pa fallback`).
 - **Live monitoring:** sweetmon (CPU, GPU, thermal, kernel log, traces; dashboard at http://localhost:8765/):
   [docs/redfin/sweetmon-guide.md](redfin/sweetmon-guide.md).
+- **Replay benchmark (an owner's own session):** `tools/agent/touch-replay.py extract SESSION_DIR FILE` turns a
+  `pa session` recording into a replay file (every touch sample, ~180 Hz, plus the orientation); `tools/agent/
+  replay-bench.py LABEL --replay FILE --runs N` resets the phone (apps killed, home page 1 checked with `pa ui`,
+  orientation pinned: the live accelerometer is dropped while it holds), has the kernel play the touches back at their
+  own times (`replay` on the command port, sub-millisecond), and writes bench-pace rows per app phase to
+  `logs/replay-pace.tsv` (compare: `bench-pace.py --summary logs/replay-pace.tsv A B`). A run that stops doing what the
+  session did (an app launch missing) counts up to that segment; the rest is phase `diverged`. `frame-causes.py DIR`
+  says why frames slipped in a traced session (GPU, render CPU, app, scheduling). Guide: [redfin/replay-bench.md](redfin/replay-bench.md).
 - **Performance:** `pa trace NAME SECS`, `pa session NAME [SECS]` (free use with a slow-moment report),
   `pa fpsbench LABEL` (compare labels with `pa benchsum A B`), A/B experiments with `pa exp PLAN`
   (tools/agent/exp-run.py). For the full GPU/Metal iteration ladder (`ir3sweep.sh`, `mosaic.sh`, `perfrun.sh`,
