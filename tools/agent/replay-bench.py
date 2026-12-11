@@ -15,6 +15,11 @@ Per run (RUN = LABEL-HHMMSS):
   3. the kernel's per-frame pacing ring on (kern.sweet_pace_trace 13), "fpsbench-start RUN", the replay uploaded and
      started; one phase per app segment of the session ("SWEET PHASE: homescreen|mobilesafari|spotify|..."), sent between
      gestures, and a ring dump at least every 15 s (the ring holds 2048 frames, ~23 s at 90 Hz) in the idle gaps;
+     Popups: an alert the session answered (touch-replay.py marks the tap the session gave it as a prompt and leaves it
+     out of the stream: such alerts come after an app's network start-up, at a different moment each run) is watched
+     for with `pa ui` from 15 s before to 10 s after the session's answer, and the button under the session's tap is
+     tapped as soon as it shows; an alert the session never had, seen 2 s into an app phase, is dismissed with its
+     'no' button (Don't Allow, Not Now, Cancel, ...). Each goes to the run's popups.txt.
   4. after the replay: a last dump, the ring back to its value, "fpsbench-end RUN", the klog cut to the run
      (logs/replay-bench/RUN/klog.txt), bench-pace.py -> one row per phase in logs/replay-pace.tsv;
   5. fidelity: each app launch of the session (klog "exec NAME") matched in the run, in order, within 1.5 s of its
@@ -61,6 +66,92 @@ def temp_max():
         return d['temp']['max'] if time.time() - d['t'] < 30 else None
     except Exception:
         return None
+
+
+ALERT_NEGATIVE = ('Don’t Allow', "Don't Allow", 'Not Now', 'Ask App Not to Track', 'Cancel', 'Close', 'Later',
+                  'Dismiss', 'OK')
+
+
+def ui_targets():
+    out = pa('ui', '--json', timeout=30)
+    try:
+        return json.loads(out[out.index('{'):]).get('targets', [])
+    except ValueError:
+        return []
+
+
+def alert_buttons(tg):
+    """the buttons of a system alert on screen: only SpringBoard targets, few of them (the home screen has ~28)"""
+    if not tg or {t.get('bundle') for t in tg} != {'com.apple.springboard'} or len(tg) > 8:
+        return []
+    return [t for t in tg if 'btn' in str(t.get('role', ''))]
+
+
+def inside(t, x, y):
+    f = t.get('frame') or [0, 0, 0, 0]
+    return f[0] <= x <= f[0] + f[2] and f[1] <= y <= f[1] + f[3]
+
+
+def down_spans(rows):
+    """[(start s, end s)] while a replayed finger is down"""
+    out, st = [], {}
+    for t, f, d, x, y in rows:
+        if f == tr.ORIENT_F:
+            continue
+        if d and f not in st:
+            st[f] = t / 1e6
+        elif not d and f in st:
+            out.append((st.pop(f), t / 1e6))
+    return out
+
+
+def tap_between_gestures(spans, host_t0, x, y, limit_s=3.0):
+    """tap (x, y) when no replayed finger is down within 150 ms (a second finger would make it a multi-touch)"""
+    end = time.time() + limit_s
+    while time.time() < end:
+        now = time.time() - host_t0
+        if not any(a - 0.15 <= now + 0.1 and now - 0.15 <= b for a, b in spans):
+            break
+        time.sleep(0.03)
+    tr.send(f'tap {int(x)} {int(y)}')     # the kernel command port: no ssh / lock delay (pa tap took ~3 s)
+
+
+def prompt_watch(h, spans, host_t0, stop, events):
+    """the session's prompts (touch-replay.py: its tap left the stream): from 15 s before the session answered until
+    10 s after, look for the alert and tap the button under the session's tap point when it shows"""
+    for p in sorted(h.get('prompts', []), key=lambda p: p['t']):
+        lo_t, hi_t = p['t'] - 15, p['t'] + 10
+        while not stop.is_set():
+            now = time.time() - host_t0
+            if now > hi_t:
+                events.append(f"prompt {p['g']} ({p['app']}): not seen by {hi_t:.0f} s")
+                break
+            if now < lo_t:
+                time.sleep(min(1.0, lo_t - now))
+                continue
+            hit = next((b for b in alert_buttons(ui_targets()) if inside(b, p['x'], p['y'])), None)
+            if hit:
+                # answered when the session answered (its gestures meanwhile hit the alert, as they did then), or now
+                # when the alert came later than that
+                seen = now
+                wait = host_t0 + p['t'] - time.time()
+                if wait > 0:
+                    time.sleep(wait)
+                tap_between_gestures(spans, host_t0, hit['cx'], hit['cy'])
+                events.append(f"prompt {p['g']} ({p['app']}): seen at {seen:.1f} s, \"{hit.get('label')}\" tapped at "
+                              f"{time.time() - host_t0:.1f} s (the session answered at {p['t']:.1f} s)")
+                break
+            time.sleep(0.6)
+
+
+def stray_alert(spans, host_t0, events, phase):
+    """an alert the session did not have (checked 2 s into each app phase): dismissed with its 'no' button"""
+    btns = alert_buttons(ui_targets())
+    pick = next((b for name in ALERT_NEGATIVE for b in btns if b.get('label') == name), None)
+    if pick:
+        tap_between_gestures(spans, host_t0, pick['cx'], pick['cy'])
+        events.append(f"stray alert in {phase}: \"{pick.get('label')}\" tapped at {time.time() - host_t0:.1f} s "
+                      f"(buttons {[b.get('label') for b in btns]})")
 
 
 def on_home_page1():
@@ -254,6 +345,9 @@ def run_once(a, label):
         return None
     log(f'replay started: {len(rows)} samples, {span_us / 1e6:.0f} s, {len(marks)} phases, {len(dumps)} ring dumps')
 
+    spans, events, stop = down_spans(rows), [], threading.Event()
+    prompt_t = [p['t'] for p in h.get('prompts', [])]
+
     def worker():
         for t, kind, n in sched:
             wait = host_t0 + t / 1e6 - time.time()
@@ -261,12 +355,22 @@ def run_once(a, label):
                 time.sleep(wait)
             if kind == 'mark':
                 tr.send(f'p phase {n}')
+                # an app phase: a stray alert 2 s in (not near a prompt of the session: prompt_watch has those)
+                if n != 'homescreen' and not any(abs(t / 1e6 + 2 - pt) < 25 for pt in prompt_t):
+                    threading.Timer(2.0, stray_alert, (spans, host_t0, events, n)).start()
             else:
                 sh('/var/local/bin/sctl kern.sweet_pace_dump 1')
     th = threading.Thread(target=worker, daemon=True)
     th.start()
+    pw = threading.Thread(target=prompt_watch, args=(h, spans, host_t0, stop, events), daemon=True)
+    pw.start()
     done, _ = kl.wait(r'SWEET REPLAY: (done|stopped)', span_us / 1e6 + 40)
+    stop.set()
     th.join(timeout=5)
+    pw.join(timeout=5)
+    for e in events:
+        log(e)
+    open(os.path.join(rdir, 'popups.txt'), 'w').write(''.join(e + '\n' for e in events) or 'none\n')
     time.sleep(1.8)             # the last animation (WIN 1.6 s after the last lift)
     sh('/var/local/bin/sctl kern.sweet_pace_dump 1')
     time.sleep(1)

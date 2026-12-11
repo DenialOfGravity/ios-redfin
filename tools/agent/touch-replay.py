@@ -130,6 +130,19 @@ def extract(a):
     O = [o for i, o in enumerate(O) if i == 0 or o[2] != O[i - 1][2]]
     S = sorted(S + O, key=lambda s: (s[0], s[1] != ORIENT_F))
     sess = json.load(open(os.path.join(d, 'session.json'))) if os.path.exists(os.path.join(d, 'session.json')) else {}
+    # prompts: a tap the session delivered to SpringBoard in the middle of an app's gestures answered a system alert
+    # over that app (gpu28-manual: Spotify's notification request, "Allow"). Such an alert comes up after the app's own
+    # (network) start-up, so not at the same moment in every run: the tap leaves the stream and replay-bench.py taps
+    # the alert's button under the session's tap point whenever the alert shows (or nothing, if it never does)
+    prompts = []
+    G = [x for x in sess.get('gestures', []) if lo <= t0 + x['t'] <= hi]
+    for i in range(1, len(G) - 1):
+        x, pv, nx = G[i], G[i - 1], G[i + 1]
+        if x['kind'] == 'tap' and x['app'] in NOT_APPS and pv['app'] == nx['app'] and pv['app'] not in NOT_APPS:
+            ta, tb = t0 + x['t'] - 0.02, t0 + x['t'] + x['dur_ms'] / 1000 + 0.03
+            pos = [int(v) for v in x['pos'].split(',')[:2]]
+            S = [s for s in S if not (s[1] == 0 and ta <= s[0] <= tb)]
+            prompts.append((t0 + x['t'], pos[0], pos[1], pv['app'], x['n']))
     apps = set()
     out = open(a.out, 'w')
     w = out.write
@@ -140,6 +153,8 @@ def extract(a):
     for r in rebuilt:
         w(f'# rebuilt {round((r[0] - org) * 1e6)} f{r[1]} {r[2]},{r[3]} -> {r[5]},{r[6]} {"lift" if r[7] else "joins trace"}'
           f' {round((r[4] - r[0]) * 1000)} ms\n')
+    for t, x, y, app, n in prompts:
+        w(f'# prompt {round((t - org) * 1e6)} {x} {y} {app} g{n}\n')
     for gg in sess.get('gestures', []):
         ts = t0 + gg['t']
         if not lo <= ts <= hi:
@@ -234,6 +249,9 @@ def load(path):
             elif k == 'launch':
                 t, n = v.split()
                 hdr.setdefault('launches', []).append((int(t) / 1e6, n))
+            elif k == 'prompt':
+                t, x, y, app, n = v.split()
+                hdr.setdefault('prompts', []).append(dict(t=int(t) / 1e6, x=int(x), y=int(y), app=app, g=n))
             else:
                 hdr[k] = v
             continue
