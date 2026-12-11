@@ -204,5 +204,64 @@ composition**:
   driver/kernel boundary.
 - Changing `sweet_thermal.c` Level-1 hysteresis lets sustained die temperatures exceed `82 C` during `replay-bench`.
 
+## Results (2026-12-11/12, GPU-30/gemini-neon, wrapped up and re-checked by GPU-30/claude)
+
+Scope per owner (2026-12-11): replay-bench fixes skipped (Part 1 tooling not done); low-level switches and thermal only.
+All `fpsbench` numbers are **single runs** (no 3x interleave). Scripts: `$P/logs/analyses/gpu30/`; traces
+`$P/logs/traces/gpu30-*`; shots `$P/logs/shots/gpu30-*`.
+
+Branch `task/GPU-30` @ `a7b0c3bb` (not merged): `state/redfin.toml` adds `backboardd:HM_UBWC_RT=1`,
+`HM_UBWC_MIN=500x500`, `HM_UBWC_ZERO=12288`, `HM_SPEC_ASYNC=1` (after `*:HM_UBWC_RT=0`, line order checked on the
+phone); `sweet_thermal.c` 5-level table (L1 75/70 C gold 2100 prime 2200 MHz, L2 80/74 C 1800 MHz, L3 85/78 C,
+L4 100/90 C). Image `rgpu30a` (kern.uuid `FEDA2604`) booted `verified` 12-11 23:49 with overlay `GPU-30`.
+
+### Part 2: backboardd UBWC offscreen RTs (`>= 500x500`)
+
+- `HM_PERF=0xf` CC traces: big targets win (`568x1224` clear/store `1.73 -> 0.60 ms`, `1127x2438` clear/store
+  `5.32 -> 2.91 ms`, `1131x2442` `1.17 -> 0.59 ms`); small multi-tap downsamples sampling UBWC lose (`144x308`
+  `2.03 -> 2.95 ms`, `287x615` p90 `2.13 -> 3.01 ms`), so the floor stays `500x500` (`128x128` not promoted).
+- `HM_UBWC_LOG=1` (klog 12-11 23:15): `513x1103` (`2,564 KiB` > `2048` default) first used by a dontcare pass with
+  scissor `147x295`: the `HM_UBWC_ZERO` edge case is real; `12288` KiB covers up to `1127x2438`. No UBWC/SMMU faults
+  or `encodeBlit` refusals seen.
+- Visual (`HM_UBWC_DISPLAY=0`, base vs 500 vs 128): Home differs only in the clock; CC max delta 16/255 (60 px, blur
+  noise) at 500, 4/255 at 128. **App Library was not captured** (its shot is byte-identical to the CC shot);
+  folders, expanded sliders and landscape were not shot.
+- `fpsbench` `gpu30_base` -> `gpu30_u500` (same boot): `cc` on-time `77.6 -> 83.3%`, hitches `38 -> 27`, lost/s
+  `288.5 -> 219.2`, GPU p95/max `18.1/30.3 -> 16.2/26.8 ms`; `close2` `71.9 -> 74.1%`; `close` lost/s `69.0 -> 43.2`.
+  After the reboot (`gpu30_rgpu30a`, all switches): `cc` `81.9%`, GPU p95 `16.6 ms`.
+
+### Part 3: `HM_SPEC_ASYNC=1` and `360 pt`
+
+- `HM_SPEC_ASYNC=1` on rgpu28c: `backboardd` stopped waiting on `hmv7` specialisation, **but the same draw
+  (`fixed_vert_lph_gen+fixed_frag_lph_cpf`) was "left out" every ~6 s, alternating "being compiled (HM_SPEC_ASYNC)"
+  and "failed or is not done in 5 s"** (up to 16 per backboardd start, through 23:44). On rgpu30a: 0 left-out draws and
+  0 `backboardd` waited-for specialisations over 20 min (warm shader cache). The cause of the repeated "failed or not
+  done" is open; it was not checked visually.
+- `close2` `71.9 -> 89.5%` (`gpu30_375_u500` vs `gpu30_base`) is one run each; not attributable to SPEC_ASYNC alone.
+- `360 pt` vs `375 pt` is **not a valid A/B**: in `gpu30_360_u500` the `cc` phase caught 2 frames (the CC swipe
+  missed) and `pages` 779 frames vs 78; `settings` `98.6%` there vs `3.2%` at 375 pt is a pre-reboot artefact
+  (`ring` hitches 366-398 in every settings run on rgpu28c; `97.4%` at 375 pt after the reboot). `close2` `97.8%`
+  (360) vs `97.1%` (375, rgpu30a). Canvas restored to `375 1125x2436`. Needs a proper re-run if 360 pt is wanted.
+
+### Part 4: thermal
+
+- `sweet_ui_bigcore` already tags launching app main threads at exec (klog), so no launch-boost change was made.
+- rgpu30a passive check: L1 entered at `76.6..78.7 C` (gold 2100 / prime 2200 cap) and left at `65..69 C` after
+  2-4 s (old table: L1 1800 MHz held to 65 C for 25-85 s). Levels 2-4 were not exercised (the `w cap` test sent
+  commands over `nc` UDP, which is not the `poke` path; use `pa poke "w cap N"`). Max seen below the 82 C stop limit.
+
+### Smoke on rgpu30a (up 20+ min)
+
+- 0 panics; one `CRASH CacheDeleteExten sig 9` ("extension check-in timeout", also seen on earlier boots); metal all
+  on hm, no fallback. Wi-Fi associated, `nettest` HTTPS 200. Cellular: IPA data path up as on the previous boot,
+  `pdp_ip0` carries traffic, but `pdptest ping 0` got 0/3 replies (no baseline for that check). Screenshots under
+  `HM_UBWC_DISPLAY=1` give the UBWC placeholder (known).
+- The replay-bench verify run did nothing (`reset failed: AppStore`, 0 runs).
+
+### Not done
+
+Part 1 (tooling, `#9` stall, `NTKFaceSnapshotService`), `UbwcRules` 16x16 default fix in `texture.hpp`, `mosaic.sh`
+16/16 (run_mosaic2.sh exists, no result recorded), 3x interleaved A/Bs, App Library/folder/landscape shots, `360 pt` A/B, levels 2-4 live test.
+
 ## Result log
 - 2026-12-11 23:48 GPU-30/gemini-neon [rgpu28c (5C8336AD)]: built xnu task/GPU-30 (a7b0c3bb): 5-level thermal stepping + scoped backboardd UBWC>=500x500 + HM_SPEC_ASYNC=1; booting rgpu30a
