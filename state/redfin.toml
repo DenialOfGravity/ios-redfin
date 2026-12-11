@@ -1458,6 +1458,14 @@ MobileSlideShow:HM_GMEM=auto,128
 MobileSlideShow:HM_GMEM_DEPTH=1
 # 2026-11-27: the 64x1 xr groups (HM_XR_ROW, build default on) measured neutral (3.84 ms either way): kept at 8x8.
 *:HM_XR_ROW=0
+
+# 2026-12-11 (GPU-30): scoped UBWC for backboardd offscreen blur RTs (>=500x500: 1127x2438/1131x2442/568x1224/509x1099
+# -35% to -65% GPU time; <500x500 stays linear; ZERO=12288 zeroes recycled pixels up to 1127x2438 for partial dontcare passes)
+# and async hmv7 shader specialisation (eliminates 60-334 ms display-thread compile freezes).
+backboardd:HM_UBWC_RT=1
+backboardd:HM_UBWC_MIN=500x500
+backboardd:HM_UBWC_ZERO=12288
+backboardd:HM_SPEC_ASYNC=1
 """
 mode = "755"
 

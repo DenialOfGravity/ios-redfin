@@ -25,14 +25,15 @@
  *   w chg               charger/gauge registers now
  *   w chg wr ADDR VAL   one allow-listed charger write (hex, sweetchg=1 only; 0967)
  *   w chg apsd          rerun charger detection; w chg pol 0|1 charger policy off/on (0968)
- *   w cap N             force thermal level N (0-3) for a test, "w cap auto" back to the sensors
+ *   w cap N             force thermal level N (0-4) for a test, "w cap auto" back to the sensors
  *   w gpu N             GPU level cap N (0 = none) through sweet_gpu_level_cap()
  *
- * 0964 thermal caps, sampled every 1 s (the log stays at 5 s); hot = the hottest
+ * 0964 / GPU-30 thermal caps, sampled every 1 s (the log stays at 5 s); hot = the hottest
  * of gold, prime, cpuss and camera (die sensors; the skin ADC needs PMIC writes):
- *   level 1 > 75 C (back below 65): gold/prime <= 1.8 GHz
- *   level 2 > 85 C (back below 75): gold/prime <= 1.2 GHz, silver <= 1.5 GHz, GPU level <= 2 (400 MHz)
- *   level 3 > 100 C (back below 90): gold/prime lowest row, silver <= 1.0 GHz, GPU level 1
+ *   level 1 > 75 C (back below 70): gold <= 2.1 GHz (2092), prime <= 2.2 GHz (2188)
+ *   level 2 > 80 C (back below 74): gold/prime <= 1.8 GHz (1728/1766)
+ *   level 3 > 85 C (back below 78): gold/prime <= 1.2 GHz, silver <= 1.5 GHz, GPU level <= 2 (400 MHz)
+ *   level 4 > 100 C (back below 90): gold/prime lowest row, silver <= 1.0 GHz, GPU level 1
  * Each change is logged once ("SWEET THERMAL: level A -> B ..."). Boot-arg sweettcap: bit 0 (1, default)
  * CPU caps, bit 1 (2) GPU caps too (runtime GMU vote, off by default); 0 = log the levels only.
  */
@@ -76,7 +77,7 @@ void sweet_thermal_start(void);
 static vm_offset_t ts_tm[2];
 static unsigned ts_period_ms = 1000;    /* sample (0964 caps); log every 5th */
 static unsigned ts_tcap = 1;            /* sweettcap */
-static int ts_level;                    /* 0964 thermal level 0-3 */
+static int ts_level;                    /* 0964/GPU-30 thermal level 0-4 */
 static int ts_forced = -1;              /* "w cap N" */
 static LCK_GRP_DECLARE(ts_grp, "sweet_thermal");
 static LCK_MTX_DECLARE(ts_lock, &ts_grp);       /* sampling + policy: thread vs "w" commands */
@@ -262,15 +263,17 @@ sweet_thermal_pmic_dump(const char *why)
 	}
 }
 
-/* 0964: caps per level. silver, gold, prime kHz (0 = none; 1 = lowest row); GPU level (0 = none). */
+/* 0964 / GPU-30: caps per level. silver, gold, prime kHz (0 = none; 1 = lowest row); GPU level (0 = none). */
+#define TS_MAX_LEVEL 4
 static const struct {
 	uint32_t khz[3];
 	unsigned gpu;
 	int up, down;           /* enter above up, leave below down (deci-degC) */
-} ts_levels[4] = {
+} ts_levels[TS_MAX_LEVEL + 1] = {
 	{ { 0, 0, 0 }, 0, 0, 0 },
-	{ { 0, 1800000, 1800000 }, 0, 750, 650 },
-	{ { 1500000, 1200000, 1200000 }, 2, 850, 750 },
+	{ { 0, 2100000, 2200000 }, 0, 750, 700 },
+	{ { 0, 1800000, 1800000 }, 0, 800, 740 },
+	{ { 1500000, 1200000, 1200000 }, 2, 850, 780 },
 	{ { 1000000, 1, 1 }, 1, 1000, 900 },
 };
 
@@ -309,7 +312,7 @@ ts_policy(void)
 	} else if (hot == TS_NONE) {
 		return;
 	} else {
-		while (level < 3 && hot > ts_levels[level + 1].up) {
+		while (level < TS_MAX_LEVEL && hot > ts_levels[level + 1].up) {
 			level++;
 		}
 		while (level > 0 && hot < ts_levels[level].down) {
@@ -490,7 +493,7 @@ sweet_power_cmd(const char *s, const char *end)
 		sweet_cpufreq_boost_set(on != 0);
 	} else if (pc_is(w, "cap")) {
 		unsigned n = 0;
-		if (pc_num(&s, end, &n) && n <= 3) {
+		if (pc_num(&s, end, &n) && n <= TS_MAX_LEVEL) {
 			ts_forced = (int)n;
 		} else {
 			ts_forced = -1;
