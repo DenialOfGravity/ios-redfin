@@ -18,15 +18,21 @@ down/up at X,Y" lines as straight lines at 180 Hz (src 'klog' in the file; 'info
 benchmark needs: each gesture (time, kind, app, from session.json), the apps the session cold-launched in order
 (klog "exec NAME"), the apps it used warm (no exec), so a run can reset the phone to the same start.
 
+Orientation: a row with finger 10 sets the phone's orientation (down = UIDeviceOrientation 1-4): the kernel fakes the
+accelerometer to it and drops the live sensor until the replay ends, so the UI turns as it did in the session and not
+with how the phone lies on the desk. The first row is the session's orientation at its first touch. Sources, best
+first: the trace's MOTION events (kernels with GPU-28), else the klog's sparse accel lines (one sample in 1000).
+
 File: '#' header lines (key value), then rows "t_us finger down x y src" (t_us from the first sample).
 Upload: "replay add IDX ..." packets of <= 1300 bytes to udp 192.168.7.2:5141; the replies come back through the
 kernel log, read from sweetmon's klog file (logs/mon/now.json klog.file; the live-log port 5140 is sweetmon's);
 a missing packet is simply sent again (the kernel overwrites by index).
 """
-import argparse, bisect, importlib.util, json, os, re, socket, sys, time
+import argparse, bisect, importlib.util, json, os, re, socket, struct, sys, time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 PHONE = ('192.168.7.2', 5141)
+ORIENT_F = 10                   # 'finger' 10 in a replay: an orientation entry (down = UIDeviceOrientation)
 RATE_US = 1e6 / 180.0           # the digitizer's sample interval (dt p50 5.56 ms in gpu28-manual)
 HID = re.compile(r'^\[\s*([\d.]+)\]\s*SWEET HID: touch (\d+) (down|up) at (\d+),(\d+)')
 EXEC = re.compile(r'^\[\s*([\d.]+)\]\s*exec (\S+)\s*$')
@@ -117,13 +123,20 @@ def extract(a):
     if not S:
         sys.exit('no touch samples in the window')
     org = S[0][0]
+    # orientation: the UI turns with the phone, and a tap lands on another layout when it has turned
+    orients, osrc = orientations(g, kpath, lo, hi)
+    first = next((n for t, n in reversed(orients) if t <= org), orients[0][1] if orients else 1)
+    O = [(org, ORIENT_F, first, 0, 0, osrc)] + [(t, ORIENT_F, n, 0, 0, osrc) for t, n in orients if t > org]
+    O = [o for i, o in enumerate(O) if i == 0 or o[2] != O[i - 1][2]]
+    S = sorted(S + O, key=lambda s: (s[0], s[1] != ORIENT_F))
     sess = json.load(open(os.path.join(d, 'session.json'))) if os.path.exists(os.path.join(d, 'session.json')) else {}
     apps = set()
     out = open(a.out, 'w')
     w = out.write
     w(f'# touch-replay 1\n# source {os.path.abspath(d)}\n# window_s {lo - t0:.3f} {hi - t0:.3f}\n')
     w(f'# origin_session_s {org - t0:.6f}\n# samples {len(S)}\n# span_us {round((S[-1][0] - org) * 1e6)}\n')
-    w(f'# rebuilt_gestures {len(rebuilt)}\n')
+    w(f'# rebuilt_gestures {len(rebuilt)}\n# orientation_source {osrc}\n')
+    w(f'# orientations {" ".join(f"{round((o[0] - org) * 1e6)}:{o[2]}" for o in O)}\n')
     for r in rebuilt:
         w(f'# rebuilt {round((r[0] - org) * 1e6)} f{r[1]} {r[2]},{r[3]} -> {r[5]},{r[6]} {"lift" if r[7] else "joins trace"}'
           f' {round((r[4] - r[0]) * 1000)} ms\n')
@@ -149,7 +162,59 @@ def extract(a):
         w(f'{round((s[0] - org) * 1e6)}\t{s[1]}\t{s[2]}\t{s[3]}\t{s[4]}\t{s[5]}\n')
     out.close()
     print(f'{a.out}: {len(S)} samples over {(S[-1][0] - org):.1f} s ({len(extra)} rebuilt from klog in {len(rebuilt)}'
-          f' gestures); launch order {cold}; warm {warm}')
+          f' gestures); orientation {[o[2] for o in O]} ({osrc}); launch order {cold}; warm {warm}')
+
+
+def accel_orient(x, y, android=True):
+    """UIDeviceOrientation 1-4 from gravity in g (Android frame: the axis pointing up reads +1 g, as `m rot`'s table;
+    iOS frame, the klog's SWEET MOTION lines: -1 g); None when the phone lies flat (iOS keeps the UI as it is)"""
+    if not android:
+        x, y = -x, -y
+    if max(abs(x), abs(y)) < 0.55:
+        return None
+    if abs(y) >= abs(x):
+        return 1 if y > 0 else 2
+    return 3 if x > 0 else 4
+
+
+def orientations(g, kpath, lo, hi):
+    """[(mach s, N)] orientation changes and where they came from: the trace's MOTION events (kernels with GPU-28:
+    sensd's orientation samples, else accel held 0.35 s), else the klog's sparse accel lines (every 1000th sample)"""
+    mo = sorted(e for e in g.sw.get('MOTION', []) if lo <= e[0] <= hi)
+    out = []
+    if mo:
+        f32 = lambda v: struct.unpack('<f', struct.pack('<I', v & 0xffffffff))[0]
+        ori = [(e[0], int(round(f32(e[4])))) for e in mo if e[3] == 10]
+        if ori:
+            for t, n in ori:
+                if 1 <= n <= 4 and (not out or out[-1][1] != n):
+                    out.append((t, n))
+            return out, 'trace-orientation'
+        cand, since = None, None
+        for e in mo:
+            if e[3] != 13:
+                continue
+            o = accel_orient(f32(e[4]) / 9.807, f32(e[5]) / 9.807)
+            if o is None or (out and out[-1][1] == o):
+                cand = None
+                continue
+            if o != cand:
+                cand, since = o, e[0]
+            elif e[0] - since >= 0.35:
+                out.append((since, o))
+                cand = None
+        return out, 'trace-accel'
+    if kpath and os.path.exists(kpath):
+        rx = re.compile(r'^\[\s*([\d.]+)\]\s*SWEET MOTION: accel #\d+: x (-?\d+) y (-?\d+) z (-?\d+) mg')
+        for ln in open(kpath, errors='replace'):
+            m = rx.match(ln)
+            if m and float(m.group(1)) <= hi:
+                o = accel_orient(int(m.group(2)) / 1000, int(m.group(3)) / 1000, android=False)
+                if o is not None and (not out or out[-1][1] != o):
+                    out.append((float(m.group(1)), o))
+        if out:
+            return out, 'klog-sparse (one accel sample in 1000: rotations between them are not seen)'
+    return [], 'none (portrait assumed)'
 
 
 # ---------------------------------------------------------------- file

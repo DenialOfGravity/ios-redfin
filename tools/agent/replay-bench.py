@@ -8,10 +8,12 @@ speeds, and two variants (a HakiosMetal switch, a kernel branch) can be compared
 
 Per run (RUN = LABEL-HHMMSS):
   1. temperature gate: sweetmon's temp.max <= --temp-max (default 45 C; waits up to 180 s): a hot phone caps the CPUs;
-  2. reset (unless --no-reset): display on, the apps the session cold-launched killed (psx -k), the apps it used warm
-     launched (openapp), home twice -> SpringBoard home page 1, checked with `pa ui` (refuses to run elsewhere);
+  2. reset (unless --no-reset): display on, the session's orientation faked (`m rot N`: the live accelerometer is
+     dropped, so how the phone lies does not matter; the replay's orientation rows take over), the apps the session
+     cold-launched killed (psx -k), the apps it used warm launched (openapp), home twice -> SpringBoard home page 1,
+     checked with `pa ui` (refuses to run elsewhere);
   3. the kernel's per-frame pacing ring on (kern.sweet_pace_trace 13), "fpsbench-start RUN", the replay uploaded and
-     started; one phase per app segment of the session ("SWEET PHASE: home|mobilesafari|spotify|..."), sent between
+     started; one phase per app segment of the session ("SWEET PHASE: homescreen|mobilesafari|spotify|..."), sent between
      gestures, and a ring dump at least every 15 s (the ring holds 2048 frames, ~23 s at 90 Hz) in the idle gaps;
   4. after the replay: a last dump, the ring back to its value, "fpsbench-end RUN", the klog cut to the run
      (logs/replay-bench/RUN/klog.txt), bench-pace.py -> one row per phase in logs/replay-pace.tsv;
@@ -77,8 +79,19 @@ def on_home_page1():
     return False, what
 
 
+def first_orientation(h):
+    o = (h.get('orientations') or '0:1').split()[0]
+    return int(o.split(':')[1])
+
+
 def reset(h):
     pa('wake', timeout=60)
+    # the session's orientation from now on (the replay's first row takes over): App Store opened below must not
+    # come up turned because the phone lies on its side; the live sensor is dropped while the fake holds
+    tr.send('m secs 120')
+    time.sleep(0.2)
+    tr.send(f'm rot {first_orientation(h)}')
+    time.sleep(0.5)
     kill = [x for x in h.get('kill', '-').split() if x != '-']
     warm = [x for x in h.get('warm', '-').split() if x != '-']
     for x in kill:
@@ -107,7 +120,8 @@ def phases(h, rows):
     g = sorted(h['gestures'], key=lambda x: x['t_us'])
     if not g:
         return [(0, 'replay')]
-    name = lambda x: 'home' if x['app'] in HOME_APPS else re.sub(r'\W', '', x['app'].lower())
+    # 'homescreen', not 'home': bench-pace.py keeps 'home' for fpsbench's setup gestures and leaves it out of the table
+    name = lambda x: 'homescreen' if x['app'] in HOME_APPS else re.sub(r'\W', '', x['app'].lower())
     out, prev_end = [], None
     for x in g:
         n = name(x)
@@ -127,6 +141,8 @@ def dump_times(rows, span_us):
     """ring dumps: at most DUMP_EVERY_S apart, each in the longest idle gap (no finger down) of its window"""
     idle, down_since, last = [], None, 0
     for t, f, d, x, y in rows:
+        if f == tr.ORIENT_F:
+            continue
         if d and down_since is None:
             if t - last > IDLE_MIN_S * 1e6:
                 idle.append((last, t))

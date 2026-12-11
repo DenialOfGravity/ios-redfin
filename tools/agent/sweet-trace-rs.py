@@ -70,7 +70,7 @@ TRACE_EXEC = code(7, 1, 2)
 SW = {0x01: 'VSYNC', 0x02: 'VSYNC_SEND', 0x03: 'NOTIFY', 0x04: 'IOMFB_SEL', 0x05: 'SWAP', 0x06: 'PRESENT',
       0x07: 'SHOWN', 0x08: 'SWAPDONE', 0x09: 'SCAN_SWAP', 0x0a: 'SCAN_FLIP', 0x0b: 'SCAN_LATCH', 0x0c: 'SCAN_BP',
       0x10: 'GPU_SUBMIT', 0x11: 'GPU_DONE', 0x12: 'GPU_WAIT', 0x13: 'GPU_CAL', 0x14: 'GPU_GATE', 0x15: 'ACCEL_SEL',
-      0x20: 'TOUCH'}
+      0x16: 'GPU_IRQ', 0x20: 'TOUCH', 0x21: 'MOTION'}
 SW_BASE = (6 << 24) | (0xF5 << 16)
 IOMFB_SEL_NAMES = {3: 'GetLayerDefaultSurface', 4: 'SwapBegin', 5: 'SwapEnd', 6: 'SwapWait', 7: 'GetID',
                    8: 'GetDisplaySize', 12: 'RequestPowerChange', 18: 'IsMainDisplay', 28: 'GetDotPitch',
