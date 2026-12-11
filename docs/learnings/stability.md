@@ -13,6 +13,7 @@ Evidence: netlog-20261210-211705.txt (wedge, IOCPUSleepKernel enter then nothing
 ### L3 · 2026-12-10 23:39 · local · rtr-0059 (4D17DEEE) · observed
 After any AP system sleep (kern.sweet_syssleep 3 + sweet_syssleep_now; PWR-09/PWR-11 tests) iOS rotation renders stale/half-old frames (Messages blank/white, layout one orientation behind, keyboard misplaced) until reboot; backboardd restart does not heal it. Fresh boots of rtr-0020..0059 rotate cleanly; HakiosMetal (DSP-15, GPU-27, GPU-26 builds) and HM_ROT_DIRECT/HM_CA_B3A8/kern.sweet_spu make no difference. Reboot after syssleep tests before handing the phone back.
 Evidence: rotation triage 2026-12-10 22:00-23:40, logs/shots/y2,y3 (after syssleep) vs b59l/b59q (fresh rtr-0059)
+- CONTRADICTED 2026-12-11 11:07 by PWR-12/claude on rpw12a (5B57F542): fixed by PWR-12 (kern.sweet_vsync_cont 1, merged ed61de74): rotation renders right after Mode 1/3 syssleeps without a reboot; the cause was the clock of the vsync host time (see display learning)
 
 ### L4 · 2026-12-11 00:04 · PWR-12/claude · rtr-0059 (4D17DEEE) · observed
 On a boot with CPUs wedged in kernel_task (SWEET STALL stuck cpu mask, CPUFREQ busy pinned 100), the kernel command server (udp 5141) blocks after a pa wake (p disp on, last CMD line swipe at 944 s), so reboot/hardreboot pokes never run; sweetctl reboot then hangs in Killing all processes (launchd WAITING_ON_SERVICES, sshd gone). Only a hands-on reset recovers. Check pa klog --grep "stuck cpu mask" right after boot and reboot via flame-cmd before touching the UI.
