@@ -2,8 +2,8 @@
 
 | | |
 |---|---|
-| State | todo |
-| Owner | unassigned |
+| State | doing |
+| Owner | GPU-30/gemini-neon |
 | Branch | `task/GPU-30` (worktree `~/wt/GPU-30`) |
 | Priority | tier 2 of 4 |
 | Value / complexity | 4/5 (targets both `2-vsync` blur-composition micro-stutter and `150-1,465 ms` shader/launch/thermal stalls identified in GPU-28/GPU-29, while ruling out dead-end GMEM CA tiling) / 3/5 |
@@ -205,3 +205,4 @@ composition**:
 - Changing `sweet_thermal.c` Level-1 hysteresis lets sustained die temperatures exceed `82 C` during `replay-bench`.
 
 ## Result log
+- 2026-12-11 23:48 GPU-30/gemini-neon [rgpu28c (5C8336AD)]: built xnu task/GPU-30 (a7b0c3bb): 5-level thermal stepping + scoped backboardd UBWC>=500x500 + HM_SPEC_ASYNC=1; booting rgpu30a
