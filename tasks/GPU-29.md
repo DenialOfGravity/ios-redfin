@@ -74,8 +74,8 @@ trusted, and what is still unknown. This brief holds no findings on purpose: for
 
 ### 2. The replay benchmark runs
 
-What the benchmark is, its outputs and why runs differ: `~/wt/GPU-28/docs/redfin/replay-bench.md` (read it first; it
-holds no results). The replay file: `$P/logs/replays/gpu28-manual.tsv` (`python3 -I ~/wt/GPU-28/tools/agent/touch-replay.py
+What the benchmark is, its outputs and why runs differ: `docs/redfin/replay-bench.md` (read it first; it
+holds no results). The replay file: `$P/logs/replays/gpu28-manual.tsv` (`python3 -I ~/ios-redfin/tools/agent/touch-replay.py
 info FILE`). Per run `$P/logs/replay-bench/RUN/`: `klog.txt` (the kernel log of the run, the pacing ring dumps included;
 may end with an appended `SWEET PHASE: diverged` mark), `pace.txt`, `popups.txt` (newer runs). One row per run x phase in
 `$P/logs/replay-pace.tsv`; one row per run in `$P/logs/replay-bench.tsv`. `$P/logs/replay-pace.tsv.bak-gpu28` holds the
@@ -107,7 +107,7 @@ Images: `rgpu28a/b/c` are `pa cycle` images of `task/GPU-28` kernels (`df78cca0`
   `phone/hmetal/upstream/src/` (e.g. `render.cpp` `gmemPlan`, `command.cpp`); the kernel GPU/scanout code: `xnu/src`
   (`ctx find`, `ctx show`).
 
-## Tools (read-only use; run them from `~/wt/GPU-28/tools/agent/` until GPU-28 is merged)
+## Tools (read-only use; merged on main 2026-12-11: `~/ios-redfin/tools/agent/`)
 
 - `session-analyse.py DIR [--out OUTDIR] [--gap-ms 50] [--resp-ms 100] [--launch-ms 600] [--worst N]`: gestures, slow
   moments with their evidence (~35 s, ~1 GB RAM for the session).
@@ -124,13 +124,13 @@ Images: `rgpu28a/b/c` are `pa cycle` images of `task/GPU-28` kernels (`df78cca0`
 ```
 A=$P/logs/analyses/<agent>; S=$P/logs/sessions/gpu28-manual-1211-191732
 mkdir -p $A/session && for f in chunks manifest.json session.json klog.txt; do ln -s $S/$f $A/session/$f; done
-python3 -I ~/wt/GPU-28/tools/agent/frame-causes.py $A/session
-python3 -I ~/wt/GPU-28/tools/agent/session-analyse.py $S --out $A/session-report
+python3 -I ~/ios-redfin/tools/agent/frame-causes.py $A/session
+python3 -I ~/ios-redfin/tools/agent/session-analyse.py $S --out $A/session-report
 ```
 
 ## Steps
 
-1. Read `docs/redfin/replay-bench.md` (on `task/GPU-28`: `~/wt/GPU-28/docs/redfin/`), this brief, the tool docstrings
+1. Read `docs/redfin/replay-bench.md` (on `main`), this brief, the tool docstrings
    you use, and `pa learnings gpu|gmem` entries **not** from GPU-28 for background.
 2. Check the data's quality and limits before using it (gaps, HM_PERF, the recording state, run fidelity, conditions).
 3. Analyse. Cover at least, each with numbers and the file/command they come from:
