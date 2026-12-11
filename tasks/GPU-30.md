@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| State | paused |
+| State | done |
 | Owner | GPU-30/gemini-neon |
 | Branch | `task/GPU-30` (worktree `~/wt/GPU-30`) |
 | Priority | tier 2 of 4 |
@@ -303,3 +303,4 @@ so for the GPU (cosmetic). L4 prints "gold 0 prime 0" for the lowest row (1 kHz 
 - 2026-12-11 23:48 GPU-30/gemini-neon [rgpu28c (5C8336AD)]: built xnu task/GPU-30 (a7b0c3bb): 5-level thermal stepping + scoped backboardd UBWC>=500x500 + HM_SPEC_ASYNC=1; booting rgpu30a
 - 2026-12-12 00:08 GPU-30/claude [rgpu30a (FEDA2604)]: handover from gemini-neon (quota): results re-checked and recorded; rgpu30a (a7b0c3bb) verified, up 20+ min, 0 panics. task/GPU-30 NOT merged: waiting on owner decisions (UBWC>=500 keep, HM_SPEC_ASYNC left-out draws on rgpu28c, 360 pt re-run, thermal table, merge)
 - 2026-12-12 00:25 GPU-30/claude [rgpu30a (FEDA2604)]: owner: keep UBWC>=500x500, 375 pt locked in. Thermal L0-4 verified live (caps hold, auto back to sensors). HM_SPEC_ASYNC=1 has a 5 s render-thread wait bug (never dispatches the compile); not fixed, still live in the GPU-30 overlay
+- 2026-12-12 00:32 GPU-30/claude [rgpu30a (FEDA2604)]: merged: task/GPU-30 (90e011fd) into main (f98fadf1). Kernel (5-level thermal table) booted verified as rgpu30a (a7b0c3bb, kern.uuid FEDA2604), up 42 min; smoke: 0 panics, no new CRASH (CacheDeleteExten sig 9 check-in timeout seen on earlier boots), metal all on hm, Wi-Fi nettest HTTPS 200, cellular IPA data path up (pdptest ping 0/3, no baseline). Thermal L0-4 caps verified live. backboardd:HM_UBWC_RT=1 MIN=500x500 ZERO=12288 promoted; HM_SPEC_ASYNC=1 dropped (bug, GPU-32). Overlay dropped; state diff: env no drift (12 pre-existing items). Not done: Part 1 tooling (owner: skip), UbwcRules 16x16 default, App Library/folder/landscape shots.

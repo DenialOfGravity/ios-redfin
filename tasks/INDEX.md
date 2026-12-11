@@ -15,11 +15,10 @@ The task file is the truth. Live view with activity and STALE flags: `pa tasks` 
 |---|---|---|---|---|---|---|---|
 | [LOC-03](LOC-03.md) | Gyroscope and compass | unassigned | tier 2 of 4 | 3/5 / 3/5 | light | no | nothing |
 
-## paused (3)
+## paused (2)
 
 | Task | Title | Owner | Priority | Value / complexity | Phone | Owner needed | Depends on |
 |---|---|---|---|---|---|---|---|
-| [GPU-30](GPU-30.md) | UI stutter follow-up: offscreen UBWC blur targets, async CA specialisation, launch/thermal CPU caps, and replay-bench fixes | GPU-30/gemini-neon | tier 2 of 4 | 4/5 (targets both `2-vsync` blur-composition micro-stutter and `150-1,465 ms` shader/launch/thermal stalls identified in GPU-28/GPU-29, while ruling out dead-end GMEM CA tiling) / 3/5 | medium (`mosaic.sh`, `HM_UBWC_LOG=1` + `abshots.sh` visual gate, `3x` interleaved `replay-bench` A/Bs; RAM boot only if Part 4 touches `xnu/src`) | optional (visual glance at Control Center sliders/dock/folders under `backboardd:HM_UBWC_RT=1`, and preference call on `360 pt` vs `375 pt` default canvas if `360 pt` wins clearly) | `GPU-28` (`replay-bench.py` / `frame-causes.py` merged or cherry-picked), `GPU-29` (analysis baseline) |
 | [TEL-06b](TEL-06b.md) | Bluetooth HFP call audio | unassigned | tier 4 of 4 | 3/5 / 5/5 | heavy | Several calls with a BT headset. | TEL-06a |
 | [TEL-10](TEL-10.md) | VoLTE / Wi-Fi calling research | TEL-10/pi | tier 4 of 4 | 2/5 / 5/5 | none | no | nothing |
 
@@ -41,7 +40,7 @@ The task file is the truth. Live view with activity and STALE flags: `pa tasks` 
 | [GPU-29](GPU-29.md) | Independent analyses of the GPU-28 stutter data (read-only, no phone) | unassigned (several agents, each adds its own analysis below) | - | ?/5 / 3/5 | **none** | no | GPU-28 (the data) |
 | [GPU-31](GPU-31.md) | Render-server efficiency in sysmem: blur downsample cost, full-screen pass count, CPU/GPU overlap; GPU-28 tooling debt | unassigned | - | 4/5 / 4/5 | medium (replay-bench A/Bs, short HM_PERF traces, `hmbench`/`perfrun.sh`) | no | GPU-28 (merged: `replay-bench.py`, `touch-replay.py`, `frame-causes.py`, kernel `replay`), GPU-29 (analyses) |
 
-## done (120)
+## done (121)
 
 | Task | Title | Owner | Priority | Value / complexity | Phone | Owner needed | Depends on |
 |---|---|---|---|---|---|---|---|
@@ -80,6 +79,7 @@ The task file is the truth. Live view with activity and STALE flags: `pa tasks` 
 | [GPU-23](GPU-23.md) | IOSurface parity with iPhone: native YCbCr sampling, purgeable and ownership, shared events, release traps | GPU-23/mcp | tier 2 of 4 | 4/5 (no decode copy for every video frame and its 96 MB cache; reclaimable surface memory; surfaces behaving as iOS expects) / 4/5 | heavy (A/B benches, video playback, memory checks) | One glance at video colours (Photos, Safari, Camera) after part 2. | nothing |
 | [GPU-26](GPU-26.md) | HDR10 video colours and native YCbCr sampling: tonemap input, CA format 500, P010 | unassigned | tier 2 of 4 | 4/5 (HDR10 video looks right; no decode copy for every video frame and its 96 MB cache) / 4/5 | heavy (HDR playback, surface dumps, A/B benches) | One look at HDR10 and SDR video colours and UI brightness during HDR (Files/QuickLook, Photos, Safari) | GPU-23 (done) |
 | [GPU-27](GPU-27.md) | Shader translator and draw coverage: Maps stencil refusals, feedback loops, depth/stencil reads, indirect draws, GPU-24 leftovers | GPU-27/pi | tier 2 of 4 | 3/5 (Maps draws that are dropped today; whatever else live apps are refused; Photos analysis memory errors) / 3/5 (part 1 small; part 2 sized by its triage) | medium (Maps and app runs with hm logs, then A/B checks; mostly host-testable) | no (optional glance at Maps after part 1) | nothing |
+| [GPU-30](GPU-30.md) | UI stutter follow-up: offscreen UBWC blur targets, async CA specialisation, launch/thermal CPU caps, and replay-bench fixes | GPU-30/gemini-neon | tier 2 of 4 | 4/5 (targets both `2-vsync` blur-composition micro-stutter and `150-1,465 ms` shader/launch/thermal stalls identified in GPU-28/GPU-29, while ruling out dead-end GMEM CA tiling) / 3/5 | medium (`mosaic.sh`, `HM_UBWC_LOG=1` + `abshots.sh` visual gate, `3x` interleaved `replay-bench` A/Bs; RAM boot only if Part 4 touches `xnu/src`) | optional (visual glance at Control Center sliders/dock/folders under `backboardd:HM_UBWC_RT=1`, and preference call on `360 pt` vs `375 pt` default canvas if `360 pt` wins clearly) | `GPU-28` (`replay-bench.py` / `frame-causes.py` merged or cherry-picked), `GPU-29` (analysis baseline) |
 | [HK-04](HK-04.md) | Manifest: [boot] (baseline) and [flashed] (boot slot) as separate sections | HK-04/claude | tier 2 of 4 | 3/5 / 2/5 | light (state diff reads) | no | nothing |
 | [HK-05](HK-05.md) | Multi-agent phone CI/CD pipeline (resource locks, overlays, kernel trains, test runner) | HK-05/antigravity | tier 2 of 4 | 5/5 / 4/5 | light (validation of overlays, train boots, and fast verify after host unit tests pass) | yes (spec review before implementation; `build-apt` / `ccache` install once; final review before merge to `main`) | nothing |
 | [HK-06](HK-06.md) | Full HK-05 multi-agent support in redfin-mcp and sticky kernel-train co-residency | HK-06/antigravity | tier 2 of 4 | 4/5 / 2/5 | none (host MCP E2E + unit tests) | no (launch `Launch-Redfin-MCP.cmd` when ready) | HK-05 |
