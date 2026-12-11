@@ -13,3 +13,7 @@ Evidence: bbd-hm.log HM_PROF=2 edr_scale_lph 24.45ms + compiler_test/render_test
 ### L3 · 2026-12-07 21:57 · DSP-14/claude · rdsp14b (F2D7B5C1) · observed
 HM_PROF>=2 with HM_DEFER=1 can abort backboardd: hm_pf_done (plugin, hm-int8 pace line) keeps a raw hakios_metal_queue pointer (dqueue) and calls hakios_metal_queue_defer_thread on it every pace window; once CoreAnimation releases that queue the Deferrer is gone and std::mutex::lock throws system_error on the hakios.metal.waiter thread -> SIGABRT. Profile only briefly, or fix by caching the description / holding the queue.
 Evidence: rdsp14b + 8b196ffc, HM_PROF=2: backboardd[1271] SIGABRT 21:54:53, CrashReporter backboardd-2026-12-07-215453.ips: CommandQueue::waiter -> CommandBuffer::finish -> hm_completed -> hm_pf_done -> hakios_metal_queue_defer_thread -> Deferrer::describe (c_api.cpp:146) -> std::mutex::lock -> __throw_system_error
+
+### L4 · 2026-12-12 00:25 · GPU-30/claude · rgpu30a (FEDA2604) · observed
+HM_SPEC_ASYNC=1 never compiles: in hakiosProgramFor: the async branch (mine->start) falls into the old 5 s wait-for-queue loop, which returns before the if(start) dispatch_async. Denied/blamed uber programs (HM_DENY) then block the render thread 5 s per new configuration and the draw stays left out. Fix: add && !start to the old wait block.
+Evidence: rgpu28c klog 2026-12-11 23:33:55-23:34:36: being compiled / failed or not done in 5 s pairs every 5.8 s, backboardd 1-2 submits per 5 s; plugin.py HM_SPEC_ASYNC edit near line 2332
