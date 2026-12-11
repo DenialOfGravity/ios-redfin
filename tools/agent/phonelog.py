@@ -21,7 +21,8 @@ Every agent, session and the owner share three files in the workspace (PF):
                                                             also writes the manifest's [flashed] section (HK-04; commit it)
                                                             (the baseline
                                                             new images build on); --name: just the name
-  phonelog.py boot-request IMAGE --rc N                     pa boot: what was asked and fastboot's exit code
+  phonelog.py boot-request IMAGE --rc N [--where W]         pa boot: what was asked, fastboot's exit code and, on a
+                                                            failure, where the phone was (fastboot|ios|none)
   phonelog.py observe [--wait S] [--source S] [--uuid U --boottime HEX]
                                                             settle booted.json from the phone's kern.uuid + boottime
                                                             (read over ssh unless given); journals each new boot
@@ -566,15 +567,26 @@ def _apply_train_fields(b, img):
         b.pop('constituents', None)
 
 
+BOOT_FAIL_WHERE = {
+    'fastboot': 'fastboot boot FAILED: phone still in fastboot (a power press now boots the flashed fallback, not this image)',
+    'ios': 'fastboot boot FAILED: the phone was running iOS, not in fastboot (pa to-fastboot first); its boot is unchanged',
+    'none': 'fastboot boot FAILED: no answer from fastboot or iOS (unplugged, off or still resetting)',
+}
+
+
 def cmd_boot_request(a):
+    if a.rc != 0 and a.where == 'ios':
+        # HK-08: nothing was booted and the running boot is as it was: journal the attempt, keep booted.json.
+        journal('boot', args=a.image, rc=a.rc, detail=BOOT_FAIL_WHERE['ios'])
+        touch_holder()
+        return
     b = seed()
     b.update({'requested': a.image, 'requested_at': now(), 'fb_rc': a.rc, 'requested_by': actor(),
               'expected_uuid': image_uuid(a.image), 'state': 'requested' if a.rc == 0 else 'fastboot-failed'})
     _apply_train_fields(b, a.image)
     save(BOOTED, b)
     journal('boot', args=a.image, rc=a.rc,
-            detail=f'{a.via} sent; verifying' if a.rc == 0 else 'fastboot boot FAILED: phone still in fastboot '
-            '(a power press now boots the flashed fallback, not this image)')
+            detail=f'{a.via} sent; verifying' if a.rc == 0 else BOOT_FAIL_WHERE.get(a.where, BOOT_FAIL_WHERE['fastboot']))
     touch_holder()
 
 
@@ -778,6 +790,8 @@ def main():
     p.set_defaults(f=cmd_flashed)
     p = sp.add_parser('boot-request'); p.add_argument('image'); p.add_argument('--rc', type=int, required=True)
     p.add_argument('--via', default='fastboot boot')
+    p.add_argument('--where', choices=('sent', 'fastboot', 'ios', 'none'), default='fastboot',
+                   help='on a failure: where the phone was (pa boot checks fastboot, then iOS)')
     p.set_defaults(f=cmd_boot_request)
     p = sp.add_parser('observe'); p.add_argument('--wait', type=int, default=0); p.add_argument('--source', default='check')
     p.add_argument('--uuid'); p.add_argument('--boottime'); p.add_argument('--quiet', action='store_true')
