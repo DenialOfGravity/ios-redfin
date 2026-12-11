@@ -1,0 +1,286 @@
+#!/usr/bin/env python3
+"""replay-bench.py LABEL --replay FILE [--runs N] [--trace] [--temp-max C] [--no-reset] [--hz 90]
+
+A benchmark made of a real person's session (GPU-28): the touch stream recorded by `pa session` (touch-replay.py
+extract) is played back sample for sample by the kernel (bsd/dev/sweet_usb.c "replay", from a priority-92 kernel
+thread at each sample's own time), so every run repeats the same flings, swipes, taps and app launches at the same
+speeds, and two variants (a HakiosMetal switch, a kernel branch) can be compared on what the owner actually does.
+
+Per run (RUN = LABEL-HHMMSS):
+  1. temperature gate: sweetmon's temp.max <= --temp-max (default 45 C; waits up to 180 s): a hot phone caps the CPUs;
+  2. reset (unless --no-reset): display on, the apps the session cold-launched killed (psx -k), the apps it used warm
+     launched (openapp), home twice -> SpringBoard home page 1, checked with `pa ui` (refuses to run elsewhere);
+  3. the kernel's per-frame pacing ring on (kern.sweet_pace_trace 13), "fpsbench-start RUN", the replay uploaded and
+     started; one phase per app segment of the session ("SWEET PHASE: home|mobilesafari|spotify|..."), sent between
+     gestures, and a ring dump at least every 15 s (the ring holds 2048 frames, ~23 s at 90 Hz) in the idle gaps;
+  4. after the replay: a last dump, the ring back to its value, "fpsbench-end RUN", the klog cut to the run
+     (logs/replay-bench/RUN/klog.txt), bench-pace.py -> one row per phase in logs/replay-pace.tsv;
+  5. fidelity: the apps the run cold-launched (klog "exec NAME") against the session's launch order, and the replay's
+     own timing ("late p50/p99/max": how late the kernel put samples out). A run whose launches differ went somewhere
+     else (a tap missed): it is marked DIVERGED in logs/replay-bench.tsv and should not be compared.
+  --trace: also a full sweettrace of the run (one file, no chunk gaps) -> session-analyse.py + frame-causes.py in the
+     run folder (heavy: ~17 MB/s on the phone, ~3 GB for 3 min; for diagnosis, not for A/B numbers).
+Compare variants: bench-pace.py --summary logs/replay-pace.tsv LABEL_A LABEL_B (counts pooled over the runs; run each
+variant 3+ times, interleaved). Uses only `pa` for the phone (sh, key, ui, wake) and the kernel command port.
+"""
+import argparse, importlib.util, json, os, re, subprocess, sys, threading, time
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+_s = importlib.util.spec_from_file_location('touch_replay', os.path.join(HERE, 'touch-replay.py'))
+tr = importlib.util.module_from_spec(_s)
+_s.loader.exec_module(tr)
+
+P = os.environ.get('P') or sys.exit('replay-bench: $P not set (source tools/agent/pf-env.sh)')
+PA = os.environ.get('PA_BIN', os.path.expanduser('~/bin/pa'))
+HOME_APPS = {'SpringBoard', 'Spotlight'}
+DUMP_EVERY_S = 15.0
+IDLE_MIN_S = 0.9            # a dump (ssh + sctl, ~0.3-0.6 s) only in an idle gap at least this long
+
+
+def pa(*args, timeout=60):
+    r = subprocess.run([PA, *args], capture_output=True, text=True, timeout=timeout)
+    return (r.stdout + r.stderr).strip()
+
+
+def sh(cmd, timeout=30):
+    return pa('sh', cmd, timeout=timeout)
+
+
+def log(msg):
+    print(f'[{time.strftime("%H:%M:%S")}] {msg}', flush=True)
+
+
+def temp_max():
+    try:
+        d = json.load(open(os.path.join(P, 'logs', 'mon', 'now.json')))
+        return d['temp']['max'] if time.time() - d['t'] < 30 else None
+    except Exception:
+        return None
+
+
+def on_home_page1():
+    """`pa ui --json`: SpringBoard's targets with the page slider at 'Page 1 of N' (the first call after a wake can
+    see no AX elements yet: tried 3 times)"""
+    what = 'no ui output'
+    for _ in range(3):
+        out = pa('ui', '--json', timeout=60)
+        try:
+            tg = json.loads(out[out.index('{'):]).get('targets', [])
+        except ValueError:
+            tg = []
+        if tg:
+            apps = {t.get('bundle', '') for t in tg}
+            page = next((t.get('value') for t in tg if str(t.get('value') or '').startswith('Page ')), None)
+            what = f'{",".join(sorted(apps))} {page or "(no page slider)"}'
+            return apps == {'com.apple.springboard'} and bool(page) and page.startswith('Page 1 '), what
+        time.sleep(1.5)
+    return False, what
+
+
+def reset(h):
+    pa('wake', timeout=60)
+    kill = [x for x in h.get('kill', '-').split() if x != '-']
+    warm = [x for x in h.get('warm', '-').split() if x != '-']
+    for x in kill:
+        sh(f'/var/local/bin/psx -k {x} 9')
+    for x in warm:
+        b = tr.BUNDLE.get(x)
+        if b:
+            sh(f'/var/local/bin/openapp {b}', timeout=45)
+            time.sleep(2.5)
+        else:
+            log(f'warm app {x}: no bundle id known, left as it is')
+    for _ in range(3):
+        tr.send('key 3 100')
+        time.sleep(1.2)
+        tr.send('key 3 100')
+        time.sleep(2.0)
+        ok, what = on_home_page1()
+        if ok:
+            return True, what
+        log(f'not on home page 1 yet ({what}): home again')
+    return False, what
+
+
+def phases(h, rows):
+    """[(t_us, name)]: a phase mark before each app segment, placed in the idle time before its first gesture"""
+    g = sorted(h['gestures'], key=lambda x: x['t_us'])
+    if not g:
+        return [(0, 'replay')]
+    name = lambda x: 'home' if x['app'] in HOME_APPS else re.sub(r'\W', '', x['app'].lower())
+    out, prev_end = [], None
+    for x in g:
+        n = name(x)
+        if out and out[-1][1] == n:
+            prev_end = max(prev_end, x['t_us'] + x['dur_ms'] * 1000)
+            continue
+        if prev_end is None:
+            t = max(0, x['t_us'] - 200_000)
+        else:
+            t = max(prev_end + 50_000, min((prev_end + x['t_us']) // 2, x['t_us'] - 150_000))
+        out.append((t, n))
+        prev_end = x['t_us'] + x['dur_ms'] * 1000
+    return out
+
+
+def dump_times(rows, span_us):
+    """ring dumps: at most DUMP_EVERY_S apart, each in the longest idle gap (no finger down) of its window"""
+    idle, down_since, last = [], None, 0
+    for t, f, d, x, y in rows:
+        if d and down_since is None:
+            if t - last > IDLE_MIN_S * 1e6:
+                idle.append((last, t))
+            down_since = t
+        elif not d:
+            down_since, last = None, t
+    out, t_last = [], 0
+    while t_last + DUMP_EVERY_S * 1e6 < span_us:
+        lo, hi = t_last + 5e6, t_last + DUMP_EVERY_S * 1e6
+        cand = [(b - a, a, b) for a, b in idle if a < hi and b > lo]
+        if cand:
+            _, a, b = max(cand)
+            t = max(a, lo) + 200_000
+        else:
+            t = hi              # no idle gap: dump anyway (it lands in a gesture, the ring would lose frames)
+        out.append(int(t))
+        t_last = t
+    return out
+
+
+def klog_cut(kl_path, pos0, run):
+    with open(kl_path, 'rb') as f:
+        f.seek(pos0)
+        txt = f.read().replace(b'\0', b'').decode(errors='replace')
+    return txt
+
+
+def run_once(a, label):
+    run = f'{label}-{time.strftime("%H%M%S")}'
+    rdir = os.path.join(P, 'logs', 'replay-bench', run)
+    os.makedirs(rdir, exist_ok=True)
+    h, rows = tr.load(a.replay)
+    span_us = rows[-1][0]
+    # 1. temperature
+    t0w, tm = time.time(), temp_max()
+    while tm is not None and tm > a.temp_max and time.time() - t0w < 180:
+        log(f'temp {tm:.1f} C > {a.temp_max}: waiting')
+        time.sleep(10)
+        tm = temp_max()
+    log(f'{run}: temp {tm} C (waited {time.time() - t0w:.0f} s)')
+    # 2. reset
+    if not a.no_reset:
+        ok, what = reset(h)
+        if not ok:
+            log(f'reset failed: {what}: run skipped')
+            return None
+        log(f'reset: {what}')
+    kl = tr.Klog()
+    pos0 = kl.pos
+    # 3. upload first (takes ~1 s), then markers + ring, then go
+    tr.upload(a.replay, kl)
+    pace0 = (sh('/var/local/bin/sctl kern.sweet_pace_trace').split() or ['0'])[-1]
+    sh('/var/local/bin/sctl kern.sweet_pace_dump 1')
+    sh('/var/local/bin/sctl kern.sweet_pace_trace 13')
+    tr.send(f'fpsbench-start {run}')
+    trace_out = None
+    if a.trace:
+        trace_out = f'/var/tmp/rb-{run}.swtr'
+        secs = int(span_us / 1e6) + 8
+        sh(f'/var/local/bin/sweettrace -t {secs} -d 1 -n -c 0x21/0xa6,0x31 -m 8388608 -o {trace_out} '
+           f'> /var/tmp/rb-{run}.out 2>&1 &')
+        time.sleep(2)
+    marks = phases(h, rows)
+    dumps = dump_times(rows, span_us)
+    sched = sorted([(t, 'mark', n) for t, n in marks] + [(t, 'dump', '') for t in dumps])
+    tr.send('replay go 1500')
+    host_t0 = time.time() + 1.5
+    ln, m = kl.wait(r'SWEET REPLAY: start (\d+) samples', 15)
+    if ln is None:
+        log('replay did not start (old kernel?)')
+        return None
+    log(f'replay started: {len(rows)} samples, {span_us / 1e6:.0f} s, {len(marks)} phases, {len(dumps)} ring dumps')
+
+    def worker():
+        for t, kind, n in sched:
+            wait = host_t0 + t / 1e6 - time.time()
+            if wait > 0:
+                time.sleep(wait)
+            if kind == 'mark':
+                tr.send(f'p phase {n}')
+            else:
+                sh('/var/local/bin/sctl kern.sweet_pace_dump 1')
+    th = threading.Thread(target=worker, daemon=True)
+    th.start()
+    done, _ = kl.wait(r'SWEET REPLAY: (done|stopped)', span_us / 1e6 + 40)
+    th.join(timeout=5)
+    time.sleep(1.8)             # the last animation (WIN 1.6 s after the last lift)
+    sh('/var/local/bin/sctl kern.sweet_pace_dump 1')
+    time.sleep(1)
+    sh(f'/var/local/bin/sctl kern.sweet_pace_trace {pace0}')
+    tr.send(f'fpsbench-end {run}')
+    kl.wait(rf'fpsbench-end {re.escape(run)}', 20)
+    time.sleep(1.5)             # the dump lines behind it
+    klog = klog_cut(kl.path, pos0, run)
+    kpath = os.path.join(rdir, 'klog.txt')
+    open(kpath, 'w').write(klog)
+    # 5. fidelity
+    want = [x for x in h.get('launch_order', '-').split() if x != '-']
+    names = set(want) | {x for x in h.get('warm', '-').split() if x != '-'}
+    got = [mm.group(1) for mm in re.finditer(r'\]\s*exec (\S+)\s*$', klog, re.M) if mm.group(1) in names]
+    late = re.search(r'late p50/p99/max (\d+)/(\d+)/(\d+) us', done or '')
+    fid = 'ok' if got == want else 'DIVERGED'
+    log(f'replay: {(done or "no done line").strip()}')
+    log(f'launches: {fid} (want {want}, got {got})')
+    # 4. pacing
+    out = subprocess.run([sys.executable, '-I', os.path.join(HERE, 'bench-pace.py'), kpath, run, '--tsv',
+                          os.path.join(P, 'logs', 'replay-pace.tsv'), '--hz', str(a.hz)],
+                         capture_output=True, text=True)
+    print(out.stdout + out.stderr, flush=True)
+    open(os.path.join(rdir, 'pace.txt'), 'w').write(out.stdout + out.stderr)
+    tsv = os.path.join(P, 'logs', 'replay-bench.tsv')
+    new = not os.path.exists(tsv)
+    with open(tsv, 'a') as f:
+        if new:
+            f.write('run\tlabel\treplay\ttemp0\tfidelity\tlaunches\tlate_p50_us\tlate_p99_us\tlate_max_us\tdone\n')
+        f.write('\t'.join(str(x) for x in (run, label, os.path.basename(a.replay), tm, fid, ','.join(got),
+                                          *(late.groups() if late else ('-', '-', '-')),
+                                          (done or '-').strip().split('SWEET REPLAY: ')[-1])) + '\n')
+    if trace_out:
+        time.sleep(8)
+        pull = pa('get', trace_out, os.path.join(rdir, 'trace.swtr'), timeout=900)
+        log(f'trace: {pull.splitlines()[-1] if pull else "?"}')
+        sh(f'/var/local/bin/toybox rm -f {trace_out}')
+        subprocess.run([sys.executable, '-I', os.path.join(HERE, 'session-analyse.py'), rdir, '--klog', kpath,
+                        '--out', os.path.join(rdir, 'session')])
+        subprocess.run([sys.executable, '-I', os.path.join(HERE, 'frame-causes.py'), rdir])
+    return run, fid
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument('label')
+    ap.add_argument('--replay', required=True)
+    ap.add_argument('--runs', type=int, default=1)
+    ap.add_argument('--trace', action='store_true')
+    ap.add_argument('--temp-max', type=float, default=45.0)
+    ap.add_argument('--no-reset', action='store_true')
+    ap.add_argument('--hz', type=float, default=90.0)
+    a = ap.parse_args()
+    if not re.match(r'^[A-Za-z0-9._]+$', a.label):
+        sys.exit('LABEL: letters, digits, . and _ (the run name adds -HHMMSS)')
+    res = []
+    for i in range(a.runs):
+        log(f'run {i + 1}/{a.runs}')
+        r = run_once(a, a.label)
+        if r:
+            res.append(r)
+    ok = [r for r, f in res if f == 'ok']
+    log(f'{len(res)} run(s), {len(ok)} faithful: {", ".join(r for r, f in res)}')
+    if ok:
+        out = subprocess.run([sys.executable, '-I', os.path.join(HERE, 'bench-pace.py'), '--summary',
+                              os.path.join(P, 'logs', 'replay-pace.tsv'), a.label], capture_output=True, text=True)
+        print(out.stdout + out.stderr)
+
+
+if __name__ == '__main__':
+    main()
