@@ -30,3 +30,7 @@ Evidence: rtr-0058 Mode 3 wake 0x3: psci aoss 522506 in ~140 s; rtr-0059 (PWR-11
 ### L7 · 2026-12-10 21:49 · PWR-11/mcp · rtr-0059 (4D17DEEE) · observed
 Every syssleep entry so far kills CacheDeleteExtension (sig 9, ns 7 code 3 extension check-in timeout) right as powerd starts the sleep; harmless so far but a candidate for a launchd/extension timer that keeps counting across AP sleep.
 Evidence: rtr-0058 CRASH CacheDeleteExten[578] at 364 s (Mode 3 run), rtr-0059 CacheDeleteExten[669] at 233 s (Mode 3 run)
+
+### L8 · 2026-12-11 14:21 · PWR-13/claude · rtr-0060 (A58D607E) · inferred
+With USB (0x8) in kern.sweet_syssleep_wake and poll 0, AOSS sleeps end at the next loop timer wake (PWR-13 caps it at 4 s) as a USB wake: host USB traffic does not seem to wake CPU0 out of AOSS by itself, the IRQ is found pending at the timer wake.
+Evidence: rtr-0060 mode 3 wake 0xb poll 0 alarm 60: 18 sleeps averaging ~3.9 s, last_ms 4206, usb wakes +17 (RES-03 Run B pre-PWR-13 with no loop timer slept 92 s)
