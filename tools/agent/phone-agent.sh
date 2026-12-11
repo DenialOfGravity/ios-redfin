@@ -13,7 +13,8 @@
 #   attach                     usbipd attach --wsl for the phone (iOS USB Ethernet, fastboot, TWRP adb)
 #   netifs                     phone-MAC interfaces, counters, routes; net-use IFC: 192.168.7.1 only on IFC
 #   net                        USB network up (192.168.7.1) and the live kernel log -> logs/live-*.txt
-#   boot NAME                  fastboot boot NAME/redfin-NAME.img (checked against its .sha256)
+#   boot NAME                  fastboot boot NAME/redfin-NAME.img (checked against its .sha256); the phone must be in
+#                              fastboot (from iOS: pa to-fastboot first), else it says where the phone is and boots nothing
 #   boot-twrp                  fastboot boot twrp-3.7.0_11-0-redfin.img
 #   to-fastboot                the running iOS kernel resets into fastboot (flame-cmd.py reboot)
 #   adb-to-fastboot            TWRP: adb reboot bootloader
@@ -111,7 +112,7 @@
 #   build-jobs                 running local builds;   build-kill  stops them all
 #   build-diag                 run localbuild/diag.sh (a throwaway inspection script Claude writes; foreground)
 set -uo pipefail
-. "$(dirname "$(readlink -f "$0")")/pf-env.sh"
+. "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/pf-env.sh"	# not $0: train.py sources this via bash -c
 T=${T:-$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)}	# tools/agent in the checkout
 REPO=${REPO:-$HOME/ios-redfin}
 IN=$P/agent/inbox OUT=$P/agent/outbox
@@ -518,14 +519,33 @@ run_action() {	# one request line
 		local d=$P/$rest img=$P/$rest/redfin-$rest.img
 		[ -f "$img" ] || { echo "no $img"; return 1; }
 		(cd "$d" && sha256sum -c "redfin-$rest.sha256" 2>&1 | grep "redfin-$rest.img") || { echo "checksum failed"; return 1; }
+		# HK-08: boot needs the phone in fastboot. Running iOS: say so, boot nothing, leave booted.json alone.
+		if ! fb_here && phone_up; then
+			echo "pa boot $rest: the phone is running iOS (it answers on 192.168.7.2), not in fastboot: nothing was booted."
+			echo "To reboot into $rest: pa to-fastboot, then pa boot $rest."
+			return 2
+		fi
 		# (2026-11-30) checked boots: slot-unbootable before/after, the request journaled, kern.uuid verified
 		FB="$FB" P="$P" python3 -I "$T/phonelog.py" slot-check --when "before boot $rest"
 		local brc; timeout 120 "$FB" boot "$(winpath "$FB" "$img")"; brc=$?
-		P="$P" python3 -I "$T/phonelog.py" boot-request "$rest" --rc $brc
+		local where=sent
 		if [ $brc != 0 ]; then
-			echo "fastboot boot of $rest FAILED (rc $brc): the phone is still in fastboot (journaled)."
-			FB="$FB" P="$P" python3 -I "$T/phonelog.py" slot-check --when "after failed boot $rest" --verbose
-			echo "A power press now boots the flashed fallback, not $rest: retry pa boot $rest."
+			if fb_here; then where=fastboot; elif phone_up; then where=ios; else where=none; fi
+		fi
+		P="$P" python3 -I "$T/phonelog.py" boot-request "$rest" --rc $brc --where $where
+		if [ $brc != 0 ]; then
+			case $where in
+			fastboot)
+				echo "fastboot boot of $rest FAILED (rc $brc): the phone is still in fastboot (journaled)."
+				FB="$FB" P="$P" python3 -I "$T/phonelog.py" slot-check --when "after failed boot $rest" --verbose
+				echo "A power press now boots the flashed fallback, not $rest: retry pa boot $rest.";;
+			ios)
+				echo "fastboot boot of $rest FAILED (rc $brc): the phone is running iOS, it never showed up in fastboot (journaled)."
+				echo "To reboot into $rest: pa to-fastboot, then pa boot $rest.";;
+			*)
+				echo "fastboot boot of $rest FAILED (rc $brc): no answer from fastboot or iOS in 120 s (journaled):"
+				echo "unplugged, off, or still resetting. pa status shows what USB sees.";;
+			esac
 			return $brc
 		fi
 		[ -n "${IN_CYCLE:-}" ] || { P="$P" setsid nohup python3 -I "$T/phonelog.py" observe --wait 300 --source "boot $rest" --quiet \
