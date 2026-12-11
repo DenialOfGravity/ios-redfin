@@ -27,8 +27,8 @@
 		<integer>256</integer>
 	</dict>
 	<key>StandardOutPath</key>
-	<string>/var/local/scratch/sapd.log</string>
+	<string>/var/local/sapd/sapd.log</string>
 	<key>StandardErrorPath</key>
-	<string>/var/local/scratch/sapd.log</string>
+	<string>/var/local/sapd/sapd.log</string>
 </dict>
 </plist>
