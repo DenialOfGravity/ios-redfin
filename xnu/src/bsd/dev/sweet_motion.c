@@ -14,9 +14,10 @@
  *   m rot N        fake accel for UIDeviceOrientation N (1 portrait, 2 upside down, 3 landscape left,
  *                  4 landscape right, 5 face up, 6 face down) plus an orientation sample N
  *   m stop         stop the fakes          m secs N     fake duration
- *   While a fake of a sensor runs, sensd's live samples of that sensor are dropped (GPU-28; counted in m status as
- *   "replaced by fakes"): mixed, iOS would see two gravity vectors. Live accel and orientation samples are also
- *   SWEET_TRACE(SWT_MOTION) events, so a recorded session keeps its rotations (touch-replay.py).
+ *   While a fake of a sensor runs, the live samples of that sensor (sensd's writes and the in-kernel SEE bridge,
+ *   sweet_sensors.c) are dropped by sweet_hid_sensor (GPU-28; counted in m status as "replaced by fakes"): mixed,
+ *   iOS would see two gravity vectors. Live accel and orientation samples are also SWEET_TRACE(SWT_MOTION) events
+ *   there, so a recorded session keeps its rotations (touch-replay.py).
  *   m status       the read() text          m log        log every setProperties key again
  *   m knob NAME V  accsign (-1/1), gyrodeg (0/1), proxmask, orientbase, orientauto (0/1), logmax, every
  *   m knobs        print them
@@ -39,12 +40,12 @@
 #include <mach/mach_time.h>
 #include <pexpert/pexpert.h>
 #include "../../iokit/Kernel/arm/hid/SweetMotion.h"
-#include "../../iokit/Kernel/arm/SweetTrace.h"
 
 void sweet_motion_init(void);
 void sweet_motion_cmd(const char *s, const char *end);
 int sweet_motion_rot(int o, uint32_t secs);
 void sweet_motion_fakes_stop(void);
+int sweet_motion_fake_holds(int i);
 extern kern_return_t kernel_thread_start(thread_continue_t, void *, thread_t *);
 static bool sm_fake_live(int i);
 
@@ -121,17 +122,6 @@ sm_write(__unused dev_t dev, struct uio *uio, __unused int ioflag)
 			return e;
 		}
 		for (int i = 0; i < n / (int)sizeof(buf[0]); i++) {
-			/* GPU-28: accel and orientation go into a sweettrace, so a recorded session keeps its rotations */
-			if (buf[i].type == 13 || buf[i].type == 10) {
-				SWEET_TRACE(SWT_MOTION, buf[i].type, buf[i].v[0], buf[i].v[1], buf[i].v[2]);
-			}
-			/* GPU-28: a fake of this sensor replaces the live one while it runs (`m rot`, the touch replay's
-			 * orientation): mixed, iOS would see two gravity vectors and flap between orientations */
-			int si = sweet_motion_index(buf[i].type);
-			if (si >= 0 && sm_fake_live(si)) {
-				sm.suppressed++;
-				continue;
-			}
 			int r = sweet_hid_sensor(&buf[i]);
 			if (r == 0) {
 				sm.samples++;
@@ -388,6 +378,18 @@ sm_fake_thread(void *arg __unused, wait_result_t wr __unused)
 			sm_sleep_ms(any ? 10 : 250);
 		}
 	}
+}
+
+/* GPU-28: SweetHID's sweet_hid_sensor() asks this for every live sample (sensd's writes here and the in-kernel SEE
+ * bridge, bsd/dev/sweet_sensors.c): while a fake of the sensor holds, the live sample is dropped and counted */
+int
+sweet_motion_fake_holds(int i)
+{
+	if (sm_fake_live(i)) {
+		os_atomic_inc(&sm.suppressed, relaxed);
+		return 1;
+	}
+	return 0;
 }
 
 static bool

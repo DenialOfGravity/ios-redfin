@@ -35,7 +35,7 @@
  * 0x15  ACCEL_SEL     SweetAccelerator v2 method START: method, pid; END: method, IOReturn, fence (submit)
  * 0x16  GPU_IRQ       0999 (sweetgpuirq=1 / p gpuirq 1): the GPU interrupt: RBBM_INT_0_STATUS, last done fence, 0, 0
  * 0x20  TOUCH         digitizer report: finger, down, x, y (FTS: the GPIO is polled every 8 ms, no IRQ)
- * 0x21  MOTION        GPU-28: a live accel / orientation sample from sensd (bsd/dev/sweet_motion.c): type (13 accel,
+ * 0x21  MOTION        GPU-28: a live accel / orientation sample (sweet_hid_sensor: the SEE bridge or sensd): type (13 accel,
  *                     10 orientation), v[0], v[1], v[2] (IEEE754 single bits: m/s^2, Android frame; orientation v[0] = N)
  */
 #ifndef SWEET_TRACE_H
