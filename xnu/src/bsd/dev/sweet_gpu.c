@@ -2497,6 +2497,11 @@ SYSCTL_PROC(_kern, OID_AUTO, sweet_vsyncphase, CTLTYPE_INT | CTLFLAG_RW | CTLFLA
     &sweet_vsyncphase, 0, sysctl_sweet_vsyncphase, "I", "SWEET FB: vsync ticks US before CA's display-link grid (0 off)");
 SYSCTL_PROC(_kern, OID_AUTO, sweet_vsyncphase_grid, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED,
     &sweet_vsyncphase_grid, 0, sysctl_sweet_vsyncphase, "I", "SWEET FB: 1049 grid: 0 auto, <= 1000 Hz, else ns");
+/* PWR-12: iokit/Kernel/arm/SweetFramebuffer.cpp, the clock of the vsync notification's host time */
+extern uint32_t sweet_vsync_cont;
+SYSCTL_UINT(_kern, OID_AUTO, sweet_vsync_cont, CTLFLAG_RW | CTLFLAG_LOCKED, &sweet_vsync_cont, 0,
+    "PWR-12: 1 (default) vsync notification host time as mach_continuous_time (CA's display clock), 0 mach_absolute_time "
+    "(before PWR-12; stale frames after an AP system sleep); 2 also GetCurrentAbsoluteTime continuous");
 
 /* redfin 1060: read-only frame counter for the FPS overlay (iokit/Kernel/arm/SweetFramebuffer.cpp) */
 extern uint64_t sweet_fb_frames;
