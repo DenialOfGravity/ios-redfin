@@ -3,11 +3,10 @@
 Generated from the task files by `pa tasks` tooling (track.py index) on every state change: do not edit it.
 The task file is the truth. Live view with activity and STALE flags: `pa tasks` (`--all` for done ones).
 
-## doing (2)
+## doing (1)
 
 | Task | Title | Owner | Priority | Value / complexity | Phone | Owner needed | Depends on |
 |---|---|---|---|---|---|---|---|
-| [PWR-12](PWR-12.md) | Rendering/rotation state broken after AP system sleep (PWR-09/PWR-11 resume) | PWR-12/claude | tier 1 | 5/5 / 3/5 | heavy (reboots, sleep cycles, screenshots) | no (the repro is remote); a final hands-on rotation check | PWR-09, PWR-11 (done) |
 | [SYS-07](SYS-07.md) | Research & design: Hardware-backed AppleKeyStore (SEP replacement) via QSEE / Titan M | SYS-07/gemini | tier 4 of 4 | 3/5 (real hardware-sealed Keychain / Data Protection keys instead of stub keystore) / 5/5 | none for Phase 1 (research & security design); heavy for Phase 2 (QSEE/Titan M integration + boot/lock tests) | yes (sign-off on any key-wrapping / data-protection migration before touching persisted keychain data) | KMV-02 (kernel QSEECOM path makes QSEE Keymaster/Gatekeeper access much cleaner; helpful, not required for Phase 1) |
 
 ## blocked (1)
@@ -31,6 +30,7 @@ The task file is the truth. Live view with activity and STALE flags: `pa tasks` 
 | [RES-01](RES-01.md) | Never-tried feature sweep | unassigned | tier 1 of 4 | 3/5 / 1/5 | heavy (interactive) | Some items need the owner (USB-C audio adapter, USB stick, BT LE device). | nothing |
 | [RES-03](RES-03.md) | Owner hands-on validation for Wave 1 + Wave 2 (MED-08, PWR-09, GPU-26) | RES-03/mcp | tier 1 of 4 | 5/5 (closes human hands-on sign-off on merged MED-08, PWR-09, and GPU-26, and gates flipping `kern.sweet_syssleep` default-on) / 1/5 | medium (interactive eyeball + incoming call/SMS + brief post-reset GPU/sleep checks) | yes (physical Power+Vol-Down fastboot reset, incoming call + SMS while asleep, visual HDR10/SDR/thumbnail glance) | `MED-08` (merged `2c7ed2f5`), `PWR-09` (merged `475e8f68`), `GPU-26` (merged `ac54ca74`, `HakiosMetal.bundle` `main-ac54ca74c3` in `state/redfin.toml` `b487a228`) |
 | [TEL-05](TEL-05.md) | Proximity: on during calls, off otherwise | unassigned | tier 2 of 4 | 3/5 / 3/5 | heavy (calls) | One test call. | nothing |
+| [DSP-16](DSP-16.md) | App launched in landscape stays blank white; launches and rotation stuck afterwards (no sleep needed) | unassigned | tier 2 | 4/5 / 3/5 | heavy (launches, rotations, screenshots) | no (remote repro); a final hands-on check | nothing |
 | [KMV-09](KMV-09.md) | Native kernel IOAudio2 driver and VideoToolbox encoder slot (retire RedwoodAudio audio/haptics and vtvenc injection) | KMV-09/pi | tier 3 of 4 | 3/5 (moves audio, haptics, and video encoder discovery to Apple-native kernel/plug-in boundaries inside mediaserverd) / 5/5 | none for Phase 1 (research & ABI spec); heavy for Phase 2 (audio/call/haptic/video-encode regression tests) | yes (Phase 2 audio/call/haptic listening check) | nothing (KMV-01 done; coordinates with KMV-06 / MED-06) |
 | [KMV-12](KMV-12.md) | Final userland-to-kernel remnants: QSEE GK credential/FPC flags, front/UW IFE+IPE offload, and AppleH10CamIn research | unassigned | tier 3 of 4 | 3/5 (closes the last untracked userland->kernel remnants after KMV-01..10: removes stop-gap FPC files, offloads front/UW sensors onto HW ISP, and scopes the final mediaserverd camera swizzle layer) / 4/5 (Part A 2/5, Part B 3/5, Part C research 3/5 / impl 5/5) | light for Part A (Touch ID enrol/match check); medium for Part B (front/UW camera photo+video checks); none for Part C Phase 1 (desk research) | yes for Part A (owner OK before retiring files/launchd job or migrating `/var/local/tz/gk/handle-7e000001` if Touch ID re-enrol is needed); optional visual check for Part B; Phase 1 Go/No-Go sign-off for Part C | nothing (`KMV-02`, `KMV-06`, `MED-04d`, `MED-05` all done; Part A coordinates with `SYS-07`; Part C coordinates with `KMV-09` and `KMV-11`) |
 | [NET-01](NET-01.md) | NFC: tag reading and long writes | unassigned | tier 3 of 4 | 2/5 / 2/5 | light | Owner taps an NFC tag (needs one). | nothing |
@@ -38,9 +38,8 @@ The task file is the truth. Live view with activity and STALE flags: `pa tasks` 
 | [TEL-07](TEL-07.md) | MMS send and receive | unassigned | tier 3 of 4 | 3/5 / 3/5 | heavy | Owner sends an MMS to the port and receives one (SFR data cap: tiny images). | nothing |
 | [TEL-08](TEL-08.md) | Personal Hotspot | unassigned | tier 3 of 4 | 3/5 / 4/5 | heavy | Owner connects a second device to the hotspot. | NET-02 (helps) |
 | [NET-06](NET-06.md) | Research & design: native Bluetooth host transport (Skywalk and stock BlueTool) | NET-06/pi | tier 4 of 4 | 2/5 (eliminates the last 2 Bluetooth userland plist overrides: custom bluetool stub and BT_HCI_TRANSPORT env var) / 4/5 | none for Phase 1 (desk research); light for Phase 2 if Go | no | NET-04 (validate current kernel BT bridge first) |
-| [DSP-16](DSP-16.md) | App launched in landscape stays blank white; launches and rotation stuck afterwards (no sleep needed) | unassigned | tier 2 | 4/5 / 3/5 | heavy | final hands-on check | nothing |
 
-## done (114)
+## done (115)
 
 | Task | Title | Owner | Priority | Value / complexity | Phone | Owner needed | Depends on |
 |---|---|---|---|---|---|---|---|
@@ -64,6 +63,7 @@ The task file is the truth. Live view with activity and STALE flags: `pa tasks` 
 | [SYS-03](SYS-03.md) | Triage looping / crashing system daemons | unassigned | tier 1 of 4 | 3/5 / 2/5 | light | no | nothing |
 | [TEL-04](TEL-04.md) | Call audio polish and validation | unassigned | tier 1 of 4 | 4/5 / 2/5 | heavy (calls) | Owner places/answers test calls and reports what they hear. | nothing |
 | [TEL-06a](TEL-06a.md) | Bluetooth during calls: safe refusal + chip recovery | unassigned | tier 1 of 4 | 4/5 / 2/5 | heavy | One call with BT headphones connected. | nothing |
+| [PWR-12](PWR-12.md) | Rendering/rotation state broken after AP system sleep (PWR-09/PWR-11 resume) | PWR-12/claude | tier 1 | 5/5 / 3/5 | heavy (reboots, sleep cycles, screenshots) | no (the repro is remote); a final hands-on rotation check | PWR-09, PWR-11 (done) |
 | [DSP-01](DSP-01.md) | Display-plane composition: CoreAnimation's 2-layer swaps on MDP pipes (Source Split + MDP SMMU) | DSP-01/gemini | tier 2 of 4 | 4/5 (zero-copy Photos/Camera/Video 2-layer scanout + MDP SMMU) / 4/5 | heavy (display engine work, SMMU bank 2, scanout tests, visual diff) | no | nothing |
 | [DSP-02](DSP-02.md) | Native 1080×2340 (iPhone mini) display resolution — 1:1 DMA scanout & freeing VIG scaler pipes | unassigned | tier 2 of 4 | 4/5 (frees VIG0/VIG1 scaler pipes via 1:1 DMA scanout, -7.8% GPU pixels/frame, sharper native 1:1 text) / 3/5 | medium–heavy (RAM boot with `sweetfb_native=1`, UIKit/SpringBoard/MDP DMA verification, v4 fpsbench A/B) | optional (eyeball check of status bar, notch/corner layout, and app UI scaling at 360×780 pt) | DSP-01 (done: Source Split + MDP SMMU bank-2 stage-1) |
 | [DSP-04](DSP-04.md) | Destination scalers (DS0/DS1) for a 375 pt canvas with both VIG pipes free | DSP-04/claude | tier 2 of 4 | 5/5 (375 pt iPhone X canvas with 1:1 DMA scanout & both VIG pipes free) / 3/5 | heavy (pmem DS0/DS1 probe, live write test, RAM boots, fpsbench) | yes (eyeball check of centre seam & scaling artefacts) | DSP-02 (DMA0/DMA1 Source Split) |
