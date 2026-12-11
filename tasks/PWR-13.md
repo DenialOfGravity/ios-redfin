@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| State | doing |
+| State | done |
 | Owner | PWR-13/claude |
 | Branch | `task/PWR-13` (worktree `~/wt/PWR-13`) |
 | Priority | tier 1 of 4 |
@@ -47,3 +47,4 @@ pets, and sleeps again. A hang anywhere in the sleep path then resets the phone 
 ## Result log
 - 2026-12-11 14:04 PWR-13/claude [rpw12a (5B57F542)]: started (claude): task/PWR-13  keeps the WDT armed through syssleep; building
 - 2026-12-11 14:21 PWR-13/claude [rtr-0060 (A58D607E)]: verified on rtr-0060 (task/PWR-13 c2670a15, kern.uuid A58D607E): syssleep windows with kern.sweet_syssleep_poll_ms 0 (the old WDT-pause case): mode 2 wake 0x1f 47 sleeps / 47 cluster PC; mode 3 wake 0x1f 47 sleeps, 46 AOSS; mode 3 wake 0xb alarm 60 18 sleeps, 31 AOSS, ~4.2 s each (the new 4 s cap wakes the loop; USB IRQs latched in AOSS end the sleep there); mode 1 wake 0xa 18 sleeps, 32 WFI. Total 130 sleeps, 217 s asleep, wdt_off=0, 0 PSCI errors, 0 panics/barks/resets (uptime continuous), only CRASH CacheDeleteExtension ns 7 (power L7). Smoke at ~10 min: SpringBoard UI 28 targets after pa wake, frames moving, Wi-Fi state 5 joined with 0 disconnects, modem link state 2. poll 200 / wake 0x1f / syssleep 0 restored by hand (not in the manifest). Rebooting rtr-0060 (stability L3), then merge.
+- 2026-12-11 14:26 PWR-13/claude [rtr-0060 (A58D607E)]: merged: task/PWR-13 (c2670a15) into main (4461420e). rtr-0060 verified (kern.uuid A58D607E), 130 syssleep cycles in modes 1-3 with poll 0, wdt_off 0, no bark/bite/panic; smoke at 10 min passed (UI, Wi-Fi joined, modem link 2); rebooted onto rtr-0060 after the sleep tests (stability L3), verified 14:25. Not tested on purpose: a forced hang (no rehearsals); RES-03 Mode 3 already showed in-loop pets hold through a 92 s AOSS sleep.
