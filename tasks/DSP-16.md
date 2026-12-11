@@ -2,8 +2,8 @@
 
 | | |
 |---|---|
-| State | todo |
-| Owner | unassigned |
+| State | doing |
+| Owner | DSP-16/gemini |
 | Branch | `task/DSP-16` (worktree `~/wt/DSP-16`) |
 | Priority | tier 2 (owner-visible: apps opened in landscape never load) |
 | Value / complexity | 4/5 / 3/5 |
@@ -52,4 +52,4 @@ Any app opened in either orientation draws and rotates like on stock iOS; later 
 - The fix needs an iOS app or Apple binary patched (not allowed): report instead.
 
 ## Result log
-
+- 2026-12-11 11:24 DSP-16/gemini [rpw12a (5B57F542)]: root cause found (NOT landscape-specific): state/files/kmv03/launchd.plist still carries com.apple.fairplayd.H2 while main has no FairPlayIOKit driver since d647473e. fairplayd.H2 crash-loops every 10 s while launchd holds com.apple.fairplayd.versioned open, deadlocking lockdownd at boot (FairPlayGetHWInfo msgh_id 0x4b3) -> accountsd (lockdown_copy_value) -> MobileNotes (portrait AND landscape, before scene commit -> wedges SpringBoard SBAppToAppWorkspaceTransaction -> later openapp FBSOpenApplicationServiceErrorDomain code 5 + stuck rotation; kill -9 MobileNotes immediately unsticks SpringBoard), and deadlocking locationd -> Wikipedia (portrait AND landscape, CLClientRetrieveAuthorizationStatus). Safari/Settings/Messages all open and rotate cleanly in landscape (dsp16-safari/settings/messages-l3/p1). Committed b4543078 on task/DSP-16 removing com.apple.fairplayd.H2 from launchd.plist (state/files/dsp16/launchd.plist sha 06d0a24873) and mounted overlay DSP-16; rebooting rpw12a to verify.
