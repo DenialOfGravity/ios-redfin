@@ -2292,6 +2292,8 @@ ud_sync_bounded(int timeout_ms)
  * so a real finger is not disturbed). For driving the UI from the Mac.
  */
 extern void sweet_hid_touch(int finger, int down, int x, int y);
+extern int sweet_motion_rot(int o, uint32_t secs);         /* sweet_motion.c (GPU-28) */
+extern void sweet_motion_fakes_stop(void);
 
 static int
 ud_num(const char **p)
@@ -2337,7 +2339,11 @@ ud_touch_cmd(const char *cmd)
  * sample's absolute deadline, so a benchmark repeats exactly what the owner did and no UDP or host jitter reaches it:
  *   replay begin N                           room for N samples (the old ones freed), N <= UD_RP_MAX
  *   replay add IDX T F D X Y [T F D X Y ..]  samples IDX, IDX+1, ..: T us after the start, F finger 0..9, D 1 down 0 up,
- *                                            X Y panel pixels. Idempotent: a resend of the same IDX overwrites it
+ *                                            X Y panel pixels. Idempotent: a resend of the same IDX overwrites it.
+ *                                            F 10: an orientation, D = UIDeviceOrientation 1..6 (X Y 0): the accel
+ *                                            and orientation sensors are faked to it (sweet_motion_rot, as `m rot`)
+ *                                            until 10 s after the last sample, the live sensor dropped meanwhile, so
+ *                                            the phone lying on its side does not turn the UI
  *   replay go [DELAY_MS]                     play once every sample is in, starting DELAY_MS (default 500) from now
  *   replay stop                              stop now; fingers still down are lifted where they were
  *   replay status
@@ -2349,6 +2355,7 @@ extern kern_return_t kernel_thread_start_priority(thread_continue_t continuation
 
 #define UD_RP_MAX       262144u         /* ~24 min of one finger at 180 Hz */
 #define UD_RP_LATE_BINS 512u            /* 50 us bins up to 25.6 ms; the last one: later */
+#define UD_RP_ORIENT    10              /* "finger" 10: an orientation entry */
 struct ud_rs {
 	uint32_t t;                     /* us after T 0 */
 	uint16_t x, y;
@@ -2402,7 +2409,7 @@ ud_rp_thread(void *arg __unused, wait_result_t wr __unused)
 	bool down[10] = { false };
 	uint16_t lx[10] = { 0 }, ly[10] = { 0 };
 	uint64_t late_max = 0;
-	uint32_t i;
+	uint32_t i, rots = 0;
 
 	bzero(ud_rp_late, sizeof(ud_rp_late));
 	for (i = 0; i < ud_rp_n && !__atomic_load_n(&ud_rp_stop, __ATOMIC_ACQUIRE); i++) {
@@ -2423,10 +2430,16 @@ ud_rp_thread(void *arg __unused, wait_result_t wr __unused)
 		late_max = late_ns > late_max ? late_ns : late_max;
 		uint64_t bin = late_ns / (50 * NSEC_PER_USEC);
 		ud_rp_late[bin < UD_RP_LATE_BINS ? bin : UD_RP_LATE_BINS - 1]++;
-		sweet_hid_touch(s->f, s->d, s->x, s->y);
-		down[s->f] = s->d != 0;
-		lx[s->f] = s->x;
-		ly[s->f] = s->y;
+		if (s->f == UD_RP_ORIENT) {
+			uint32_t left = ud_rp[ud_rp_n - 1].t > s->t ? (ud_rp[ud_rp_n - 1].t - s->t) / 1000000u : 0;
+			(void)sweet_motion_rot(s->d, left + 10);
+			rots++;
+		} else {
+			sweet_hid_touch(s->f, s->d, s->x, s->y);
+			down[s->f] = s->d != 0;
+			lx[s->f] = s->x;
+			ly[s->f] = s->y;
+		}
 		__atomic_store_n(&ud_rp_pos, i + 1, __ATOMIC_RELEASE);
 	}
 	for (int f = 0; f < 10; f++) {
@@ -2434,8 +2447,11 @@ ud_rp_thread(void *arg __unused, wait_result_t wr __unused)
 			sweet_hid_touch(f, 0, lx[f], ly[f]);
 		}
 	}
-	printf("SWEET REPLAY: %s %u/%u late p50/p99/max %u/%u/%llu us\n", i < ud_rp_n ? "stopped" : "done", i, ud_rp_n,
-	    ud_rp_late_q(i, 50), ud_rp_late_q(i, 99), late_max / NSEC_PER_USEC);
+	if (rots && i < ud_rp_n) {
+		sweet_motion_fakes_stop();      /* stopped early: the live sensor again (done: the hold runs out 10 s on) */
+	}
+	printf("SWEET REPLAY: %s %u/%u late p50/p99/max %u/%u/%llu us, %u orientation(s)\n", i < ud_rp_n ? "stopped" : "done",
+	    i, ud_rp_n, ud_rp_late_q(i, 50), ud_rp_late_q(i, 99), late_max / NSEC_PER_USEC, rots);
 	__atomic_store_n(&ud_rp_busy, 0u, __ATOMIC_RELEASE);
 	thread_terminate(current_thread());
 }
@@ -2491,7 +2507,8 @@ ud_replay_cmd(const char *a)
 		while (ud_rp_more(&p)) {
 			uint32_t t = (uint32_t)ud_num(&p);
 			int f = ud_num(&p), d = ud_num(&p), x = ud_num(&p), y = ud_num(&p);
-			if (ud_rp == NULL || i >= ud_rp_n || f > 9 || d > 1 || x > 0xffff || y > 0xffff) {
+			if (ud_rp == NULL || i >= ud_rp_n || f > UD_RP_ORIENT || x > 0xffff || y > 0xffff ||
+			    (f < UD_RP_ORIENT ? d > 1 : (d < 1 || d > 6))) {
 				bad++;
 				i++;
 				continue;

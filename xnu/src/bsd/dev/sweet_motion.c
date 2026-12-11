@@ -14,6 +14,9 @@
  *   m rot N        fake accel for UIDeviceOrientation N (1 portrait, 2 upside down, 3 landscape left,
  *                  4 landscape right, 5 face up, 6 face down) plus an orientation sample N
  *   m stop         stop the fakes          m secs N     fake duration
+ *   While a fake of a sensor runs, sensd's live samples of that sensor are dropped (GPU-28; counted in m status as
+ *   "replaced by fakes"): mixed, iOS would see two gravity vectors. Live accel and orientation samples are also
+ *   SWEET_TRACE(SWT_MOTION) events, so a recorded session keeps its rotations (touch-replay.py).
  *   m status       the read() text          m log        log every setProperties key again
  *   m knob NAME V  accsign (-1/1), gyrodeg (0/1), proxmask, orientbase, orientauto (0/1), logmax, every
  *   m knobs        print them
@@ -36,15 +39,19 @@
 #include <mach/mach_time.h>
 #include <pexpert/pexpert.h>
 #include "../../iokit/Kernel/arm/hid/SweetMotion.h"
+#include "../../iokit/Kernel/arm/SweetTrace.h"
 
 void sweet_motion_init(void);
 void sweet_motion_cmd(const char *s, const char *end);
+int sweet_motion_rot(int o, uint32_t secs);
+void sweet_motion_fakes_stop(void);
 extern kern_return_t kernel_thread_start(thread_continue_t, void *, thread_t *);
+static bool sm_fake_live(int i);
 
 #define MOTION_GET_WANT _IOR('m', 1, struct sweet_motion_want)
 
 static struct {
-	uint64_t writes, samples, rejected;
+	uint64_t writes, samples, rejected, suppressed;
 	int last_pid;
 	bool ready;
 } sm;
@@ -114,6 +121,17 @@ sm_write(__unused dev_t dev, struct uio *uio, __unused int ioflag)
 			return e;
 		}
 		for (int i = 0; i < n / (int)sizeof(buf[0]); i++) {
+			/* GPU-28: accel and orientation go into a sweettrace, so a recorded session keeps its rotations */
+			if (buf[i].type == 13 || buf[i].type == 10) {
+				SWEET_TRACE(SWT_MOTION, buf[i].type, buf[i].v[0], buf[i].v[1], buf[i].v[2]);
+			}
+			/* GPU-28: a fake of this sensor replaces the live one while it runs (`m rot`, the touch replay's
+			 * orientation): mixed, iOS would see two gravity vectors and flap between orientations */
+			int si = sweet_motion_index(buf[i].type);
+			if (si >= 0 && sm_fake_live(si)) {
+				sm.suppressed++;
+				continue;
+			}
 			int r = sweet_hid_sensor(&buf[i]);
 			if (r == 0) {
 				sm.samples++;
@@ -372,18 +390,30 @@ sm_fake_thread(void *arg __unused, wait_result_t wr __unused)
 	}
 }
 
+static bool
+sm_fake_live(int i)
+{
+	if (i < 0 || i >= SWEET_SENSOR_COUNT) {
+		return false;
+	}
+	lck_mtx_lock(&sweet_motion_mtx);
+	bool live = sm_fake[i].active && mach_absolute_time() < sm_fake[i].until;
+	lck_mtx_unlock(&sweet_motion_mtx);
+	return live;
+}
+
 static void
-sm_fake_start(int i, const uint32_t v[4])
+sm_fake_start_for(int i, const uint32_t v[4], uint32_t secs)
 {
 	struct sweet_motion_sample s = { sm_types[i], SWEET_MOTION_SYNTHETIC | 3, 0, { v[0], v[1], v[2], v[3] } };
-	int r = sweet_hid_sensor(&s);       /* the first one now, in the poke's context */
+	int r = sweet_hid_sensor(&s);       /* the first one now, in the caller's context */
 	printf("SWEET MOTION: fake %s %08x %08x %08x -> %d%s, repeating for %u s\n", sm_names[i], v[0], v[1], v[2], r,
-	    r == ENODEV ? " (service not registered)" : "", sm_fake_secs);
-	if (r || !sm_fake_secs) {
+	    r == ENODEV ? " (service not registered)" : "", secs);
+	if (r || !secs) {
 		return;
 	}
 	uint64_t now = mach_absolute_time(), dur, period;
-	nanoseconds_to_absolutetime((uint64_t)sm_fake_secs * NSEC_PER_SEC, &dur);
+	nanoseconds_to_absolutetime((uint64_t)secs * NSEC_PER_SEC, &dur);
 	nanoseconds_to_absolutetime((uint64_t)sm_period_ms[i] * NSEC_PER_MSEC, &period);
 	lck_mtx_lock(&sweet_motion_mtx);
 	sm_fake[i].smp = s;
@@ -404,6 +434,50 @@ sm_fake_start(int i, const uint32_t v[4])
 }
 
 static void
+sm_fake_start(int i, const uint32_t v[4])
+{
+	sm_fake_start_for(i, v, sm_fake_secs);
+}
+
+/* UIDeviceOrientation N (1 portrait, 2 upside down, 3 landscape left, 4 landscape right, 5 face up, 6 face down):
+ * gravity along the matching axis (Android frame, mm/s^2) plus an orientation sample N */
+static const int64_t sm_rot_g[7][3] = {
+	{ 0, 0, 0 }, { 0, 9807, 0 }, { 0, -9807, 0 }, { 9807, 0, 0 }, { -9807, 0, 0 }, { 0, 0, 9807 }, { 0, 0, -9807 },
+};
+
+static void
+sm_rot_for(int o, uint32_t secs)
+{
+	uint32_t v[4] = { sm_milli_f32(sm_rot_g[o][0]), sm_milli_f32(sm_rot_g[o][1]), sm_milli_f32(sm_rot_g[o][2]), 0 };
+	sm_fake_start_for(SWEET_SENSOR_ACCEL, v, secs);
+	uint32_t ov[4] = { sm_milli_f32(o * 1000), 0, 0, 0 };
+	sm_fake_start_for(SWEET_SENSOR_ORIENT, ov, secs);
+}
+
+/* GPU-28: the touch replay's orientation (bsd/dev/sweet_usb.c "replay"): `m rot N` held SECS s; the live
+ * accel and orientation samples are dropped meanwhile (sm_write) */
+int
+sweet_motion_rot(int o, uint32_t secs)
+{
+	if (o < 1 || o > 6) {
+		return EINVAL;
+	}
+	sm_rot_for(o, secs);
+	return 0;
+}
+
+void
+sweet_motion_fakes_stop(void)
+{
+	lck_mtx_lock(&sweet_motion_mtx);
+	for (int i = 0; i < SWEET_SENSOR_COUNT; i++) {
+		sm_fake[i].active = false;
+	}
+	lck_mtx_unlock(&sweet_motion_mtx);
+	printf("SWEET MOTION: fakes stopped\n");
+}
+
+static void
 sm_status_print(void)
 {
 	lck_mtx_lock(&sweet_motion_mtx);
@@ -417,8 +491,8 @@ sm_status_print(void)
 		printf("SWEET MOTION: %.*s\n", (int)(nl - p), p);
 		p = nl + 1;
 	}
-	printf("SWEET MOTION: device %s: %llu writes, %llu samples, %llu rejected, last pid %d\n",
-	    sm.ready ? "ready" : "absent", sm.writes, sm.samples, sm.rejected, sm.last_pid);
+	printf("SWEET MOTION: device %s: %llu writes, %llu samples, %llu rejected, %llu replaced by fakes, last pid %d\n",
+	    sm.ready ? "ready" : "absent", sm.writes, sm.samples, sm.rejected, sm.suppressed, sm.last_pid);
 	lck_mtx_unlock(&sweet_motion_mtx);
 }
 
@@ -474,25 +548,13 @@ sweet_motion_cmd(const char *s, const char *end)
 		}
 		sm_fake_start(i, v);
 	} else if (!strcmp(w, "rot")) {
-		static const int64_t g[7][3] = {
-			{ 0, 0, 0 }, { 0, 9807, 0 }, { 0, -9807, 0 }, { 9807, 0, 0 }, { -9807, 0, 0 }, { 0, 0, 9807 }, { 0, 0, -9807 },
-		};
 		if (!sm_num(&s, end, &a[0]) || a[0] < 1000 || a[0] > 6000) {
 			printf("SWEET MOTION: m rot N: N = UIDeviceOrientation 1-6\n");
 			return;
 		}
-		int o = (int)(a[0] / 1000);
-		uint32_t v[4] = { sm_milli_f32(g[o][0]), sm_milli_f32(g[o][1]), sm_milli_f32(g[o][2]), 0 };
-		sm_fake_start(SWEET_SENSOR_ACCEL, v);
-		uint32_t ov[4] = { sm_milli_f32(o * 1000), 0, 0, 0 };
-		sm_fake_start(SWEET_SENSOR_ORIENT, ov);
+		sm_rot_for((int)(a[0] / 1000), sm_fake_secs);
 	} else if (!strcmp(w, "stop")) {
-		lck_mtx_lock(&sweet_motion_mtx);
-		for (int i = 0; i < SWEET_SENSOR_COUNT; i++) {
-			sm_fake[i].active = false;
-		}
-		lck_mtx_unlock(&sweet_motion_mtx);
-		printf("SWEET MOTION: fakes stopped\n");
+		sweet_motion_fakes_stop();
 	} else if (!strcmp(w, "secs")) {
 		if (sm_num(&s, end, &a[0]) && a[0] >= 0 && a[0] <= 600000) {
 			sm_fake_secs = (uint32_t)(a[0] / 1000);
