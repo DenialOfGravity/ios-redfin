@@ -54,6 +54,7 @@ For a permanent named Cloudflare Tunnel:
 | `REDFIN_MCP_JOBS_DIR` | `$PF/logs/mcp-jobs` | Background job logs and persistent `jobs.json` |
 | `REDFIN_MCP_OUT_DIR` | `$PF/logs/mcp-out` | Full outputs saved when tool responses are truncated |
 | `REDFIN_MCP_AUDIT_LOG` | `$PF/logs/mcp-audit.jsonl` | Tool call audit trail |
+| `REDFIN_MCP_REPLY_CAP_S` | per client: 45 (Claude), 90 (others) | Longest a call blocks before it hands back a job id (HK-07: the claude.ai connector drops replies after ~60 s) |
 
 ## Tools & Resources
 

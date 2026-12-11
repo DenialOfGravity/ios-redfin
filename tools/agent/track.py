@@ -186,19 +186,19 @@ def cmd_tasks(a):
 # AGENTS.md merge rule (1): merge task/<ID> only once its image booted `verified`. PWR-09 was merged at e2af32e5
 # (2026-12-10) although only c97533d9 (rtr-0057) had booted; e2af32e5 changed xnu/src again and never ran.
 
-def git(*args, cwd=None):
+def git_rc(*args, cwd=None):
     r = subprocess.run(['git', '-C', cwd or REPO, *args], capture_output=True, text=True)
     return r.returncode, r.stdout.strip()
 
 
 def task_kernel_files(tid, ref):
     """xnu/src files changed by the task's own commits (subject 'ID: ...') reachable from ref."""
-    rc, out = git('log', '--format=%H', '-E', f'--grep=^{re.escape(tid)}[:( ]', ref, '--', 'xnu/src')
+    rc, out = git_rc('log', '--format=%H', '-E', f'--grep=^{re.escape(tid)}[:( ]', ref, '--', 'xnu/src')
     if rc != 0:
         return None
     files = set()
     for c in out.split():
-        _, f = git('diff-tree', '--no-commit-id', '--name-only', '-r', c, '--', 'xnu/src')
+        _, f = git_rc('diff-tree', '--no-commit-id', '--name-only', '-r', c, '--', 'xnu/src')
         files.update(x for x in f.splitlines() if x)
     return sorted(files)
 
@@ -239,7 +239,7 @@ def verified_images():
 def merge_check(tid, ref=None):
     """(ok, message) for merge rule (1)."""
     ref = ref or f'task/{tid}'
-    rc, sha = git('rev-parse', '--verify', '--quiet', f'{ref}^{{commit}}')
+    rc, sha = git_rc('rev-parse', '--verify', '--quiet', f'{ref}^{{commit}}')
     if rc != 0:
         return False, f'merge-check {tid}: {ref} is not a commit here (pass --ref SHA)'
     files = task_kernel_files(tid, sha)
@@ -249,7 +249,7 @@ def merge_check(tid, ref=None):
         return True, f'merge-check {tid}: no xnu/src commits of its own at {sha[:8]}; rule (1) is the boot of whatever it changed'
     imgs = verified_images()
     for img, src, ts in imgs:
-        if git('cat-file', '-e', f'{src}^{{commit}}')[0] != 0:
+        if git_rc('cat-file', '-e', f'{src}^{{commit}}')[0] != 0:
             continue
         if subprocess.run(['git', '-C', REPO, 'diff', '--quiet', src, sha, '--', *files]).returncode == 0:
             return True, (f'merge-check {tid}: ok: {img} (built from {src[:8]}) booted verified {ts.replace("T", " ")[:16]} '
@@ -272,7 +272,7 @@ def cmd_checkpoint(a):
     text = ' '.join(a.text)
     if a.state == 'done' and re.match(r'\s*merged\b', text, re.I):
         m = re.search(r'task/' + re.escape(a.id) + r'\s*\(([0-9a-f]{7,40})\)', text)
-        ref = f'task/{a.id}' if git('rev-parse', '--verify', '--quiet', f'task/{a.id}')[0] == 0 else (m.group(1) if m else None)
+        ref = f'task/{a.id}' if git_rc('rev-parse', '--verify', '--quiet', f'task/{a.id}')[0] == 0 else (m.group(1) if m else None)
         ok, msg = merge_check(a.id, ref) if ref else (False, f'merge-check {a.id}: name the merged commit as '
                                                              f'"task/{a.id} (SHA)" in the text')
         if not ok and not a.owner_approved:

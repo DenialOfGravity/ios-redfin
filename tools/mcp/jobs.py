@@ -266,6 +266,18 @@ class JobManager:
             info["log_tail"] = ""
         return info
 
+    def forget(self, job_id: str) -> None:
+        """Drop a finished job and its log (a call that ended inside its reply leaves nothing behind)."""
+        job = self.jobs.get(job_id)
+        if job is None or job.status_str == "running":
+            return
+        self.jobs.pop(job_id, None)
+        try:
+            job.log_path.unlink()
+        except OSError:
+            pass
+        self._save_state()
+
     def list_jobs(self, limit: int = 20) -> list[dict[str, Any]]:
         limit = max(1, min(limit, 100))
         changed = False
