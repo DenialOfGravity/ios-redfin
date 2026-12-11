@@ -2,8 +2,8 @@
 
 | | |
 |---|---|
-| State | todo |
-| Owner | unassigned |
+| State | doing |
+| Owner | PWR-13/claude |
 | Branch | `task/PWR-13` (worktree `~/wt/PWR-13`) |
 | Priority | tier 1 of 4 |
 | Value / complexity | 4/5 / 1/5 |
@@ -45,3 +45,4 @@ pets, and sleeps again. A hang anywhere in the sleep path then resets the phone 
 - A bark or bite during a normal sleep, or any reset.
 
 ## Result log
+- 2026-12-11 14:04 PWR-13/claude [rpw12a (5B57F542)]: started (claude): task/PWR-13  keeps the WDT armed through syssleep; building
