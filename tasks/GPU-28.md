@@ -2,8 +2,8 @@
 
 | | |
 |---|---|
-| State | todo |
-| Owner | unassigned |
+| State | doing |
+| Owner | GPU-28/claude |
 | Branch | `task/GPU-28` (worktree `~/wt/GPU-28`) |
 | Priority | - |
 | Value / complexity | ?/5 / ?/5 |
@@ -28,4 +28,4 @@
 ## Stop and report if
 
 ## Result log
-
+- 2026-12-11 19:31 GPU-28/claude [rtr-0060 (A58D607E)]: Recorded 180 s owner session (logs/sessions/gpu28-manual-1211-191732: 12 sweettrace chunks, 48.8 M events, HM_PERF=0xf per-pass GPU, 11 chunk gaps 350-470 ms because the phone sweettrace is v1). Results: 11352 frames at 90 Hz; in gesture animations 1845 of 10593 frames slipped (>= 2 vsyncs). Causes: backboardd frame GPU > 1 vsync 38%, backboardd CPU+GPU serial > 1 vsync 29%, unattributed 21%, app not committing 11%, render CPU 1.4%. GPU at max 625 MHz throughout. 98% passes sysmem; over-budget CBs carry 5.6 full-screen load/store passes (9.2 ms) vs 2.6 (4.2 ms). Big stalls (>50 ms): app launches 0.8-1.5 s CPU-bound in app main thread (Wikipedia 1465 ms with 33 pipeline builds, Weather 1355 ms, Safari 1169 ms), thermal CPU cap 1800 MHz at 75-77 C six times. HM_PERF reverted (pa perf off --restart), no new drift. Next (open): reduce full-screen pass count / bandwidth in backboardd composition (pass merging of back-to-back encoders on the same target, UBWC render targets; GMEM known slower for fb-fetch per GPU-17); check why backboardd CPU encode of frame N+1 does not overlap GPU of frame N; fix pa-session.sh self-lock (needs --no-lock).
