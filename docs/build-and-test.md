@@ -49,7 +49,7 @@ overlay cleanly from `private/camera` git `HEAD` (`--camera-ref <ref>` for camer
   own times (`replay` on the command port, sub-millisecond), and writes bench-pace rows per app phase to
   `logs/replay-pace.tsv` (compare: `bench-pace.py --summary logs/replay-pace.tsv A B`). A run that stops doing what the
   session did (an app launch missing) counts up to that segment; the rest is phase `diverged`. `frame-causes.py DIR`
-  says why frames slipped in a traced session (GPU, render CPU, app, scheduling).
+  says why frames slipped in a traced session (GPU, render CPU, app, scheduling). Guide: [redfin/replay-bench.md](redfin/replay-bench.md).
 - **Performance:** `pa trace NAME SECS`, `pa session NAME [SECS]` (free use with a slow-moment report),
   `pa fpsbench LABEL` (compare labels with `pa benchsum A B`), A/B experiments with `pa exp PLAN`
   (tools/agent/exp-run.py). For the full GPU/Metal iteration ladder (`ir3sweep.sh`, `mosaic.sh`, `perfrun.sh`,
