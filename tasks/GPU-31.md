@@ -102,4 +102,4 @@ visual change; and remove the four tooling defects so recording, building and bo
 - The work turns out to need patching Apple binaries rather than the driver or kernel.
 
 ## Result log
-
+- 2026-12-12 01:10 GPU-31/claude [rgpu30a (FEDA2604)]: Part 4 steps 8,10,11 fixed+verified: pa session w/o --no-lock OK (gpu31-lockcheck, gaps 0.0 ms, sweettrace 2 via GPU-31 overlay); lb_bg via systemd-run --user (pa build xnu main from one-shot wsl finished after exit); train.py update-ref (host-tested worktree+clone; pa train boot e2e still to verify). Next: Part 1 blur analysis.
