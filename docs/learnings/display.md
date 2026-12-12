@@ -101,3 +101,7 @@ Evidence: rtr-0059 Mode 1: rotation right only 41-44 s later (logs/shots m3t*); 
 ### L25 · 2026-12-12 01:01 · GPU-30/claude · rgpu30a (FEDA2604) · observed
 Owner decision 2026-12-12: the canvas stays at 375 pt (1125x2436, DS0/DS1 downscale to the 1080x2340 panel). It keeps Apple's native scaling and everything renders correctly. Do not propose 360 pt (1:1) as a performance lever; look for savings elsewhere.
 Evidence: owner, GPU-30 session 2026-12-12; tasks/GPU-30.md 'Owner decisions'
+
+### L26 · 2026-12-12 01:15 · HK-09/claude · rgpu30a (FEDA2604) · observed
+pa wake rc 1 usually means the screen really is stuck, not a pa bug: it fails when kern.sweet_fb_frames does not move within 3 s after the wake swipe and a power off/on. Before retrying, check whether backboardd draws at all: the 5 s 'SWEET GPU: 5s: N submits' lines (normally 60-300 while interacting; 1-9 = render thread stalled) and HakiosMetal 'left out' / specialise lines. Awake, right after sweetctl render (15 s quiet wait) and from sleep it passes (11-25 s).
+Evidence: journal 2026-12-10..12: 22 of 141 wakes rc 1, all right after a boot, render restart or overlay; GPU-30's 9 (12-11 23:34-23:55) fall in HM_SPEC_ASYNC stalls: klog-1797016664 / -1797029344 show 1-9 submits per 5 s then; 2026-12-12 00:58 repro on rgpu30a: awake 11 s, after render 25 s, from sleep 11 s, all rc 0
