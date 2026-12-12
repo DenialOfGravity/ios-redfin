@@ -5,6 +5,7 @@ Hints from working sessions, not verified documentation: each entry says what wa
 ### L1 · 2026-12-11 19:31 · GPU-28/claude · rtr-0060 (A58D607E) · observed
 pa session always refuses with "session: the phone is busy:  (wait, or --no-lock)" (empty owner): pa dispatches session under palock --class perf, which already flocks /tmp/pa-phone.lock (legacy bridge), then pa-session.sh opens the file again and flock -n fails against its own parent. Workaround: pa session NAME SECS --no-lock (the parent still holds phone, screen and perf locks). Fix: pa-session.sh should skip its flock when PA_LOCK_HELD/PA_INNER_LOCKED shows the perf lock.
 Evidence: GPU-28 2026-12-11: two refusals with flock -n free from a fresh shell; palock.py step 3 opens /tmp/pa-phone.lock for kind perf; --no-lock run recorded fine
+- CONTRADICTED 2026-12-12 02:43 by GPU-31/claude on rtr-0062 (FEDA2604): fixed by GPU-31, merged into main 1dfcc3db (2026-12-12): see tasks/GPU-31.md
 
 ### L2 · 2026-12-11 20:20 · GPU-28/claude · rgpu28c (5C8336AD) · observed
 pa train boot fails for every agent since HK-07 (pre-push owner gate, 2026-12-11 14:07): train.py publish_train_ref pushes refs/trains/rtr-NNNN into the local repo with git push, and the pre-push hook refuses any agent push, even to the local path. Nothing reaches the phone. Workaround that pushes nothing: pa cycle NAME builds/xnu/<built kernel dir> <verified base image, e.g. the running rtr-NNNN>. Fix needed: train.py should publish with git update-ref (local ref, no push) or the hook should allow a push whose remote is the repo itself.
