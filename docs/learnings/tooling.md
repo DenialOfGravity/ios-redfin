@@ -67,3 +67,7 @@ Evidence: GPU-30 2026-12-12 00:41-00:51 owner changes (HM_CULL, mtl2-env SWEET_M
 ### L16 · 2026-12-12 01:01 · GPU-30/claude · rgpu30a (FEDA2604) · observed
 Taking over another agent's task: re-check its claims against the raw artifacts before reporting or merging. In GPU-30 the handed-over summary failed on 0-byte klog captures, an 'App Library' shot byte-identical to the CC shot, a replay-bench 'verification' with 0 runs (reset failed), a 360 pt A/B whose cc phase had 2 frames, a thermal test sent over a dead path (nc UDP), and 'left out cleanly' lines that were 5 s render-thread stalls. Check file sizes, run counts, per-phase frame counts, image hashes and klog rates (SWEET GPU submits per 5 s) first.
 Evidence: GPU-30 handover 2026-12-12 (gemini-neon quota): logs/analyses/gpu30/*_klog.txt 0 B, logs/shots/gpu30-*-applib == *-cc, replay-bench gpu30_all-235509 '0 run(s)', rgpu28c klog 23:33:55-23:34:36 backboardd 1-2 submits/5 s
+
+### L17 · 2026-12-12 01:15 · HK-09/claude · rgpu30a (FEDA2604) · observed
+From the Windows side: a script run as 'wsl -e bash FILE' is a non-login shell without ~/bin on PATH ('pa: command not found'); run 'wsl -e bash -l FILE'. From Claude's Bash tool (Git Bash), prefix MSYS_NO_PATHCONV=1, else /mnt/... arguments become 'C:/Program Files/Git/mnt/...'.
+Evidence: GPU-30 2026-12-12: thermal_test.sh via 'wsl -e bash FILE' -> pa: command not found x18; bash -l ran it; apply_results.sh path rewritten by Git Bash until MSYS_NO_PATHCONV=1
