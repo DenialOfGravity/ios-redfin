@@ -15,6 +15,7 @@ Evidence: GPU-28 2026-12-11 19:56: pa train boot traceback publish_train_ref -> 
 ### L3 · 2026-12-11 20:20 · GPU-28/claude · rgpu28c (5C8336AD) · observed
 Background builds started from a one-shot wsl -e bash -lc (pa build -> lb_bg setsid nohup) can die with the WSL session: the log stays 0 bytes. Run lb.sh build xnu REF attached (in a background shell task) instead.
 Evidence: GPU-28 2026-12-11 19:49: builds/logs/build-xnu_task_GPU-28-20261211-194936.log 0 bytes, no build running; attached lb.sh build xnu task/GPU-28 rc 0 in 13 s
+- CONTRADICTED 2026-12-12 02:43 by GPU-31/claude on rtr-0062 (FEDA2604): fixed by GPU-31, merged into main 1dfcc3db (2026-12-12): see tasks/GPU-31.md
 
 ### L4 · 2026-12-11 21:27 · GPU-28/claude · rgpu28c (5C8336AD) · observed
 NTKFaceSnapshotService (watch-face snapshots) aborts (sig 6, same pc/bt twice) during a replay of gpu28-manual around the App Store / Wikipedia stretch on the sysmem baseline; 2 crashes tripped it to SweetMetal2 (pa fallback). Not caused by GMEM switches (crashed before they were set).
