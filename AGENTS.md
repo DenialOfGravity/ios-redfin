@@ -6,6 +6,12 @@
   and plans are in `docs/history/`: background only, never current truth.
 - Work is tracked in `tasks/` only (`tasks/README.md`): one file per task, `pa tasks`, `pa newtask`, `pa checkpoint` for
   milestones (exact results and what is still open; observations apart from guesses).
+- **Learnings, every task (host-only analysis and code included):** before you start, run `pa learnings --task <ID>`
+  (`pa start` prints it too): the topics in the brief's `Learnings` row with their newest entries; with no row, pick the
+  topics your work touches from `pa learnings` (index) and read them (`pa learnings TOPIC`, `--grep RE`). Do not read
+  every file. Hints are not facts: verify the evidence. Name the entries you read (or "none relevant") in your first
+  checkpoint. Whenever you uncover a non-obvious quirk, dead end or root cause, record it:
+  `pa learn TOPIC "..." --evidence "..."` (or `--confirm N` / `--contradict N "why"`). A new brief fills `Learnings`.
 - Docs: change a doc in the same merge as the behaviour it describes. A subsystem's status changes in
   `devices/redfin/device.conf` (then `python3 -I tools/docs-gen.py redfin`); a tool's description in its own help or
   header (then `python3 -I tools/agent/tools-doc.py`). No new status, handoff or notes files: results go in the task file.
@@ -46,10 +52,6 @@
   and `overlays: ...` when co-resident patches are mounted). Do not trust a boot that is not `verified`.
 - Set `PA_ACTOR=<TASK>/<you>` so the journal (`logs/journal.jsonl` in the workspace) names you. pa journals every action
   that changes the phone by itself; write down what it cannot see with `pa note TEXT`.
-- Learnings (targeted lookup, do not read all files): before digging into an unfamiliar area, check `pa learnings` (or
-  `docs/learnings/INDEX.md`) and query only the relevant topic (`pa learnings TOPIC` or `pa learnings --grep RE`).
-  Hints are not facts — verify the evidence. Whenever you uncover a non-obvious port quirk, dead end, or root cause,
-  record it with `pa learn TOPIC "..." --evidence "..."` (or `--confirm N` / `--contradict N "why"`).
 - Log/search hygiene: prefer `pa oslog PROC SECS` over raw `oslog` (which streams unbounded) and filter verbose
   greps/logs in WSL (excluding `xnu/patches/`).
 - Checkpoint as you go: commit work in progress on `task/<ID>` and run `pa checkpoint <ID> "what is done, what is next"`
@@ -63,6 +65,18 @@
   mount/boot, and capture partitioned klog/oslog results independently alongside other agents.
 - End: `pa end <TASK>` (and `pa overlay drop <TASK>` once your task is merged or paused). The owner adds manual actions
   with `pa note` ("pressed power", "cellular data off").
+
+## Visual checks (screenshots, pixel diffs)
+
+- Decide at the start whether the task needs to look at the screen (the brief's `Visual check` row; also any change
+  to what is drawn: composition, blur, UBWC, scanout, canvas, shaders). With UBWC scanout on (`HM_UBWC_DISPLAY=1`, the
+  default) `pa shot` cannot read the frame and saves a magenta hatched placeholder.
+- Turn it off once, at the start of the visual work: `pa state set /var/local/hmetal/env:HM_UBWC_DISPLAY 0 --temp`,
+  `pa sh '/var/local/bin/sweetctl render'` (backboardd restart; the current app UI is lost), `pa wake`. Check the first
+  shot is a real frame. Take all shots in that window; a pixel A/B keeps the same setting on both sides.
+- Turn it back on before your session ends, even after a failure: `pa state revert /var/local/hmetal/env:HM_UBWC_DISPLAY`,
+  `sweetctl render`, `pa wake`; `pa snap --short` must no longer list it under temp_overrides.
+- Never benchmark (`fpsbench`, `replay-bench`, `pa trace`) with UBWC scanout off: it changes GPU and DRAM cost.
 
 ## Tools live in this repo (since 2026-11-30)
 

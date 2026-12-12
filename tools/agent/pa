@@ -46,6 +46,7 @@
 #   pa learn TOPIC TEXT --evidence E [--status observed|inferred|guess]   a hint for later sessions in
 #                             docs/learnings/TOPIC.md (main); --confirm N / --contradict N WHY on someone else's
 #   pa learnings [TOPIC] [--grep RE]   read them: hints, not facts (flags: confirmed, CONTRADICTED, other kernel)
+#   pa learnings --task ID    the topics in ID's Learnings row with their newest entries (pa start prints it too)
 #                             The holder's lease ends after 20 min without its pa calls (PA_ACTOR=TASK/agent renews it):
 #                             then anyone may pa start; pa log + pa snap show what the dead session left.
 #                             Boots are checked: pa boot / cycle compare the phone's kern.uuid with the image's kernel,
@@ -70,8 +71,11 @@
 #   pa revert KEY|all         undo temp overrides (file:REMOTE restores REMOTE.st-prev; kern.X / FLAG:VAR back to manifest)
 #   pa keep KEY --manifest F  promote a temp override into manifest file F (a worktree's state/redfin.toml; commit it)
 #                             Permanent changes: edit the manifest, then `pa state apply`. All of `state ...` works too.
-#   pa get REMOTE LOCAL [gunzip]   = agent `pull` (ssh cat, size check, file-server fallback)
-#   pa klog [PA] [--tail N] [--grep RE] [--count RE] [--last S] [--after RE] [--digest]
+#   pa get REMOTE LOCAL [gunzip]   = agent `pull` (ssh cat, size check); LOCAL only inside the project folder ($P)
+#                             (relative like scratch-NAME/FILE, or absolute under $P; not /tmp); file-server fallback
+#   pa klog [PA] [N] [--tail N] [--grep RE] [--count RE] [--last S] [--after RE] [--digest]
+#                             PA is 0x...; a bare number N = --tail N (the last N lines); a bad argument prints the
+#                             usage on stderr and returns 2
 #                             kernel log ring -> logs/klog.txt; PA default: the last-booted image's KLOG_PA, else the
 #                             collector's. Prints panic/CRASH counts plus the newest lines (default 15, time-sorted)
 #                             or the matches. --last S / --after RE: only the last S s / after the last RE line.
@@ -207,11 +211,13 @@ klog_pa() {	# the PA for the running kernel, best guess
 	[ -n "$pa" ] || pa=$(curl -s -m 2 localhost:8765/api/now | python3 -c 'import json,sys; k=json.load(sys.stdin).get("klog") or {}; print(k.get("pa") or k.get("klog_pa") or "")' 2>/dev/null)
 	echo "$pa"
 }
+pa_klog_usage() { echo "pa klog [PA (0x...)] [N = --tail N] [--tail N] [--grep RE] [--count RE] [--last S] [--after RE] [--digest]" >&2; }
 pa_klog() {
 	local pa= tail=15 grep= count= dg= win=() f="/tmp/pa-klog-$$.txt" rc=0
 	while [ $# -gt 0 ]; do case $1 in --tail) tail=$2; shift 2;; --grep) grep=$2; shift 2;; --count) count=$2; shift 2;;
 		--last|--after|--max) win+=("$1" "$2"); shift 2;; --digest) dg=1; shift;; 0x*) pa=$1; shift;;
-		*) echo "pa klog [PA] [--tail N] [--grep RE] [--count RE] [--last S] [--after RE] [--digest]"; return 2;; esac; done
+		[0-9]|[0-9]*[0-9]) [[ $1 =~ ^[0-9]+$ ]] || { pa_klog_usage; return 2; }; tail=$1; shift;;	# HK-09: pa klog N = --tail N
+		*) pa_klog_usage; return 2;; esac; done
 	[ -n "$pa" ] || pa=$(klog_pa)
 	[ -n "$pa" ] || { echo "no KLOG_PA known (last-boot.txt / collector): give it"; return 2; }
 	run "klog $pa --out $f --also-default" | tail -2
@@ -933,6 +939,7 @@ case $act in
 	start)	local resume= a2=()
 		for x in "$@"; do [ "$x" = --resume ] && resume=1 || a2+=("$x"); done
 		P="$P" python3 -I "$T/phonelog.py" start "${a2[@]}" || return
+		P="$P" python3 -I "$T/track.py" learnings --task "${a2[0]}" 2>/dev/null || true	# HK-09
 		if [ -n "$resume" ]; then P="$P" python3 -I "$T/track.py" resume "${a2[0]}"; fi;;
 	end|note|log|holder|flashed|approve) P="$P" python3 -I "$T/phonelog.py" "$act" "$@";;
 	run) pa_run_scoped "$@";;

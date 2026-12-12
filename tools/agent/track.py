@@ -346,6 +346,8 @@ TEMPLATE = '''# {id}: {title}
 | Owner needed | no |
 | Depends on | nothing |
 | Related | - |
+| Learnings | topics this task touches, e.g. `gpu`, `hmetal` (`pa learnings` lists them; `pa learnings --task {id}` shows them) |
+| Visual check | no (yes: screenshots / pixel checks are needed; AGENTS.md "Visual checks": UBWC scanout off while checking) |
 | Kernel changes | commits on `task/{id}` in `xnu/src` |
 
 ## Problem
@@ -477,7 +479,41 @@ def cmd_learn(a):
     print(f'docs/learnings/{a.topic}.md updated (committed to main)')
 
 
+def task_topics(tid):
+    """-> (topics named in the task's Learnings row, Visual check row text)"""
+    text = open(task_file(tid), errors='replace').read()
+    row = header(text, 'Learnings')
+    names = re.findall(r'`([a-z0-9][a-z0-9-]{1,40})`', row) or re.findall(r'\b([a-z0-9][a-z0-9-]{1,40})\b', row)
+    have = {os.path.basename(f)[:-3] for f in glob.glob(os.path.join(LDIR, '*.md'))}
+    return [n for n in dict.fromkeys(names) if n in have], header(text, 'Visual check')
+
+
+def learnings_for_task(tid):
+    """HK-09: what a session on TID should read first (pa start, pa learnings --task ID)"""
+    topics, visual = task_topics(tid)
+    if topics:
+        print(f'{tid}: learnings to read first (Learnings row): ' + ', '.join(topics))
+        for t in topics:
+            es = entries(open(topic_file(t)).read())
+            active = [e for e in es if not any(l.startswith('- CONTRADICTED') for l in e[2])]
+            print(f'  {t} ({len(es)}): pa learnings {t}')
+            for n, h, body in reversed(active[-3:]):
+                print(f'    L{n}: ' + (body[0] if body else '')[:130])
+    else:
+        names = sorted(os.path.basename(f)[:-3] for f in glob.glob(os.path.join(LDIR, '*.md'))
+                       if os.path.basename(f) not in ('README.md', 'INDEX.md'))
+        print(f'{tid}: no topics in its Learnings row. Pick the ones it touches and read them (pa learnings TOPIC): '
+              + ' '.join(names))
+    if visual.lower().startswith('yes'):
+        print(f'{tid}: Visual check = yes: turn UBWC scanout off for the checks and back on when done '
+              '(AGENTS.md "Visual checks"); never benchmark with it off')
+    print('Name the entries you read (or "none relevant") in your first checkpoint.')
+
+
 def cmd_learnings(a):
+    if a.task:
+        learnings_for_task(a.task)
+        return
     if not a.topic:
         fs = sorted(glob.glob(os.path.join(LDIR, '*.md')))
         fs = [f for f in fs if os.path.basename(f) not in ('README.md', 'INDEX.md')]
@@ -535,7 +571,8 @@ def main():
     p = sp.add_parser('learn'); p.add_argument('topic'); p.add_argument('text', nargs='*')
     p.add_argument('--evidence'); p.add_argument('--status', choices=('observed', 'inferred', 'guess'), default='observed')
     p.add_argument('--confirm', type=int); p.add_argument('--contradict', type=int); p.set_defaults(f=cmd_learn)
-    p = sp.add_parser('learnings'); p.add_argument('topic', nargs='?'); p.add_argument('--grep'); p.set_defaults(f=cmd_learnings)
+    p = sp.add_parser('learnings'); p.add_argument('topic', nargs='?'); p.add_argument('--grep'); p.add_argument('--task')
+    p.set_defaults(f=cmd_learnings)
     a = ap.parse_args()
     a.f(a)
 

@@ -689,7 +689,7 @@ run_action() {	# one request line
 		local src dst gz d size t0 t1 got
 		read -r src dst gz <<<"$rest"
 		[[ $src =~ ^/[A-Za-z0-9._/+-]+$ && $src != *..* ]] || { echo "REMOTE: an absolute path"; return 1; }
-		[ -n "$dst" ] && d=$(in_p "$dst") || { echo "LOCAL: a path in the project folder"; return 1; }
+		[ -n "$dst" ] && d=$(in_p "$dst") || { echo "pull: LOCAL must be inside the project folder $P (relative like scratch-NAME/FILE, or absolute under it), got '${dst:-nothing}'"; return 1; }
 		mkdir -p "$(dirname "$d")"
 		size=$(timeout 30 "${PSSH[@]}" "toybox stat -c %s $src" | tr -d '\r') || true
 		[[ $size =~ ^[0-9]+$ ]] || { echo "no $src on the phone (or no ssh)"; return 1; }
