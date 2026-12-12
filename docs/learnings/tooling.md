@@ -54,3 +54,7 @@ Evidence: 2026-12-11 HK-07: wsl bash -lc \x27x=1; echo [$x]\x27 printed [], wsl 
 ### L13 · 2026-12-12 01:01 · GPU-30/claude · rgpu30a (FEDA2604) · observed
 No HakiosMetal[PROC] lines in a klog window is not evidence that nothing happened: on rgpu30a, backboardd (pid 61, started at boot) logged only until 23:51:08 and then nothing for an hour, so 'no left-out draws' could not be read from it. Before concluding from an absence, show that the process logged something in that window, or reproduce the event (e.g. a render restart plus the UI path) and grep for the positive line.
 Evidence: GPU-30 2026-12-12: klog-1797029344 holds 108 HakiosMetal[backboardd lines, all <= 23:51:08; after sweetctl render the new backboardd 1342 logged 26 'specialise (waited for' lines within 20 s of opening CC
+
+### L14 · 2026-12-12 01:01 · GPU-30/claude · rgpu30a (FEDA2604) · observed
+pa usage traps: 'pa klog N' does not mean the last N lines (N is taken as the log PA); use pa klog --last SECONDS --grep RE (it also refreshes logs/klog.txt). 'pa get' writes only inside the project folder (LOCAL: a path in the project folder). From the Windows Bash tool, a script run as 'wsl -e bash FILE' is a non-login shell without pa on PATH: use 'wsl -e bash -l FILE', and prefix MSYS_NO_PATHCONV=1 so Git Bash does not rewrite /mnt/... arguments into C:/Program Files/Git/mnt/....
+Evidence: GPU-30 2026-12-12: 'pa klog 6000 > f' gave a 1-line file; pa get to /tmp refused; 'wsl -e bash FILE' -> 'pa: command not found'; Git Bash turned /mnt/c/... into 'C:/Program Files/Git/mnt/c/...'
