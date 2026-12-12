@@ -64,15 +64,6 @@ UbwcRules rulesFromEnvironment() {
     if (const char* e = getenv("HM_UBWC_FETCH"); e != nullptr && e[0] != 0) r.fetch = atoi(e);
     if (const char* e = getenv("HM_UBWC_ZERO"); e != nullptr && e[0] != 0) r.zeroKiB = uint32_t(strtoul(e, nullptr, 0));
     if (const char* e = getenv("HM_UBWC_LOG"); e != nullptr && e[0] != 0) r.log = atoi(e) != 0;
-    if (const char* e = getenv("HM_UBWC_SKIP"); e != nullptr && e[0] != 0) {   // (GPU-31)
-        for (const char* q = e; *q != 0;) {
-            unsigned w = 0, h = 0;
-            if (std::sscanf(q, "%ux%u", &w, &h) == 2) r.skip.emplace_back(w, h);
-            const char* c = std::strchr(q, ',');
-            if (c == nullptr) break;
-            q = c + 1;
-        }
-    }
     return r;
 }
 std::mutex gUbwcRulesLock;
@@ -128,8 +119,6 @@ bool ubwcRenderTargetEligible(uint32_t width, uint32_t height, uint32_t usage, s
         std::snprintf(text, sizeof text, "%ux%u stays linear: under %u wide (Mesa's FDL_MIN_UBWC_WIDTH)", width, height, FDL_MIN_UBWC_WIDTH_HM);
     } else if (width < r.minWidth || height < r.minHeight) {
         std::snprintf(text, sizeof text, "%ux%u stays linear: under HM_UBWC_MIN=%ux%u", width, height, r.minWidth, r.minHeight);
-    } else if (std::find(r.skip.begin(), r.skip.end(), std::make_pair(width, height)) != r.skip.end()) {
-        std::snprintf(text, sizeof text, "%ux%u stays linear: in HM_UBWC_SKIP", width, height);
     } else if (r.aligned && (width % 16 != 0 || height % 4 != 0)) {
         std::snprintf(text, sizeof text, "%ux%u stays linear: not whole 16x4 UBWC blocks (HM_UBWC_ALIGN=1)", width, height);
     } else if ((usage & kTextureUsageWrite) != 0) {

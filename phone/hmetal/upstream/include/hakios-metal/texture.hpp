@@ -59,9 +59,6 @@ struct UbwcRules {
     int fetch = 1;
     uint32_t zeroKiB = 2048;
     bool log = false;
-    // (GPU-31) HM_UBWC_SKIP=WxH,WxH,...: sizes that stay linear whatever the floor says (experiment: CoreAnimation's
-    // padded blur sources, which its downsample steps read 4:1 and 8:1)
-    std::vector<std::pair<uint32_t, uint32_t>> skip;
 };
 const UbwcRules& ubwcRules();
 void setUbwcRules(const UbwcRules& r);   // (tests; and the rules as the environment gave them come back with resetUbwcRules)
