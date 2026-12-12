@@ -97,3 +97,7 @@ Evidence: MED-08 rtr-0022/rtr-0023 (task/GPU-23@df1eb771): vt_xfer_probe2/3 prov
 ### L24 · 2026-12-11 10:18 · PWR-12/claude · rpw12a (5B57F542) · observed
 CA (backboardd vsync_callback a2) takes the IOMFB vsync host time as mach_continuous_time and converts it with the continuous-absolute offset sampled at display wake. A mach_absolute_time stamp is right only until the first AP system sleep; after it every animation ends late by the time slept (stale or half-rotated frames, blank app launches) until reboot. Fixed by PWR-12 kern.sweet_vsync_cont 1.
 Evidence: rtr-0059 Mode 1: rotation right only 41-44 s later (logs/shots m3t*); rpw12a A/B on one post-sleep boot: ab0r3/ab0r1 stale with 0, ab1r3/ab1r1 right with 1
+
+### L25 · 2026-12-12 01:01 · GPU-30/claude · rgpu30a (FEDA2604) · observed
+Owner decision 2026-12-12: the canvas stays at 375 pt (1125x2436, DS0/DS1 downscale to the 1080x2340 panel). It keeps Apple's native scaling and everything renders correctly. Do not propose 360 pt (1:1) as a performance lever; look for savings elsewhere.
+Evidence: owner, GPU-30 session 2026-12-12; tasks/GPU-30.md 'Owner decisions'
