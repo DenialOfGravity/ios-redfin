@@ -33,9 +33,9 @@
 #   chain.log         the phone-side chain's log (chunk start/done lines).
 # Then runs tools/agent/session-analyse.py on it (--no-analyse: skip; run it later by hand).
 #
-# Safety: takes the phone lock (/tmp/pa-phone.lock) for the whole session so no cycle/poke runs into it (--no-lock:
-# don't); refuses while a cycle runs; checks free space first; on the phone it only writes /var/tmp/pa-sess-NAME/
-# (deleted after a complete pull). Stop: `pa session-stop`, Ctrl-C, or the time running out.
+# Safety: takes the phone lock (/tmp/pa-phone.lock) for the whole session so no cycle/poke runs into it (through pa:
+# palock's perf class holds it already; --no-lock: don't); refuses while a cycle runs; checks free space first; on
+# the phone it only writes /var/tmp/pa-sess-NAME/ (deleted after a complete pull). Stop: `pa session-stop`, Ctrl-C, or the time running out.
 set -uo pipefail
 . "$(dirname "$(readlink -f "$0")")/pf-env.sh"
 T=${T:-$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)}	# tools/agent in the checkout
@@ -68,6 +68,9 @@ hms() { date +%T; }
 [ -n "${PA_SESSION_TEST:-}" ] && source "$PA_SESSION_TEST"	# offline test: local mocks for ssh_to/run/sweettrace
 
 cycle_running && { echo "session: a cycle is using the phone (pa cycle-status)"; exit 1; }
+# pa runs us under palock's perf class, which already holds /tmp/pa-phone.lock (tag legacy-phone) in the parent:
+# a second flock here would refuse against our own parent ("phone is busy"), so only lock when nobody did.
+if [ -n "$lock" ] && [[ ${PA_LOCK_HELD:-} == *legacy-phone* || ${PA_LOCK_HELD:-} == *train:EX* ]]; then lock=; fi
 if [ -n "$lock" ]; then
 	exec 9>>/tmp/pa-phone.lock
 	flock -n 9 || { echo "session: the phone is busy: $(cat /tmp/pa-phone.owner 2>/dev/null) (wait, or --no-lock)"; exit 75; }
