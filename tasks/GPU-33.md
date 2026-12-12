@@ -2,8 +2,8 @@
 
 | | |
 |---|---|
-| State | todo |
-| Owner | unassigned |
+| State | doing |
+| Owner | GPU-33/gemini |
 | Branch | `task/GPU-33` (worktree `~/wt/GPU-33`) |
 | Priority | tier 2 of 4 |
 | Value / complexity | 4/5 (collapses 71.9% of Control Center 1125x2436 pass splits and eliminates 0.43-1.9 ms/frame of redundant sysmem clears) / 4/5 |
@@ -95,3 +95,4 @@ CPU latency or changing a single rendered pixel.
 - Fixing oversized `1131x2442` clears would require guessing CA shader UV bounds without proof.
 
 ## Result log
+- 2026-12-12 20:17 GPU-33/gemini [rtr-0062 (FEDA2604)]: starting: worktree ~/wt/GPU-33 created; auditing CommandBuffer/Deferrer/cullResolve/RT-cache for Part 1 (HM_PASS_HOIST=1) and Part 2 (HM_CLEAR_DCE=1 + oversized-RT clear audit). Learnings read: gpu L27-L30, gmem L1-L4, hmetal L1-L5, cull L1.
