@@ -531,49 +531,7 @@ bool fcOutputFoldOn() { return envOn("HM_FC_OUTPUT_FOLD", true); }
 // TP L1 texture-cached isam fetches (bit-exact across all 65536 16-bit patterns including denorms). Note bit 3 (8u)
 // avoids colliding with fePreOn()'s 4u in FrontEndMemo::flags.
 bool lutTexOn() { return envOn("HM_LUT_TEX", true); }
-// (GPU-31) HM_FS_WAVE64=NAME,NAME,... (substrings of the fragment function's name; "all" every one): those fragment
-// stages stay in waves of 64 where ir3 would double them to 128. A texture-bound stage with a wide footprint per fragment
-// (CoreAnimation's downsample_4/8 blur steps: 4x4 bilinear taps over an 8x8 source block) has each sample instruction of
-// a 128-fibre wave touch twice the cache lines of a 64-fibre one, which the TP L1 does not hold between the taps
-// (GPU-28: TP L1 miss ~92 %, ALU ~2 %). Unset (default): ir3's choice, as before. Part of the stage cache key (bits 16..31
-// of codegenFlags: a hash of the list), so a change compiles the stages again.
-const std::vector<std::string>& fsWave64List() {
-    static const std::vector<std::string> v = [] {
-        std::vector<std::string> out;
-        const char* e = getenv("HM_FS_WAVE64");
-        if (e == nullptr) return out;
-        std::string s(e), cur;
-        for (char c : s + ",") {
-            if (c == ',' || c == ' ') {
-                if (!cur.empty()) out.push_back(cur);
-                cur.clear();
-            } else {
-                cur += c;
-            }
-        }
-        return out;
-    }();
-    return v;
-}
-bool fsWave64(const char* name) {
-    for (const std::string& w : fsWave64List()) {
-        if (w == "all" || (name != nullptr && strstr(name, w.c_str()) != nullptr)) return true;
-    }
-    return false;
-}
-uint32_t fsWave64KeyBits() {
-    static const uint32_t b = [] {
-        uint32_t h = 0;
-        for (const std::string& w : fsWave64List()) {
-            for (char c : w) h = (h ^ uint8_t(c)) * 16777619u;
-            h = (h ^ ',') * 16777619u;
-        }
-        h = (h ^ (h >> 16)) & 0xffffu;
-        return fsWave64List().empty() ? 0u : (h == 0 ? 1u : h);
-    }();
-    return b;
-}
-uint32_t codegenFlags() { return (scratchFoldOn() ? 1u : 0u) | (fcOutputFoldOn() ? 0u : 2u) | (lutTexOn() ? 0u : 8u) | (fsWave64KeyBits() << 16); }
+uint32_t codegenFlags() { return (scratchFoldOn() ? 1u : 0u) | (fcOutputFoldOn() ? 0u : 2u) | (lutTexOn() ? 0u : 8u); }
 
 // (redfin hm-int4) HM_FE_MEMO=1 (default): the front end's NIR of a stage that is specialised (compileStage with a
 // KnownBuffer) is kept, and every later specialisation of the same bitcode + constants starts from a clone of it instead
@@ -1711,7 +1669,7 @@ bool compileVariant(Translation& t, PassOrder order, std::string* why, bool nonU
     // (tu_shader.cc's SINGLE_OR_DOUBLE): a variant built by hand has its options zeroed, and zero is IR3_SINGLE_ONLY,
     // which held every fragment stage here to 64. A stage that works across its subgroup keeps 64, the size it was
     // given before
-    if (v->type == MESA_SHADER_FRAGMENT && !usesSubgroup(nir) && !fsWave64(t.name())) {   // (GPU-31) HM_FS_WAVE64: kept to 64
+    if (v->type == MESA_SHADER_FRAGMENT && !usesSubgroup(nir)) {
         v->shader_options.api_wavesize = v->shader_options.real_wavesize = IR3_SINGLE_OR_DOUBLE;
     }
     t.shader->variants = v;
