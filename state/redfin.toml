@@ -689,13 +689,13 @@ restart = "sweetmon"
 
 [[file]]
 path = "/var/local/bin/sweettrace"
-source = "builds/userland/ws-gpuperf-07a86585ac/sweettrace"
-sha256 = "ecd2ccd5e815758c6c6f306df6924b986eef1e76c8988315603d0cdf4ed2857f"
+source = "builds/userland/main-0526238d85/sweettrace"
+sha256 = "e712acb7491fa72366fc243049ff15eb40e67bfdbd0d55897fab731bac3f4cab"
 mode = "755"
 owner = "0:0"
 target = "userland"
-ref = "ws-u-lab"
-sha = "d9a9c25217"
+ref = "main"
+sha = "0526238d85"
 
 [[file]]
 path = "/var/local/bin/toybox"
