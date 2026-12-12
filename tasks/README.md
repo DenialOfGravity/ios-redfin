@@ -11,7 +11,8 @@ The one place that says what is being worked on, what is done and what is next. 
 
 1. Header table: `State` (`todo`, `doing`, `blocked` = waiting for the owner, `paused`, `done`), `Owner` (the session
    working on it, `TASK/agent`), `Branch` (`task/<ID>`, worktree `~/wt/<ID>`), priority, value/complexity, phone use,
-   owner needed, dependencies, related tasks, kernel changes.
+   owner needed, dependencies, related tasks, `Learnings` (the docs/learnings topics it touches: `pa learnings --task
+   <ID>` and `pa start` show them), `Visual check` (yes = screenshots needed: AGENTS.md "Visual checks"), kernel changes.
 2. The brief: problem, goal, steps, "done when", "stop and report if".
 3. `## Result log`: dated lines, newest last, appended by `pa checkpoint`. Longer reports go under it as
    `### Report` sections.

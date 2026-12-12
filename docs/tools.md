@@ -30,13 +30,14 @@ pa checkpoint ID TEXT [--state todo|doing|blocked|paused|done]  a dated line in 
 pa merge-check ID [--ref REF]  merge rule (1): an image with the task's current xnu/src files booted verified
 pa learn TOPIC TEXT --evidence E [--status observed|inferred|guess]  a hint for later sessions in
 pa learnings [TOPIC] [--grep RE]  read them: hints, not facts (flags: confirmed, CONTRADICTED, other kernel)
+pa learnings --task ID  the topics in ID's Learnings row with their newest entries (pa start prints it too)
 pa crashdump [LABEL] [--twrp] [--stay-twrp] | list [N] | show [NAME|latest]  (alias: pa crash)
 pa sh CMD  run CMD on the phone over SSH: USB, or Wi-Fi when USB doesn't answer (PA_LINK=usb|wifi)
 pa put LOCAL REMOTE [MODE] [--kg NOTE]
 pa revert KEY|all  undo temp overrides (file:REMOTE restores REMOTE.st-prev; kern.X / FLAG:VAR back to manifest)
 pa keep KEY --manifest F  promote a temp override into manifest file F (a worktree's state/redfin.toml; commit it)
-pa get REMOTE LOCAL [gunzip]  = agent `pull` (ssh cat, size check, file-server fallback)
-pa klog [PA] [--tail N] [--grep RE] [--count RE] [--last S] [--after RE] [--digest]
+pa get REMOTE LOCAL [gunzip]  = agent `pull` (ssh cat, size check); LOCAL only inside the project folder ($P)
+pa klog [PA] [N] [--tail N] [--grep RE] [--count RE] [--last S] [--after RE] [--digest]
 pa digest klog|FILE [--last S] [--after RE] [--grep RE] [--lines N] [--max N]
 pa oslog PROC SECS [--grep RE] [--raw] [--debug]
 pa snap [--json] [--drift] [--short]
