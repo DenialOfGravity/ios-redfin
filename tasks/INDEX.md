@@ -22,7 +22,7 @@ The task file is the truth. Live view with activity and STALE flags: `pa tasks` 
 | [TEL-06b](TEL-06b.md) | Bluetooth HFP call audio | unassigned | tier 4 of 4 | 3/5 / 5/5 | heavy | Several calls with a BT headset. | TEL-06a |
 | [TEL-10](TEL-10.md) | VoLTE / Wi-Fi calling research | TEL-10/pi | tier 4 of 4 | 2/5 / 5/5 | none | no | nothing |
 
-## todo (14)
+## todo (15)
 
 | Task | Title | Owner | Priority | Value / complexity | Phone | Owner needed | Depends on |
 |---|---|---|---|---|---|---|---|
@@ -30,6 +30,7 @@ The task file is the truth. Live view with activity and STALE flags: `pa tasks` 
 | [RES-01](RES-01.md) | Never-tried feature sweep | unassigned | tier 1 of 4 | 3/5 / 1/5 | heavy (interactive) | Some items need the owner (USB-C audio adapter, USB stick, BT LE device). | nothing |
 | [RES-03](RES-03.md) | Owner hands-on validation for Wave 1 + Wave 2 (MED-08, PWR-09, GPU-26) | RES-03/mcp | tier 1 of 4 | 5/5 (closes human hands-on sign-off on merged MED-08, PWR-09, and GPU-26, and gates flipping `kern.sweet_syssleep` default-on) / 1/5 | medium (interactive eyeball + incoming call/SMS + brief post-reset GPU/sleep checks) | yes (physical Power+Vol-Down fastboot reset, incoming call + SMS while asleep, visual HDR10/SDR/thumbnail glance) | `MED-08` (merged `2c7ed2f5`), `PWR-09` (merged `475e8f68`), `GPU-26` (merged `ac54ca74`, `HakiosMetal.bundle` `main-ac54ca74c3` in `state/redfin.toml` `b487a228`) |
 | [TEL-05](TEL-05.md) | Proximity: on during calls, off otherwise | unassigned | tier 2 of 4 | 3/5 / 3/5 | heavy (calls) | One test call. | nothing |
+| [GPU-32](GPU-32.md) | HakiosMetal: fix HM_SPEC_ASYNC=1 (async specialisation waits 5 s on the render thread and never compiles) | unassigned | tier 3 of 4 | 2/5 (with a warm stage cache the synchronous path costs 1-2 ms per configuration; the win is cold-cache freezes) / 2/5 | light (one backboardd A/B with a cold specialisation cache, visual check of CC long-press) | no | nothing |
 | [KMV-09](KMV-09.md) | Native kernel IOAudio2 driver and VideoToolbox encoder slot (retire RedwoodAudio audio/haptics and vtvenc injection) | KMV-09/pi | tier 3 of 4 | 3/5 (moves audio, haptics, and video encoder discovery to Apple-native kernel/plug-in boundaries inside mediaserverd) / 5/5 | none for Phase 1 (research & ABI spec); heavy for Phase 2 (audio/call/haptic/video-encode regression tests) | yes (Phase 2 audio/call/haptic listening check) | nothing (KMV-01 done; coordinates with KMV-06 / MED-06) |
 | [KMV-12](KMV-12.md) | Final userland-to-kernel remnants: QSEE GK credential/FPC flags, front/UW IFE+IPE offload, and AppleH10CamIn research | unassigned | tier 3 of 4 | 3/5 (closes the last untracked userland->kernel remnants after KMV-01..10: removes stop-gap FPC files, offloads front/UW sensors onto HW ISP, and scopes the final mediaserverd camera swizzle layer) / 4/5 (Part A 2/5, Part B 3/5, Part C research 3/5 / impl 5/5) | light for Part A (Touch ID enrol/match check); medium for Part B (front/UW camera photo+video checks); none for Part C Phase 1 (desk research) | yes for Part A (owner OK before retiring files/launchd job or migrating `/var/local/tz/gk/handle-7e000001` if Touch ID re-enrol is needed); optional visual check for Part B; Phase 1 Go/No-Go sign-off for Part C | nothing (`KMV-02`, `KMV-06`, `MED-04d`, `MED-05` all done; Part A coordinates with `SYS-07`; Part C coordinates with `KMV-09` and `KMV-11`) |
 | [NET-01](NET-01.md) | NFC: tag reading and long writes | unassigned | tier 3 of 4 | 2/5 / 2/5 | light | Owner taps an NFC tag (needs one). | nothing |
@@ -39,7 +40,7 @@ The task file is the truth. Live view with activity and STALE flags: `pa tasks` 
 | [NET-06](NET-06.md) | Research & design: native Bluetooth host transport (Skywalk and stock BlueTool) | NET-06/pi | tier 4 of 4 | 2/5 (eliminates the last 2 Bluetooth userland plist overrides: custom bluetool stub and BT_HCI_TRANSPORT env var) / 4/5 | none for Phase 1 (desk research); light for Phase 2 if Go | no | NET-04 (validate current kernel BT bridge first) |
 | [GPU-29](GPU-29.md) | Independent analyses of the GPU-28 stutter data (read-only, no phone) | unassigned (several agents, each adds its own analysis below) | - | ?/5 / 3/5 | **none** | no | GPU-28 (the data) |
 | [GPU-31](GPU-31.md) | Render-server efficiency in sysmem: blur downsample cost, full-screen pass count, CPU/GPU overlap; GPU-28 tooling debt | unassigned | - | 4/5 / 4/5 | medium (replay-bench A/Bs, short HM_PERF traces, `hmbench`/`perfrun.sh`) | no | GPU-28 (merged: `replay-bench.py`, `touch-replay.py`, `frame-causes.py`, kernel `replay`), GPU-29 (analyses) |
-| [GPU-32](GPU-32.md) | HakiosMetal: fix HM_SPEC_ASYNC=1 (async specialisation waits 5 s on the render thread and never compiles) | unassigned | - | ?/5 / ?/5 | none / light / heavy | no | nothing |
+| [HK-09](HK-09.md) | Agent guidance and pa traps: learnings for every task, visual-check UBWC routine, pa klog N, pa get message | unassigned | - | ?/5 / ?/5 | none / light / heavy | no | nothing |
 
 ## done (121)
 
