@@ -50,3 +50,7 @@ Evidence: SYS-11 2026-12-10: first build with -D__ARM_ARCH_8_2__=1 served cached
 ### L12 · 2026-12-11 14:21 · PWR-13/claude · rtr-0060 (A58D607E) · observed
 From Windows, plain `wsl bash -lc STRING` hands STRING to the default shell first, so $VARS assigned inside it arrive empty (wsl joins its arguments); `wsl -e bash -lc STRING`, a script file (wsl -e bash FILE) or a heredoc into `wsl -e bash -s` keep them.
 Evidence: 2026-12-11 HK-07: wsl bash -lc \x27x=1; echo [$x]\x27 printed [], wsl -e bash -lc printed [1]; an earlier pa checkpoint text lost its $(git rev-parse) sha the same way
+
+### L13 · 2026-12-12 01:01 · GPU-30/claude · rgpu30a (FEDA2604) · observed
+No HakiosMetal[PROC] lines in a klog window is not evidence that nothing happened: on rgpu30a, backboardd (pid 61, started at boot) logged only until 23:51:08 and then nothing for an hour, so 'no left-out draws' could not be read from it. Before concluding from an absence, show that the process logged something in that window, or reproduce the event (e.g. a render restart plus the UI path) and grep for the positive line.
+Evidence: GPU-30 2026-12-12: klog-1797029344 holds 108 HakiosMetal[backboardd lines, all <= 23:51:08; after sweetctl render the new backboardd 1342 logged 26 'specialise (waited for' lines within 20 s of opening CC
