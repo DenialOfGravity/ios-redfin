@@ -11,6 +11,8 @@
 | Owner needed | no |
 | Depends on | nothing |
 | Related | GPU-28, GPU-29, GPU-30 |
+| Learnings | `hmetal`, `gpu` |
+| Visual check | yes (a missing layer while an async compile runs) |
 | Kernel changes | none (`phone/hmetal/bench/plugin.py`, HakiosMetal plug-in build) |
 
 ## Problem
