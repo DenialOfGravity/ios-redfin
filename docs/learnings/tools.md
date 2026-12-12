@@ -10,6 +10,7 @@ Evidence: GPU-28 2026-12-11: two refusals with flock -n free from a fresh shell;
 ### L2 · 2026-12-11 20:20 · GPU-28/claude · rgpu28c (5C8336AD) · observed
 pa train boot fails for every agent since HK-07 (pre-push owner gate, 2026-12-11 14:07): train.py publish_train_ref pushes refs/trains/rtr-NNNN into the local repo with git push, and the pre-push hook refuses any agent push, even to the local path. Nothing reaches the phone. Workaround that pushes nothing: pa cycle NAME builds/xnu/<built kernel dir> <verified base image, e.g. the running rtr-NNNN>. Fix needed: train.py should publish with git update-ref (local ref, no push) or the hook should allow a push whose remote is the repo itself.
 Evidence: GPU-28 2026-12-11 19:56: pa train boot traceback publish_train_ref -> pre-push REFUSED; pa cycle rgpu28a/b/c from builds/xnu/task_GPU-28-* on base rtr-0060 booted verified
+- CONTRADICTED 2026-12-12 02:43 by GPU-31/claude on rtr-0062 (FEDA2604): fixed by GPU-31, merged into main 1dfcc3db (2026-12-12): see tasks/GPU-31.md
 
 ### L3 · 2026-12-11 20:20 · GPU-28/claude · rgpu28c (5C8336AD) · observed
 Background builds started from a one-shot wsl -e bash -lc (pa build -> lb_bg setsid nohup) can die with the WSL session: the log stays 0 bytes. Run lb.sh build xnu REF attached (in a background shell task) instead.
