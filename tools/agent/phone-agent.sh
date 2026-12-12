@@ -305,10 +305,42 @@ BUILD_APT="build-essential pkg-config ninja-build python3 python3-dev python3-ve
  cpio rsync curl wget ca-certificates tcsh unifdef cmake mtools lz4 m4 jq file libxml2-dev glslang-tools meson
  libplist-dev libplist-2.0-dev ldid rustup ruby ccache"
 lb_bg() {	# KIND ARGS...: start lb.sh detached, log in builds/logs
+	# A setsid/nohup child of a one-shot `wsl -e bash -lc` can die with that session (GPU-28: 0-byte log, no build).
+	# Prefer a transient unit of the user's systemd manager (WSL keeps it alive), which owns the build outright;
+	# fall back to setsid nohup. Either way, check after a second that the build still runs, and say so loudly if not.
 	mkdir -p "$P/builds/logs"
-	local log=$P/builds/logs/$1-$(echo "${*:2}" | tr ' /' '__')-$(date +%Y%m%d-%H%M%S).log
-	setsid nohup bash "$LB" "$@" </dev/null >"$log" 2>&1 &
-	echo "started pid $! -> ${log#$P/}"
+	local tag; tag=$(echo "${*:2}" | tr ' /' '__')
+	local log=$P/builds/logs/$1-$tag-$(date +%Y%m%d-%H%M%S).log pid= unit= how
+	echo "lb_bg $(date +%T): lb.sh $*" >"$log"
+	if [ "${PA_LB_NO_SYSTEMD:-}" != 1 ] && command -v systemd-run >/dev/null && systemctl --user is-system-running >/dev/null 2>&1; then
+		unit=lb-$1-$(printf %s "$tag" | tr -c 'A-Za-z0-9_.-' '_' | cut -c1-60)-$$
+		# the unit starts from the manager's environment, not ours: hand it every exported variable (a build reads
+		# switches such as HMETAL_HOST_TESTS or ref overrides from it, as a setsid child inherited them)
+		local envs=() v
+		for v in $(compgen -e); do
+			case $v in BASH_FUNC_*|_|PWD|OLDPWD|SHLVL) continue;; esac
+			envs+=(--setenv="$v=${!v}")
+		done
+		if systemd-run --user --collect --quiet --unit="$unit" --working-directory="$PWD" \
+			-p StandardInput=null -p StandardOutput=append:"$log" -p StandardError=append:"$log" \
+			"${envs[@]}" bash "$LB" "$@"; then
+			pid=$(systemctl --user show -p MainPID --value "$unit" 2>/dev/null); how="systemd unit $unit"
+		else unit=; fi
+	fi
+	if [ -z "$unit" ]; then
+		setsid nohup bash "$LB" "$@" </dev/null >>"$log" 2>&1 &
+		pid=$!; how="setsid pid $pid"
+	fi
+	sleep 1
+	if [ -n "$unit" ]; then
+		systemctl --user is-active -q "$unit" 2>/dev/null || [ "$(systemctl --user show -p Result --value "$unit" 2>/dev/null)" = success ] || \
+			{ echo "lb_bg: FAILED: $how ended at once ($(systemctl --user show -p Result --value "$unit" 2>/dev/null)); see ${log#$P/}" >&2; return 1; }
+		echo "started $how (pid ${pid:-?}; stop: systemctl --user stop $unit) -> ${log#$P/}"
+	else
+		kill -0 "$pid" 2>/dev/null || grep -q '' <(tail -n +2 "$log") || \
+			{ echo "lb_bg: FAILED: $how is gone and wrote nothing; run lb.sh $* attached instead" >&2; return 1; }
+		echo "started $how -> ${log#$P/}"
+	fi
 }
 
 ok_name() { [[ $1 =~ ^r[0-9a-z]+(-[0-9a-z]+)*$ ]]; }

@@ -25,6 +25,10 @@ HM_UBWC_DISPLAY=1
 HM_UBWC_MIN=512x512
 #HM_UBWC_FETCH=1
 #HM_UBWC_LOG=1
+# (GPU-31) HM_FS_WAVE64=NAME,... (compiled default downsample_8): fragment functions whose name holds one of the words
+# are drawn in waves of 64 where ir3 doubled them to 128 (CA's 8:1 blur downsample is TP-L1 bound: 144x308 pass
+# 2970 -> 2233 us); "all" every one, 0 none. The stage cache is not touched (the choice is made after it)
+#*:HM_FS_WAVE64=downsample_8
 HM_TRACE=0
 HM_HANG_BLAME=1
 

@@ -3974,11 +3974,58 @@ void perfShader(const std::string& name, const Kernel& k, const Ir3Stats& s, uin
 }
 }  // namespace
 
+// (GPU-31) HM_FS_WAVE64=NAME,NAME,... (substrings of a fragment function's name; "all" every one; "" or "0" none;
+// unset: "downsample_8"): those fragment stages are drawn in waves of 64 where ir3 let them double to 128. ir3's code
+// does not depend on the wave size (a stage that uses subgroup operations is never doubled, compileOnce), so the choice
+// is made on the stage handed out, after the cache and the memo: the disk cache, its key and the stage's record stay
+// ir3's. A stage with private memory keeps ir3's size (its per-wave layout was sized for it).
+// Why: CoreAnimation's downsample_8 blur step (an 8:1 reduction, 4x4 bilinear taps over an 8x8 source block per
+// fragment) is bound by the TP L1: each sample instruction of a 128-fibre wave touches twice the cache lines of a
+// 64-fibre one, and they do not stay between taps (GPU-28: TP L1 miss ~99 %, ALU ~2 %). Measured on Control Center
+// (GPU-31, HM_TRACE=2 per program): downsample_8 144x308 2970 -> 2233 us per pass; downsample_4, narrow_blur_N and
+// single_pass_blur_3 gain nothing or lose (single_pass_blur_3 1312 -> 1513 us), so they stay in ir3's waves.
+const std::vector<std::string>& fsWave64List() {
+    static const std::vector<std::string> v = [] {
+        std::vector<std::string> out;
+        const char* e = getenv("HM_FS_WAVE64");
+        std::string s = e != nullptr ? std::string(e) : std::string("downsample_8"), cur;
+        if (s == "0") return out;
+        for (char c : s + ",") {
+            if (c == ',' || c == ' ') {
+                if (!cur.empty()) out.push_back(cur);
+                cur.clear();
+            } else {
+                cur += c;
+            }
+        }
+        return out;
+    }();
+    return v;
+}
+bool fsWave64(const std::string& name) {
+    for (const std::string& w : fsWave64List()) {
+        if (w == "all" || name.find(w) != std::string::npos) return true;
+    }
+    return false;
+}
+std::atomic<uint64_t> gFsWave64{0};
+void fsWave64Apply(CompiledStage* s) {
+    if (s != nullptr && s->stage.kind == kStageFragment && s->stage.k.doubleThreadsize && s->stage.k.pvtmemSize == 0 && fsWave64(s->name)) {
+        s->stage.k.doubleThreadsize = false;
+        gFsWave64.fetch_add(1, std::memory_order_relaxed);
+    }
+}
+
 std::unique_ptr<CompiledStage> compileStage(const void* bitcode, size_t size, std::string* why, const FunctionConstants& constants, uint32_t iboBase,
                                            const KnownBuffer* known, uint8_t rotation, const YcbcrLowering* ycbcr) {
-    if (!perf::on(perf::kShaders)) return compileStageImpl(bitcode, size, why, constants, iboBase, known, rotation, ycbcr);
+    if (!perf::on(perf::kShaders)) {
+        std::unique_ptr<CompiledStage> s = compileStageImpl(bitcode, size, why, constants, iboBase, known, rotation, ycbcr);
+        fsWave64Apply(s.get());
+        return s;
+    }
     const int64_t t0 = hakios::trace::nowNs();
     std::unique_ptr<CompiledStage> s = compileStageImpl(bitcode, size, why, constants, iboBase, known, rotation, ycbcr);
+    fsWave64Apply(s.get());
     if (s != nullptr) perfShader(s->name, s->stage.k, s->ir3, s->stage.kind == kStageFragment ? 1 : 0, hakios::trace::nowNs() - t0);
     return s;
 }
