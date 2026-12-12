@@ -314,10 +314,16 @@ lb_bg() {	# KIND ARGS...: start lb.sh detached, log in builds/logs
 	echo "lb_bg $(date +%T): lb.sh $*" >"$log"
 	if [ "${PA_LB_NO_SYSTEMD:-}" != 1 ] && command -v systemd-run >/dev/null && systemctl --user is-system-running >/dev/null 2>&1; then
 		unit=lb-$1-$(printf %s "$tag" | tr -c 'A-Za-z0-9_.-' '_' | cut -c1-60)-$$
+		# the unit starts from the manager's environment, not ours: hand it every exported variable (a build reads
+		# switches such as HMETAL_HOST_TESTS or ref overrides from it, as a setsid child inherited them)
+		local envs=() v
+		for v in $(compgen -e); do
+			case $v in BASH_FUNC_*|_|PWD|OLDPWD|SHLVL) continue;; esac
+			envs+=(--setenv="$v=${!v}")
+		done
 		if systemd-run --user --collect --quiet --unit="$unit" --working-directory="$PWD" \
 			-p StandardInput=null -p StandardOutput=append:"$log" -p StandardError=append:"$log" \
-			--setenv=PATH="$PATH" --setenv=HOME="$HOME" ${P:+--setenv=P="$P"} ${PF:+--setenv=PF="$PF"} \
-			bash "$LB" "$@"; then
+			"${envs[@]}" bash "$LB" "$@"; then
 			pid=$(systemctl --user show -p MainPID --value "$unit" 2>/dev/null); how="systemd unit $unit"
 		else unit=; fi
 	fi
