@@ -34,3 +34,7 @@ Evidence: rtr-0058 CRASH CacheDeleteExten[578] at 364 s (Mode 3 run), rtr-0059 C
 ### L8 · 2026-12-11 14:21 · PWR-13/claude · rtr-0060 (A58D607E) · inferred
 With USB (0x8) in kern.sweet_syssleep_wake and poll 0, AOSS sleeps end at the next loop timer wake (PWR-13 caps it at 4 s) as a USB wake: host USB traffic does not seem to wake CPU0 out of AOSS by itself, the IRQ is found pending at the timer wake.
 Evidence: rtr-0060 mode 3 wake 0xb poll 0 alarm 60: 18 sleeps averaging ~3.9 s, last_ms 4206, usb wakes +17 (RES-03 Run B pre-PWR-13 with no loop timer slept 92 s)
+
+### L9 · 2026-12-12 01:01 · GPU-30/claude · rgpu30a (FEDA2604) · observed
+Thermal/power 'w' commands (w cap N|auto, w stat, w table, w gov ...) reach sweet_power_cmd only through the poke path: pa poke "w cap 2". echo 'w cap 1' | nc -u 127.0.0.1 5141 inside pa sh did nothing (no SWEET POWER / SWEET THERMAL line). w cap N forces level N (0-4 since GPU-30), w cap auto hands back to the sensors.
+Evidence: GPU-30 2026-12-12: final_smoke.sh nc attempts at ~00:02 (uptime ~790 s) left no thermal lines in klog-1797029344; pa poke at 00:18 logged 'SWEET THERMAL: level 0 -> 1 (..., forced)' and 'SWEET POWER: thermal level 1 (forced)' for each level
