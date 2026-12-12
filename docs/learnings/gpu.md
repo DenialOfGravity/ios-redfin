@@ -119,3 +119,7 @@ Evidence: GPU-30 HM_PERF=0xf CC traces (logs/traces/gpu30-{base,ubwc500,ubwc128}
 ### L29 · 2026-12-12 02:22 · GPU-31/claude · rtr-0062 (FEDA2604) · observed
 backboardd frame latency has a CPU stage between CA commit and the GPU: with HM_DEFER=1 the hakios.metal.defer thread records PM4 for ~2x the CA thread time (dq p50 5.0 ms CC / 2.2 ms home pages per frame CB vs enc 2.8 / 0.85 ms), so the kernel submit lands 2.4 / 1.3 ms (p90 4.7 / 2.6) after -commit. The scanout gate is not the serial cause (GPU_GATE in 8.5% of CPU+GPU-serial slipped frames vs 3.6% on-time). kern.sweet_edge_pref=2 does not change dq/ks.
 Evidence: GPU-31 2026-12-12: HM_TRACE=1 C records (logs/analyses/gpu31/t1-*.hmt, e1/e2-*.hmt); gate-vs-frames.txt over gpu28-manual frame-causes.json
+
+### L30 · 2026-12-12 20:07 · GPU-33/gemini · rtr-0062 (FEDA2604) · observed
+CA HM_ENC FNV-1a labels are #c3bbaf24=com.apple.coreanimation.assembly-encoder and #5624f77f=com.apple.coreanimation.offscreen-encoder. In CC (gpu31-blur, 605 CBs), 71.9% (856/1190) of 1125x2436 splits are independent #c3bbaf24 clear/store 207x459 slider assemblies with 0 framebuffer reads (hoistable); 0/1193 1125x2436 passes write color1 without fbRead, while unscissored 0,0,1125,2436 color1 attachment_clear_frag_lph costs 430.8 us/frame vs 1.7-2.5 us scissored.
+Evidence: apple-ref/16.7 QuartzCore strings FNV-1a; logs/traces/gpu31-blur/trace.swtr; logs/analyses/gpu31/w64-a.hmt; logs/hmt/gpu05-memless1-prof-1202-0019/backboardd-10315-7.hmt; logs/gpu04/prefix-{all,open}.log
