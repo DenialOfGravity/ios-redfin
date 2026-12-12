@@ -5556,6 +5556,10 @@ bool CommandBuffer::draw(const Program& program, const RenderPass& passGiven, co
         if (memoryOf(d.indirect, &lo, &hi) && hit(lo, hi)) return true;
         return false;
     };
+    auto passArea = [](const RenderPass& rp) -> uint64_t {
+        const auto [w, h] = render::windowOf(rp);
+        return uint64_t(w) * uint64_t(h);
+    };
     auto canJoinPass = [&](const OpenPass* p) {
         const bool m = passMerge() && p != nullptr && !p->gmem && !p->dual;
         bool j = p != nullptr && p->pass.color0 == pass.color0 && p->pass.level == pass.level && p->pass.slice == pass.slice &&
@@ -5578,7 +5582,8 @@ bool CommandBuffer::draw(const Program& program, const RenderPass& passGiven, co
     if (suspended_ != nullptr) {
         if (!canJoinPass(open_.get())) {
             bool worthHoist = canJoinPass(suspended_.get());
-            if (!worthHoist && !sideEffects(program, d) && suspended_->pass.color0 != pass.color0) {
+            if (!worthHoist && !sideEffects(program, d) && suspended_->pass.color0 != pass.color0 &&
+                passArea(pass) < passArea(suspended_->pass)) {
                 std::vector<Range> nextWrites;
                 uint64_t lo, hi;
                 if (memoryOf(pass.color0, &lo, &hi)) addRange(nextWrites, lo, hi, false);
@@ -5689,7 +5694,7 @@ bool CommandBuffer::draw(const Program& program, const RenderPass& passGiven, co
         bool suspendedNow = false;
         if (suspended_ == nullptr && open_ != nullptr && passHoistMode() >= 1 && passFlushLazy() && open_->hoistable &&
             !open_->gmem && !open_->dual && open_->encoderEnded && !open_->hasSideEffects && !sideEffects(program, d) &&
-            open_->pass.color0 != pass.color0) {
+            open_->pass.color0 != pass.color0 && passArea(pass) < passArea(open_->pass)) {
             std::string chkWhy;
             if (render::checkTarget(pass, &chkWhy)) {
                 std::vector<Range> offWrites;
