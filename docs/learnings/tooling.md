@@ -71,3 +71,7 @@ Evidence: GPU-30 handover 2026-12-12 (gemini-neon quota): logs/analyses/gpu30/*_
 ### L17 · 2026-12-12 01:15 · HK-09/claude · rgpu30a (FEDA2604) · observed
 From the Windows side: a script run as 'wsl -e bash FILE' is a non-login shell without ~/bin on PATH ('pa: command not found'); run 'wsl -e bash -l FILE'. From Claude's Bash tool (Git Bash), prefix MSYS_NO_PATHCONV=1, else /mnt/... arguments become 'C:/Program Files/Git/mnt/...'.
 Evidence: GPU-30 2026-12-12: thermal_test.sh via 'wsl -e bash FILE' -> pa: command not found x18; bash -l ran it; apply_results.sh path rewritten by Git Bash until MSYS_NO_PATHCONV=1
+
+### L18 · 2026-12-12 02:18 · GPU-31/claude · rgpu30a (FEDA2604) · observed
+pa state revert of a kern.* sysctl with no manifest value does not restore the value it had before state set --temp (no original recorded): it says left at N and keeps the experiment value. Restore by hand with state set ORIG --temp, then state revert.
+Evidence: GPU-31 2026-12-12 02:18: kern.sweet_edge_pref 1 -> 2 (state set --temp), revert: no manifest value and no recorded original: left at 2
