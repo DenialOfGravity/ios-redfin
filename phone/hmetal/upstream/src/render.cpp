@@ -4877,6 +4877,7 @@ PassCullNote cullNote(const Program& program, const RenderPass& pass, const Draw
                 if (at.texture != nullptr && t->buffer() == at.texture->buffer()) {
                     n.fetch = true;
                     n.reads |= uint8_t(1u << i);
+                    n.readsFull |= uint8_t(1u << i);
                 }
             }
         }
@@ -5555,36 +5556,53 @@ bool CommandBuffer::draw(const Program& program, const RenderPass& passGiven, co
         if (memoryOf(d.indirect, &lo, &hi) && hit(lo, hi)) return true;
         return false;
     };
-    auto canJoinOpen = [&]() {
-        const bool m = passMerge() && open_ != nullptr && !open_->gmem && !open_->dual;
-        bool j = open_ != nullptr && open_->pass.color0 == pass.color0 && open_->pass.level == pass.level && open_->pass.slice == pass.slice &&
-                 open_->pass.rotation == pass.rotation &&
-                 open_->pass.depth == pass.depth && open_->pass.depthLevel == pass.depthLevel && open_->pass.depthSlice == pass.depthSlice &&
-                 open_->pass.stencil == pass.stencil && !(pass.stencil != nullptr && pass.stencilLoad == LoadAction::kClear) &&
+    auto canJoinPass = [&](const OpenPass* p) {
+        const bool m = passMerge() && p != nullptr && !p->gmem && !p->dual;
+        bool j = p != nullptr && p->pass.color0 == pass.color0 && p->pass.level == pass.level && p->pass.slice == pass.slice &&
+                 p->pass.rotation == pass.rotation &&
+                 p->pass.depth == pass.depth && p->pass.depthLevel == pass.depthLevel && p->pass.depthSlice == pass.depthSlice &&
+                 p->pass.stencil == pass.stencil && !(pass.stencil != nullptr && pass.stencilLoad == LoadAction::kClear) &&
                  pass.load != LoadAction::kClear &&
-                 !(pass.depth != nullptr && pass.depthLoad == LoadAction::kClear) && (m || pass.store == open_->pass.store) &&
-                 (m || pass.depthStore == open_->pass.depthStore) && std::memcmp(&open_->options, &options, sizeof options) == 0;
+                 !(pass.depth != nullptr && pass.depthLoad == LoadAction::kClear) && (m || pass.store == p->pass.store) &&
+                 (m || pass.depthStore == p->pass.depthStore) && std::memcmp(&p->options, &options, sizeof options) == 0;
         for (uint32_t i = 0; j && i < kMaxColorOutputs - 1; i++) {
-            const ColorAttachment &a = pass.more[i], &b = open_->pass.more[i];
+            const ColorAttachment &a = pass.more[i], &b = p->pass.more[i];
             j = a.texture == b.texture && a.level == b.level && a.slice == b.slice && (m || a.store == b.store) &&
                 (a.texture == nullptr || a.load != LoadAction::kClear);
         }
         return j;
     };
-    // (GPU-33) HM_PASS_HOIST: if an offscreen pass P_off is open over a suspended sysmem pass P_main, either finish &
-    // rotate P_off ahead of P_main when P_off ends, or abort the hoist in place if a later draw of P_off reads P_main.
+    // (GPU-33) HM_PASS_HOIST: if an offscreen pass P_off is open over a suspended sysmem pass P_main, rotate P_off ahead
+    // of P_main only when the next pass either resumes P_main (fusing the split) or chains another independent offscreen pass;
+    // otherwise close P_main in place without a wasted rotation.
     if (suspended_ != nullptr) {
-        if (!canJoinOpen()) {
-            completeHoist();
+        if (!canJoinPass(open_.get())) {
+            bool worthHoist = canJoinPass(suspended_.get());
+            if (!worthHoist && !sideEffects(program, d) && suspended_->pass.color0 != pass.color0) {
+                std::vector<Range> nextWrites;
+                uint64_t lo, hi;
+                if (memoryOf(pass.color0, &lo, &hi)) addRange(nextWrites, lo, hi, false);
+                for (const ColorAttachment& a : pass.more) {
+                    if (memoryOf(a.texture, &lo, &hi)) addRange(nextWrites, lo, hi, false);
+                }
+                if (memoryOf(pass.depth, &lo, &hi)) addRange(nextWrites, lo, hi, true);
+                if (memoryOf(pass.stencil, &lo, &hi)) addRange(nextWrites, lo, hi, true);
+                if (!nextWrites.empty() && !rangesMeet(nextWrites, suspended_->writeRanges) &&
+                    !rangesMeet(nextWrites, suspended_->readRanges) && !drawReadConflict(suspended_->writeRanges)) {
+                    worthHoist = true;
+                }
+            }
+            if (worthHoist) completeHoist();
+            else abortHoist(false);
         } else {
             const bool fx = sideEffects(program, d);
             if (fx || drawReadConflict(suspended_->writeRanges)) {
-                abortHoist();
+                abortHoist(true);
             }
         }
     }
     const bool merge = passMerge() && open_ != nullptr && !open_->gmem && !open_->dual;
-    bool joins = canJoinOpen();
+    bool joins = canJoinPass(open_.get());
     // (GPU-04) HM_FILL2D: a pass that would open with CoreAnimation's whole-target plain fill opens with a Clear instead
     if (!joins && fill2dOn() && !gmemCoveredOn()) {   // (a Clear pass is right whatever the next part picks: GMEM loads what it filled)
         double rgba[4];
@@ -7664,6 +7682,7 @@ void CommandBuffer::cullResolve() {
     // (GPU-33) HM_CLEAR_DCE: backward liveness over dead-at-close memoryless colour attachments (color1..N).
     // Shrinks unscissored attachment_clear / clip draws to the union of subsequent fbRead boxes, CP_NOPs unread
     // memoryless-only draws, and CP_NOPs unread initial LoadAction::kClear 2D blits on memoryless attachments.
+    const auto [dceW, dceH] = render::windowOf(open_->pass);
     for (uint32_t att = 1; mlDead != 0 && att < kMaxColorOutputs; att++) {
         if (!((mlDead >> att) & 1)) continue;
         const uint8_t bit = uint8_t(1u << att);
@@ -7672,7 +7691,7 @@ void CommandBuffer::cullResolve() {
         for (size_t di = v.size(); di-- > 0;) {
             PassCullNote& f = v[di];
             if (f.dead) continue;
-            if (f.writes == bit && f.victim) {
+            if (f.writes == bit && f.victim && (f.readsFull & bit) == 0) {
                 const int32_t ix0 = std::max(f.r[0], lx0), iy0 = std::max(f.r[1], ly0);
                 const int32_t ix1 = std::min(f.r[2], lx1), iy1 = std::min(f.r[3], ly1);
                 const uint64_t oldPx = (f.r[0] < f.r[2] && f.r[1] < f.r[3]) ? uint64_t(f.r[2] - f.r[0]) * uint64_t(f.r[3] - f.r[1]) : 0;
@@ -7718,7 +7737,10 @@ void CommandBuffer::cullResolve() {
                 if ((f.over & bit) != 0 && !liveEmpty && f.c[0] <= lx0 && f.c[1] <= ly0 && f.c[2] >= lx1 && f.c[3] >= ly1) {
                     liveEmpty = true;
                 }
-                if ((f.reads & bit) != 0 && f.r[0] < f.r[2] && f.r[1] < f.r[3]) {
+                if ((f.readsFull & bit) != 0) {
+                    lx0 = 0, ly0 = 0, lx1 = int32_t(dceW), ly1 = int32_t(dceH);
+                    liveEmpty = false;
+                } else if ((f.reads & bit) != 0 && f.r[0] < f.r[2] && f.r[1] < f.r[3]) {
                     if (liveEmpty) {
                         lx0 = f.r[0], ly0 = f.r[1], lx1 = f.r[2], ly1 = f.r[3];
                         liveEmpty = false;
@@ -7823,7 +7845,10 @@ void CommandBuffer::completeHoist() {
     }
     std::unique_ptr<OpenPass> mainPass = std::move(suspended_);
     closePass(true);
-    const size_t offEnd = stream_.size();
+    const size_t offEnd = (perfCur_ < perfEncs_.size() && perfBeginEnc_ == perfCur_ &&
+                           perfBeginStreamAt_ > offStart_ && perfBeginStreamAt_ <= stream_.size())
+                              ? perfBeginStreamAt_
+                              : stream_.size();
     const size_t ins = mainPass->insertAt;
     if (ins < offStart_ && offStart_ < offEnd) {
         const size_t delta = offEnd - offStart_;
@@ -7878,7 +7903,7 @@ void CommandBuffer::completeHoist() {
     carryOk_ = false;
 }
 
-void CommandBuffer::abortHoist() {
+void CommandBuffer::abortHoist(bool countAbort) {
     if (suspended_ == nullptr) return;
     std::unique_ptr<OpenPass> offPass = std::move(open_);
     std::vector<Range> offDirty = std::move(dirty_);
@@ -7909,11 +7934,11 @@ void CommandBuffer::abortHoist() {
     open_ = std::move(offPass);
     tracePass_ = (profile_ || tuning_) && !profiled_.empty() ? uint32_t(profiled_.size() - 1) : 0xffffffffu;
     carryOk_ = false;
-    gHoistDce[2].fetch_add(1, std::memory_order_relaxed);
+    if (countAbort) gHoistDce[2].fetch_add(1, std::memory_order_relaxed);
 }
 
 void CommandBuffer::closePass(bool lazy) {
-    if (!lazy && suspended_ != nullptr) completeHoist();
+    if (!lazy && suspended_ != nullptr) abortHoist(false);
     if (open_ == nullptr) {
         if (!lazy) flushDirty();
         return;

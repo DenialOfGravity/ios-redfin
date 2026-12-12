@@ -75,6 +75,7 @@ struct PassCullNote {
     uint8_t nAt = 0;
     uint8_t writes = 0, over = 0;     // attachments it writes; of them, those it overwrites opaquely (a cover)
     uint8_t reads = 0;                // (GPU-33) attachments it reads via fbRead / [[color(n)]] / attachment texture binding
+    uint8_t readsFull = 0;            // (GPU-33) attachments sampled as a texture (arbitrary UVs: whole target live)
     bool victim = false;              // may be culled: no side effect, its area known, its draw packets found
     bool cover = false, full = false; // a cover (CA's opaque rectangle), over the whole window
     bool fetch = false;               // reads attachments where it draws (fetch, [[color(n)]], an attachment sampled)
@@ -710,7 +711,7 @@ private:
     // flushed with it (or alone, with no pass open)
     void closePass(bool lazy = false);
     void completeHoist();   // (GPU-33) finish open_ (P_off), rotate ahead of suspended_ (P_main), and resume P_main
-    void abortHoist();      // (GPU-33) late draw hazard in P_off: close suspended_ (P_main) in original place before P_off
+    void abortHoist(bool countAbort = true); // (GPU-33) close suspended_ (P_main) in original place before P_off without rotating
     // (upstream 6f5c7f7a3) pass record recycling: keep streams, register shadows, and state allocations across passes
     std::unique_ptr<OpenPass> takePass();
     void retirePass();

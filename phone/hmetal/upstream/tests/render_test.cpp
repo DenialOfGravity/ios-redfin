@@ -9859,3 +9859,433 @@ TEST(stencil_and_depth_without_attachment_match_disabled_draws) {
             "a stencil face of compare 9 and operations 0 / 0 / 2: MTLCompareFunction and MTLStencilOperation run 0 to 7");
     render::setNotice(nullptr);
 }
+
+
+// --- (GPU-33) HM_PASS_HOIST=1 & HM_CLEAR_DCE=1 ---------------------------------------------------------------------------
+
+namespace {
+struct HoistDceEnv {
+    HoistDceEnv(int hoist, int dce, const char* cull = nullptr) {
+        CommandBuffer::setPassModesForTesting(1, 1, 1);
+        CommandBuffer::setPassHoistForTesting(hoist);
+        CommandBuffer::setClearDceForTesting(dce);
+        if (cull != nullptr) {
+            setenv("HM_CULL", cull, 1);
+            render::reloadDrawEnvForTesting();
+        }
+    }
+    ~HoistDceEnv() {
+        CommandBuffer::setPassHoistForTesting(-1);
+        CommandBuffer::setClearDceForTesting(-1);
+        CommandBuffer::setPassModesForTesting(-1, -1, -1);
+        unsetenv("HM_CULL");
+        render::reloadDrawEnvForTesting();
+    }
+};
+}  // namespace
+
+TEST(gpu33_pass_hoist_independent_offscreen_fuses_main) {
+    HoistDceEnv env(1, 0);
+    NoDeadFill noDeadFill;
+    Rig r;
+    auto mainTex = target(r, 128, 128, kTextureUsageRenderTarget | kTextureUsageRead);
+    auto offTex = target(r, 64, 64, kTextureUsageRenderTarget | kTextureUsageRead);
+    const Program flat = flatProgram();
+    const Program samp = texProgram();
+    Sampler smp = nearestClamp();
+
+    RenderPass pMain;
+    pMain.color0 = mainTex.get();
+    pMain.load = LoadAction::kClear;
+    pMain.store = StoreAction::kStore;
+
+    RenderPass pOff;
+    pOff.color0 = offTex.get();
+    pOff.load = LoadAction::kClear;
+    pOff.store = StoreAction::kStore;
+
+    RenderPass pMain2 = pMain;
+    pMain2.load = LoadAction::kLoad;
+
+    render::Options o;
+    o.gmem = false;
+    Bindings readOff;
+    readOff.textures = {offTex.get()};
+    readOff.samplers = {&smp};
+
+    const uint32_t passes0 = r.fake->stats().passes;
+    auto cb = r.queue->commandBuffer();
+    CHECK(cb->draw(flat, pMain, wholeDraw(3, 128, 128), Bindings{}, Bindings{}, o));
+    cb->encoderEnd();
+    // Independent offscreen pass: reads nothing from mainTex, writes distinct offTex
+    CHECK(cb->draw(flat, pOff, wholeDraw(3, 64, 64), Bindings{}, Bindings{}, o));
+    cb->encoderEnd();
+    // Main pass resumes and samples offTex -> offTex hoisted ahead of pMain, pMain2 fuses into pMain,
+    // and one lazy barrier flushes offTex before pMain2 samples it
+    CHECK(cb->draw(samp, pMain2, wholeDraw(3, 128, 128), Bindings{}, readOff, o));
+    cb->encoderEnd();
+    cb->commit();
+    cb->waitUntilCompleted();
+
+    CHECK(cb->status() == CommandBuffer::kCompleted);
+    CHECK_EQ(r.fake->stats().faults, 0u);
+    CHECK_EQ(r.fake->stats().staleSamples, 0u);
+    CHECK_EQ(r.fake->stats().loadsDropped, 0u);
+    CHECK_EQ(r.fake->stats().passes - passes0, 2u);   // pOff + fused pMain (down from 3)
+    CHECK_EQ(cb->counts().passesHoisted, 1u);
+    CHECK_EQ(cb->counts().passesFused, 1u);
+    CHECK(cb->counts().barriers >= 1u);
+    CHECK_EQ(cb->counts().draws, 3u);
+    CHECK_EQ(r.fake->stats().draws, 3u);
+}
+
+TEST(gpu33_pass_hoist_chained_offscreen_passes) {
+    HoistDceEnv env(1, 0);
+    NoDeadFill noDeadFill;
+    Rig r;
+    auto mainTex = target(r, 128, 128, kTextureUsageRenderTarget | kTextureUsageRead);
+    auto offA = target(r, 64, 64, kTextureUsageRenderTarget | kTextureUsageRead);
+    auto offB = target(r, 64, 64, kTextureUsageRenderTarget | kTextureUsageRead);
+    const Program flat = flatProgram();
+    const Program samp = texProgram();
+    Sampler smp = nearestClamp();
+
+    RenderPass pMain;
+    pMain.color0 = mainTex.get();
+    pMain.load = LoadAction::kClear;
+    pMain.store = StoreAction::kStore;
+    RenderPass pMain2 = pMain;
+    pMain2.load = LoadAction::kLoad;
+
+    RenderPass pA;
+    pA.color0 = offA.get();
+    pA.load = LoadAction::kClear;
+    pA.store = StoreAction::kStore;
+
+    RenderPass pB;
+    pB.color0 = offB.get();
+    pB.load = LoadAction::kClear;
+    pB.store = StoreAction::kStore;
+
+    render::Options o;
+    o.gmem = false;
+    Bindings readA, readB;
+    readA.textures = {offA.get()};
+    readA.samplers = {&smp};
+    readB.textures = {offB.get()};
+    readB.samplers = {&smp};
+
+    const uint32_t passes0 = r.fake->stats().passes;
+    auto cb = r.queue->commandBuffer();
+    CHECK(cb->draw(flat, pMain, wholeDraw(3, 128, 128), Bindings{}, Bindings{}, o));
+    cb->encoderEnd();
+    CHECK(cb->draw(flat, pA, wholeDraw(3, 64, 64), Bindings{}, Bindings{}, o));
+    cb->encoderEnd();
+    // Second offscreen pass reads first offscreen pass (offA), still independent of pMain
+    CHECK(cb->draw(samp, pB, wholeDraw(3, 64, 64), Bindings{}, readA, o));
+    cb->encoderEnd();
+    CHECK(cb->draw(samp, pMain2, wholeDraw(3, 128, 128), Bindings{}, readB, o));
+    cb->encoderEnd();
+    cb->commit();
+    cb->waitUntilCompleted();
+
+    CHECK(cb->status() == CommandBuffer::kCompleted);
+    CHECK_EQ(r.fake->stats().faults, 0u);
+    CHECK_EQ(r.fake->stats().staleSamples, 0u);
+    CHECK_EQ(r.fake->stats().passes - passes0, 3u);   // pA + pB + fused pMain (down from 4)
+    CHECK_EQ(cb->counts().passesHoisted, 2u);
+    CHECK_EQ(cb->counts().passesFused, 1u);
+    CHECK(cb->counts().barriers >= 2u);
+    CHECK_EQ(r.fake->stats().draws, 4u);
+}
+
+TEST(gpu33_pass_hoist_blocks_raw_waw_war_and_aborts_late_hazard) {
+    HoistDceEnv env(1, 0);
+    NoDeadFill noDeadFill;
+    Rig r;
+    std::string padWhy;
+    auto mainTex = target(r, 128, 128, kTextureUsageRenderTarget | kTextureUsageRead);
+    auto iovaPad = newBuffer(*r.gpu, 16384, &padWhy);
+    CHECK(iovaPad != nullptr);
+    auto offTex = target(r, 64, 64, kTextureUsageRenderTarget | kTextureUsageRead);
+    const Program flat = flatProgram();
+    const Program samp = texProgram();
+    Sampler smp = nearestClamp();
+    render::Options o;
+    o.gmem = false;
+
+    RenderPass pMain;
+    pMain.color0 = mainTex.get();
+    pMain.load = LoadAction::kClear;
+    pMain.store = StoreAction::kStore;
+    RenderPass pMain2 = pMain;
+    pMain2.load = LoadAction::kLoad;
+    RenderPass pOff;
+    pOff.color0 = offTex.get();
+    pOff.load = LoadAction::kClear;
+    pOff.store = StoreAction::kStore;
+
+    Bindings readMain, readOff;
+    readMain.textures = {mainTex.get()};
+    readMain.samplers = {&smp};
+    readOff.textures = {offTex.get()};
+    readOff.samplers = {&smp};
+
+    // 1. Immediate RAW hazard (backdrop pass samples mainTex on draw 1): MUST NOT hoist
+    {
+        auto cb = r.queue->commandBuffer();
+        CHECK(cb->draw(flat, pMain, wholeDraw(3, 128, 128), Bindings{}, Bindings{}, o));
+        cb->encoderEnd();
+        CHECK(cb->draw(samp, pOff, wholeDraw(3, 64, 64), Bindings{}, readMain, o));
+        cb->encoderEnd();
+        CHECK(cb->draw(samp, pMain2, wholeDraw(3, 128, 128), Bindings{}, readOff, o));
+        cb->commit();
+        cb->waitUntilCompleted();
+        CHECK(cb->status() == CommandBuffer::kCompleted);
+        CHECK_EQ(r.fake->stats().faults, 0u);
+        CHECK_EQ(r.fake->stats().staleSamples, 0u);
+        CHECK_EQ(cb->counts().passesHoisted, 0u);
+        CHECK_EQ(cb->counts().passesFused, 0u);
+    }
+
+    // 2. Late RAW hazard (draw 1 of pOff independent, draw 2 samples mainTex): abortHoist() in place, 0 faults / 0 stale
+    {
+        uint64_t s0[6], s1[6];
+        hoistDceStats(s0);
+        auto cb = r.queue->commandBuffer();
+        CHECK(cb->draw(flat, pMain, wholeDraw(3, 128, 128), Bindings{}, Bindings{}, o));
+        cb->encoderEnd();
+        CHECK(cb->draw(flat, pOff, wholeDraw(3, 64, 64), Bindings{}, Bindings{}, o));
+        RenderPass pOffLoad = pOff;
+        pOffLoad.load = LoadAction::kLoad;
+        CHECK(cb->draw(samp, pOffLoad, wholeDraw(6, 64, 64), Bindings{}, readMain, o));
+        cb->encoderEnd();
+        CHECK(cb->draw(samp, pMain2, wholeDraw(3, 128, 128), Bindings{}, readOff, o));
+        cb->commit();
+        cb->waitUntilCompleted();
+        hoistDceStats(s1);
+        CHECK(cb->status() == CommandBuffer::kCompleted);
+        CHECK_EQ(r.fake->stats().faults, 0u);
+        CHECK_EQ(r.fake->stats().staleSamples, 0u);
+        CHECK_EQ(cb->counts().passesHoisted, 0u);
+        CHECK_EQ(s1[2] - s0[2], 1u);   // late-hazard abort counted
+    }
+
+    // 3. WAR hazard (pMain reads offTex, then pOff writes offTex): MUST NOT hoist
+    {
+        auto cb = r.queue->commandBuffer();
+        CHECK(cb->draw(samp, pMain, wholeDraw(3, 128, 128), Bindings{}, readOff, o));
+        cb->encoderEnd();
+        CHECK(cb->draw(flat, pOff, wholeDraw(3, 64, 64), Bindings{}, Bindings{}, o));
+        cb->encoderEnd();
+        CHECK(cb->draw(flat, pMain2, wholeDraw(3, 128, 128), Bindings{}, Bindings{}, o));
+        cb->commit();
+        cb->waitUntilCompleted();
+        CHECK(cb->status() == CommandBuffer::kCompleted);
+        CHECK_EQ(r.fake->stats().faults, 0u);
+        if (r.fake->stats().staleSamples != 0u) std::printf("       lastStale: %s\n", r.fake->stats().lastStale.c_str());
+        CHECK_EQ(r.fake->stats().staleSamples, 0u);
+        CHECK_EQ(cb->counts().passesHoisted, 0u);
+    }
+
+    // 4. WAW hazard (same BO aliased by a view on pOff): MUST NOT hoist
+    {
+        std::string why;
+        auto aliasView = Texture::view(mainTex, PixelFormat::kRGBA8Unorm, TextureType::k2D, 0, 1, 0, 1, &why);
+        CHECK(aliasView != nullptr);
+        RenderPass pAlias;
+        pAlias.color0 = aliasView.get();
+        pAlias.load = LoadAction::kClear;
+        pAlias.store = StoreAction::kStore;
+        auto cb = r.queue->commandBuffer();
+        CHECK(cb->draw(flat, pMain, wholeDraw(3, 128, 128), Bindings{}, Bindings{}, o));
+        cb->encoderEnd();
+        CHECK(cb->draw(flat, pAlias, wholeDraw(3, 128, 128), Bindings{}, Bindings{}, o));
+        cb->encoderEnd();
+        CHECK(cb->draw(flat, pMain2, wholeDraw(3, 128, 128), Bindings{}, Bindings{}, o));
+        cb->commit();
+        cb->waitUntilCompleted();
+        CHECK(cb->status() == CommandBuffer::kCompleted);
+        CHECK_EQ(r.fake->stats().faults, 0u);
+        CHECK_EQ(cb->counts().passesHoisted, 0u);
+    }
+}
+
+TEST(gpu33_pass_hoist_preserves_cull2_across_fused_pass) {
+    HoistDceEnv env(1, 0, "2");
+    NoDeadFill noDeadFill;
+    CullRig c;
+    auto offTex = target(c.r, 32, 32, kTextureUsageRenderTarget | kTextureUsageRead);
+    const Program flat = flatProgram(), cover = CullRig::lph();
+
+    RenderPass pMain;
+    pMain.color0 = c.t.get();
+    pMain.load = LoadAction::kClear;
+    pMain.store = StoreAction::kStore;
+    RenderPass pMain2 = pMain;
+    pMain2.load = LoadAction::kLoad;
+    RenderPass pOff;
+    pOff.color0 = offTex.get();
+    pOff.load = LoadAction::kClear;
+    pOff.store = StoreAction::kStore;
+
+    const uint32_t before = c.r.fake->stats().draws;
+    auto cb = c.r.queue->commandBuffer();
+    // Victim draw in pMain inside [8..24, 8..24]
+    CHECK(cb->draw(flat, pMain, scissored(8, 8, 16, 16), Bindings{}, Bindings{}, c.o));
+    cb->encoderEnd();
+    // Independent offscreen pass hoists ahead of pMain
+    CHECK(cb->draw(flat, pOff, wholeDraw(3, 32, 32), Bindings{}, Bindings{}, c.o));
+    cb->encoderEnd();
+    // Full-target opaque cover in pMain2 fuses with pMain and culls the victim from pMain
+    CHECK(cb->draw(cover, pMain2, wholeDraw(6), c.rect(-1, -1, 1, 1), Bindings{}, c.o));
+    cb->encoderEnd();
+    cb->commit();
+    cb->waitUntilCompleted();
+
+    CHECK(cb->status() == CommandBuffer::kCompleted);
+    CHECK_EQ(c.r.fake->stats().faults, 0u);
+    CHECK_EQ(cb->counts().passesHoisted, 1u);
+    CHECK_EQ(cb->counts().passesFused, 1u);
+    // 3 draws encoded, 1 culled across the hoisted split -> 2 executed by fake GPU
+    CHECK_EQ(c.r.fake->stats().draws - before, 2u);
+}
+
+TEST(gpu33_clear_dce_shrinks_and_nops_memoryless_color1) {
+    HoistDceEnv env(0, 1);
+    NoDeadFill noDeadFill;
+    Rig r;
+    auto c0 = target(r, 128, 128, kTextureUsageRenderTarget | kTextureUsageRead);
+    auto c1 = target(r, 128, 128, kTextureUsageRenderTarget | kTextureUsageRead);
+    c1->setMemoryless(true);
+    Sampler smp = nearestClamp();
+    render::Options o;
+    o.gmem = false;
+
+    // Color1-only writer program (like attachment_clear_frag_lph with path_blit_vert_lph)
+    Program c1Clear{kernels::tri_flat_vs_air, kernels::tri_mrt_fs_air, Linkage{}, "c1_clear"};
+    c1Clear.blend.writeMask = 0x0;
+    c1Clear.moreBlend[0].writeMask = 0xf;
+    c1Clear.vs.k.name = "path_blit_vert_lph";
+
+    // Reader program: writes color0 and fbReads color1 ([[color(1)]])
+    Program c1Read{kernels::tri_flat_vs_air, kernels::tri_fb_fs_air, Linkage{}, "c1_read"};
+    c1Read.fs.k.textures[0].fbTarget = 2;   // color attachment 1 (n + 1)
+
+    // path_blit_vert_lph geometry buffers: full 128x128 rect through pixel-to-NDC transform
+    std::string why;
+    auto rb = newBuffer(*r.gpu, 16, &why);
+    auto mb = newBuffer(*r.gpu, 64, &why);
+    CHECK(rb != nullptr && mb != nullptr);
+    const float r4[4] = {0.0f, 0.0f, 128.0f, 128.0f};
+    const float m[16] = {2.0f / 128.0f, 0, 0, 0, 0, -2.0f / 128.0f, 0, 0, 0, 0, 1, 0, -1.0f, 1.0f, 0, 1};
+    memcpy(rb->contents(), r4, sizeof r4);
+    memcpy(mb->contents(), m, sizeof m);
+    Bindings pbVs;
+    pbVs.buffers = {Binding{rb.get(), 0}, Binding{rb.get(), 0}, Binding{mb.get(), 0}};
+
+    Draw clearDraw = wholeDraw(4, 128, 128);
+    clearDraw.primitive = Primitive::kTriangleStrip;
+    clearDraw.scissor = Scissor{0, 0, 128, 128};
+
+    // 1. Full-screen color1 clear before small [20..52, 30..62] fbRead -> scissor shrunk in-place
+    {
+        uint64_t s0[6], s1[6];
+        hoistDceStats(s0);
+        RenderPass rp;
+        rp.color0 = c0.get();
+        rp.load = LoadAction::kClear;
+        rp.store = StoreAction::kStore;
+        rp.more[0].texture = c1.get();
+        rp.more[0].load = LoadAction::kDontCare;
+        rp.more[0].store = StoreAction::kDontCare;
+
+        Draw readDraw = wholeDraw(3, 128, 128);
+        readDraw.scissor = Scissor{20, 30, 32, 32};
+
+        RenderPass rpLoad = rp;
+        rpLoad.load = LoadAction::kLoad;
+        auto cb = r.queue->commandBuffer();
+        CHECK(cb->draw(c1Clear, rp, clearDraw, pbVs, Bindings{}, o));
+        CHECK(cb->draw(c1Read, rpLoad, readDraw, Bindings{}, Bindings{}, o));
+        cb->encoderEnd();
+        cb->commit();
+        cb->waitUntilCompleted();
+        hoistDceStats(s1);
+
+        if (r.fake->stats().faults != 0u) std::printf("       lastFault1: %s\n", r.fake->stats().lastFault.c_str());
+        CHECK(cb->status() == CommandBuffer::kCompleted);
+        CHECK_EQ(r.fake->stats().faults, 0u);
+        CHECK_EQ(r.fake->stats().loadsDropped, 0u);
+        CHECK_EQ(cb->counts().clearsShrunk, 1u);
+        CHECK_EQ(cb->counts().clearsNoped, 0u);
+        // Saved pixels = 128*128 - 32*32 = 15360
+        CHECK_EQ(s1[5] - s0[5], uint64_t(128 * 128 - 32 * 32));
+        // Final draw's scissor is still [20, 30, 51, 61]
+        CHECK_EQ(r.fake->stats().lastDraw.screenScissor[0], 20u);
+        CHECK_EQ(r.fake->stats().lastDraw.screenScissor[1], 30u);
+        CHECK_EQ(r.fake->stats().lastDraw.screenScissor[2], 51u);
+        CHECK_EQ(r.fake->stats().lastDraw.screenScissor[3], 61u);
+    }
+
+    // 2. Unread color1 clear + unread initial LoadAction::kClear on memoryless color1 -> both CP_NOP'd
+    {
+        RenderPass rp;
+        rp.color0 = c0.get();
+        rp.load = LoadAction::kClear;
+        rp.store = StoreAction::kStore;
+        rp.more[0].texture = c1.get();
+        rp.more[0].load = LoadAction::kClear;
+        rp.more[0].store = StoreAction::kDontCare;
+
+        const uint32_t beforeDraws = r.fake->stats().draws;
+        const uint32_t beforeFills = r.fake->stats().fills;
+        RenderPass rpLoad = rp;
+        rpLoad.load = LoadAction::kLoad;
+        rpLoad.more[0].load = LoadAction::kLoad;
+        auto cb = r.queue->commandBuffer();
+        CHECK(cb->draw(c1Clear, rp, clearDraw, pbVs, Bindings{}, o));
+        CHECK(cb->draw(flatProgram(), rpLoad, wholeDraw(3, 128, 128), Bindings{}, Bindings{}, o));
+        cb->encoderEnd();
+        cb->commit();
+        cb->waitUntilCompleted();
+
+        CHECK(cb->status() == CommandBuffer::kCompleted);
+        CHECK_EQ(r.fake->stats().faults, 0u);
+        CHECK_EQ(cb->counts().clearsShrunk, 0u);
+        CHECK_EQ(cb->counts().clearsNoped, 2u);            // 1 draw + 1 initial LoadAction::kClear blit
+        CHECK_EQ(r.fake->stats().draws - beforeDraws, 1u);  // only flatProgram drew
+        CHECK_EQ(r.fake->stats().fills - beforeFills, 1u);  // only c0 clear ran, c1 clear CP_NOP'd
+    }
+
+    // 3. color1 bound as a sampled texture (readsFull): NOT shrunk or CP_NOP'd even if sampler draw is scissored
+    {
+        RenderPass rp;
+        rp.color0 = c0.get();
+        rp.load = LoadAction::kClear;
+        rp.store = StoreAction::kStore;
+        rp.more[0].texture = c1.get();
+        rp.more[0].load = LoadAction::kDontCare;
+        rp.more[0].store = StoreAction::kDontCare;
+
+        Draw sampDraw = wholeDraw(3, 128, 128);
+        sampDraw.scissor = Scissor{20, 30, 32, 32};
+        Bindings fsReadC1;
+        fsReadC1.textures = {c1.get()};
+        fsReadC1.samplers = {&smp};
+
+        RenderPass rpLoad = rp;
+        rpLoad.load = LoadAction::kLoad;
+        auto cb = r.queue->commandBuffer();
+        CHECK(cb->draw(c1Clear, rp, clearDraw, pbVs, Bindings{}, o));
+        CHECK(cb->draw(texProgram(), rpLoad, sampDraw, Bindings{}, fsReadC1, o));
+        cb->encoderEnd();
+        cb->commit();
+        cb->waitUntilCompleted();
+
+        CHECK(cb->status() == CommandBuffer::kCompleted);
+        CHECK_EQ(r.fake->stats().faults, 0u);
+        CHECK_EQ(cb->counts().clearsShrunk, 0u);
+        CHECK_EQ(cb->counts().clearsNoped, 0u);
+    }
+}
