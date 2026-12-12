@@ -115,3 +115,7 @@ Evidence: GPU-28 logs/sessions/gpu28-manual-1211-191732 (HM_PERF=0xf: per-encode
 ### L28 · 2026-12-12 01:01 · GPU-30/claude · rgpu30a (FEDA2604) · observed
 backboardd UBWC offscreen render targets (HM_UBWC_RT=1): large CA blur targets win big, small multi-tap downsamples lose when they sample UBWC (wide-stride taps cross 16x4 blocks: TP L1 miss ~92 -> 100 %). So the floor is HM_UBWC_MIN=500x500 (catches 509x1099); 128x128 regresses the small passes. Shipped in GPU-30 with HM_UBWC_ZERO=12288 and *:HM_UBWC_RT=0 for every other process.
 Evidence: GPU-30 HM_PERF=0xf CC traces (logs/traces/gpu30-{base,ubwc500,ubwc128}-cc): 568x1224 clear/store 1.73 -> 0.60 ms, 1127x2438 5.32 -> 2.91 ms; 144x308 2.03 -> 2.95 ms, 287x615 p90 2.13 -> 3.01 ms; fpsbench gpu30_base -> gpu30_u500 cc on-time 77.6 -> 83.3 %, GPU p95 18.1 -> 16.2 ms (single runs)
+
+### L29 · 2026-12-12 02:22 · GPU-31/claude · rtr-0062 (FEDA2604) · observed
+backboardd frame latency has a CPU stage between CA commit and the GPU: with HM_DEFER=1 the hakios.metal.defer thread records PM4 for ~2x the CA thread time (dq p50 5.0 ms CC / 2.2 ms home pages per frame CB vs enc 2.8 / 0.85 ms), so the kernel submit lands 2.4 / 1.3 ms (p90 4.7 / 2.6) after -commit. The scanout gate is not the serial cause (GPU_GATE in 8.5% of CPU+GPU-serial slipped frames vs 3.6% on-time). kern.sweet_edge_pref=2 does not change dq/ks.
+Evidence: GPU-31 2026-12-12: HM_TRACE=1 C records (logs/analyses/gpu31/t1-*.hmt, e1/e2-*.hmt); gate-vs-frames.txt over gpu28-manual frame-causes.json
