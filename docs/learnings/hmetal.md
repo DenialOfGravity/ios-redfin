@@ -17,3 +17,7 @@ Evidence: rdsp14b + 8b196ffc, HM_PROF=2: backboardd[1271] SIGABRT 21:54:53, Cras
 ### L4 · 2026-12-12 00:25 · GPU-30/claude · rgpu30a (FEDA2604) · observed
 HM_SPEC_ASYNC=1 never compiles: in hakiosProgramFor: the async branch (mine->start) falls into the old 5 s wait-for-queue loop, which returns before the if(start) dispatch_async. Denied/blamed uber programs (HM_DENY) then block the render thread 5 s per new configuration and the draw stays left out. Fix: add && !start to the old wait block.
 Evidence: rgpu28c klog 2026-12-11 23:33:55-23:34:36: being compiled / failed or not done in 5 s pairs every 5.8 s, backboardd 1-2 submits per 5 s; plugin.py HM_SPEC_ASYNC edit near line 2332
+
+### L5 · 2026-12-12 01:01 · GPU-30/claude · rgpu30a (FEDA2604) · observed
+HM_UBWC_ZERO matters: render-target buffers come back recycled and unzeroed, and a UBWC target above HM_UBWC_ZERO KiB (default 2048) only gets its flag table zeroed. CA does first-use such targets with a scissored dontcare pass, so pixels outside the scissor are the previous owner's bytes. HM_UBWC_ZERO=12288 covers every CA blur target up to 1127x2438 (~11.1 MB). Separately: the UbwcRules default is 512x512 (texture.hpp:57, since 58c1ecfb); plugin.py:579 prints 'unset(16x16)', which is a stale label (fix queued in GPU-32), not the default.
+Evidence: GPU-30 HM_UBWC_LOG=1 klog 2026-12-11 23:15:26: 'made 513x1103 ... 2564096 bytes ... flags zeroed' then 'first use of UBWC 513x1103 ... by a dontcare pass' with 'scissor 0,0 147x295'; git log -S'minWidth = 512' texture.hpp
