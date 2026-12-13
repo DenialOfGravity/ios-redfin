@@ -1305,9 +1305,25 @@ std::shared_ptr<Texture> Texture::make(Gpu& gpu, const TextureDesc& desc, std::s
         bool zeroedAll = false;
         if ((desc.usage & kTextureUsageRenderTarget) != 0 && t->buffer()->contents() != nullptr && t->ubwcOffset_ + t->ubwcLayerSize_ <= t->buffer()->length()) {
             const UbwcRules& rules = ubwcRules();
+            // (GPU-37) HM_UBWC_FASTZERO (default 1): zero only the tiny flag buffer on CPU (~16-32 KB, ~0.02 ms)
+            // instead of 10.9-14.2 ms WC CPU memset of the full RT; GPU CP_BLIT solid-zero runs on non-Clear first use.
+            auto fastZeroOn = []() {
+#ifdef __APPLE__
+                static const bool on = [] { const char* e = getenv("HM_UBWC_FASTZERO"); return e == nullptr || e[0] == 0 || atoi(e) != 0; }();
+                return on;
+#else
+                const char* e = getenv("HM_UBWC_FASTZERO");
+                return e == nullptr || e[0] == 0 || atoi(e) != 0;
+#endif
+            };
             if (rules.zeroKiB != 0 && l.size <= uint64_t(rules.zeroKiB) * 1024 && l.size <= t->buffer()->length()) {
-                std::memset(t->buffer()->contents(), 0, l.size);
-                zeroedAll = true;
+                if (fastZeroOn()) {
+                    std::memset(static_cast<uint8_t*>(t->buffer()->contents()) + t->ubwcOffset_, 0, t->ubwcLayerSize_);
+                    t->ubwcNeedsZero_.store(true, std::memory_order_release);
+                } else {
+                    std::memset(t->buffer()->contents(), 0, l.size);
+                    zeroedAll = true;
+                }
             } else {
                 std::memset(static_cast<uint8_t*>(t->buffer()->contents()) + t->ubwcOffset_, 0, t->ubwcLayerSize_);
             }

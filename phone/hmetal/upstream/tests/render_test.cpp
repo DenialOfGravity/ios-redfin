@@ -3503,7 +3503,26 @@ TEST(ubwc2_a_reused_buffer_under_a_new_compressed_target_starts_from_clean_flags
     z.zeroKiB = 2048;
     setUbwcRules(z);
     {
+        // (GPU-37) HM_UBWC_FASTZERO=1 (default): flag buffer zeroed on CPU, pixels deferred to GPU CP_BLIT on non-Clear first use
+        setenv("HM_UBWC_FASTZERO", "1", 1);
+        auto bf = ubwcTarget(r, 120, 40);
+        CHECK(bf != nullptr);
+        if (bf == nullptr) { unsetenv("HM_UBWC_FASTZERO"); setUbwcRules(saved); return; }
+        CHECK(bf->needsUbwcZero());
+        const auto flagsF = r.fake->memory(flagsAt, dataAt - flagsAt);
+        CHECK(!flagsF.empty() && std::all_of(flagsF.begin(), flagsF.end(), [](uint8_t v) { return v == 0; }));
+        const auto faultsF = r.fake->stats().faults;
+        CHECK(drawPart(*bf, nullptr));
+        CHECK(!bf->needsUbwcZero());
+        CHECK_EQ(r.fake->stats().faults, faultsF);
+        std::vector<uint8_t> junkF(length, 0x5a);
+        CHECK(r.fake->scribble(bf->buffer()->gpuAddress(), junkF.data(), length));
+    }
+    {
+        // Legacy HM_UBWC_FASTZERO=0: CPU memset zeroes pixels at Texture::make()
+        setenv("HM_UBWC_FASTZERO", "0", 1);
         auto b = ubwcTarget(r, 120, 40);
+        unsetenv("HM_UBWC_FASTZERO");
         CHECK(b != nullptr);
         if (b == nullptr) { setUbwcRules(saved); return; }
         CHECK_EQ(b->flagAddress(), flagsAt);   // the same memory
@@ -7256,7 +7275,7 @@ TEST(an_extended_range_surface_is_decoded_on_the_gpu_before_the_buffer) {
         CHECK_EQ(g1[2] - g0[2], 0u);
         CHECK_EQ(s1[2] - s0[2], 0u);   // no ring barrier
         CHECK_EQ(s1[1] - s0[1], 0u);   // no processor decode
-        CHECK_EQ(r.fake->stats().submits - submits0, 2u);   // the decode's buffer and the drawing one
+        CHECK_EQ(r.fake->stats().submits - submits0, 1u);   // (GPU-37) HM_CHAIN_PRE: decode chained into parent CB's single submit
     } else {
         CHECK_EQ(g1[0] - g0[0], 0u);
         CHECK_EQ(g1[2] - g0[2], 1u);   // fell back
@@ -7740,7 +7759,7 @@ static void ycSampledThroughCopy(int sync) {
         CHECK_EQ(y1[0] - y0[0], 1u);   // one GPU decode for the two draws
         CHECK_EQ(y1[1] - y0[1], 1u);   // in one buffer of its own
         CHECK_EQ(y1[2] - y0[2], 0u);   // nothing on the processor
-        CHECK_EQ(r.fake->stats().submits - submits0, 2u);
+        CHECK_EQ(r.fake->stats().submits - submits0, 1u);   // (GPU-37) HM_CHAIN_PRE: chained into parent CB
         // (hm-int3) the decode buffer's time is the frame's running time, not its queue (the HANG split): never apart
         CHECK(cb->decodeRunningNanoseconds() >= 0 && cb->decodeRunningNanoseconds() <= cb->runningNanoseconds());
     } else {

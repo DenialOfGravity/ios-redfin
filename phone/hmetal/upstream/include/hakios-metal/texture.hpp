@@ -609,8 +609,13 @@ private:
   public:
     // (ws-hm-ubwc2) HM_UBWC_LOG: whether anything has written this compressed texture yet (a draw, a fill, a copy)
     bool ubwcFirstUse() const { return !ubwcUsed_.exchange(true, std::memory_order_relaxed); }
+    // (GPU-37) HM_UBWC_FASTZERO: defer full-surface CPU pixel memset to GPU CP_BLIT solid-zero (or skip on full Clear)
+    bool needsUbwcZero() const { return ubwcNeedsZero_.load(std::memory_order_acquire); }
+    bool takeUbwcZero() const { return ubwcNeedsZero_.exchange(false, std::memory_order_acq_rel); }
+    void clearUbwcZero() const { ubwcNeedsZero_.store(false, std::memory_order_release); }
   private:
     mutable std::atomic<bool> ubwcUsed_{false};
+    mutable std::atomic<bool> ubwcNeedsZero_{false};
     // ...and the linear rows this processor writes and reads (replace, read): copied into the compressed layout by the
     // GPU before a draw samples the texture after they changed (CommandBuffer::draw, freshen)
     std::shared_ptr<Texture> staging_;

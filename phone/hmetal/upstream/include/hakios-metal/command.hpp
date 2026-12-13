@@ -250,6 +250,8 @@ public:
 private:
     bool blitInto(const Texture& src, uint32_t srcLevel, render::BlitRect s, const Texture& dst, uint32_t dstLevel, render::BlitRect d, bool linear,
                   const render::Options& options);
+    void closeCompute();   // (GPU-37) flush batched compute dispatches before render/blit/copy/submit
+    bool ensureUbwcZeroed(const Texture& t, const render::Options& options);   // (GPU-37) HM_UBWC_FASTZERO
 public:
     // -generateMipmapsForTexture:: every level past 0 made from the one above it, halved with linear filtering, in order
     bool generateMipmaps(const Texture& texture, const render::Options& options = render::Options{});
@@ -418,6 +420,10 @@ public:
 private:
     bool fail(const std::string& why);
     bool skipRefused_ = false;
+    bool csOpen_ = false;                  // (GPU-37) HM_CS_BATCH: batched compute encoder open
+    uint64_t csLastProg_ = 0;              // (GPU-37) last batched compute program GPU address
+    uint32_t csLastShared_ = 0;            // (GPU-37) last batched compute shared memory size
+    std::vector<std::shared_ptr<CommandBuffer>> chainedPre_;   // (GPU-37) HM_CHAIN_PRE: deferred pre-CBs chained into this submit
     Counts counts_;
     bool profile_ = false;
     bool tuning_ = false;     // setGmemTuned's (cleared by a failed stamp buffer too)

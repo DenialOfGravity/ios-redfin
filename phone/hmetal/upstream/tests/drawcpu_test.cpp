@@ -634,3 +634,40 @@ TEST(drawcpu_env_cache_reads_once) {
     if (old) setenv("HM_DEADFILL", keep.c_str(), 1); else unsetenv("HM_DEADFILL");
     render::reloadDrawEnvForTesting();
 }
+
+// (GPU-37) HM_DRAW_SKIP=all must still honor HM_SKIP_PROG=noinv (previously returned kSkipAll before checking HM_SKIP_PROG).
+TEST(gpu37_draw_skip_all_honors_hm_skip_prog_noinv) {
+    setenv("HM_SKIP_PROG", "noinv", 1);
+    SkipEnv e("all");
+    CHECK((render::drawSkip() & render::kSkipProgInv) != 0);
+    CHECK((render::drawSkip() & render::kSkipProgImm) != 0);
+    LoadRig s;
+    Program p = dcAttr();
+    auto cb = s.r.queue->commandBuffer();
+    for (uint32_t i = 0; i < 4; i++) {
+        Draw d;
+        d.viewport = Viewport{0, 0, 64, 64, 0, 1};
+        d.vertexCount = 6;
+        Bindings vs;
+        vs.buffers = {Binding{s.vb.get(), uint64_t(i) * 6 * 12}, Binding{s.ub.get(), 0}};
+        CHECK(cb->draw(p, s.pass, d, vs, Bindings{}, s.o));
+    }
+    cb->commit();
+    cb->waitUntilCompleted();
+    unsetenv("HM_SKIP_PROG");
+    CHECK(cb->status() == CommandBuffer::kCompleted);
+    CHECK_EQ(s.r.fake->stats().faults, 0u);
+    const std::vector<uint32_t> w = cb->streamForTesting();
+    uint32_t invs = 0;
+    for (size_t i = 0; i < w.size();) {
+        const pm4::Header h = pm4::decode(w[i]);
+        if (h.kind == pm4::Header::kBad) break;
+        if (h.kind == pm4::Header::kRegisters && h.reg <= a6xx::REG_A6XX_HLSQ_INVALIDATE_CMD &&
+            a6xx::REG_A6XX_HLSQ_INVALIDATE_CMD < h.reg + h.count) {
+            invs++;
+        }
+        i += 1 + h.count;
+    }
+    // 1 batchStart HLSQ_INVALIDATE_CMD + 1 on first draw (draws 2..4 elide HLSQ_INVALIDATE_CMD)
+    CHECK(invs <= 2u);
+}

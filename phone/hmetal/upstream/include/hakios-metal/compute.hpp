@@ -141,6 +141,9 @@ struct Options {
     // (GPU-08) HM_NONUNIFORM_TG: exact threadsPerGrid for dispatchThreads:threadsPerThreadgroup: (placed in
     // ir3_driver_params_cs.base_group_{x,y,z} = params[4..6]; {0,0,0} for uniform/indirect dispatches).
     uint32_t gridThreads[3] = {0, 0, 0};
+    // (GPU-37) HM_CS_BATCH: same CS program + shared size as prior batched dispatch; skip HLSQ_INVALIDATE_CMD_CS_STATE,
+    // shader config registers, ST6_SHADER preload, and compile-time immediates.
+    bool skipProgram = false;
 };
 
 // The whole dispatch into STREAM: KERNEL over GROUPS work groups of LOCAL threads each, BUFFERS bound by index,

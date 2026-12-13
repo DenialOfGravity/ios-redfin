@@ -956,7 +956,14 @@ bool FakeGpu::execCs(const uint32_t* p, uint32_t count, bool indirect) {
         d.samp.resize(cs_.sampUnits);
         memcpy(d.samp.data(), at(sampTable, uint64_t(cs_.sampUnits) * 16), uint64_t(cs_.sampUnits) * 16);
     }
-    cs_ = CsState{};   // the next dispatch loads its own
+    // (GPU-37) Keep preloaded CS program across batched same-program dispatches until HLSQ_INVALIDATE_CMD_CS_STATE or next submit
+    const bool keepProg = cs_.programLoaded;
+    const uint64_t keepFrom = cs_.programFrom;
+    const uint32_t keepUnits = cs_.programUnits;
+    cs_ = CsState{};
+    cs_.programLoaded = keepProg;
+    cs_.programFrom = keepFrom;
+    cs_.programUnits = keepUnits;
     return true;
 }
 
@@ -2322,6 +2329,23 @@ bool FakeGpu::execute(uint64_t address, uint32_t words, int depth) {
             for (uint32_t j = 0; j < h.count; j++) {
                 regs_[h.reg + j] = p[j];   // kept as written; a dispatch or a draw is checked against them
                 written_.insert(h.reg + j);
+                if (h.reg + j == REG_A6XX_HLSQ_INVALIDATE_CMD) {
+                    if ((p[j] & A6XX_HLSQ_INVALIDATE_CMD_VS_STATE) != 0) {
+                        vs_.consts.clear();
+                        vs_.ubos.clear();
+                    }
+                    if ((p[j] & A6XX_HLSQ_INVALIDATE_CMD_FS_STATE) != 0) {
+                        fs_.consts.clear();
+                        fs_.ubos.clear();
+                    }
+                    if ((p[j] & A6XX_HLSQ_INVALIDATE_CMD_CS_STATE) != 0) {
+                        cs_.programLoaded = false;
+                        cs_.programFrom = 0;
+                        cs_.programUnits = 0;
+                        cs_.consts.clear();
+                        cs_.ubos.clear();
+                    }
+                }
                 if (h.reg + j == REG_A6XX_HLSQ_INVALIDATE_CMD && !pendingLoads_.empty()) {
                     // (ws-hm-int11) the stages' loads still queued are dropped
                     const bool vsBit = (p[j] & A6XX_HLSQ_INVALIDATE_CMD_VS_STATE) != 0, fsBit = (p[j] & A6XX_HLSQ_INVALIDATE_CMD_FS_STATE) != 0;

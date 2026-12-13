@@ -1428,12 +1428,20 @@ bool checkTarget(const RenderPass& pass, std::string* why) {
 }
 
 // the Clear words of every set attachment that asks for a Clear (the rest left zero)
-bool clearsOf(const RenderPass& pass, ClearWords out[kMaxColorOutputs], std::string* why) {
+bool clearsOf(const RenderPass& pass, ClearWords out[kMaxColorOutputs], std::string* why, uint32_t forceZero = 0) {
+    static constexpr double kZeroColor[4] = {0.0, 0.0, 0.0, 0.0};
     for (uint32_t i = 0; i < kMaxColorOutputs; i++) {
         const Attachment a = attachmentOf(pass, i);
         out[i] = ClearWords{};
-        if (a.texture != nullptr && a.load == LoadAction::kClear && !clearWords(a.texture->info(), a.clearColor, &out[i], why)) {
-            return i == 0 ? false : refuse(why, "colour attachment " + n(i) + ": " + *why);
+        if (a.texture == nullptr) continue;
+        if (a.load == LoadAction::kClear) {
+            if (!clearWords(a.texture->info(), a.clearColor, &out[i], why)) {
+                return i == 0 ? false : refuse(why, "colour attachment " + n(i) + ": " + *why);
+            }
+        } else if ((forceZero >> i) & 1u) {
+            if (!clearWords(a.texture->info(), kZeroColor, &out[i], why)) {
+                return i == 0 ? false : refuse(why, "colour attachment " + n(i) + ": " + *why);
+            }
         }
     }
     return true;
@@ -1449,10 +1457,12 @@ bool anyColorClear(const RenderPass& pass) {
 
 // the fills, attachment by attachment as turnip clears them (tu_clear_sysmem_attachment per attachment), each waited for
 // on its own word
-void clearAll(pm4::Stream& stream, const RenderPass& pass, const ClearWords c[kMaxColorOutputs], uint64_t table, uint32_t skip = 0) {
+void clearAll(pm4::Stream& stream, const RenderPass& pass, const ClearWords c[kMaxColorOutputs], uint64_t table, uint32_t skip = 0, uint32_t forceZero = 0) {
     for (uint32_t i = 0; i < kMaxColorOutputs; i++) {
         const Attachment a = attachmentOf(pass, i);
-        if (a.texture != nullptr && a.load == LoadAction::kClear && !((skip >> i) & 1)) clearStream(stream, *a.texture, c[i], clearFlushAt(table, i), a.level, a.slice);
+        if (a.texture != nullptr && ((a.load == LoadAction::kClear && !((skip >> i) & 1)) || ((forceZero >> i) & 1u))) {
+            clearStream(stream, *a.texture, c[i], clearFlushAt(table, i), a.level, a.slice);
+        }
     }
 }
 
@@ -2285,15 +2295,17 @@ bool encodeDraw(pm4::Stream& stream, const Program& program, const RenderPass& p
     // tu_shader.cc:1397-1421) into the stage's own block
     auto programOf = [&](const Stage& s, const Bindings& b, const std::vector<PushedRange>& ranges, const std::vector<uint32_t>& ubos, uint64_t address,
                          uint32_t ctrlReg0, uint32_t regCtrl0, uint32_t regInstrlen, uint32_t regObjFirstExec, uint32_t regHwStackOffset) {
-        reg(stream, regCtrl0, ctrlReg0);
-        reg(stream, regInstrlen, s.k.instrlen);
-        // (the CS's field helpers: the VS's and the FS's registers lay their fields out the same, and tu6_emit_xs writes
-        // every stage's through the VS's)
-        const PrivateMemory pm = s.k.pvtmemSize != 0 ? b.privateMemory : PrivateMemory{};
-        regs(stream, regObjFirstExec,
-             {0, uint32_t(address), uint32_t(address >> 32), A6XX_SP_CS_PVT_MEM_PARAM_MEMSIZEPERITEM(pm.perFiber), uint32_t(pm.address),
-              uint32_t(pm.address >> 32), A6XX_SP_CS_PVT_MEM_SIZE_TOTALPVTMEMSIZE(pm.perSp) | (pm.perWave ? A6XX_SP_CS_PVT_MEM_SIZE_PERWAVEMEMLAYOUT : 0u)});
-        reg(stream, regHwStackOffset, A6XX_SP_CS_PVT_MEM_HW_STACK_OFFSET_OFFSET(pm.perSp));
+        if (!(skipProg && (skipMode & kSkipProgInv) && s.k.pvtmemSize == 0)) {
+            reg(stream, regCtrl0, ctrlReg0);
+            reg(stream, regInstrlen, s.k.instrlen);
+            // (the CS's field helpers: the VS's and the FS's registers lay their fields out the same, and tu6_emit_xs writes
+            // every stage's through the VS's)
+            const PrivateMemory pm = s.k.pvtmemSize != 0 ? b.privateMemory : PrivateMemory{};
+            regs(stream, regObjFirstExec,
+                 {0, uint32_t(address), uint32_t(address >> 32), A6XX_SP_CS_PVT_MEM_PARAM_MEMSIZEPERITEM(pm.perFiber), uint32_t(pm.address),
+                  uint32_t(pm.address >> 32), A6XX_SP_CS_PVT_MEM_SIZE_TOTALPVTMEMSIZE(pm.perSp) | (pm.perWave ? A6XX_SP_CS_PVT_MEM_SIZE_PERWAVEMEMLAYOUT : 0u)});
+            reg(stream, regHwStackOffset, A6XX_SP_CS_PVT_MEM_HW_STACK_OFFSET_OFFSET(pm.perSp));
+        }
         if (!skipProg) loadIndirect(stream, s, ST6_SHADER, 0, std::min(s.k.instrlen, chip().instrCacheSize), address);
         if (s.k.numImmediates != 0 && !(skipProg && (skipMode & kSkipProgImm))) {   // (ws-hm-int13b) loaded every draw unless HM_SKIP_PROG=old/noinv
             // (ws-hm-int13) on the stack when it fits (was a vector a draw), the same words
@@ -2940,17 +2952,17 @@ bool encodeInPass(pm4::Stream& stream, const Program& program, const RenderPass&
                       taker, gmem == nullptr ? groups : nullptr, skipFbBarrier);
 }
 
-bool encodeBegin(pm4::Stream& stream, const RenderPass& pass, uint64_t table, uint8_t* tableCpu, std::string* why, const Options& o, uint32_t skipClears) {
+bool encodeBegin(pm4::Stream& stream, const RenderPass& pass, uint64_t table, uint8_t* tableCpu, std::string* why, const Options& o, uint32_t skipClears, uint32_t forceZero) {
     if (!checkTarget(pass, why)) {
         return false;
     }
     ClearWords clears[kMaxColorOutputs];
-    if (!clearsOf(pass, clears, why)) {
+    if (!clearsOf(pass, clears, why, forceZero)) {
         return false;
     }
     tableStart(tableCpu);
     passStart(stream, windowOf(pass).first, windowOf(pass).second, table, o);
-    clearAll(stream, pass, clears, table, skipClears);
+    clearAll(stream, pass, clears, table, skipClears, forceZero);
     zsClears(stream, pass, table, skipClears);
     return true;
 }
@@ -3949,18 +3961,34 @@ namespace render {
 namespace {
 uint32_t parseDrawSkip() {
     const char* e = getenv("HM_DRAW_SKIP");
-#ifdef __APPLE__
-    if (e == nullptr || e[0] == 0) return kSkipAll;
-#endif
-    if (e == nullptr || e[0] == 0 || strcmp(e, "0") == 0) return 0;
-    if (strcmp(e, "all") == 0 || strcmp(e, "1") == 0) return kSkipAll;
     uint32_t m = 0;
-    if (strstr(e, "prog") != nullptr) m |= kSkipProgram;
-    if (strstr(e, "tex") != nullptr) m |= kSkipTextures;
-    if (strstr(e, "table") != nullptr) m |= kSkipTable;
-    const char* q = getenv("HM_SKIP_PROG");   // (ws-hm-int13b)
-    if (q != nullptr && strcmp(q, "old") == 0) m |= kSkipProgImm;
-    if (q != nullptr && strcmp(q, "noinv") == 0) m |= kSkipProgImm | kSkipProgInv;
+#ifdef __APPLE__
+    if (e == nullptr || e[0] == 0) {
+        m = kSkipAll;
+    } else
+#endif
+    if (e == nullptr || e[0] == 0 || strcmp(e, "0") == 0) {
+        return 0;
+    } else if (strcmp(e, "all") == 0 || strcmp(e, "1") == 0) {
+        m = kSkipAll;
+    } else {
+        if (strstr(e, "prog") != nullptr) m |= kSkipProgram;
+        if (strstr(e, "tex") != nullptr) m |= kSkipTextures;
+        if (strstr(e, "table") != nullptr) m |= kSkipTable;
+    }
+    // (ws-hm-int13b, GPU-37) HM_SKIP_PROG: always honored (was skipped when HM_DRAW_SKIP=all);
+    // default "noinv" (kSkipProgImm | kSkipProgInv) on __APPLE__ to elide per-draw 5-stage HLSQ_INVALIDATE_CMD
+    // and compile-time immediate reloads on consecutive same-program draws.
+    const char* q = getenv("HM_SKIP_PROG");
+    if (q != nullptr && q[0] != 0) {
+        if (strcmp(q, "old") == 0) m |= kSkipProgImm;
+        else if (strcmp(q, "noinv") == 0) m |= kSkipProgImm | kSkipProgInv;
+    }
+#ifdef __APPLE__
+    else {
+        m |= kSkipProgImm | kSkipProgInv;
+    }
+#endif
     return m;
 }
 std::atomic<uint32_t> gDrawSkip{parseDrawSkip()};
@@ -5318,12 +5346,23 @@ static void memlessDemote(const Texture* t) {
     }
 }
 
+bool CommandBuffer::ensureUbwcZeroed(const Texture& t, const render::Options& options) {
+    if (!t.compressed() || !t.takeUbwcZero()) return true;
+    RenderPass zp;
+    zp.color0 = &t;
+    zp.load = LoadAction::kClear;
+    zp.store = StoreAction::kStore;
+    zp.clearColor[0] = zp.clearColor[1] = zp.clearColor[2] = zp.clearColor[3] = 0.0;
+    return clear(zp, options);
+}
+
 bool CommandBuffer::draw(const Program& program, const RenderPass& passGiven, const Draw& d, const Bindings& vsGiven, const Bindings& fsGiven,
                          const render::Options& options) {
     const uint64_t pT0 = prof::on() ? prof::now() : 0;
     if (status_ > kEnqueued) {
         return fail("draw after commit");
     }
+    if (csOpen_) closeCompute();
     for (const Bindings* b : {&vsGiven, &fsGiven}) {   // (redfin memless)
         for (const Texture* t : b->textures) memlessDemote(t);
     }
@@ -5478,6 +5517,13 @@ bool CommandBuffer::draw(const Program& program, const RenderPass& passGiven, co
     const Bindings& fsBindings = *fsIn;
     // A compressed texture whose rows this processor changed since the GPU last copied them in (Texture::staging): the
     // copy first, by the 2D engine into the UBWC layout, in a pass of its own before this draw's
+    for (const Bindings* sb : {&vsBindings, &fsBindings}) {
+        for (const Texture* t : sb->textures) {
+            if (t != nullptr && t->compressed() && t->needsUbwcZero()) {
+                if (!ensureUbwcZeroed(*t, options)) return false;
+            }
+        }
+    }
     if (!freshen(vsBindings, options) || !freshen(fsBindings, options)) return false;
     // the null texture's slot is the front end's, not the application's: the queue's texture goes there, over anything
     // bound at that index (an application cannot know the index, so whatever it bound there was not meant for it)
@@ -5971,8 +6017,22 @@ bool CommandBuffer::draw(const Program& program, const RenderPass& passGiven, co
         render::Options headOptions = options;
         if (carried || mainHoistable || suspended_ != nullptr) headOptions.batchStart = headOptions.ccuCntl = false;
         if (!carried && !mainHoistable && suspended_ == nullptr && options.batchStart) flushed_.clear();   // (the batch start's CACHE_INVALIDATE)
-        if (!render::encodeBegin(head, pass, passTable.gpuAddress(), passTable.contents(), &why, headOptions, gmemClears_) ||
-            (dual && !render::encodeBegin(headSys, pass, passTable.gpuAddress(), passTable.contents(), &why, options))) {
+        uint32_t forceZero = 0;
+        for (uint32_t i = 0; i < kMaxColorOutputs; i++) {
+            const Texture* t = i == 0 ? pass.color0 : pass.more[i - 1].texture;
+            const LoadAction la = i == 0 ? pass.load : pass.more[i - 1].load;
+            if (t == nullptr || !t->compressed() || !t->needsUbwcZero()) continue;
+            if (la == LoadAction::kClear) {
+                // Full-RT sysmem CP_BLIT clear overwrites every UBWC block; for GMEM, run full-RT clearStream
+                // on first use so tiles outside a partial plan.area are zeroed too.
+                gmemClears_ &= ~(1u << i);
+                t->clearUbwcZero();
+            } else if (t->takeUbwcZero()) {
+                forceZero |= 1u << i;
+            }
+        }
+        if (!render::encodeBegin(head, pass, passTable.gpuAddress(), passTable.contents(), &why, headOptions, gmemClears_, forceZero) ||
+            (dual && !render::encodeBegin(headSys, pass, passTable.gpuAddress(), passTable.contents(), &why, options, 0, forceZero))) {
             gmemClears_ = 0;
             rollbackNewPass();
             return refuseWork(why);
@@ -6750,6 +6810,18 @@ bool CommandBuffer::blitInto(const Texture& src, uint32_t srcLevel, render::Blit
         mark(Mark{uint32_t(stream_.words().size()), kMarkBlit, 0, src.width(), src.height(), uint32_t(src.format()),
                   (dst.width() << 16) | (dst.height() & 0xffff), 0, 0, &dst, nullptr});
     }
+    if (src.compressed() && src.needsUbwcZero()) {
+        if (!ensureUbwcZeroed(src, options)) return false;
+    }
+    if (dst.compressed() && dst.needsUbwcZero()) {
+        const bool dstFull = dstLevel == 0 && d.x == 0 && d.y == 0 && d.w == dst.width() && d.h == dst.height();
+        if (dstFull) {
+            dst.clearUbwcZero();
+        } else if (!ensureUbwcZeroed(dst, options)) {
+            return false;
+        }
+    }
+    closeCompute();
     closePass();   // the copy reads what the draws before it wrote: their pass's tail first
     std::string why;
     // A copy of a level onto itself. Metal leaves it to the GPU, and an Apple GPU does it -- VectorKit (MapKit's snapshot
@@ -6848,6 +6920,8 @@ bool CommandBuffer::append(CommandBuffer& other) {
     if (!other.error_.empty()) {
         return fail(other.error_);
     }
+    closeCompute();
+    other.closeCompute();
     closePass();         // each pass ends in its own stream: nothing of this one's continues into the other's
     other.closePass();
     appendStream(stream_, other.stream_);
@@ -8395,13 +8469,20 @@ bool CommandBuffer::clear(const RenderPass& passGiven, const render::Options& op
     if (status_ > kEnqueued) {
         return fail("clear after commit");
     }
+    closeCompute();
     closePass();
     std::string why;
     RenderPass xrPass;
     const RenderPass* passIn = &passGiven;
     if (!xrRedirect(passGiven, &xrPass, &passIn, &why)) return refuseWork(why);
     const RenderPass& pass = *passIn;
-    if (ubwcRules().log && pass.load == LoadAction::kClear && pass.color0 != nullptr && pass.color0->compressed()) pass.color0->ubwcFirstUse();   // (ws-hm-ubwc2)
+    if (pass.load == LoadAction::kClear && pass.color0 != nullptr && pass.color0->compressed()) {
+        pass.color0->clearUbwcZero();
+        if (ubwcRules().log) pass.color0->ubwcFirstUse();   // (ws-hm-ubwc2)
+    }
+    for (const ColorAttachment& a : pass.more) {
+        if (a.load == LoadAction::kClear && a.texture != nullptr && a.texture->compressed()) a.texture->clearUbwcZero();
+    }
     if (hangDumpOn() && pass.color0 != nullptr) {   // (redfin hmv6) HM_HANG_DUMP
         mark(Mark{uint32_t(stream_.words().size()), kMarkClear, 0, pass.color0->width(), pass.color0->height(), uint32_t(pass.color0->format()), 0, 0, 0,
                   pass.color0, nullptr});

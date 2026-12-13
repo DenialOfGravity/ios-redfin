@@ -4033,13 +4033,56 @@ bool fsWave64NoTexOn() {
 #endif
 }
 std::atomic<uint64_t> gFsWave64{0};
+// (GPU-37) HM_FS_MIN_REGS=substr:N,substr2:N2 (default "downsample_8:24,downsample_4:24" on __APPLE__, "0" off):
+// raise SP_FS_CTRL_REG0.FULLREGFOOTPRINT (maxReg = max(maxReg, N-1)) on TP-L1-thrashing blur downsamples to
+// throttle concurrent waves competing for Adreno 620's 16 KB TP L1 (100% bit-exact, zero shader change;
+// Control Center 6-point sweep: mean GPU time 5.07 -> 4.86 ms, perf run 5.26 -> 4.89 ms, mosaic 16/16 + 8/8 exact).
+uint32_t fsMinRegsFor(const std::string& name) {
+    static const std::vector<std::pair<std::string, uint32_t>> rules = [] {
+        std::vector<std::pair<std::string, uint32_t>> out;
+        const char* e = getenv("HM_FS_MIN_REGS");
+#ifdef __APPLE__
+        std::string s = (e != nullptr) ? std::string(e) : std::string("downsample_8:24,downsample_4:24");
+#else
+        std::string s = (e != nullptr) ? std::string(e) : std::string();
+#endif
+        if (s.empty() || s == "0") return out;
+        std::string cur;
+        for (char c : s + ",") {
+            if (c == ',' || c == ' ') {
+                size_t col = cur.find(':');
+                if (col != std::string::npos && col > 0) {
+                    unsigned n = unsigned(strtoul(cur.c_str() + col + 1, nullptr, 0));
+                    if (n >= 1 && n <= 48) out.emplace_back(cur.substr(0, col), uint32_t(n));
+                }
+                cur.clear();
+            } else {
+                cur += c;
+            }
+        }
+        return out;
+    }();
+    uint32_t want = 0;
+    for (const auto& r : rules) {
+        if (r.first == "all" || name.find(r.first) != std::string::npos) {
+            if (r.second > want) want = r.second;
+        }
+    }
+    return want;
+}
 void fsWave64Apply(CompiledStage* s) {
-    if (s == nullptr || s->stage.kind != kStageFragment || !s->stage.k.doubleThreadsize || s->stage.k.pvtmemSize != 0) return;
-    const bool noTexShort = fsWave64NoTexOn() && s->stage.k.numTextureSlots == 0 && s->stage.k.numIbos == 0 &&
-                            !s->stage.fbRead && s->stage.k.numWords <= 64;
-    if (noTexShort || fsWave64(s->name)) {
-        s->stage.k.doubleThreadsize = false;
-        gFsWave64.fetch_add(1, std::memory_order_relaxed);
+    if (s == nullptr || s->stage.kind != kStageFragment || s->stage.k.pvtmemSize != 0) return;
+    if (s->stage.k.doubleThreadsize) {
+        const bool noTexShort = fsWave64NoTexOn() && s->stage.k.numTextureSlots == 0 && s->stage.k.numIbos == 0 &&
+                                !s->stage.fbRead && s->stage.k.numWords <= 64;
+        if (noTexShort || fsWave64(s->name)) {
+            s->stage.k.doubleThreadsize = false;
+            gFsWave64.fetch_add(1, std::memory_order_relaxed);
+        }
+    }
+    const uint32_t minRegs = fsMinRegsFor(s->name);
+    if (minRegs != 0 && uint32_t(s->stage.k.maxReg + 1) < minRegs) {
+        s->stage.k.maxReg = int32_t(minRegs - 1);
     }
 }
 
