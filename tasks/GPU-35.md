@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | State | doing |
-| Owner | antigravity |
+| Owner | local |
 | Branch | `task/GPU-35` (worktree `~/wt/GPU-35`) |
 | Priority | tier 2 of 4 |
 | Value / complexity | 5/5 (push Control Center active-motion FPS from ~70 fps toward >=80 fps and cut Settings `open`/`open2` GPU overrun from 12.9-16.9 ms toward the 11.1 ms 90 Hz budget) / 4/5 |
@@ -43,3 +43,4 @@ Profile the exact per-draw GPU costs and compiled `ir3` shaders inside Control C
 ## Result log
 
 - 2026-12-13 (created from user request to push CC >=80 fps and optimize app opening).
+- 2026-12-13 13:40 local [rtr-0062 (FEDA2604)]: Started GPU-35 (worktree ~/wt/GPU-35 on task/GPU-35). Learnings read: gpu (L21-L33), hmetal (L1-L7), fpsbench (L1-L3), gmem (L1-L4), cull (L1). Confirmed redfin A620 DT max OPP is 625 MHz NOM (already active). Next: capture HM_TRACE=2 per-draw GPU timing and ir3 shader breakdown on CC and Settings open2.

@@ -7,7 +7,7 @@ The task file is the truth. Live view with activity and STALE flags: `pa tasks` 
 
 | Task | Title | Owner | Priority | Value / complexity | Phone | Owner needed | Depends on |
 |---|---|---|---|---|---|---|---|
-| [GPU-35](GPU-35.md) | Control Center >=80 fps and Settings open/open2 GPU optimization | antigravity | tier 2 of 4 | 5/5 (push Control Center active-motion FPS from ~70 fps toward >=80 fps and cut Settings `open`/`open2` GPU overrun from 12.9-16.9 ms toward the 11.1 ms 90 Hz budget) / 4/5 | heavy (`HM_TRACE=2` per-draw GPU timing, shader ir3 inspection, `mosaic.sh`, `HM_UBWC_DISPLAY=0` visual checks, interleaved `ABBA` `fpsbench`) | no | GPU-34 (`3733e5b0`) |
+| [GPU-35](GPU-35.md) | Control Center >=80 fps and Settings open/open2 GPU optimization | local | tier 2 of 4 | 5/5 (push Control Center active-motion FPS from ~70 fps toward >=80 fps and cut Settings `open`/`open2` GPU overrun from 12.9-16.9 ms toward the 11.1 ms 90 Hz budget) / 4/5 | heavy (`HM_TRACE=2` per-draw GPU timing, shader ir3 inspection, `mosaic.sh`, `HM_UBWC_DISPLAY=0` visual checks, interleaved `ABBA` `fpsbench`) | no | GPU-34 (`3733e5b0`) |
 | [SYS-07](SYS-07.md) | Research & design: Hardware-backed AppleKeyStore (SEP replacement) via QSEE / Titan M | SYS-07/gemini | tier 4 of 4 | 3/5 (real hardware-sealed Keychain / Data Protection keys instead of stub keystore) / 5/5 | none for Phase 1 (research & security design); heavy for Phase 2 (QSEE/Titan M integration + boot/lock tests) | yes (sign-off on any key-wrapping / data-protection migration before touching persisted keychain data) | KMV-02 (kernel QSEECOM path makes QSEE Keymaster/Gatekeeper access much cleaner; helpful, not required for Phase 1) |
 
 ## blocked (1)
