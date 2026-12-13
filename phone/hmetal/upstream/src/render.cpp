@@ -4178,8 +4178,13 @@ bool xrLateOn() {
 // against the sum at the decode: a difference = another process's GPU wrote the rows after they were read (the drawn copy
 // was stale). Counted ('changed after decode' in the plug-in's surfaces line) and the first 40 said. 0: no check.
 bool xrCheckOn() {
+#ifdef __APPLE__
     static const bool on = [] { const char* e = getenv("HM_XR_CHECK"); return e != nullptr && e[0] != '\0' && e[0] != '0'; }();
     return on;
+#else
+    const char* e = getenv("HM_XR_CHECK");
+    return e != nullptr && e[0] != '\0' && e[0] != '0';
+#endif
 }
 // (redfin hmv10) HM_XR_WB_SYNC=1 (default): an XR target's write-back into its surface's rows done on the completion
 // thread, before the buffer's completed handlers (CoreAnimation's) run: the rows are whole when Metal says the work is

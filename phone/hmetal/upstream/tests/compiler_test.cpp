@@ -1738,6 +1738,7 @@ TEST(a_cached_stage_that_does_not_hold_together_is_compiled_again) {
     setenv("HAKIOS_METAL_CACHE", base, 1);
     unsetenv("HAKIOS_METAL_CACHE_SEED");
     setenv("HM_STAGE_MEMO", "0", 1);
+    setenv("HM_CACHE_WRITE_ASYNC", "0", 1);
     std::string why;
     auto first = compileStage(bc.data(), bc.size(), &why);
     CHECK(first != nullptr);
@@ -1783,6 +1784,7 @@ TEST(a_cached_stage_that_does_not_hold_together_is_compiled_again) {
             CHECK(open != nullptr && open->name == first->name);
         }
     }
+    unsetenv("HM_CACHE_WRITE_ASYNC");
     unsetenv("HM_STAGE_MEMO");
     unsetenv("HAKIOS_METAL_CACHE");
     if (DIR* dir = opendir(base)) {

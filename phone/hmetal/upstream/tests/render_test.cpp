@@ -7155,7 +7155,8 @@ TEST(an_extended_range_surface_is_decoded_after_a_ring_barrier_once_a_buffer) {
 // HM_XR_CHECK compares the rows at completion with those decoded (unchanged here: nothing counted as stale).
 TEST(an_extended_range_surface_is_decoded_at_the_commit) {
     CommandBuffer::setXrGpuForTesting(0);   // (redfin hmv11) the processor's decode, HM_XR_GPU=0
-    struct Back { ~Back() { CommandBuffer::setXrGpuForTesting(-1); } } back;
+    setenv("HM_XR_CHECK", "1", 1);
+    struct Back { ~Back() { unsetenv("HM_XR_CHECK"); CommandBuffer::setXrGpuForTesting(-1); } } back;
     Rig r;
     r.fake->addSurface(32, 64, 16, 256, 0x77333072u);   // 'w30r'
     TextureDesc d;
