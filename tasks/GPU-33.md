@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| State | todo |
+| State | done |
 | Owner | GPU-33/gemini |
 | Branch | `task/GPU-33` (worktree `~/wt/GPU-33`) |
 | Priority | tier 2 of 4 |
@@ -98,3 +98,4 @@ CPU latency or changing a single rendered pixel.
 - 2026-12-12 20:17 GPU-33/gemini [rtr-0062 (FEDA2604)]: starting: worktree ~/wt/GPU-33 created; auditing CommandBuffer/Deferrer/cullResolve/RT-cache for Part 1 (HM_PASS_HOIST=1) and Part 2 (HM_CLEAR_DCE=1 + oversized-RT clear audit). Learnings read: gpu L27-L30, gmem L1-L4, hmetal L1-L5, cull L1.
 - 2026-12-12 23:20 GPU-33/gemini [rtr-0062 (FEDA2604)]: handover to antigravity: committed task/GPU-33 (5efd3501) in ~/wt/GPU-33 implementing Part 1 HM_PASS_HOIST=1 (in-place std::rotate whole-texture offscreen hoisting + late-hazard abortHoist + tracePass stamp fix) and Part 2 HM_CLEAR_DCE=1 (path_blit_vert_lph geometry decode + backward memoryless color1..N scissor-shrink/CP_NOP in cullResolve + unread initial LoadAction::kClear CP_NOP); syntax-verified -Wall -Wextra -Werror; Part 2 Step 5 oversized 1131x2442 clears traced to CA's own pool (not HM_RT_CACHE_SLACK). Phone untouched (0 overlays/temp overrides). Next for antigravity: add GPU-33 unit/e2e tests in render_test.cpp, run CHIP=a620 host suite (note build.sh L36-40 fixture touch before MESA=1 make test), build hmetal-mesa task/GPU-33, run mosaic.sh + HM_UBWC_DISPLAY=0 abshots + HM_PERF CC trace + 3x replay-bench/fpsbench A/Bs, promote winning defaults.
 - 2026-12-12 23:45 GPU-33/antigravity [rtr-0062 (FEDA2604)]: A620 host tests green (441/441 upstream + 5/5 GPU-33 + 18/18 transport + 226/226 e2e) on task/GPU-33 (2027a6b7); read learnings gpu L25-30, gmem L1-4, hmetal L1-5, cull L1, fpsbench L1-2. Building hmetal-mesa task/GPU-33 next.
+- 2026-12-13 01:12 GPU-33/antigravity [rtr-0062 (FEDA2604)]: merged: task/GPU-33 (4a41eb88) into main (ff0c7663), not pushed. Promoted HakiosMetal.bundle cd788eb04c with HM_CLEAR_DCE=1 default ON and HM_PASS_HOIST=0 opt-in; A620 host 441/441 + transport 18/18 + e2e 226/226; mosaic 16/16 exact ([], HM_CLEAR_DCE=0, HM_PASS_HOIST=1); visual A/B (HM_UBWC_DISPLAY=0, reverted) clean across Home/CC/Spotlight/AppLib; 3x interleaved fpsbench A/B (rtr-0062, HM_UBWC_DISPLAY=1): open 74.9->78.1% (+3.2 pts, gpu>vs 39.5->35.4%, gpu p95 24.1->22.0 ms), settings 96.9->97.9% (hitches 24->12, stalls 11->6), close2 95.4->95.8%, open2 hitches 9->6. HM_PASS_HOIST=1 left opt-in (CA 207x459/460 CC slider passes sample 1125x2436 backdrop on later fixed_vert_lph_spc draw -> hoist-abort-late; no fpsbench gain); Part 2 Step 5 (1131x2442 oversized RTs come from CA pool, not HM_RT_CACHE_SLACK) and Part 3 Step 6 (sysmem sub-rect hoist no-go) audited and closed. Overlay promoted; HakiosMetal.bundle hash drift 0 on main.
