@@ -5078,7 +5078,7 @@ uint64_t sweet_cpu_idle_abs(int cpu);
  */
 int sweet_ui_bigcore = 127;      /* 1046: default 1 (CA display threads; was 0); sysctl kern.sweet_ui_bigcore changes it live */
 int sweet_defer_pbind = 1;       /* GPU-36: bind hakios.metal.defer strictly to P-cluster (CPU6/7) to eliminate 16% A55 spill */
-int sweet_ui_pbind = 13;         /* GPU-39: bitmask P-cluster bind: 1=display 2=render-server 4=soft 8=appmain 16=waiter */
+int sweet_ui_pbind = 15;         /* GPU-39: bitmask P-cluster bind: 1=display 2=render-server 4=soft 8=appmain 16=waiter */
 
 static inline uint32_t
 sweet_p_cluster_id(void)
