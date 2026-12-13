@@ -1046,15 +1046,15 @@ note = "AirFair moved aside (FairPlay off; KNOWN-GOOD rk3a notes)"
 
 [[bundle]]
 path = "/var/local/hmetal/lib/HakiosMetal.bundle"
-source = "builds/hmetal-mesa/task_GPU-32-b2a3e72a77/bench/HakiosMetal.bundle"
+source = "builds/hmetal-mesa/task_GPU-31-2fbf04c09f/bench/HakiosMetal.bundle"
 target = "hmetal-mesa"
-ref = "task/GPU-32"
-sha = "b2a3e72a77"
-note = "2026-12-13 (GPU-32): fix HM_SPEC_ASYNC=1 (add && !start to 5s wait guard + && !wait to HM_SPEC_STEAL worker check so async compiles run; log completion when HM_SPEC_ASYNC=1; stays opt-in 0 so warm-cache 1ms hits never drop frame-1 static draws) + fix stale HM_UBWC_MIN=unset(512x512) log label; mosaic 16/16, cold-cache A/B 32/32 async compiles & 0 >100ms encode freezes vs 6 (max 331ms) sync, visual clean. Previous cd788eb04c (GPU-33)."
+ref = "task/GPU-31"
+sha = "2fbf04c09f"
+note = "2026-12-13 (GPU-31 Part 3): cut defer/encode/submit CPU cost across 3 passes: (1) HM_DEFER_OPT=1 (default ON, 0 kill-switch) eliding empty set_vertex_textures & initial CB setter posts, inline tagged fast-path Job dispatch, coalesced deferNowNs, deferred DrawPost teardown + batch pool return post-commit, 150us mid-frame spin while uncommitted CB open, zero-atomic fastBufRef/fastTexRef, 4-entry programAddress MRU; (2) O(1) BO dedup in Gpu::submit (was O(N*M) nested scan without break) & CommandBuffer::use(), O(1) pm4::ibRuns fast path, HM_PROF=1 wired to render::setNotice; (3) render.cpp pass eliminating ~13.5KB/draw stack zeroing/copies & ~768 heap allocs/frame (in-place DrawCache/GroupKeys, no dead StageTextures/GfxIbos vectors, lazy stageName/Linkage, compact cullNote). Verified: 444/444 host + 18/18 transport + 226/226 e2e (a620), mosaic 16/16 exact (1080x2340 x4 modes), CC trace dj 532->265 (-50%), dq p50 5636->4981us (-11.6%), ks p50 2653->2015us (-24.0%), submit 532->321us (-40%), Pages dq 2785->2383us (-14.4%) ks 1833->1479us (-19.3%); 2x interleaved fpsbench cc on-time 79.8->82.9% hitches 47->37 stalls 25->16 lost/s 246->208, pages 81.5->82.8% hitches 250->222, open 72.8->84.3%, settings 98.2->98.6%, bbd cpu 37.85->36.60%. Previous b2a3e72a77 (GPU-32)."
 restart = "backboardd"
 CFBundleIdentifier = "org.redfin.hakios-metal-bench"
 CFBundleVersion = "1"
-files = { HakiosMetal = "5e13ac169b92068585d983cf6178f9e02c50d37c10d8c41783aa1440d0550db4", "Info.plist" = "4e5e31dbeee1dddbe8cee3b74cbe495dd24ffeb0849aeca21fc9b0405417aebe", "_CodeSignature/CodeResources" = "e56a50a2de04076dff589a16a7fbf1093736306cbc68747ace651eba5c21e9ba" }
+files = { HakiosMetal = "41ce5ec1d9359af3b3a76616653c14080d1e65904ad63435f33726a7d499aeca", "Info.plist" = "4e5e31dbeee1dddbe8cee3b74cbe495dd24ffeb0849aeca21fc9b0405417aebe", "_CodeSignature/CodeResources" = "8ecf1dd0e4cd60fc7361536018d781e2e445585821dc03526c0b405a67dcb832" }
 [[bundle]]
 path = "/var/local/hmetal/lib/SweetMetal2.bundle"
 source = "builds/metal2/da1d8a3bf8542d5db1e29ae6c70b7816cd3fde87-da1d8a3bf8/SweetMetal2.bundle"
