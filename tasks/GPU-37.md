@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| State | doing |
+| State | done |
 | Owner | GPU-37/rorya |
 | Branch | `task/GPU-37` (worktree `~/wt/GPU-37`) |
 | Priority | tier 1 of 4 |
@@ -59,3 +59,4 @@ Implement and A/B-verify the P2 GPU pipeline & throughput optimizations in `Haki
 
 - 2026-12-13 (created from full historical GPU audit of `GPU-01`–`GPU-35`).
 - 2026-12-13 22:35 GPU-37/rorya [rtr-0065 (A42A18BD)]: starting GPU-37 on task/GPU-37 from merged GPU-36 main; read learnings: gpu, hmetal, gmem, metal, cull, fpsbench, iosurface. Implementing P2 pipeline opts: (1) kSkipProgInv/Imm + same-program state skip, (2) chain deferred XR/YCbCr/freshen into parent CB, (3) hardware CP_BLIT UBWC fast-zero replacing 10.9-14.2ms CPU memset, (4) compute dispatch batching, (5) CC downsample_8/4 TP L1 wave throttling + color1 DCE.
+- 2026-12-13 23:37 GPU-37/rorya [rtr-0065 (A42A18BD)]: merged: task/GPU-37 (59f648d1) into main (dacdbd44), not pushed. Userspace-only build 0ddcb22b4b (on verified rtr-0065, 81+ min uptime, 0 GPU faults/hangs). Implemented: (1) parseDrawSkip() HM_SKIP_PROG=noinv default on __APPLE__ + programOf reg skip, (2) HM_CHAIN_PRE=1 chaining xrDecode/ycbcrDecode/freshen deferred pre-CBs into parent CB single kernel submit, (3) HM_UBWC_FASTZERO=1 flag-only CPU zero + GPU CP_BLIT deferred pixel zero, (4) HM_CS_BATCH=1 compute dispatch batching with single CACHE_FLUSH_TS + same-program CS skip, (5) HM_FS_MIN_REGS=downsample_8:24,downsample_4:24 default on __APPLE__. Verified: 449/449 Mesa a620 + 18/18 transport + 228/228 e2e, mosaic 16/16 + 8/8 UBWC exact, HM_UBWC_DISPLAY=0 Home/CC shots clean, CC 6s trace GPU p90 12.60->9.43ms mean 5.18->4.86ms 1-vsync 79.9->94.0%, ABBA fpsbench vs GPU-36 (pages 83.9->85.2% thread hitches 116->93, open gpu p50 8.8->5.4ms max 39.4->35.2ms, close 97.5->98.2%, settings 99.0% lost/s 16.2->12.8, cc stalls 32->24 gpu max 27.9->25.1ms).
