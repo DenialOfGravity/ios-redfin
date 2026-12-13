@@ -2,8 +2,8 @@
 
 | | |
 |---|---|
-| State | todo |
-| Owner | unassigned |
+| State | doing |
+| Owner | GPU-32/antigravity |
 | Branch | `task/GPU-32` (worktree `~/wt/GPU-32`) |
 | Priority | tier 3 of 4 |
 | Value / complexity | 2/5 (with a warm stage cache the synchronous path costs 1-2 ms per configuration; the win is cold-cache freezes) / 2/5 |
@@ -65,4 +65,4 @@ visible cold-cache freezes without a visible missing layer.
 - The uber (unspecialised) program would have to draw to avoid a missing layer: it hangs the GPU, never allow it.
 
 ## Result log
-
+- 2026-12-13 01:14 GPU-32/antigravity [rtr-0062 (FEDA2604)]: starting: read learnings hmetal (L1-L5) and gpu (L1-L31); created ~/wt/GPU-32 on main (1d1b5d30); applying HM_SPEC_ASYNC control-flow fix + async specialise log + HM_UBWC_MIN unset(512x512) label fix in plugin.py.
