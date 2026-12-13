@@ -68,8 +68,6 @@ int sweet_gpu_present(int slot, uintptr_t kva, uint32_t offset, uint32_t w, uint
 	uint32_t fb_pitch, uint32_t corner_radius, uint32_t *out_dx, uint32_t *out_dy,
 	uint32_t *out_dw, uint32_t *out_dh);
 void sweet_gpu_panel_stride(uint32_t stride);
-int sweet_gpu_map_user(uint64_t *iova_out, const uint64_t *pages, uint32_t npages, uint32_t page_size);
-int sweet_gpu_submit_user(uint64_t ib_iova, uint32_t dwords, uint32_t timeout_ms, uint32_t *fence_out);
 
 /* Panel mapping for touch (SweetHID.cpp): zero extents = CPU crop, otherwise the GPU's fitted rectangle. */
 int sweet_display_fit_x, sweet_display_fit_y, sweet_display_fit_w, sweet_display_fit_h;
@@ -386,11 +384,7 @@ extern void sweet_surface_gpu_kick(void);       /* 1258: SweetSurface.cpp: the G
  * 1040: on by default on redfin (validated on r64u with p gpuirq 1: backboardd wakeups ~5000/s -> ~200/s, 23k IRQs,
  * 113 late, no fallback, no fps loss); boot-arg sweetgpuirq=0 keeps the old polling, p gpuirq 0|1 switches live.
  */
-#if A6_GPU_ID == 620
 static uint32_t gpu_irq_want = 1, gpu_irq_intid = 332, gpu_irq_slice_us = 5000;
-#else
-static uint32_t gpu_irq_want, gpu_irq_intid = 332, gpu_irq_slice_us = 5000;
-#endif
 static volatile bool gpu_irq_on;                /* the waiters sleep until the interrupt (else delay(20)) */
 static bool gpu_irq_attached;
 static uint64_t gpu_irq_slice_abs;
@@ -572,11 +566,7 @@ sweet_gpu_init(void)
 		flush_dcache64((addr64_t)va, (unsigned)A6_POOL_SIZE, FALSE);
 	}
 	a6_init_state(&gpu, pool_pa_init);
-#if A6_GPU_ID == 620
 	uint32_t lvl = 3;	/* redfin: sweetgpufreq=1 (275), 2 (400), 3 (500), 4 (625) */
-#else
-	uint32_t lvl = 4;	/* boot-arg sweetgpufreq=1 (180) .. 5 (565); A618 also 6 (650), 7 (800), 8 (825) */
-#endif
 	PE_parse_boot_argn("sweetgpufreq", &lvl, sizeof(lvl));
 	{
 		extern int a6_submit_wfi;
@@ -631,11 +621,7 @@ int sweet_gpu_level_cap(unsigned max_lvl);
 static uint32_t gpu_boot_lvl;           /* 1036: sweetgpufreq's level (the fixed level with kern.sweet_gpu_dcvs 0) */
 static uint32_t gpu_tcap;               /* 1036: the thermal cap last asked for (0 = none) */
 static int gpu_off_level = 1;           /* GPU-10 (zizhan 17ccd80): screen-off min GPU OPP level (1 = 275 MHz LOW_SVS; 0 = display-on policy) */
-#if A6_GPU_ID == 618
-static int dcvs_on;                     /* 1036: kern.sweet_gpu_dcvs (no runtime perf vote on the A618) */
-#else
 static int dcvs_on = 1;                 /* 1036: kern.sweet_gpu_dcvs (KMV-08: default 1, started by dcvs_boot_start) */
-#endif
 static void dcvs_fixed_locked(void);
 static uint32_t
 gpu_fixed_target_locked(void)
@@ -1003,11 +989,6 @@ sysctl_sweet_gpu_dcvs SYSCTL_HANDLER_ARGS
 	if (value < 0 || value > 7) {
 		return EINVAL;
 	}
-#if A6_GPU_ID == 618
-	if (value & 1) {
-		return ENOTSUP;         /* no runtime perf vote on the A618's legacy GMU */
-	}
-#endif
 	if ((value & 1) && !dcvs_thread_up) {
 		thread_t th;
 		if (kernel_thread_start(dcvs_thread, NULL, &th) != KERN_SUCCESS) {
@@ -1105,11 +1086,7 @@ sysctl_sweet_gpu_mhz SYSCTL_HANDLER_ARGS
 #pragma unused(oidp, arg1, arg2)
 	uint32_t lvl = gpu.perf_level;
 	if (lvl == 0) {
-#if A6_GPU_ID == 620
 		lvl = 3;
-#else
-		lvl = 4;
-#endif
 		PE_parse_boot_argn("sweetgpufreq", &lvl, sizeof(lvl));
 	}
 	int mhz = (int)(a6_level_khz(lvl) / 1000);
@@ -2663,179 +2640,6 @@ sysctl_sweet_surf_inuse SYSCTL_HANDLER_ARGS
 SYSCTL_PROC(_kern, OID_AUTO, sweet_surf_inuse, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED,
     0, 0, sysctl_sweet_surf_inuse, "I", "SWEET SURF: IOSurface use counts (0 slots only, 1 all + GPU holds, +2 log, +4 no GPU, +8 lock waits)");
 
-/* ---- buffers and submissions for Metal (iokit/Kernel/arm/SweetAccelerator.cpp) ---- */
-
-#define USER_VA_BASE    0x200000000ULL  /* above the surface slots */
-#define USER_VA_END     0x1000000000ULL /* v1 clients; v2 windows above (sweet_gpu_window_alloc) */
-#define USER_VA_ALIGN   0x10000ULL
-
-static uint64_t user_va_next = USER_VA_BASE;
-
-/* Freed ranges, sorted by address and merged: reused first fit, so page tables are reused too. */
-#define USER_VA_FREE_MAX 1024
-static struct { uint64_t va, size; } user_va_free[USER_VA_FREE_MAX];
-static uint32_t user_va_nfree;
-
-static uint64_t
-user_va_alloc(uint64_t size)
-{
-	for (uint32_t i = 0; i < user_va_nfree; i++) {
-		if (user_va_free[i].size >= size) {
-			uint64_t va = user_va_free[i].va;
-			user_va_free[i].va += size;
-			user_va_free[i].size -= size;
-			if (user_va_free[i].size == 0) {
-				memmove(&user_va_free[i], &user_va_free[i + 1], (user_va_nfree - i - 1) * sizeof(user_va_free[0]));
-				user_va_nfree--;
-			}
-			return va;
-		}
-	}
-	if (user_va_next + size > USER_VA_END) {
-		return 0;
-	}
-	uint64_t va = user_va_next;
-	user_va_next += size;
-	return va;
-}
-
-static void
-user_va_release(uint64_t va, uint64_t size)
-{
-	uint32_t i = 0;
-	while (i < user_va_nfree && user_va_free[i].va < va) {
-		i++;
-	}
-	if (i > 0 && user_va_free[i - 1].va + user_va_free[i - 1].size == va) {
-		user_va_free[i - 1].size += size;
-		if (i < user_va_nfree && va + size == user_va_free[i].va) {
-			user_va_free[i - 1].size += user_va_free[i].size;
-			memmove(&user_va_free[i], &user_va_free[i + 1], (user_va_nfree - i - 1) * sizeof(user_va_free[0]));
-			user_va_nfree--;
-		}
-		return;
-	}
-	if (i < user_va_nfree && va + size == user_va_free[i].va) {
-		user_va_free[i].va = va;
-		user_va_free[i].size += size;
-		return;
-	}
-	if (user_va_nfree == USER_VA_FREE_MAX) {
-		return;         /* leaks the range */
-	}
-	memmove(&user_va_free[i + 1], &user_va_free[i], (user_va_nfree - i) * sizeof(user_va_free[0]));
-	user_va_free[i].va = va;
-	user_va_free[i].size = size;
-	user_va_nfree++;
-}
-
-/*
- * Map pages at a free GPU VA (64 KB granules; freed ranges are reused, and
- * with them the page tables, of which the arena has only ~250). The caller
- * cleans the CPU caches through a virtual mapping: physical cache operations
- * panic for RAM outside the physmap (kernel memory below 4 GB, "phystokv_range:
- * illegal PA").
- */
-int
-sweet_gpu_map_user(uint64_t *iova_out, const uint64_t *pages, uint32_t npages, uint32_t page_size)
-{
-	if (!gpu_ready || npages == 0) {
-		return -1;
-	}
-	uint64_t size = ((uint64_t)npages * page_size + USER_VA_ALIGN - 1) & ~(USER_VA_ALIGN - 1);
-	lck_mtx_lock(&sweet_gpu_lock);
-	uint64_t iova = user_va_alloc(size);
-	if (iova == 0) {
-		lck_mtx_unlock(&sweet_gpu_lock);
-		return -1;
-	}
-	int rc = a6_map_pages(&gpu, iova, pages, npages, page_size);
-	if (rc) {
-		a6_unmap(&gpu, iova, size);
-		user_va_release(iova, size);
-	}
-	tlb_after_map_locked(rc);       /* 1039 */
-	lck_mtx_unlock(&sweet_gpu_lock);
-	if (rc) {
-		return -1;
-	}
-	*iova_out = iova;
-	return 0;
-}
-
-/* Undo sweet_gpu_map_user. The caller makes sure no queued GPU work uses it (SweetAccelerator: the client's last fence). */
-void
-sweet_gpu_unmap_user(uint64_t iova, uint64_t len)
-{
-	uint64_t size = (len + USER_VA_ALIGN - 1) & ~(USER_VA_ALIGN - 1);
-	if (iova < USER_VA_BASE || size == 0) {
-		return;
-	}
-	lck_mtx_lock(&sweet_gpu_lock);
-	if (gpu_ready) {
-		a6_unmap(&gpu, iova, size);
-		tlb_after_unmap_locked(iova, size);     /* 1039 */
-	}
-	user_va_release(iova, size);
-	lck_mtx_unlock(&sweet_gpu_lock);
-}
-
-/* Queue an IB (user GPU memory) without waiting: its fence, or 0 if the GPU is not usable. */
-uint32_t
-sweet_gpu_submit_user_async(uint64_t ib_iova, uint32_t dwords)
-{
-	if (!gpu_ready) {
-		return 0;
-	}
-	lck_mtx_lock(&sweet_gpu_lock);
-	gpu_note_submit_locked();
-	uint32_t fence = a6_submit_ib_async(&gpu, ib_iova, dwords, 1000);
-	gpu_owner_locked(fence, proc_selfpid());
-	lck_mtx_unlock(&sweet_gpu_lock);
-	return fence;
-}
-
-/* Wait for a fence of sweet_gpu_submit_user_async: 0, or -1 after timeout_ms (the GPU is then recovered). */
-int
-sweet_gpu_wait_fence(uint32_t fence, uint32_t timeout_ms)
-{
-	for (unsigned i = 0; i < timeout_ms * 50; i++) {
-		if (!gpu_ready) {
-			return -1;
-		}
-		if (a6_fence_done(&gpu, fence)) {
-			return 0;
-		}
-		delay(20);
-	}
-	lck_mtx_lock(&sweet_gpu_lock);
-	int rc = a6_fence_done(&gpu, fence) ? 0 : -1;
-	if (rc) {
-		gpu_recover_locked("user fence");
-	}
-	lck_mtx_unlock(&sweet_gpu_lock);
-	return rc;
-}
-
-/* Run an IB (user GPU memory) and wait for it. 0, or -1 on a hang/fault (cleared, logged). */
-int
-sweet_gpu_submit_user(uint64_t ib_iova, uint32_t dwords, uint32_t timeout_ms, uint32_t *fence_out)
-{
-	if (!gpu_ready) {
-		return -1;
-	}
-	lck_mtx_lock(&sweet_gpu_lock);
-	gpu_note_submit_locked();
-	gpu_owner_locked(gpu.fence + 1, proc_selfpid());
-	int rc = a6_submit_ib(&gpu, ib_iova, dwords, timeout_ms ? timeout_ms : 1000);
-	if (rc) {
-		gpu_recover_locked("user submit");
-	}
-	*fence_out = gpu.fence;
-	lck_mtx_unlock(&sweet_gpu_lock);
-	return rc;
-}
-
 /*
  * ---- v2 buffer memory: RAM that XNU does not manage ----
  *
@@ -2849,7 +2653,6 @@ sweet_gpu_submit_user(uint64_t ib_iova, uint32_t dwords, uint32_t timeout_ms, ui
 #define GPOOL_UNIT      0x4000ULL
 #define GPOOL_FREE_MAX  4096
 static const struct { uint64_t pa, size; } gpool_ranges[] = {
-#if A6_GPU_ID == 620
 	/*
 	 * redfin (0904): the same HLOS RAM (live DT memory 0xc0000000 + 3 GB, XNU from 4 GB), minus
 	 * kregistry_mem 0xc8000000 + 64 KB (no-map in the DT), wland's rmtfs buffer 0xe1001000-0xe1281000
@@ -2858,10 +2661,6 @@ static const struct { uint64_t pa, size; } gpool_ranges[] = {
 	{ 0xc4000000ULL, 0x04000000ULL },       /* 64 MB, up to kregistry */
 	{ 0xc8400000ULL, 0x17c00000ULL },       /* 380 MB */
 	{ 0xe2400000ULL, 0x1dc00000ULL },       /* 476 MB */
-#else
-	{ 0xc4000000ULL, 0x1c000000ULL },       /* 448 MB (the first 64 MB left to ABL's ramdisk) */
-	{ 0xe1400000ULL, 0x1ec00000ULL },       /* 492 MB; 0xe1000000-0xe1400000 is wland's rmtfs buffer (hyp-assigned to the modem) */
-#endif
 };
 /*
  * redfin 1142 (ws-ram-a): with boot-arg xram >= 20 (arm_vm_init.c) the VM takes the pool's RAM below
@@ -3543,11 +3342,11 @@ sysctl_sweet_mtl SYSCTL_HANDLER_ARGS
 		return EINVAL;
 	}
 	printf("SWEET MTL: Metal plug-in %d (%s; 1098; processes that create their device from now)\n", value,
-	    value == 3 ? "HakiosMetal" : value == 2 ? "SweetMetal2" : "SweetMetal");
+	    value == 3 ? "HakiosMetal" : "SweetMetal2");
 	return 0;
 }
 SYSCTL_PROC(_kern, OID_AUTO, sweet_mtl, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED,
-    0, 0, sysctl_sweet_mtl, "I", "SWEET MTL: published Metal plug-in 1 SweetMetal, 2 SweetMetal2, 3 HakiosMetal (1098)");
+    0, 0, sysctl_sweet_mtl, "I", "SWEET MTL: published Metal plug-in 2 SweetMetal2, 3 HakiosMetal");
 
 void
 sweet_gpu_pool_free(uint64_t pa, uint64_t bytes)
