@@ -49,6 +49,8 @@ extern vm_offset_t ml_io_map(vm_offset_t phys_addr, vm_size_t size);
 int sweet_gpu_pool_alloc_owned_quiet(uint64_t bytes, uint64_t *pa, int owner, int *zeroed, bool quiet);
 void sweet_gpu_pool_free(uint64_t pa, uint64_t bytes);
 extern int sweet_defer_pbind;
+extern int sweet_ui_pbind;
+extern void sweet_ui_appmain_sync(const char *why);
 extern kern_return_t kernel_thread_start(thread_continue_t, void *, thread_t *);
 extern void thread_deallocate(thread_t);
 extern kern_return_t thread_terminate(thread_t);
@@ -3381,6 +3383,19 @@ sysctl_sweet_gpu_cap_mb SYSCTL_HANDLER_ARGS
 }
 SYSCTL_INT(_kern, OID_AUTO, sweet_defer_pbind, CTLFLAG_RW | CTLFLAG_LOCKED,
     &sweet_defer_pbind, 0, "GPU-36: bind hakios.metal.defer to P-cluster (CPU6/7)");
+static int
+sysctl_sweet_ui_pbind SYSCTL_HANDLER_ARGS
+{
+	int v = sweet_ui_pbind;
+	int err = sysctl_handle_int(oidp, &v, 0, req);
+	if (err == 0 && req->newptr != USER_ADDR_NULL) {
+		sweet_ui_pbind = v & 0x1f;
+		sweet_ui_appmain_sync("pbind");
+	}
+	return err;
+}
+SYSCTL_PROC(_kern, OID_AUTO, sweet_ui_pbind, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED,
+    0, 0, sysctl_sweet_ui_pbind, "I", "GPU-39: AMP P-cluster bind mask (1=display 2=rs 4=soft 8=appmain 16=waiter)");
 SYSCTL_PROC(_kern, OID_AUTO, sweet_gpu_cap_mb, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED,
     (void *)1, 0, sysctl_sweet_gpu_cap_mb, "I", "SWEET GPU: v2 GPU-pool MB per non-system client (0 = no cap; boot sweetgpucap, 256)");
 SYSCTL_PROC(_kern, OID_AUTO, sweet_gpu_reserve_mb, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED,
