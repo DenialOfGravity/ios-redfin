@@ -29,3 +29,7 @@ Evidence: GPU-32 cold-cache A/B PID 4184 vs 4673 + gpu32-a1/a0 shots + mosaic 16
 ### L7 · 2026-12-13 13:19 · GPU-34/antigravity · rtr-0062 (FEDA2604) · observed
 GPU-34 Part C promoted backboardd:HM_SPEC_ASYNC=1: hakios_metal_program_specialize_cached probes memo/disk/seed stage caches synchronously (using knownControlMaskCached so AIR is never translated on a miss) before falling back to dispatch_async. Warm shaders hit synchronously in 0.88-1.22 ms (25/25 hits, 0 dropped draws, clean Home/CC visual shots under HM_UBWC_DISPLAY=0) while cold misses compile asynchronously with 0 >100 ms freezes. Also confirmed HM_PROF=2+HM_DEFER=1 UAF (L3) was already fixed in DSP-15 via hakios_metal_cb_defer_thread.
 Evidence: GPU-34 2e0642005a cold->warm isolated cache test (cold: 0 cached / 25 async; warm: 25 cached / 0 async / 0 left_out), logs/shots/gpu34-partc-{home,cc}-*.png, 2x ABBA fpsbench gpu34-opt
+
+### L8 · 2026-12-13 17:09 · GPU-35/antigravity · rtr-0062 (FEDA2604) · observed
+HM_FS_WAVE64_NOTEX=1 (enabled *:HM_FS_WAVE64_NOTEX=1 on A620) runs short non-textured colour-only fragment stages (<=64w, 0 tex/IBOs, !fbRead) in THREAD64, curing the A620 W5/W8 HLSQ->SP_FS wave-retirement bubble (2.15->0.80ms, open2 gpu>vs 84->0%, settings gpu p50 4.5->1.9ms). Textured fixed_frag_lph_cph regresses +6%..+27% in THREAD64 and blur shaders are flat; scope strictly to non-textured short stages.
+Evidence: GPU-35 ee951d9b5a, 3x base vs 2x fastl3 fpsbench
