@@ -25,12 +25,24 @@ enum Phase : unsigned {
     kFlushAfter,    // waiter: dc civac of written imports after the fence
     kFaultsDone,    // waiter: GET_PARAM FAULTS after the fence
     kFinish,        // waiter: CommandBuffer::finish (the completion callback: the plug-in's handlers)
+    kDeferDraw,     // defer: drawCommon whole (c_api.cpp)
+    kDeferCoreDraw, //   defer: CommandBuffer::draw
+    kDrawPrologue,  //     draw: xr/yc/freshen/null/programAddress
+    kDrawPassOpen,  //     draw: !joins closePass/gmemPlan/encodeBegin
+    kDrawCullNote,  //     draw: deadFill/cullNote/cullFindDraws
+    kDeferEncode,   //     draw: render::encodeInPass
+    kDrawEpilogue,  //     draw: tail/use/keep
+    kDeferRelease,  // defer: DrawPost::release + gDrawPool.put/putBatch
+    kDeferVsTex,    // defer: set_vertex_textures job
+    kDeferSpin,     // defer: adaptive mid-frame spin wait
     kCount
 };
 
 inline const char* name(unsigned p) {
     static const char* const names[kCount] = {"submit", " closePass", " commandBo", " copyWords", " faultsAtCommit", " gpuSubmit",
-                                              "  flushBefore", "  ioSubmit", "waitIo", "flushAfter", "faultsDone", "finish"};
+                                              "  flushBefore", "  ioSubmit", "waitIo", "flushAfter", "faultsDone", "finish",
+                                              "deferDraw", " deferCoreDraw", "  drawPrologue", "  drawPassOpen", "  drawCullNote",
+                                              "  deferEncode", "  drawEpilogue", "deferRelease", "deferVsTex", "deferSpin"};
     return p < kCount ? names[p] : "?";
 }
 
@@ -41,6 +53,10 @@ struct State {
 inline State& state() {
     static State s;
     return s;
+}
+inline std::atomic<void (*)(const char*)>& sink() {
+    static std::atomic<void (*)(const char*)> f{nullptr};
+    return f;
 }
 inline unsigned every() {
     static const unsigned n = [] {
@@ -71,16 +87,18 @@ inline void buffer() {
     const uint64_t b = s.buffers.fetch_add(1) + 1;
     if (b < every()) return;
     s.buffers.store(0);
-    char line[2048];
-    int n = snprintf(line, sizeof line, "hm-prof: %llu buffers; flushed before %.1f MB/buffer (%llu skipped by seed), after %.1f MB/buffer\n",
-                     (unsigned long long)b, double(s.bytesBefore.exchange(0)) / 1e6 / double(b), (unsigned long long)s.skipsBefore.exchange(0),
-                     double(s.bytesAfter.exchange(0)) / 1e6 / double(b));
-    for (unsigned p = 0; p < kCount && n > 0 && n < int(sizeof line); p++) {
+    void (*fn)(const char*) = sink().load(std::memory_order_relaxed);
+    char row[256];
+    snprintf(row, sizeof row, "hm-prof: %llu buffers; flushed before %.1f MB/buffer (%llu skipped by seed), after %.1f MB/buffer",
+             (unsigned long long)b, double(s.bytesBefore.exchange(0)) / 1e6 / double(b), (unsigned long long)s.skipsBefore.exchange(0),
+             double(s.bytesAfter.exchange(0)) / 1e6 / double(b));
+    if (fn != nullptr) fn(row); else fprintf(stderr, "%s\n", row);
+    for (unsigned p = 0; p < kCount; p++) {
         const uint64_t ns = s.ns[p].exchange(0), c = s.calls[p].exchange(0);
-        n += snprintf(line + n, sizeof line - size_t(n), "hm-prof:   %-16s %7llu calls %9.1f us/call %9.1f us/buffer\n", name(p),
-                      (unsigned long long)c, c ? double(ns) / 1e3 / double(c) : 0.0, double(ns) / 1e3 / double(b));
+        snprintf(row, sizeof row, "hm-prof:   %-16s %7llu calls %9.1f us/call %9.1f us/buffer", name(p),
+                 (unsigned long long)c, c ? double(ns) / 1e3 / double(c) : 0.0, double(ns) / 1e3 / double(b));
+        if (fn != nullptr) fn(row); else fprintf(stderr, "%s\n", row);
     }
-    fputs(line, stderr);
 }
 struct Scope {
     unsigned p;

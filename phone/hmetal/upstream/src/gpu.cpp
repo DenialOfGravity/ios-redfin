@@ -577,20 +577,54 @@ int Gpu::submit(uint32_t queue, const Bo& commands, const std::vector<std::pair<
         }
     }
     std::vector<MsmSubmitBo> bos;
+    bos.reserve(64);
     bos.push_back(MsmSubmitBo{kSubmitBoRead, commands.handle(), commands.baseAddress()});
-    for (const BoUse& u : uses) {
-        if (u.bo == &commands) {
-            continue;
-        }
-        bool seen = false;
-        for (MsmSubmitBo& b : bos) {
-            if (b.handle == u.bo->handle()) {
-                b.flags |= u.write ? kSubmitBoWrite : kSubmitBoRead;
-                seen = true;
+    // (GPU-31 Part 3) O(1) open-addressed handle table (512 slots; falls back to linear scan with break only if >384 unique BOs)
+    constexpr uint32_t kHtBits = 9, kHtSize = 1u << kHtBits, kHtMask = kHtSize - 1;
+    uint32_t htHandle[kHtSize];
+    uint16_t htIdx[kHtSize];
+    uint16_t htUsed = 0;
+    std::memset(htIdx, 0, sizeof htIdx);   // 0 = empty, stored as index+1
+    auto htInsert = [&](uint32_t h, uint16_t idx) {
+        if (htUsed >= 384) return;
+        for (uint32_t s = (h * 2654435761u) >> (32 - kHtBits);; s = (s + 1) & kHtMask) {
+            if (htIdx[s] == 0) {
+                htHandle[s] = h;
+                htIdx[s] = uint16_t(idx + 1);
+                htUsed++;
+                return;
             }
         }
-        if (!seen) {
-            bos.push_back(MsmSubmitBo{u.write ? kSubmitBoWrite : kSubmitBoRead, u.bo->handle(), u.bo->baseAddress()});   // ((redfin ui90) a heap block's: its slab's
+    };
+    htInsert(commands.handle(), 0);
+    for (const BoUse& u : uses) {
+        if (u.bo == &commands) continue;
+        const uint32_t h = u.bo->handle();
+        const uint32_t fl = u.write ? kSubmitBoWrite : kSubmitBoRead;
+        bool found = false;
+        if (htUsed < 384) {
+            for (uint32_t s = (h * 2654435761u) >> (32 - kHtBits);; s = (s + 1) & kHtMask) {
+                const uint16_t slot = htIdx[s];
+                if (slot == 0) break;
+                if (htHandle[s] == h) {
+                    bos[slot - 1].flags |= fl;
+                    found = true;
+                    break;
+                }
+            }
+        } else {
+            for (MsmSubmitBo& b : bos) {
+                if (b.handle == h) {
+                    b.flags |= fl;
+                    found = true;
+                    break;
+                }
+            }
+        }
+        if (!found) {
+            const uint16_t idx = uint16_t(bos.size());
+            bos.push_back(MsmSubmitBo{fl, h, u.bo->baseAddress()});   // ((redfin ui90) a heap block's: its slab's
+            htInsert(h, idx);
         }
     }
     std::vector<MsmSubmitCmd> cmds(runs.size());

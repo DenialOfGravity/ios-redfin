@@ -329,3 +329,91 @@ TEST(defer_cb_thread_safe_after_queue_free) {
     hakios_metal_queue_free(q2);
     hakios_metal_close(d);
 }
+
+namespace hakios::metal {
+void cApiDeferOptForTesting(int on);
+}
+
+// (GPU-31) HM_DEFER_OPT elides empty set_vertex_textures(0,0) and initial CB config-setter posts
+TEST(gpu31_defer_opt_elides_empty_vstex_and_init_setters) {
+    hakios_metal_device* d = hakios_metal_open_fake();
+    hakios_metal_queue* q = hakios_metal_queue_new(d);
+    hakios_metal_queue_set_deferred(q, 1);
+
+    auto runOne = [&](int opt) {
+        hakios::metal::cApiDeferOptForTesting(opt);
+        hakios_metal_cb* cb = hakios_metal_cb_new(q);
+        hakios_metal_cb_skip_refused(cb, 1);
+        hakios_metal_cb_set_profile(cb, 1);
+        hakios_metal_cb_set_gmem(cb, 1);
+        hakios_metal_cb_set_gmem_min_draws(cb, 5);
+        hakios_metal_cb_set_gmem_max_tiles(cb, 8);
+        hakios_metal_cb_set_gmem_auto(cb, 1);
+        hakios_metal_cb_set_gmem_binning(cb, 1);
+        hakios_metal_cb_set_null_fs_textures(cb, 0);
+        hakios_metal_cb_set_gmem_off(cb, 0);
+        hakios_metal_cb_set_gmem_tuned(cb, 1);
+        hakios_metal_cb_set_profile_draws(cb, 0);
+        for (int i = 0; i < 40; i++) {
+            hakios_metal_cb_set_vertex_textures(cb, nullptr, 0, nullptr, 0);
+        }
+        hakios_metal_cb_encoder_end(cb);
+        hakios_metal_cb_commit(cb, nullptr, nullptr);
+        hakios_metal_cb_wait(cb);
+        int64_t workNs = 0;
+        unsigned jobs = 0, depth = 0;
+        CHECK_EQ(hakios_metal_cb_defer_stats(cb, &workNs, &jobs, &depth), 0);
+        hakios_metal_cb_free(cb);
+        return jobs;
+    };
+
+    const unsigned jobsOff = runOne(0);
+    const unsigned jobsOn = runOne(1);
+    hakios::metal::cApiDeferOptForTesting(-1);
+    // Legacy: 11 config setters + 40 empty set_vertex_textures + 1 encoder_end + 1 commit = 53
+    CHECK_EQ(jobsOff, 53u);
+    // Optimized: only encoder_end + commit = 2
+    CHECK_EQ(jobsOn, 2u);
+    hakios_metal_queue_free(q);
+    hakios_metal_close(d);
+}
+
+// (GPU-31) Binding a non-empty vertex texture then clearing to (0,0) posts both transitions
+TEST(gpu31_defer_opt_vstex_clear_after_nonempty) {
+    hakios::metal::cApiDeferOptForTesting(1);
+    hakios_metal_device* d = hakios_metal_open_fake();
+    hakios_metal_queue* q = hakios_metal_queue_new(d);
+    hakios_metal_queue_set_deferred(q, 1);
+    hakios_metal_texture* tex = hakios_metal_texture_new(d, 2, 80, 16, 16, 1);
+    CHECK(tex != nullptr);
+
+    hakios_metal_cb* cb = hakios_metal_cb_new(q);
+    hakios_metal_cb_set_vertex_textures(cb, nullptr, 0, nullptr, 0); // elided
+    hakios_metal_cb_set_vertex_textures(cb, &tex, 1, nullptr, 0);    // posted (#1)
+    hakios_metal_cb_set_vertex_textures(cb, nullptr, 0, nullptr, 0); // posted (#2: clears non-empty)
+    hakios_metal_cb_set_vertex_textures(cb, nullptr, 0, nullptr, 0); // elided again
+    hakios_metal_cb_commit(cb, nullptr, nullptr);                     // posted (#3)
+    hakios_metal_cb_wait(cb);
+    unsigned jobs = 0;
+    CHECK_EQ(hakios_metal_cb_defer_stats(cb, nullptr, &jobs, nullptr), 0);
+    CHECK_EQ(jobs, 3u);
+    hakios_metal_cb_free(cb);
+    hakios_metal_texture_free(tex);
+    hakios_metal_queue_free(q);
+    hakios_metal_close(d);
+    hakios::metal::cApiDeferOptForTesting(-1);
+}
+
+// (GPU-31) Freeing an uncommitted CB clears activeCbs cleanly without hang or spin leak
+TEST(gpu31_defer_opt_uncommitted_cb_free_clears_active) {
+    hakios::metal::cApiDeferOptForTesting(1);
+    hakios_metal_device* d = hakios_metal_open_fake();
+    hakios_metal_queue* q = hakios_metal_queue_new(d);
+    hakios_metal_queue_set_deferred(q, 1);
+    hakios_metal_cb* cb = hakios_metal_cb_new(q);
+    hakios_metal_cb_encoder_end(cb); // sets cbActive=true
+    hakios_metal_cb_free(cb);        // must decrement activeCbs and drain cleanly
+    hakios_metal_queue_free(q);      // must join worker promptly
+    hakios_metal_close(d);
+    hakios::metal::cApiDeferOptForTesting(-1);
+}

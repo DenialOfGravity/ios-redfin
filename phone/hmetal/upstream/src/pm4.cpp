@@ -7,6 +7,8 @@
 namespace hakios::metal::pm4 {
 
 std::vector<std::pair<uint32_t, uint32_t>> ibRuns(const std::vector<uint32_t>& words, uint32_t max) {
+    if (words.empty()) return {};
+    if (words.size() <= max) return {{0u, uint32_t(words.size())}};
     std::vector<std::pair<uint32_t, uint32_t>> runs;
     uint32_t start = 0;
     for (size_t i = 0; i < words.size();) {
