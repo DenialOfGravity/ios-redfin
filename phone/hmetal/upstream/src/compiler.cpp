@@ -4012,9 +4012,20 @@ bool fsWave64(const std::string& name) {
     }
     return false;
 }
+// (GPU-35) HM_FS_WAVE64_NOTEX (default 0; enabled on A620 via /var/local/hmetal/env): ultra-short non-textured colour-only fragment stages (<=64 words, no
+// textures/IBOs/fbRead) hit an Adreno 620 HLSQ->SP_FS wave-retirement serialization bubble in THREAD128 (GPU-14 W5/W8:
+// ~2.15 ms per 1125x2436 fill at 1.04-1.57 waves). Running them in THREAD64 cures the bubble (2.15 -> 0.80 ms, 2.7x
+// faster; open2 p90 13.0 -> 9.4 ms) with zero effect on textured shaders.
+bool fsWave64NoTexOn() {
+    const char* e = getenv("HM_FS_WAVE64_NOTEX");
+    return e != nullptr && e[0] != 0 && atoi(e) != 0;
+}
 std::atomic<uint64_t> gFsWave64{0};
 void fsWave64Apply(CompiledStage* s) {
-    if (s != nullptr && s->stage.kind == kStageFragment && s->stage.k.doubleThreadsize && s->stage.k.pvtmemSize == 0 && fsWave64(s->name)) {
+    if (s == nullptr || s->stage.kind != kStageFragment || !s->stage.k.doubleThreadsize || s->stage.k.pvtmemSize != 0) return;
+    const bool noTexShort = fsWave64NoTexOn() && s->stage.k.numTextureSlots == 0 && s->stage.k.numIbos == 0 &&
+                            !s->stage.fbRead && s->stage.k.numWords <= 64;
+    if (noTexShort || fsWave64(s->name)) {
         s->stage.k.doubleThreadsize = false;
         gFsWave64.fetch_add(1, std::memory_order_relaxed);
     }

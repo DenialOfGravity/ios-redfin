@@ -1086,9 +1086,51 @@ std::atomic<uint64_t> gBlendsMadeWrites{0};   // ...how many draws' targets it t
 //     tu_pipeline.cc); the first fetching draw after a non-fetching one keeps the barrier (GMEM's afterFetch rule)
 //   2 as 1, and the barrier only for the first fetching draw of a pass (every later one: the hardware's overlap flush alone)
 // Counted for HM_PROF (hakios_metal_fetch_counts): barriers encoded, fetching draws ordered without one.
+std::atomic<int> gEnvFetchOrder{-999}, gEnvFetchLight{-999}, gEnvBarrierLight{-999}, gEnvFetchGranX{-999}, gEnvFetchGranY{-999};
 int fetchOrderModeEnv() {
-    static const int m = [] { const char* e = getenv("HM_FETCH_ORDER"); return e != nullptr && e[0] != 0 ? atoi(e) : 0; }();
-    return m;
+    int v = gEnvFetchOrder.load(std::memory_order_relaxed);
+    if (v == -999) {
+        const char* e = getenv("HM_FETCH_ORDER");
+        v = e != nullptr && e[0] != 0 ? atoi(e) : 0;
+        gEnvFetchOrder.store(v, std::memory_order_relaxed);
+    }
+    return v;
+}
+// (GPU-35) HM_FETCH_LIGHT=1: match Turnip tu6_emit_flushes<A6XX> for sysmem fbRead barriers
+// (PC_CCU_FLUSH_COLOR_TS + CACHE_INVALIDATE + WFI; no leading WFI, no DRAM CP_WAIT_REG_MEM polling)
+int fetchLightModeEnv() {
+    int v = gEnvFetchLight.load(std::memory_order_relaxed);
+    if (v == -999) {
+        const char* e = getenv("HM_FETCH_LIGHT");
+        v = e != nullptr && e[0] != 0 ? atoi(e) : 0;
+        gEnvFetchLight.store(v, std::memory_order_relaxed);
+    }
+    return v;
+}
+// (GPU-35) HM_BARRIER_LIGHT=1: match Turnip tu6_emit_flushes<A6XX> for inter-pass encodeBarrier() and clearStream()
+// (PC_CCU_FLUSH_*_TS + CACHE_INVALIDATE/CCU_INVALIDATE + WFI; no leading WFI, no DRAM CP_WAIT_REG_MEM polling)
+bool barrierLightOn() {
+    int v = gEnvBarrierLight.load(std::memory_order_relaxed);
+    if (v == -999) {
+        const char* e = getenv("HM_BARRIER_LIGHT");
+        v = e != nullptr && e[0] != 0 && atoi(e) != 0 ? 1 : 0;
+        gEnvBarrierLight.store(v, std::memory_order_relaxed);
+    }
+    return v != 0;
+}
+// (GPU-35) HM_FETCH_GRANULE=WxH (default 64x16): alignment granule for HM_FETCH_ORDER=3 disjoint-rect UBWC barrier elision
+void fetchGranule(int32_t* gx, int32_t* gy) {
+    int x = gEnvFetchGranX.load(std::memory_order_relaxed), y = gEnvFetchGranY.load(std::memory_order_relaxed);
+    if (x == -999) {
+        x = 64, y = 16;
+        if (const char* e = getenv("HM_FETCH_GRANULE"); e != nullptr && e[0] != 0) {
+            unsigned w = 0, h = 0;
+            if (sscanf(e, "%ux%u", &w, &h) == 2 && w >= 16 && h >= 4) x = int32_t(w), y = int32_t(h);
+        }
+        gEnvFetchGranX.store(x, std::memory_order_relaxed);
+        gEnvFetchGranY.store(y, std::memory_order_relaxed);
+    }
+    *gx = x, *gy = y;
 }
 std::atomic<uint64_t> gFetchBarriers{0}, gFetchOrdered{0};
 
@@ -1188,7 +1230,7 @@ void fillStream(pm4::Stream& stream, const Texture& target, const ClearWords& c,
 void clearStream(pm4::Stream& stream, const Texture& target, const ClearWords& c, uint64_t ts, uint32_t level = 0, uint32_t slice = 0) {
     fillStream(stream, target, c, TILE6_LINEAR, level, slice);
     eventTimestamp(stream, PC_CCU_FLUSH_COLOR_TS, ts, kClearFlushValue, false);
-    waitForWord(stream, ts, kClearFlushValue);
+    if (!barrierLightOn()) waitForWord(stream, ts, kClearFlushValue);
     event(stream, PC_CCU_INVALIDATE_COLOR);
     stream.waitForIdle();
 }
@@ -1558,7 +1600,7 @@ void replayStateBlock(pm4::Stream& dst, const std::vector<uint32_t>& w) {
 bool encodeDraw(pm4::Stream& stream, const Program& program, const RenderPass& pass, const Draw& draw, const Bindings& vsBindings,
                 const Bindings& fsBindings, uint64_t vsProgram, uint64_t fsProgram, uint64_t table, uint8_t* tableCpu, std::string* why,
                 const Options& o, bool whole, const GmemPlan* gmem = nullptr, bool afterFetch = false, DrawCache* cache = nullptr,
-                const TableTaker* taker = nullptr, GroupKeys* groups = nullptr) {
+                const TableTaker* taker = nullptr, GroupKeys* groups = nullptr, bool skipFbBarrier = false) {
     const Stage& vs = program.vs;
     // A [[color(n)]] the pass has no attachment n for is written nowhere: Metal leaves that pipeline slot's format Invalid
     // and discards the output (CoreAnimation's fixed_frag_lph_cpf writes three into passes of one). The stage is drawn
@@ -2160,7 +2202,7 @@ bool encodeDraw(pm4::Stream& stream, const Program& program, const RenderPass& p
     for (const ColorAttachment& a : pass.more) ubwcTarget = ubwcTarget || (a.texture != nullptr && a.texture->compressed());
     const bool sysOrdered = fs.fbRead && o.fbReadOrdered && gmem == nullptr && fetchOrderModeEnv() > 0 && !ubwcTarget;
     const bool ordered = (fs.fbRead && o.fbReadOrdered && gmem != nullptr) || sysOrdered;
-    const bool barrier = fs.fbRead && o.fbReadBarrier && (!ordered || !afterFetch);
+    const bool barrier = fs.fbRead && o.fbReadBarrier && !skipFbBarrier && (!ordered || !afterFetch);
     if (fs.fbRead && gmem == nullptr) (barrier ? gFetchBarriers : gFetchOrdered).fetch_add(1, std::memory_order_relaxed);
     if (barrier && gmem != nullptr) {
         // (upstream 974c82ec1) CACHE_INVALIDATE pipelines behind prior draws (tu6_emit_flushes): no leading WFI needed
@@ -2168,11 +2210,19 @@ bool encodeDraw(pm4::Stream& stream, const Program& program, const RenderPass& p
         stream.waitForIdle();
     }
     if (barrier && gmem == nullptr) {
-        stream.waitForIdle();
-        eventTimestamp(stream, PC_CCU_FLUSH_COLOR_TS, table + kTableFbReadFlushAt, kFbReadFlushValue, false);
-        waitForWord(stream, table + kTableFbReadFlushAt, kFbReadFlushValue);
-        event(stream, CACHE_INVALIDATE);
-        stream.waitForIdle();
+        if (fetchLightModeEnv() != 0) {
+            // (GPU-35) Turnip tu6_emit_flushes<A6XX>: PC_CCU_FLUSH_COLOR_TS pipelines behind RB draws;
+            // no leading WFI and no DRAM waitForWord poll; single trailing WFI waits for flush + invalidate.
+            eventTimestamp(stream, PC_CCU_FLUSH_COLOR_TS, table + kTableFbReadFlushAt, kFbReadFlushValue, false);
+            event(stream, CACHE_INVALIDATE);
+            stream.waitForIdle();
+        } else {
+            stream.waitForIdle();
+            eventTimestamp(stream, PC_CCU_FLUSH_COLOR_TS, table + kTableFbReadFlushAt, kFbReadFlushValue, false);
+            waitForWord(stream, table + kTableFbReadFlushAt, kFbReadFlushValue);
+            event(stream, CACHE_INVALIDATE);
+            stream.waitForIdle();
+        }
     }
     // 4. no depth attachment (tu6_emit_zs :415-433; fd6 emit_zs(NULL), fd6_gmem.cc:231-247): RB_DEPTH_BUFFER_INFO
     // DEPTH6_NONE with its pitches and bases 0, GRAS_SU_DEPTH_BUFFER_INFO 0, RB_STENCIL_INFO 0
@@ -2965,9 +3015,10 @@ bool encode(pm4::Stream& stream, const Program& program, const RenderPass& pass,
 
 bool encodeInPass(pm4::Stream& stream, const Program& program, const RenderPass& pass, const Draw& draw, const Bindings& vsBindings,
                   const Bindings& fsBindings, uint64_t vsProgram, uint64_t fsProgram, uint64_t table, uint8_t* tableCpu, std::string* why,
-                  const Options& o, const GmemPlan* gmem, bool afterFetch, DrawCache* cache, const TableTaker* taker, GroupKeys* groups) {
+                  const Options& o, const GmemPlan* gmem, bool afterFetch, DrawCache* cache, const TableTaker* taker, GroupKeys* groups,
+                  bool skipFbBarrier) {
     return encodeDraw(stream, program, pass, draw, vsBindings, fsBindings, vsProgram, fsProgram, table, tableCpu, why, o, false, gmem, afterFetch, cache,
-                      taker, gmem == nullptr ? groups : nullptr);
+                      taker, gmem == nullptr ? groups : nullptr, skipFbBarrier);
 }
 
 bool encodeBegin(pm4::Stream& stream, const RenderPass& pass, uint64_t table, uint8_t* tableCpu, std::string* why, const Options& o, uint32_t skipClears) {
@@ -2990,15 +3041,16 @@ void encodeEnd(pm4::Stream& stream, const RenderPass& pass, uint64_t table, cons
 void encodeTail(pm4::Stream& stream, uint64_t table, const Options& o, bool depth) { passTail(stream, table, o, depth); }
 
 void encodeBarrier(pm4::Stream& stream, uint64_t words, bool color, bool depth) {
-    stream.waitForIdle();
+    const bool light = barrierLightOn();
+    if (!light) stream.waitForIdle();
     if (color || depth) {
         // (the colour CCU even for depth alone: a 2D fill or a clear may have gone through it -- tu_clear_sysmem_attachment
         // cleans both for a depth attachment)
         eventTimestamp(stream, PC_CCU_FLUSH_COLOR_TS, words, 1, false);
-        waitForWord(stream, words, 1);
+        if (!light) waitForWord(stream, words, 1);
         if (depth) {
             eventTimestamp(stream, PC_CCU_FLUSH_DEPTH_TS, words + 4, 1, false);
-            waitForWord(stream, words + 4, 1);
+            if (!light) waitForWord(stream, words + 4, 1);
         }
     }
     event(stream, CACHE_INVALIDATE);
@@ -3637,6 +3689,10 @@ void fetchCounts(uint64_t out[3]) {   // (ws-hm-sbar)
     out[2] = uint64_t(fetchOrderModeEnv());
 }
 int fetchOrderMode() { return fetchOrderModeEnv(); }
+void fetchGranuleOut(int32_t* gx, int32_t* gy) { fetchGranule(gx, gy); }
+void reloadFetchEnv() {
+    for (std::atomic<int>* s : {&gEnvFetchOrder, &gEnvFetchLight, &gEnvBarrierLight, &gEnvFetchGranX, &gEnvFetchGranY}) s->store(-999);
+}
 
 bool encodeBlit(pm4::Stream& stream, const Texture& src, uint32_t srcLevel, BlitRect s, const Texture& dst, uint32_t dstLevel, BlitRect d, bool linear,
                 uint64_t table, uint8_t* tableCpu, std::string* why, const Options& o) {
@@ -4513,6 +4569,7 @@ void reloadDrawEnvForTesting() {
     for (std::atomic<int>* s : {&gEnvDeadFill, &gEnvCull, &gEnvDd, &gEnvSkipCull, &gEnvGmemCovered, &gEnvPassHoist, &gEnvClearDce}) {
         s->store(kEnvUnread);
     }
+    reloadFetchEnv();
 }
 }  // namespace render
 // (redfin memless) HM_MEMLESS, HM_MEMLESS_LOG (render.hpp)
@@ -4711,7 +4768,7 @@ using GeoSrc = GeoSrcT<2048>;
 
 // CoreAnimation's fixed_vert_lph_spc geometry in pixels: the box of its vertices (X0 Y0 X1 Y1, not rounded), and
 // whether they are exactly one rectangle drawn once (RECT). False when not known.
-bool caGeometry(const Program& p, const Draw& d, const Bindings& vs, double box[4], bool* rect, const char** failWhy = nullptr) {
+bool caGeometry(const Program& p, const Draw& d, const Bindings& vs, double box[4], bool* rect, const char** failWhy = nullptr, bool boundsOnly = false) {
     auto nope = [&](const char* w) {
         if (failWhy != nullptr) *failWhy = w;
         return false;
@@ -4762,10 +4819,18 @@ bool caGeometry(const Program& p, const Draw& d, const Bindings& vs, double box[
         if (rx0 < rx1 && ry0 < ry1) *rect = true;
         return true;
     }
-    if (p.vs.k.name == nullptr || p.vs.k.name[0] != 'f' || strcmp(p.vs.k.name, "fixed_vert_lph_spc") != 0) return nope("vs_name");
+    const bool isFixed = p.vs.k.name != nullptr && p.vs.k.name[0] == 'f' && strcmp(p.vs.k.name, "fixed_vert_lph_spc") == 0;
+    const bool isBlurVert = !isFixed && p.vs.k.name != nullptr && p.vs.k.name[0] == 'd' && strcmp(p.vs.k.name, "downsample_blur_vert_lph") == 0;
+    if (!isFixed && !isBlurVert) return nope("vs_name");
     if (d.indirect != nullptr || d.instanceCount != 1) return nope("inst_or_indirect");
     const bool tri = d.primitive == Primitive::kTriangle, strip = d.primitive == Primitive::kTriangleStrip;
-    if (!(tri ? d.vertexCount >= 3 && d.vertexCount <= 64 && d.vertexCount % 3 == 0 : strip && d.vertexCount == 4)) return nope("prim_vcnt");
+    const bool line = boundsOnly && (d.primitive == Primitive::kLine || d.primitive == Primitive::kLineStrip);
+    const uint32_t maxVerts = boundsOnly ? 1024u : 64u;
+    const bool primOk = tri ? (d.vertexCount >= 3 && d.vertexCount <= maxVerts && d.vertexCount % 3 == 0)
+                      : strip ? (d.vertexCount == 4)
+                      : line ? (d.vertexCount >= 2 && d.vertexCount <= maxVerts && (d.primitive == Primitive::kLineStrip || (d.vertexCount & 1u) == 0))
+                      : false;
+    if (!primOk) return nope("prim_vcnt");
     const VertexAttribute& a = p.vertexDescriptor.attributes[0];
     if ((a.format != VertexFormat::kFloat4 && a.format != VertexFormat::kFloat2) || a.bufferIndex >= vs.buffers.size()) return nope("attr0");
     const VertexLayout& layout = p.vertexDescriptor.layouts[a.bufferIndex];
@@ -4773,10 +4838,11 @@ bool caGeometry(const Program& p, const Draw& d, const Bindings& vs, double box[
     GeoSrc src;   // (ws-hm-int12) HM_NOUC: was the mapped bytes, loaded in place
     if (!src.open(vs.buffers[a.bufferIndex])) return nope("src_open");
     const uint64_t len = src.len;
-    // the transform: the first vertex binding other than the position's, 16 floats (as SweetMetal2's dfTransform)
+    // the transform: 16 floats (fixed_vert_lph_spc: first binding != position; downsample_blur_vert_lph: buffer(2))
     const float* m = nullptr;
     float mat[16];
-    for (uint32_t k = 0; k < 8 && k < vs.buffers.size(); k++) {
+    const uint32_t kStart = isBlurVert ? 2u : 0u, kEnd = isBlurVert ? 3u : 8u;
+    for (uint32_t k = kStart; k < kEnd && k < vs.buffers.size(); k++) {
         if (k == a.bufferIndex || vs.buffers[k].buffer == nullptr) continue;
         const Binding& kb = vs.buffers[k];
         if (kb.buffer->contents() == nullptr || kb.buffer->length() <= kb.offset || kb.buffer->length() - kb.offset < 64 || (kb.offset & 3) != 0) return nope("mat_open");
@@ -4872,9 +4938,13 @@ bool caGeometry(const Program& p, const Draw& d, const Bindings& vs, double box[
     const double ax = vp.x + (double(m[0]) * x0 + m[12] + 1) * 0.5 * vp.width, bx = vp.x + (double(m[0]) * x1 + m[12] + 1) * 0.5 * vp.width;
     const double ay = vp.y + (1 - (double(m[5]) * y0 + m[13])) * 0.5 * vp.height, by = vp.y + (1 - (double(m[5]) * y1 + m[13])) * 0.5 * vp.height;
     box[0] = std::min(ax, bx), box[1] = std::min(ay, by), box[2] = std::max(ax, bx), box[3] = std::max(ay, by);
+    if (line) {
+        box[0] -= 1.5; box[1] -= 1.5; box[2] += 1.5; box[3] += 1.5;
+    }
     for (int i = 0; i < 4; i++) {
         if (!(std::fabs(box[i]) < 1e6)) return false;
     }
+    if (boundsOnly || line) return true;
     // one rectangle: every vertex a corner; two triangles of three distinct corners sharing a diagonal (or a strip of
     // the four whose middle two are opposite)
     if (!(x0 < x1 && y0 < y1) || d.vertexCount != (tri ? 6u : 4u)) return true;
@@ -4994,6 +5064,7 @@ PassCullNote cullNote(const Program& program, const RenderPass& pass, const Draw
     double box[4];
     bool rect = false;
     const bool geo = pass.rotation == 0 && caGeometry(program, d, vs, box, &rect);
+    n.geomKnown = geo && areaOk;
     if (geo && areaOk) {
         // the vertices' box rounded outward, within the area: (GPU-03) the pixels whose centres may lie inside it (single
         // sample: a pixel is drawn only when its centre is inside a triangle), with kRasterSlack for the GPU's snapping
@@ -5860,8 +5931,8 @@ bool CommandBuffer::draw(const Program& program, const RenderPass& passGiven, co
         dual = false;
         gmemWhy_ = "hoisted offscreen candidate (sysmem)";
     } else if (coverLoad != 0) {
-        // (GPU-03) HM_GMEM_COVERED: in tiles, no draw-count heuristics, never recorded both ways
-        gmem = render::gmemPlan(pass, &plan, &gmemWhy_, ~0u, 0);
+        // (GPU-03) HM_GMEM_COVERED: in tiles, every tile's load of COVER_LOAD skipped (the first draw writes every pixel)
+        gmem = render::gmemPlan(pass, &plan, &gmemWhy_);
         if (!gmem) coverLoad = 0;
         else gCoveredPasses.fetch_add(1, std::memory_order_relaxed);
     } else if (options.gmem && gmem_) {
@@ -6114,6 +6185,8 @@ bool CommandBuffer::draw(const Program& program, const RenderPass& passGiven, co
         open_->cache = render::DrawCache{};   // (GPU-31) invalidate on rare deadfill take-back instead of copying 1.2KB every draw
         open_->groups.known = 0;
         open_->lastFetched = open_->df.lastFetched;
+        open_->fetchDirtyFull = true;
+        open_->fetchDirtyCount = 0;
         open_->draws--;
         counts_.draws--;
         if ((profile_ || tuning_) && !profiled_.empty() && profiled_.back().draws != 0) profiled_.back().draws--;
@@ -6232,12 +6305,78 @@ bool CommandBuffer::draw(const Program& program, const RenderPass& passGiven, co
         stream_.packet(pm4::kNop, nullptr, 0);   // (appendDeduped's marker of where an encoder began)
         stream_.setFilter(&directFilter);
     }
+    // (GPU-35) HM_FETCH_ORDER=3: disjoint-rect UBWC fbRead barrier elision in sysmem
+    bool skipFbBarrier = false, didFbBarrier = false, fetchRectKnown = false;
+    int32_t fetchPad[4] = {0, 0, 0, 0};
+    const bool trackFetchDirty = !gmem && !dual && render::fetchOrderMode() >= 3;
+    // Fast-skip geometry extraction when fetchDirtyFull is already true and this draw is not an fbRead
+    // (~95% of draws in passes without fbRead, avoiding redundant CPU vertex transforms).
+    const bool needFetchRect = trackFetchDirty && (program.fs.fbRead != 0 || (joins && !open_->fetchDirtyFull));
+    if (needFetchRect) {
+        const PassCullNote* cnPtr = nullptr;
+        if (df2Noted) {
+            cnPtr = &df2Note;
+        } else if (cullPassOk(pass)) {
+            df2Note = cullNote(program, pass, d, *vsb, *fsb, 0, false);
+            df2Noted = true;
+            cnPtr = &df2Note;
+        }
+        int32_t fr[4] = {0, 0, 0, 0};
+        bool fHave = false;
+        if (cnPtr != nullptr && cnPtr->geomKnown) {
+            for (int i = 0; i < 4; i++) fr[i] = cnPtr->r[i];
+            fHave = true;
+        } else if (cullPassOk(pass)) {
+            double fbox[4];
+            bool frect = false;
+            if (caGeometry(program, d, *vsb, fbox, &frect, nullptr, true)) {
+                const auto [fW, fH] = render::windowOf(pass);
+                int32_t sx0 = 0, sy0 = 0, sx1 = int32_t(fW), sy1 = int32_t(fH);
+                if (d.scissor.width != 0) {
+                    sx0 = std::max<int32_t>(sx0, int32_t(d.scissor.x));
+                    sy0 = std::max<int32_t>(sy0, int32_t(d.scissor.y));
+                    sx1 = std::min<int32_t>(sx1, int32_t(d.scissor.x + d.scissor.width));
+                    sy1 = std::min<int32_t>(sy1, int32_t(d.scissor.y + d.scissor.height));
+                }
+                fr[0] = std::max<int32_t>(sx0, int32_t(std::floor(fbox[0] + 0.5 - kRasterSlack)));
+                fr[1] = std::max<int32_t>(sy0, int32_t(std::floor(fbox[1] + 0.5 - kRasterSlack)));
+                fr[2] = std::min<int32_t>(sx1, int32_t(std::ceil(fbox[2] - 0.5 + kRasterSlack)));
+                fr[3] = std::min<int32_t>(sy1, int32_t(std::ceil(fbox[3] - 0.5 + kRasterSlack)));
+                fHave = true;
+            }
+        }
+        if (fHave && fr[0] < fr[2] && fr[1] < fr[3]) {
+            int32_t gx = 64, gy = 16;
+            render::fetchGranuleOut(&gx, &gy);
+            const auto [W, H] = render::windowOf(pass);
+            fetchPad[0] = (fr[0] / gx) * gx;
+            fetchPad[1] = (fr[1] / gy) * gy;
+            fetchPad[2] = std::min(int32_t(W), ((fr[2] + gx - 1) / gx) * gx);
+            fetchPad[3] = std::min(int32_t(H), ((fr[3] + gy - 1) / gy) * gy);
+            fetchRectKnown = true;
+        }
+        if (program.fs.fbRead != 0 && encodeOptions.fbReadBarrier) {
+            if (joins && fetchRectKnown && !open_->fetchDirtyFull) {
+                bool hit = false;
+                for (uint32_t i = 0; i < open_->fetchDirtyCount; i++) {
+                    const int32_t* b = open_->fetchDirtyRects[i];
+                    if (!(fetchPad[2] <= b[0] || b[2] <= fetchPad[0] || fetchPad[3] <= b[1] || b[3] <= fetchPad[1])) {
+                        hit = true;
+                        break;
+                    }
+                }
+                if (!hit) skipFbBarrier = true;
+            }
+            if (!skipFbBarrier) didFbBarrier = true;
+        }
+    }
     bool encoded = false;
     {
         prof::Scope tEncode(prof::kDeferEncode);
         encoded = render::encodeInPass(direct ? stream_ : body, program, pass, d, *vsb, *fsb, vsProgram, fsProgram, compact ? 0 : table.gpuAddress(),
                                        compact ? nullptr : table.contents(), &why, encodeOptions, gmem ? &plan : nullptr,
-                                       joins && (open_->lastFetched || render::fetchOrderMode() >= 2), cache, compact ? &taker : nullptr, groups);
+                                       joins && (open_->lastFetched || render::fetchOrderMode() == 2), cache, compact ? &taker : nullptr, groups,
+                                       skipFbBarrier);
     }
     if (direct) stream_.setFilter(nullptr);
     if (!encoded) {
@@ -6264,7 +6403,7 @@ bool CommandBuffer::draw(const Program& program, const RenderPass& passGiven, co
         render::Options sysOptions = encodeOptions;
         sysOptions.visCullUse = options.visCullUse;
         if (!render::encodeInPass(bodySys, program, pass, d, *vsb, *fsb, vsProgram, fsProgram, sysTable.gpuAddress(), sysTable.contents(), &why,
-                                  sysOptions, nullptr, joins && (open_->lastFetched || render::fetchOrderMode() >= 2))) {
+                                  sysOptions, nullptr, joins && (open_->lastFetched || render::fetchOrderMode() == 2))) {
             gmemClears_ = 0;
             if (!joins) rollbackNewPass();
             return refuseWork(why);
@@ -6333,8 +6472,9 @@ bool CommandBuffer::draw(const Program& program, const RenderPass& passGiven, co
         open_->cullLevel = cullLevelEnv();   // (ws-hm-cull) HM_CULL, for the whole pass
         open_->cullOk = open_->cullLevel != 0 && !gmem && !dual && cullPassOk(pass);
         open_->dceOk = mlDceMask != 0;
-        if (open_->dceOk && headEnd > headStart) {
-            // (GPU-33) locate each sysmem clearStream's [CP_BLIT .. WFI) span in head so an unread memoryless Clear can be CP_NOP'd
+        const bool c0ClearDce = clearDceMode() >= 2 && open_->cullOk && pass.color0 != nullptr && pass.load == LoadAction::kClear && !((gmemClears_) & 1);
+        if ((open_->dceOk || c0ClearDce) && headEnd > headStart) {
+            // (GPU-33/GPU-35) locate each sysmem clearStream's [CP_BLIT .. WFI) span in head so an unread Clear can be CP_NOP'd
             uint32_t clearedSlots[kMaxColorOutputs] = {}, nCleared = 0;
             for (uint32_t i = 0; i < kMaxColorOutputs; i++) {
                 const render::Attachment a = render::attachmentOf(pass, i);
@@ -6355,7 +6495,7 @@ bool CommandBuffer::draw(const Program& program, const RenderPass& passGiven, co
                         end += 1 + th.count;
                         if (th.opcode == pm4::kWaitForIdle) break;
                     }
-                    if (slot >= 1 && ((mlDceMask >> slot) & 1)) {
+                    if ((slot >= 1 && ((mlDceMask >> slot) & 1)) || (slot == 0 && c0ClearDce)) {
                         open_->memlessClears[slot] = {uint32_t(wi), uint32_t(end)};
                     }
                     wi = end;
@@ -6413,6 +6553,23 @@ bool CommandBuffer::draw(const Program& program, const RenderPass& passGiven, co
     }
     open_->encoderEnded = false;
     open_->lastFetched = program.fs.fbRead != 0;
+    if (trackFetchDirty) {
+        if (didFbBarrier) {
+            open_->fetchDirtyFull = false;
+            open_->fetchDirtyCount = 0;
+        }
+        if (render::drawnAttachments(program, pass) != 0) {
+            const auto [W, H] = render::windowOf(pass);
+            const bool coversAll = !fetchRectKnown || (fetchPad[0] <= 0 && fetchPad[1] <= 0 && fetchPad[2] >= int32_t(W) && fetchPad[3] >= int32_t(H));
+            if (coversAll || open_->fetchDirtyCount >= 32) {
+                open_->fetchDirtyFull = true;
+                open_->fetchDirtyCount = 0;
+            } else if (!open_->fetchDirtyFull) {
+                int32_t* dst = open_->fetchDirtyRects[open_->fetchDirtyCount++];
+                dst[0] = fetchPad[0], dst[1] = fetchPad[1], dst[2] = fetchPad[2], dst[3] = fetchPad[3];
+            }
+        }
+    }
     if (program.fs.fbRead != 0) open_->fetches++;
     open_->draws++;
     if (__builtin_expect(prefixDumpPath() != nullptr, 0)) {
@@ -7836,6 +7993,36 @@ void CommandBuffer::cullResolve() {
             }
         }
     }
+    // (GPU-35) HM_CLEAR_DCE>=2: elide color0's initial LoadAction::kClear when an opaque full-target cover overwrites
+    // color0 before any surviving draw reads or blends it.
+    if (clearDceMode() >= 2 && open_->cullOk && open_->memlessClears[0].end > open_->memlessClears[0].start &&
+        open_->memlessClears[0].end <= stream_.size()) {
+        bool c0Overwritten = false;
+        for (const PassCullNote& f : v) {
+            if (f.dead) continue;
+            if (f.blends || f.fetch || ((f.reads | f.readsFull) & 1u) != 0) break;
+            if (f.cover && f.full && (f.over & 1u) != 0) {
+                c0Overwritten = true;
+                break;
+            }
+        }
+        if (c0Overwritten) {
+            const OpenPass::ClearSpan sp = open_->memlessClears[0];
+            const std::vector<uint32_t>& sw = stream_.words();
+            for (size_t wi = sp.start; wi < sp.end;) {
+                const pm4::Header h = pm4::decode(sw[wi]);
+                if (h.kind == pm4::Header::kBad) break;
+                if (h.kind == pm4::Header::kCommand) stream_.patch(wi, pm4::type7(pm4::kNop, h.count));
+                wi += 1 + h.count;
+            }
+            const Texture* c0 = open_->pass.color0;
+            const uint64_t cpx = c0 != nullptr ? uint64_t(c0->width()) * uint64_t(c0->height()) : 0;
+            counts_.clearsNoped++;
+            gHoistDce[4].fetch_add(1, std::memory_order_relaxed);
+            gHoistDce[5].fetch_add(cpx, std::memory_order_relaxed);
+            if (dd) cullDd("dd: cleardce: nopped overwritten LoadAction::kClear on color0");
+        }
+    }
     // (GPU-33) HM_CLEAR_DCE: backward liveness over dead-at-close memoryless colour attachments (color1..N).
     // Shrinks unscissored attachment_clear / clip draws to the union of subsequent fbRead boxes, CP_NOPs unread
     // memoryless-only draws, and CP_NOPs unread initial LoadAction::kClear 2D blits on memoryless attachments.
@@ -8068,7 +8255,9 @@ void CommandBuffer::abortHoist(bool countAbort) {
     open_ = std::move(suspended_);
     cullResolve();
     const uint32_t weight = gmemWeight(open_->draws, open_->fetches);
-    if (open_->kind != 0) queue_.noteDraws(open_->kind, open_->ordinal, weight);
+    if (open_->kind != 0) {
+        queue_.noteDraws(open_->kind, open_->ordinal, weight);
+    }
     if (open_->memlessKey != 0) {
         queue_.noteMemlessTouched(open_->memlessKey, (open_->written | open_->read) & render::memlessAttachments(open_->pass));
     }
@@ -8103,7 +8292,9 @@ void CommandBuffer::closePass(bool lazy) {
     cullResolve();   // (ws-hm-cull) HM_CULL
     lastClosed_ = open_->pass.color0;
     const uint32_t weight = gmemWeight(open_->draws, open_->fetches);
-    if (open_->kind != 0) queue_.noteDraws(open_->kind, open_->ordinal, weight);
+    if (open_->kind != 0) {
+        queue_.noteDraws(open_->kind, open_->ordinal, weight);
+    }
     if (open_->kind != 0 && open_->gmem) queue_.noteTouched(open_->kind, open_->ordinal, open_->written | open_->read | open_->clears | open_->missed);
     if (open_->memlessKey != 0) {   // (redfin memless)
         queue_.noteMemlessTouched(open_->memlessKey, (open_->written | open_->read) & render::memlessAttachments(open_->pass));
@@ -8338,6 +8529,8 @@ void CommandBuffer::retirePass() {
         p->groups = render::GroupKeys{};
         p->cache = render::DrawCache{};
         p->lastFetched = false;
+        p->fetchDirtyFull = true;
+        p->fetchDirtyCount = 0;
         p->dfWrites = 0;
         p->dfVictim = false;
         p->dfPx = 0;

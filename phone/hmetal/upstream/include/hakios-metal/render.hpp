@@ -724,7 +724,8 @@ struct TableTaker {
 bool encodeInPass(pm4::Stream& stream, const Program& program, const RenderPass& pass, const Draw& draw,
                   const Bindings& vsBindings, const Bindings& fsBindings, uint64_t vsProgram, uint64_t fsProgram,
                   uint64_t table, uint8_t* tableCpu, std::string* why, const Options& options = Options{}, const GmemPlan* gmem = nullptr,
-                  bool afterFetch = false, DrawCache* cache = nullptr, const TableTaker* taker = nullptr, GroupKeys* groups = nullptr);
+                  bool afterFetch = false, DrawCache* cache = nullptr, const TableTaker* taker = nullptr, GroupKeys* groups = nullptr,
+                  bool skipFbBarrier = false);
 void encodeEnd(pm4::Stream& stream, const RenderPass& pass, uint64_t table, const Options& options = Options{});
 // (ws-hm-perf2) encodeEnd's tail without a pass: DEPTH flushes the depth CCU too. What the command buffer puts down
 // when a lazily ended pass's colour must reach memory (HM_PASS_FLUSH=lazy) before anything but another draw pass
