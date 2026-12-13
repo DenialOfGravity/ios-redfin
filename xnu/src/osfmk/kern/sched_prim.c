@@ -5078,6 +5078,20 @@ uint64_t sweet_cpu_idle_abs(int cpu);
  */
 int sweet_ui_bigcore = 127;      /* 1046: default 1 (CA display threads; was 0); sysctl kern.sweet_ui_bigcore changes it live */
 int sweet_defer_pbind = 1;       /* GPU-36: bind hakios.metal.defer strictly to P-cluster (CPU6/7) to eliminate 16% A55 spill */
+int sweet_ui_pbind = 15;         /* GPU-39: bitmask P-cluster bind: 1=display 2=render-server 4=soft 8=appmain 16=waiter */
+
+static inline uint32_t
+sweet_p_cluster_id(void)
+{
+#if __AMP__
+	if (pset0.pset_cluster_type == PSET_AMP_P) {
+		return pset0.pset_id;
+	} else if (pset_node1.psets != PROCESSOR_SET_NULL) {
+		return pset_node1.psets->pset_id;
+	}
+#endif
+	return THREAD_BOUND_CLUSTER_NONE;
+}
 static uint32_t sweet_ui_tagged;
 static uint32_t sweet_ui_st_idle, sweet_ui_st_preempt, sweet_ui_st_fallback;
 static uint64_t sweet_ui_runs[2][2], sweet_ui_abs[2][2];     /* [class display, render-server][big, little] */
@@ -5126,8 +5140,12 @@ sweet_ui_thread_named(void *uth, const char *name)
 	} else if ((sweet_ui_bigcore & 32) && strncmp(name, "hakios.metal.defer", 18) == 0) {
 		f = TH_SFLAG_SWEET_UI_DISPLAY;  /* 1121: hakios-metal's HM_DEFER recording thread, display class (bit 1 places it) */
 	}
+	int pb = os_atomic_load(&sweet_ui_pbind, relaxed);
 	bool pbind_defer = (sweet_defer_pbind != 0 && strncmp(name, "hakios.metal.defer", 18) == 0);
-	if (f == 0 && !pbind_defer && !(th->sched_flags & TH_SFLAG_SWEET_UI_MASK)) {
+	bool pbind_ui = ((pb & 1) && strncmp(name, "com.apple.coreanimation.display", 31) == 0) ||
+	    ((pb & 2) && strncmp(name, "com.apple.coreanimation.render-server", 37) == 0) ||
+	    ((pb & 16) && strncmp(name, "hakios.metal.waiter", 19) == 0);
+	if (f == 0 && !pbind_defer && !pbind_ui && !(th->sched_flags & TH_SFLAG_SWEET_UI_MASK)) {
 		return;
 	}
 	spl_t s = splsched();
@@ -5137,6 +5155,8 @@ sweet_ui_thread_named(void *uth, const char *name)
 	splx(s);
 	if (pbind_defer) {
 		thread_bind_cluster_type(th, 'P', false);
+	} else if (pbind_ui) {
+		thread_bind_cluster_type(th, 'P', (pb & 4) != 0);
 	}
 	if (f != 0 && os_atomic_inc(&sweet_ui_tagged, relaxed) <= 16) {
 		printf("SWEET UI: tagged thread %llu %s (1041 class %d, kern.sweet_ui_bigcore %d)\n", thread_tid(th), name,
@@ -5303,14 +5323,26 @@ sweet_ui_appmain_task_locked(task_t task, const char *why, bool sweep)
 	int role = task->effective_policy.tep_role;
 	bool want = (mode & 64) && task->active && bp != NULL &&
 	    (role == TASK_FOREGROUND_APPLICATION || strncmp(name, "SpringBoard", sizeof("SpringBoard")) == 0);
+	int pb = os_atomic_load(&sweet_ui_pbind, relaxed);
+	uint32_t p_cid = sweet_p_cluster_id();
 	bool first = true;
 	thread_t t;
 	queue_iterate(&task->threads, t, thread_t, task_threads) {
 		bool w = want && first, has = (t->sched_flags & TH_SFLAG_SWEET_UI_APPMAIN) != 0;
+		bool want_pb = w && ((pb & 8) != 0) && (p_cid != THREAD_BOUND_CLUSTER_NONE);
+		bool want_soft = (pb & 4) != 0;
 		first = false;
+#if __AMP__
+		bool has_pb = (p_cid != THREAD_BOUND_CLUSTER_NONE && t->th_bound_cluster_id == p_cid);
+		bool has_soft = (t->sched_flags & TH_SFLAG_BOUND_SOFT) != 0;
+		if (has == w && (!has && !w ? true : (has_pb == want_pb && (!want_pb || has_soft == want_soft)))) {
+			continue;
+		}
+#else
 		if (has == w) {
 			continue;
 		}
+#endif
 		spl_t s = splsched();
 		thread_lock(t);
 		if (w) {
@@ -5318,6 +5350,21 @@ sweet_ui_appmain_task_locked(task_t task, const char *why, bool sweep)
 		} else {
 			t->sched_flags &= ~TH_SFLAG_SWEET_UI_APPMAIN;
 		}
+#if __AMP__
+		if (p_cid != THREAD_BOUND_CLUSTER_NONE) {
+			if (want_pb) {
+				t->th_bound_cluster_id = p_cid;
+				if (want_soft) {
+					t->sched_flags |= TH_SFLAG_BOUND_SOFT;
+				} else {
+					t->sched_flags &= ~TH_SFLAG_BOUND_SOFT;
+				}
+			} else if (has && t->th_bound_cluster_id == p_cid) {
+				t->th_bound_cluster_id = THREAD_BOUND_CLUSTER_NONE;
+				t->sched_flags &= ~TH_SFLAG_BOUND_SOFT;
+			}
+		}
+#endif
 		thread_unlock(t);
 		splx(s);
 		os_atomic_inc(w ? &sweet_ui_am_tag : &sweet_ui_am_untag, relaxed);
