@@ -1027,16 +1027,16 @@ files = { "Info.plist" = "8737f502b722742a6a37bce8c512220fabc18add88717f4eb8fae5
 
 [[bundle]]
 path = "/System/Library/Extensions/SweetMetal2.bundle"
-source = "builds/hmetal-mesa/task_GPU-36-da556452db/bench/SweetMetal2-shim.bundle"
+source = "builds/hmetal-mesa/task_GPU-37-0ddcb22b4b/bench/SweetMetal2-shim.bundle"
 target = "hmetal-mesa"
-ref = "task/GPU-36"
-sha = "da556452db"
-note = "2026-12-13 (GPU-36): rebuilt dispatcher from task/GPU-36 da556452db (same ws-hm-tripfilter logic). Previous 00b6839c11."
+ref = "task/GPU-37"
+sha = "0ddcb22b4b"
+note = "2026-12-13 (GPU-37): rebuilt dispatcher from task/GPU-37 0ddcb22b4b. Previous da556452db."
 restart = "backboardd"
 CFBundleIdentifier = "org.iosonpixel.SweetMetal2"
 CFBundleShortVersionString = "0.3-hm-int3"
 CFBundleVersion = "1"
-files = { "Info.plist" = "03dce88dc98d5e133f52951cb2dbd7b155ce477a882e843ea37495ac650c1d38", SweetMetal2 = "6a70287703d5d25314011aaaaecfbc5d30b572412c5f480dcf1439d49ec36c79", "_CodeSignature/CodeResources" = "22958685df31d5d3536f9c106b662be53fe700dee234185f7e7e7e1a8b5e9d84" }
+files = { "Info.plist" = "03dce88dc98d5e133f52951cb2dbd7b155ce477a882e843ea37495ac650c1d38", SweetMetal2 = "1c390986300649047033f2dcf0f1f1fdb0a3b622874d5b9af00de4eae22cfb38", "_CodeSignature/CodeResources" = "9dace7dfd2a2eceb31cf905ff002a8f6c94aed5bda8ee42bd261ef910f2243f6" }
 
 [[bundle]]
 path = "/var/local/disabled/SyncBundles/AirFair.syncBundle"
@@ -1046,15 +1046,15 @@ note = "AirFair moved aside (FairPlay off; KNOWN-GOOD rk3a notes)"
 
 [[bundle]]
 path = "/var/local/hmetal/lib/HakiosMetal.bundle"
-source = "builds/hmetal-mesa/task_GPU-36-da556452db/bench/HakiosMetal.bundle"
+source = "builds/hmetal-mesa/task_GPU-37-0ddcb22b4b/bench/HakiosMetal.bundle"
 target = "hmetal-mesa"
-ref = "task/GPU-36"
-sha = "da556452db"
-note = "2026-12-13 (GPU-36): Historical GPU audit cleanup + P0/P1 fixes. Userspace: fixed HM_NOUC=1 setVertexBytes/setFragmentBytes arena bypass; os_unfair_lock replacing @synchronized(self) in CB; de-bloated hm_completed() + offloaded CB dealloc/recycle to hakios.metal.reap (finishHandlers 607->247us -59%); _hmIsXr/_hmPlainTex texture fast-path; 16-entry FNV _hmFastTbl; zero-call HMT() + smaller draw stack; flipped default-ON diagnostics off (HAKIOS_METAL_LISTING, HM_XR_*/HM_YCBCR_VERIFY); fchmod(0644) stage-cache fix; O(1) unordered_map + listGen_ + unlocked dcacheFlush + dirty-BO waitFence in native_adreno_transport; promoted 16 proven redfin defaults & pruned 8 dead experiments (-409 LOC) + trimmed /var/local/hmetal/env. Kernel (rtr-0065): kern.sweet_defer_pbind=1 (hakios.metal.defer E-core spill 16.2%->0.0%); unmanaged WC gpool + ml_io_map_unmappable for GPU pool/PT_EXTRA; 500ms pinned-top DCVS sleep; IRQ fence_wait_soft; unlocked RB0 wait; SMMU L3 reclaim + CPRE fast-skip; batched sweet_surface_gpu_hold; WC SweetSurfaceCoh skip; v2 64KB skip + fReuse/import caps; LLCC wake check; UCHE_CLIENT_PF=4. Verified: 447/447 Mesa a620 + 18/18 transport + 227/227 e2e, mosaic 16/16 + 8/8 UBWC exact, HM_UBWC_DISPLAY=0 Home/CC shots clean, ABBA fpsbench (settings 96.0->97.3% hitches 10->5, open 80.2->82.6% gpu p95 25.3->18.6ms, close2 98.9->99.6%, cc ring hitches 7->1), 18+ min uptime 0 faults. Previous ee951d9b5a (GPU-35)."
+ref = "task/GPU-37"
+sha = "0ddcb22b4b"
+note = "2026-12-13 (GPU-37): P2 GPU throughput & pipeline optimizations: (1) parseDrawSkip() fixed to always honor HM_SKIP_PROG with HM_DRAW_SKIP=all, defaulting to noinv (kSkipProgImm|kSkipProgInv) on __APPLE__ + programOf register skip; (2) HM_CHAIN_PRE=1 chaining xrDecodeDeferred/ycbcrDecodeDeferred/freshenDeferred into parent CB single kernel submit; (3) HM_UBWC_FASTZERO=1 replacing 10.9-14.2ms CPU pixel memset with flag-only CPU zero + deferred GPU CP_BLIT solid-zero (or skipped on full Clear); (4) HM_CS_BATCH=1 compute dispatch batching with single CACHE_FLUSH_TS at closeCompute() + same-program CS skip; (5) HM_FS_MIN_REGS=downsample_8:24,downsample_4:24 default on __APPLE__ throttling concurrent waves for Adreno 620 16KB TP L1 (CC 6s trace GPU mean 5.07->4.86ms / perf 5.26->4.89ms, p90 12.60->9.43ms vs GPU-36, 1-vsync 79.9->94.0%). Verified: 449/449 Mesa a620 + 18/18 transport + 228/228 e2e, mosaic 16/16 + 8/8 UBWC exact, HM_UBWC_DISPLAY=0 Home/CC shots clean, ABBA fpsbench vs GPU-36 (pages 83.9->85.2% thread hitches 116->93, open gpu p50 8.8->5.4ms max 39.4->35.2ms, close 97.5->98.2%, settings 99.0% lost/s 16.2->12.8, cc stalls 32->24 gpu max 27.9->25.1ms), 81+ min uptime 0 faults. Previous da556452db (GPU-36)."
 restart = "backboardd"
 CFBundleIdentifier = "org.redfin.hakios-metal-bench"
 CFBundleVersion = "1"
-files = { HakiosMetal = "e0c694637c0762a50847153c0a5c0413e8b7ea3abff2bf10e7ef62940a2526c1", "Info.plist" = "4e5e31dbeee1dddbe8cee3b74cbe495dd24ffeb0849aeca21fc9b0405417aebe", "_CodeSignature/CodeResources" = "8f1b8cb9e321797408f1ba753b3bd87ed8b8f8edc05acacb60111f90f50267cd" }
+files = { HakiosMetal = "8df11ee144701d2e7505a1d0eff2ac8cabb2e0013ae8f30b7e4b54facf4e1582", "Info.plist" = "4e5e31dbeee1dddbe8cee3b74cbe495dd24ffeb0849aeca21fc9b0405417aebe", "_CodeSignature/CodeResources" = "b1de8b92a5d664faaa9a9cc6835269fb5ff02e02fc67bb286b841d9ddca6133a" }
 [[bundle]]
 path = "/var/local/hmetal/lib/SweetMetal2.bundle"
 source = "builds/metal2/da1d8a3bf8542d5db1e29ae6c70b7816cd3fde87-da1d8a3bf8/SweetMetal2.bundle"
