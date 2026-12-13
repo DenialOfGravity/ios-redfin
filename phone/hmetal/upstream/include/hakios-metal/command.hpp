@@ -833,6 +833,13 @@ private:
     };
     // the GPU address of K's words in this buffer, uploading them when they are not there; 0 with *WHY when out of memory
     uint64_t programAddress(const Kernel& k, std::string* why);
+    struct ProgMru {
+        const uint32_t* words = nullptr;
+        uint32_t numWords = 0, first = 0, last = 0;
+        uint64_t gpuAddress = 0;
+    };
+    ProgMru progMru_[4]{};
+    uint32_t progMruNext_ = 0;
     std::unordered_multimap<const uint32_t*, Uploaded> uploaded_;
 
     std::shared_ptr<CommandQueue> owner_;

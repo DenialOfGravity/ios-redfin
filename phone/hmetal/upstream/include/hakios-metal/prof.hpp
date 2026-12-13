@@ -25,12 +25,19 @@ enum Phase : unsigned {
     kFlushAfter,    // waiter: dc civac of written imports after the fence
     kFaultsDone,    // waiter: GET_PARAM FAULTS after the fence
     kFinish,        // waiter: CommandBuffer::finish (the completion callback: the plug-in's handlers)
+    kDeferDraw,     // defer: drawCommon whole (c_api.cpp)
+    kDeferCoreDraw, //   defer: CommandBuffer::draw
+    kDeferEncode,   //     defer: render::encodeInPass
+    kDeferRelease,  // defer: DrawPost::release + gDrawPool.put/putBatch
+    kDeferVsTex,    // defer: set_vertex_textures job
+    kDeferSpin,     // defer: adaptive mid-frame spin wait
     kCount
 };
 
 inline const char* name(unsigned p) {
     static const char* const names[kCount] = {"submit", " closePass", " commandBo", " copyWords", " faultsAtCommit", " gpuSubmit",
-                                              "  flushBefore", "  ioSubmit", "waitIo", "flushAfter", "faultsDone", "finish"};
+                                              "  flushBefore", "  ioSubmit", "waitIo", "flushAfter", "faultsDone", "finish",
+                                              "deferDraw", " deferCoreDraw", "  deferEncode", "deferRelease", "deferVsTex", "deferSpin"};
     return p < kCount ? names[p] : "?";
 }
 

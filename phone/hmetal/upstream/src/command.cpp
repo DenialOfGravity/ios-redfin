@@ -309,25 +309,36 @@ bool CommandBuffer::piece(uint64_t bytes, Piece* out, std::string* why) {
 }
 
 uint64_t CommandBuffer::programAddress(const Kernel& k, std::string* why) {
-    const uint32_t n = std::max<uint32_t>(k.numWords, 1);
+    const uint32_t nw = k.numWords;
+    const uint32_t w0 = nw != 0 ? k.words[0] : 0u;
+    const uint32_t wN = nw != 0 ? k.words[nw - 1] : 0u;
+    for (const ProgMru& m : progMru_) {
+        if (m.words == k.words && m.numWords == nw && m.first == w0 && m.last == wN && m.gpuAddress != 0) {
+            return m.gpuAddress;
+        }
+    }
     auto same = [&](const Uploaded& u) {
-        if (u.words.size() != k.numWords) return false;
-        for (uint32_t i = 0; i < k.numWords; i += 64) {
+        if (u.words.size() != nw) return false;
+        for (uint32_t i = 0; i < nw; i += 64) {
             if (u.words[i] != k.words[i]) return false;
         }
-        return k.numWords == 0 || u.words.back() == k.words[k.numWords - 1];
+        return nw == 0 || u.words.back() == wN;
     };
     const auto [first, last] = uploaded_.equal_range(k.words);
     for (auto it = first; it != last; ++it) {
-        if (same(it->second)) return it->second.gpuAddress;
+        if (same(it->second)) {
+            progMru_[progMruNext_++ & 3u] = ProgMru{k.words, nw, w0, wN, it->second.gpuAddress};
+            return it->second.gpuAddress;
+        }
     }
-    (void)n;
     std::shared_ptr<Buffer> b = queue_.programBuffer(k, why);
     if (b == nullptr) return 0;
     use(*b, false);
     keep(b);
-    uploaded_.emplace(k.words, Uploaded{std::vector<uint32_t>(k.words, k.words + k.numWords), b->gpuAddress()});
-    return b->gpuAddress();
+    const uint64_t addr = b->gpuAddress();
+    uploaded_.emplace(k.words, Uploaded{std::vector<uint32_t>(k.words, k.words + nw), addr});
+    progMru_[progMruNext_++ & 3u] = ProgMru{k.words, nw, w0, wN, addr};
+    return addr;
 }
 
 namespace {

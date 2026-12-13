@@ -29,6 +29,7 @@
 
 #include "hakios-metal/a6xx.hpp"
 #include "hakios-metal/command.hpp"
+#include "hakios-metal/prof.hpp"
 #include "hakios-metal/compiler.hpp"
 #include "hakios-metal/texture.hpp"
 #include "../tests/fixtures/xr_decode_bc.hpp"
@@ -6104,9 +6105,13 @@ bool CommandBuffer::draw(const Program& program, const RenderPass& passGiven, co
         stream_.packet(pm4::kNop, nullptr, 0);   // (appendDeduped's marker of where an encoder began)
         stream_.setFilter(&directFilter);
     }
-    const bool encoded = render::encodeInPass(direct ? stream_ : body, program, pass, d, *vsb, *fsb, vsProgram, fsProgram, compact ? 0 : table.gpuAddress(),
-                                              compact ? nullptr : table.contents(), &why, encodeOptions, gmem ? &plan : nullptr,
-                                              joins && (open_->lastFetched || render::fetchOrderMode() >= 2), cache, compact ? &taker : nullptr, groups);
+    bool encoded = false;
+    {
+        prof::Scope tEncode(prof::kDeferEncode);
+        encoded = render::encodeInPass(direct ? stream_ : body, program, pass, d, *vsb, *fsb, vsProgram, fsProgram, compact ? 0 : table.gpuAddress(),
+                                       compact ? nullptr : table.contents(), &why, encodeOptions, gmem ? &plan : nullptr,
+                                       joins && (open_->lastFetched || render::fetchOrderMode() >= 2), cache, compact ? &taker : nullptr, groups);
+    }
     if (direct) stream_.setFilter(nullptr);
     if (!encoded) {
         if (direct) {
