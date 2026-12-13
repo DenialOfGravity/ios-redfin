@@ -37,3 +37,7 @@ Evidence: GPU-35 ee951d9b5a, 3x base vs 2x fastl3 fpsbench
 ### L9 · 2026-12-13 17:09 · GPU-35/antigravity · rtr-0062 (FEDA2604) · observed
 HM_FETCH_ORDER=3 must guard geometry extraction with needFetchRect = trackFetchDirty && (program.fs.fbRead != 0 || (joins && !open_->fetchDirtyFull)); eagerly running caGeometry on non-fbRead passes adds ~+0.85% bbd CPU and -2..3% cc/pages on-time, while the lazy guard eliminates CPU overhead on ~95% of draws and keeps the -1.1ms CC gpu p95 saving.
 Evidence: GPU-35 gpu35-opt vs gpu35-opt-nol3 vs gpu35-fastl3 fpsbench
+
+### L10 · 2026-12-13 22:35 · GPU-36/rorya · rtr-0065 (A42A18BD) · observed
+writeFileAtomically() in compiler.cpp must call fchmod(fileno(f), 0644) because systemd-run --user runs with umask 0002 (creating 0664 files rejected by stageCacheLoad's S_IWGRP check); fixes pre-existing a_cached_stage_that_does_not_hold_together host test failure.
+Evidence: GPU-36 Part A 447/447 Mesa a620 host tests passing
