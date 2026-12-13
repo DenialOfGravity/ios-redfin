@@ -1280,7 +1280,7 @@ void CommandQueue::submit(std::shared_ptr<CommandBuffer> cb) {
         cb->finish(CommandBuffer::kError);   // a blit that was refused: nothing of it reaches the GPU
         return;
     }
-    if (emptySkipOn() && cb->open_ == nullptr && cb->stream_.size() == 0 && cb->uses_.empty()) {
+    if (emptySkipOn() && cb->open_ == nullptr && cb->suspended_ == nullptr && cb->stream_.size() == 0 && cb->uses_.empty()) {
         // (redfin ws-hm-perf) nothing recorded: not sent to the GPU (two kernel calls and a fence wait), completed by the
         // waiter in its turn, after every buffer committed before it -- what Metal promises of it. HM_EMPTY_SUBMIT=1: sent.
         std::unique_lock<std::mutex> g(lock_);
@@ -1784,6 +1784,8 @@ void CommandBuffer::perfBegin(uint32_t kind) {
     e.kind = uint8_t(kind);
     perfCur_ = uint32_t(perfEncs_.size());
     perfEncs_.push_back(e);
+    perfBeginStreamAt_ = stream_.size();
+    perfBeginEnc_ = perfCur_;
     // a GMEM (or not yet decided) pass still open: its draws reach the stream only as it closes, so this start is that
     // close's stamp (its draws never join such a pass's: the next draw closes it)
     if (open_ != nullptr && (open_->gmem || open_->dual)) {
