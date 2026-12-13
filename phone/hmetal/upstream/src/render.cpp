@@ -253,15 +253,26 @@ struct PushedRange {
 // 2 also one whose range runs past the bound length but not past the pages (loaded as is before: the bytes after the
 // binding, whatever they are); 0 the refusal as before
 int cbPad() {
-    static const int mode = [] { const char* e = getenv("HM_CB_PAD"); return e == nullptr || e[0] == 0 ? 1 : atoi(e); }();
+    static const int mode = [] {
+        const char* e = getenv("HM_CB_PAD");
+#ifdef __APPLE__
+        return e == nullptr || e[0] == 0 ? 2 : atoi(e);
+#else
+        return e == nullptr || e[0] == 0 ? 1 : atoi(e);
+#endif
+    }();
     return mode;
 }
 bool cbPadOn() { return cbPad() != 0; }
-// (redfin GPU-14) HM_ZERO_UNBOUND (default 0 in core): tolerate unbound non-vertex constant/device buffer slots
-// (e.g. SceneKit commonprofile_vert optional lights/fog buffer 1) by pushing zeros or emitting a null descriptor.
+// (redfin GPU-14 / GPU-36) HM_ZERO_UNBOUND: cached + default 1 on iOS
 bool zeroUnboundOn() {
+#ifdef __APPLE__
+    static const bool on = [] { const char* e = getenv("HM_ZERO_UNBOUND"); return e == nullptr || e[0] == 0 || atoi(e) != 0; }();
+    return on;
+#else
     const char* e = getenv("HM_ZERO_UNBOUND");
     return e != nullptr && e[0] != 0 && atoi(e) != 0;
+#endif
 }
 
 // what a padding is told once per program, stage and buffer (render::setNotice; stderr without one)
@@ -1071,7 +1082,11 @@ bool blendOptOn() {
     int v = gBlendOpt.load(std::memory_order_relaxed);
     if (v < 0) {
         const char* e = getenv("HM_BLEND_OPT");
+#ifdef __APPLE__
+        v = e == nullptr || e[0] == 0 || atoi(e) != 0 ? 1 : 0;
+#else
         v = e != nullptr && atoi(e) != 0 ? 1 : 0;
+#endif
         gBlendOpt.store(v, std::memory_order_relaxed);
     }
     return v != 0;
@@ -1091,7 +1106,11 @@ int fetchOrderModeEnv() {
     int v = gEnvFetchOrder.load(std::memory_order_relaxed);
     if (v == -999) {
         const char* e = getenv("HM_FETCH_ORDER");
+#ifdef __APPLE__
+        v = e != nullptr && e[0] != 0 ? atoi(e) : 1;
+#else
         v = e != nullptr && e[0] != 0 ? atoi(e) : 0;
+#endif
         gEnvFetchOrder.store(v, std::memory_order_relaxed);
     }
     return v;
@@ -1571,14 +1590,6 @@ bool sysmemFetchFlush(bool sysmemFetch, const RenderPass& pass) {
 }
 
 // (redfin ui90) HM_STATE_BLOCK (default 1; 0: rebuild VPC/FS state per draw)
-// (redfin ui90) HM_TEX_CACHE (default 0; 1: cache FS texture descriptors across draws)
-bool texCacheOn() {
-    static const int v = [] {
-        const char* e = getenv("HM_TEX_CACHE");
-        return e == nullptr || e[0] == 0 ? 0 : (atoi(e) != 0 ? 1 : 0);
-    }();
-    return v != 0;
-}
 bool stateBlockOn() {
     static const int v = [] {
         const char* e = getenv("HM_STATE_BLOCK");
@@ -1808,100 +1819,8 @@ bool encodeDraw(pm4::Stream& stream, const Program& program, const RenderPass& p
             return false;
         }
     }
-    bool fsTexCached = false;
-    uint64_t tcKey = 0;
-    if (memo != nullptr && texCacheOn() && gmem == nullptr && fs.k.numTextureSlots != 0 && fs.numSamplerPrefetch == 0) {
-        tcKey = 14695981039346656037ull;
-        auto mix = [&](uint64_t v) { tcKey ^= v; tcKey *= 1099511628211ull; };
-        mix(fs.k.numTextureSlots);
-        mix(fsBindings.nullMask);
-        bool ok = true;
-        for (uint32_t t = 0; t < fs.k.numTextureSlots; t++) {
-            const KernelTexture& kt = fs.k.textures[t];
-            if (kt.kind != kTexSampled) continue;
-            if (kt.fbTarget != 0) {
-                const Attachment a = attachmentOf(pass, kt.fbTarget - 1u);
-                if (a.texture == nullptr || a.slice != 0) { ok = false; break; }
-                mix(0x100000000ull | kt.fbTarget);
-                mix(a.texture->gpuAddress());
-                mix(a.level);
-                mix((uint64_t(a.texture->width()) << 32) | (uint64_t(a.texture->height()) << 16) |
-                    (uint64_t(a.texture->info().fmt6) << 2) | (a.texture->compressed() ? 2ull : 0ull));
-                mix(a.texture->bytesPerRow());
-                mix(a.texture->levels());
-            } else if (kt.lutBuffer != 0) {
-                if (((fsBindings.nullMask >> t) & 1) != 0 && t < fsBindings.textures.size() && fsBindings.textures[t] != nullptr) {
-                    mix(0x300000000ull | kt.lutBuffer);
-                    mix(fsBindings.textures[t]->gpuAddress());
-                    mix(1ull);
-                } else {
-                    const uint32_t bi = kt.lutBuffer - 1u;
-                    if (bi >= fsBindings.buffers.size() || fsBindings.buffers[bi].buffer == nullptr) { ok = false; break; }
-                    const Binding& x = fsBindings.buffers[bi];
-                    const uint64_t iova = x.buffer->gpuAddress() + x.offset;
-                    if (x.offset > x.buffer->length() || x.buffer->length() - x.offset < 131072u || iova % 64u != 0u) { ok = false; break; }
-                    mix(0x300000000ull | kt.lutBuffer);
-                    mix(iova);
-                }
-            } else {
-                if (t >= fsBindings.textures.size() || fsBindings.textures[t] == nullptr) { ok = false; break; }
-                const Texture* tex = fsBindings.textures[t];
-                const bool isNull = kt.isNull || ((fsBindings.nullMask >> t) & 1) != 0;
-                mix(tex->gpuAddress());
-                mix((uint64_t(tex->width()) << 32) | (uint64_t(tex->height()) << 16) | (uint64_t(tex->info().fmt6) << 2) |
-                    (tex->compressed() ? 2ull : 0ull) | (isNull ? 1ull : 0ull));
-                mix(tex->bytesPerRow());
-                mix(tex->levels());
-                if (!tex->isShaped(kt) || kt.element != tex->info().element || (tex->usage() & kTextureUsageRead) == 0) { ok = false; break; }
-            }
-        }
-        if (ok) {
-            for (uint32_t m = 0; m < kMaxTextureSlots; m++) {
-                if (((fs.k.samplerMask >> m) & 1) == 0) continue;
-                if (m >= fsBindings.samplers.size() || fsBindings.samplers[m] == nullptr) {
-                    mix(0x200000000ull | m);
-                } else {
-                    const Sampler* sp = fsBindings.samplers[m];
-                    mix(uint64_t(sp->words[0]) | (uint64_t(sp->words[1]) << 32));
-                    mix(uint64_t(sp->words[2]) | (uint64_t(sp->words[3]) << 32));
-                }
-            }
-            std::lock_guard<std::mutex> g(memo->m);
-            for (const ProgramMemo::TexCacheEntry& e : memo->texCache) {
-                if (e.key == tcKey) {
-                    fsTex.numTex = e.numTex;
-                    fsTex.numSamp = e.numSamp;
-                    if (e.numTex != 0) memcpy(fsTex.texWords, e.texWords, 64ull * e.numTex);
-                    if (e.numSamp != 0) memcpy(fsTex.sampWords, e.sampWords, 16ull * e.numSamp);
-                    fsTexCached = true;
-                    break;
-                }
-            }
-        } else {
-            tcKey = 0;
-        }
-    }
-    if (!fsTexCached) {
-        if (!stageTextures(fs, fsBindings, pass, &fsTex, why, gmem)) {
-            return false;
-        }
-        if (tcKey != 0 && fsTex.numTex <= kMaxTextureSlots && fsTex.numSamp <= kMaxTextureSlots) {
-            std::lock_guard<std::mutex> g(memo->m);
-            bool dup = false;
-            for (const ProgramMemo::TexCacheEntry& e : memo->texCache) {
-                if (e.key == tcKey) { dup = true; break; }
-            }
-            if (!dup) {
-                if (memo->texCache.size() >= 16) memo->texCache.pop_front();
-                ProgramMemo::TexCacheEntry e;
-                e.key = tcKey;
-                e.numTex = fsTex.numTex;
-                e.numSamp = fsTex.numSamp;
-                if (e.numTex != 0) memcpy(e.texWords, fsTex.texWords, 64ull * e.numTex);
-                if (e.numSamp != 0) memcpy(e.sampWords, fsTex.sampWords, 16ull * e.numSamp);
-                memo->texCache.push_back(e);
-            }
-        }
+    if (!stageTextures(fs, fsBindings, pass, &fsTex, why, gmem)) {
+        return false;
     }
     static thread_local std::vector<uint32_t> tlsVsUbos, tlsFsUbos;
     std::vector<uint32_t>& vsUbos = tlsVsUbos;
@@ -4030,6 +3949,9 @@ namespace render {
 namespace {
 uint32_t parseDrawSkip() {
     const char* e = getenv("HM_DRAW_SKIP");
+#ifdef __APPLE__
+    if (e == nullptr || e[0] == 0) return kSkipAll;
+#endif
     if (e == nullptr || e[0] == 0 || strcmp(e, "0") == 0) return 0;
     if (strcmp(e, "all") == 0 || strcmp(e, "1") == 0) return kSkipAll;
     uint32_t m = 0;
@@ -4076,7 +3998,11 @@ void reloadDrawSkipForTesting() {
 namespace {
 bool parseNoUc() {
     const char* e = getenv("HM_NOUC");
+#ifdef __APPLE__
+    return e == nullptr || e[0] == 0 || atoi(e) != 0;
+#else
     return e != nullptr && e[0] != 0 && atoi(e) != 0;
+#endif
 }
 std::atomic<bool> gNoUc{parseNoUc()};
 std::atomic<uint64_t> gUc[6];
@@ -4533,11 +4459,19 @@ bool envCacheOn() {
 }
 int parseDeadFill() {
     const char* e = getenv("HM_DEADFILL");
+#ifdef __APPLE__
+    return e == nullptr || e[0] == 0 ? 2 : atoi(e);
+#else
     return e == nullptr || e[0] == 0 ? 1 : atoi(e);
+#endif
 }
 int parseCull() {
     const char* e = getenv("HM_CULL");
+#ifdef __APPLE__
+    const int v = e != nullptr && e[0] != 0 ? atoi(e) : 2;
+#else
     const int v = e != nullptr && e[0] != 0 ? atoi(e) : 0;
+#endif
     return v < 0 ? 0 : v > 3 ? 3 : v;
 }
 int parseDd() {
@@ -4582,7 +4516,11 @@ namespace {
 std::atomic<int> gEnvMemless{kEnvUnread}, gEnvMemlessLog{kEnvUnread};
 int parseMemless() {
     const char* e = getenv("HM_MEMLESS");
+#ifdef __APPLE__
+    return e != nullptr && e[0] != 0 ? atoi(e) : 1;
+#else
     return e != nullptr && e[0] != 0 ? atoi(e) : 0;
+#endif
 }
 int parseMemlessLog() {
     const char* e = getenv("HM_MEMLESS_LOG");
@@ -5115,81 +5053,6 @@ PassCullNote cullNote(const Program& program, const RenderPass& pass, const Draw
 // that samples nothing, kills nothing and reads one varying (VAR0, four components), a vertex stage named
 // fixed_vert_lph_spc that outputs VAR0 from the very register an attribute arrived in (passed through: the colour is
 // the attribute's), and that attribute (Half4, Float4 or UChar4Normalized) the same at every vertex the draw names.
-std::atomic<uint64_t> gFills2d{0};
-bool fill2dOn() {
-    static const bool on = [] { const char* e = getenv("HM_FILL2D"); return e != nullptr && atoi(e) != 0; }();
-    return on;
-}
-static float halfToFloat(uint16_t h) {
-    const uint32_t s = (h >> 15) & 1, e = (h >> 10) & 0x1f, m = h & 0x3ff;
-    float v = e == 0 ? std::ldexp(float(m), -24) : e == 31 ? (m ? NAN : INFINITY) : std::ldexp(float(m | 0x400), int(e) - 25);
-    return s ? -v : v;
-}
-bool fillAsClear(const Program& program, const RenderPass& pass, const Draw& d, const Bindings& vs, const Bindings& fs, double rgba[4],
-                 const char** why) {
-    auto no = [&](const char* w) { *why = w; return false; };
-
-    if (pass.rotation != 0 || pass.color0 == nullptr || pass.depth != nullptr || pass.stencil != nullptr || pass.color0->samples() != 1) return no("pass");
-    if (d.indirect != nullptr || d.instanceCount != 1) return no("indirect/instances");
-    const Stage& F = program.fs;
-    if (F.k.numTextureSlots != 0 || F.hasKill || F.fbRead) return no("fs samples/kills/fetches");
-    uint32_t bary = 0;
-    for (uint32_t i = 0; i < F.numInputs; i++) {
-        const StageInput& in = F.inputs[i];
-        if (in.sysval) continue;
-        if (!in.bary || in.slot != 32 || in.compmask != 0xf) return no("fs input not VAR0 xyzw");
-        bary++;
-    }
-    if (bary != 1) return no("fs varyings != 1");
-    const Stage& V = program.vs;
-    if (V.k.name == nullptr || strcmp(V.k.name, "fixed_vert_lph_spc") != 0) return no("vs not fixed_vert_lph_spc");
-    uint8_t outReg = 0xff;
-    for (uint32_t i = 0; i < V.numOutputs; i++) if (V.outputs[i].slot == 32) outReg = V.outputs[i].regid;
-    if (outReg == 0xff) return no("vs writes no VAR0");
-    int attr = -1;
-    for (uint32_t i = 0; i < V.numInputs; i++) {
-        const StageInput& in = V.inputs[i];
-        if (!in.sysval && in.regid == outReg && in.compmask == 0xf && in.slot >= 15) attr = int(in.slot) - 15;   // VERT_ATTRIB_GENERIC0
-    }
-    if (attr < 0 || attr >= int(kMaxVertexAttributes)) return no("VAR0 not an attribute passed through");
-    const PassCullNote cn = cullNote(program, pass, d, vs, fs, 0, false);
-    if (!(cn.cover && cn.full && cn.writes == 1 && cn.over == 1)) return no("not an opaque whole-target cover of colour 0");
-    const VertexAttribute& at = program.vertexDescriptor.attributes[attr];
-    const uint32_t sz = at.format == VertexFormat::kHalf4 ? 8 : at.format == VertexFormat::kFloat4 ? 16 : at.format == VertexFormat::kUChar4Normalized ? 4 : 0;
-    if (sz == 0 || at.bufferIndex >= vs.buffers.size() || vs.buffers[at.bufferIndex].buffer == nullptr) return no("attribute format");
-    const Binding& b = vs.buffers[at.bufferIndex];
-    const VertexLayout& L = program.vertexDescriptor.layouts[at.bufferIndex];
-    if (L.step != VertexStep::kPerVertex || L.stride == 0) return no("attribute not per-vertex");
-    uint8_t first[16];
-    for (uint32_t v = 0; v < d.vertexCount; v++) {
-        uint64_t id = d.vertexStart + v;
-        if (d.indexBuffer != nullptr) {
-            const uint64_t isz = d.indexType == 0 ? 2 : 4;
-            bool c = false;
-            const uint8_t* ip = render::cpuView(d.indexBuffer, d.indexOffset + v * isz, isz, &c);
-            if (ip == nullptr) return no("index read");
-            uint32_t x = 0;
-            memcpy(&x, ip, isz);
-            if (int64_t(x) + d.baseVertex < 0) return no("negative base vertex");
-            id = uint64_t(int64_t(x) + d.baseVertex);
-        }
-        const uint64_t off = b.offset + id * L.stride + at.offset;
-        if (off + sz > b.buffer->length()) return no("vertex past the buffer");
-        bool c = false;
-        const uint8_t* q = render::cpuView(b.buffer, off, sz, &c);
-        if (q == nullptr) return no("vertex read");
-        if (v == 0) memcpy(first, q, sz);
-        else if (memcmp(first, q, sz) != 0) return no("colour differs across vertices");
-    }
-    for (int i = 0; i < 4; i++) {
-        if (at.format == VertexFormat::kHalf4) { uint16_t h; memcpy(&h, first + 2 * i, 2); rgba[i] = halfToFloat(h); }
-        else if (at.format == VertexFormat::kFloat4) { float f; memcpy(&f, first + 4 * i, 4); rgba[i] = f; }
-        else rgba[i] = first[i] / 255.0;
-        if (!std::isfinite(rgba[i])) return no("colour not finite");
-        rgba[i] = std::min(1.0, std::max(0.0, rgba[i]));   // (a UNORM target clamps what the fragment stage writes)
-    }
-    return true;
-}
 
 // (GPU-03 Step 1) HM_PREFIX_DUMP=<path>: log per-draw hashes, geometry, blend, and textures of full-screen passes
 // to a file (never truncated by klog). Zero cost when unset.
@@ -5788,30 +5651,6 @@ bool CommandBuffer::draw(const Program& program, const RenderPass& passGiven, co
     }
     const bool merge = passMerge() && open_ != nullptr && !open_->gmem && !open_->dual;
     bool joins = canJoinPass(open_.get());
-    // (GPU-04) HM_FILL2D: a pass that would open with CoreAnimation's whole-target plain fill opens with a Clear instead
-    if (!joins && fill2dOn() && !gmemCoveredOn()) {   // (a Clear pass is right whatever the next part picks: GMEM loads what it filled)
-        double rgba[4];
-        const char* why = nullptr;
-        const bool ok = fillAsClear(program, pass, d, *vsb, *fsb, rgba, &why);
-        {   // (prototype) the first conversions and refusals said, for the phone check
-            static std::atomic<int> said{0};
-            const auto [W, H] = render::windowOf(pass);
-            if (W >= 1000 && H >= 2000 && said.fetch_add(1, std::memory_order_relaxed) < 60) {
-                char line[200];
-                snprintf(line, sizeof line, "fill2d: %ux%u %s %s rgba %.4f %.4f %.4f %.4f", W, H, program.name ? program.name : "?",
-                         ok ? "-> clear" : why, ok ? rgba[0] : 0.0, ok ? rgba[1] : 0.0, ok ? rgba[2] : 0.0, ok ? rgba[3] : 0.0);
-                render::notify(line);
-            }
-        }
-        if (ok) {
-            RenderPass cleared = pass;
-            cleared.load = LoadAction::kClear;
-            for (int i = 0; i < 4; i++) cleared.clearColor[i] = rgba[i];
-            for (ColorAttachment& m : cleared.more) m.texture = nullptr;
-            gFills2d.fetch_add(1, std::memory_order_relaxed);
-            return clear(cleared, options);
-        }
-    }
     if (joins && merge) {
         bool differed = false;
         auto keepStore = [&differed](StoreAction& open, StoreAction now) {
@@ -7051,12 +6890,6 @@ uint32_t xrGpuVerifyCount() {
     return n;
 }
 std::atomic<uint64_t> gXrGpu[6];
-// (ui90 xr-row) HM_XR_ROW (default 1): xr_decode/xr_encode dispatched in 64 x 1 groups, a wave reading one contiguous run
-// of a row (8 x 8 groups: 8 pixels -- 64 bytes of the companion -- from each of 8 rows); 0: the 8 x 8 groups as before
-bool xrRowGroups() {
-    static const bool on = [] { const char* e = getenv("HM_XR_ROW"); return e == nullptr || strcmp(e, "0") != 0; }();
-    return on;
-}
 // (redfin) a kernel's table made on a Gpu that has since gone (the host tests' rigs, one after another): never released,
 // as its Gpu (and whatever now sits at its address) must not be told of it; a phone process has one Gpu, so never here
 void parkStaleTable(std::shared_ptr<Buffer> t) {
@@ -7279,8 +7112,7 @@ void CommandBuffer::xrEncodeAppend() {
         b[2] = Binding{dst.buffer().get(), dst.gpuAddress() - dst.buffer()->gpuAddress()};
         b[3] = Binding{xk->table.get(), 0};
         b[4] = two ? Binding{dst.buffer().get(), ap.offset & ~3ull} : Binding{xk->table.get(), 0};
-        const bool rows = xrRowGroups();
-        const uint32_t local[3] = {rows ? 64u : 8u, rows ? 1u : 8u, 1};
+        const uint32_t local[3] = {8u, 8u, 1};
         const uint32_t gxTotal = twoX4 ? (d->w + 3 + 3) / 4 : d->w;   // (+3: a row shifted by up to 3 by its phase)
         const uint32_t groups[3] = {(gxTotal + local[0] - 1) / local[0], (d->h + local[1] - 1) / local[1], 1};
         if (!dispatch(xk->k->kernel, groups, local, b)) {
@@ -7435,8 +7267,7 @@ std::shared_ptr<CommandBuffer> CommandBuffer::xrDecodeDeferred() {
             b[2] = Binding{dst.buffer().get(), dstOff};
             b[3] = Binding{xk->table.get(), 0};
             b[4] = two ? Binding{src.buffer().get(), ap.offset & ~3ull} : Binding{xk->table.get(), 0};
-            const bool rows = xrRowGroups();
-            const uint32_t local[3] = {rows ? 64u : 8u, rows ? 1u : 8u, 1};
+            const uint32_t local[3] = {8u, 8u, 1};
             const uint32_t groups[3] = {(src.width() + local[0] - 1) / local[0], (src.height() + local[1] - 1) / local[1], 1};
             if (!pre->dispatch(xk->k->kernel, groups, local, b)) {
                 static std::atomic<uint32_t> said{0};

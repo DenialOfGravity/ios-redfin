@@ -604,7 +604,7 @@ hm_ubwc_memless(MTLTextureDescriptor *descriptor, MTLTextureUsage usage)
 
 	if (on < 0) {
 		const char *e = getenv("HM_UBWC_MEMLESS");
-		on = e != NULL && e[0] == '1';
+		on = e == NULL || e[0] == '\0' || e[0] != '0';   /* (GPU-36) default 1 */
 		hm_print("HM_UBWC_MEMLESS=%s: memoryless colour attachments %s\n", e != NULL ? e : "unset", on ? "compressed (UBWC) where served" : "linear");
 	}
 	return on && [descriptor storageMode] == MTLStorageModeMemoryless && [descriptor textureType] == MTLTextureType2D &&
@@ -652,7 +652,8 @@ hm_gmem_mode(unsigned *tiles)
 		int m;
 
 		if (e == NULL || e[0] == '\0') {
-			m = bootarg ? 1 : 0;
+			m = bootarg ? 1 : HM_GMEM_AUTO;   /* (GPU-36) default auto,8 */
+			if (m == HM_GMEM_AUTO) limit = 8;
 		} else if (strncmp(e, "auto", 4) == 0) {   /* (redfin ws-hm-ubwc) */
 			m = HM_GMEM_AUTO;
 			limit = 8;
@@ -3587,7 +3588,7 @@ hm_ca_b3a8_on(void)
 
 	if (on < 0) {
 		const char *e = getenv("HM_CA_B3A8");
-		on = e != NULL && atoi(e) != 0;
+		on = e == NULL || e[0] == '\0' || atoi(e) != 0;   /* (GPU-36) default 1 */
 	}
 	return on;
 }
@@ -4738,7 +4739,7 @@ HM_PLUGCPU_EDITS = [
      '\tif (on < 0) {\n'
      '\t\tconst char *e = getenv("HM_PLUG_FAST");\n'
      '\n'
-     '\t\ton = e != NULL && e[0] == \'1\';\n'
+     '\t\ton = e == NULL || e[0] == \'\\0\' || e[0] != \'0\';\n'
      '\t\tif (on) hm_print("plug fast: on (HM_PLUG_FAST=1): specialisation cache, bound handles, hooks read once an encoder\\n");\n'
      '\t}\n'
      '\treturn on;\n'
@@ -6025,44 +6026,15 @@ HM_GPU08_EDITS = [
      'static int\nhm_nonuniform_tg_on(void)\n{\n\tstatic int on = -1;\n\n'
      '\tif (on < 0) {\n\t\tconst char *e = getenv("HM_NONUNIFORM_TG");\n\n'
      '\t\ton = e == NULL || e[0] == \'\\0\' || atoi(e) != 0;\n\t}\n\treturn on;\n}\n\n'
-     '/* (GPU-08) HM_APPLE3=1 (default 0 for A/B): expose MTLGPUFamilyApple3/Common2 & FeatureSet3_v1..v4 (keeping HM_XR10=0, HM_VTMTS=0, Safari HM_CA_B3A8=0) */\n'
-     'static int\nhm_apple3_on(void)\n{\n\tstatic int on = -1;\n\n'
-     '\tif (on < 0) {\n\t\tconst char *e = getenv("HM_APPLE3");\n\n'
-     '\t\ton = e != NULL && atoi(e) != 0;\n\t}\n\treturn on;\n}\n\n'
-     '/* (GPU-08) HM_QUAD_OPS=1 (default 0 for A/B): expose exact 4-lane quad shuffle/broadcast queries */\n'
-     'static int\nhm_quad_ops_on(void)\n{\n\tstatic int on = -1;\n\n'
-     '\tif (on < 0) {\n\t\tconst char *e = getenv("HM_QUAD_OPS");\n\n'
-     '\t\ton = e != NULL && atoi(e) != 0;\n\t}\n\treturn on;\n}\n\n'
      'static int\nhm_memless_lazy_on(void)'),
-    ('\tstruct objc_super sup = { self, class_getSuperclass([HakiosMetalDevice class]) };\n'
-     '\treturn ((BOOL (*)(struct objc_super *, SEL, MTLFeatureSet))objc_msgSendSuper)(&sup, _cmd, featureSet);\n'
-     '}\n',
-     '\tif (hm_apple3_on() && (featureSet == (MTLFeatureSet)4 || featureSet == (MTLFeatureSet)7 ||\n'
-     '\t    featureSet == (MTLFeatureSet)10 || featureSet == (MTLFeatureSet)14)) {\n'
-     '\t\tHM_ONCE("HM_APPLE3=1: answered YES to iOS_GPUFamily3 feature set\\n");\n'
-     '\t\treturn YES;\n'
-     '\t}\n'
-     '\tstruct objc_super sup = { self, class_getSuperclass([HakiosMetalDevice class]) };\n'
-     '\treturn ((BOOL (*)(struct objc_super *, SEL, MTLFeatureSet))objc_msgSendSuper)(&sup, _cmd, featureSet);\n'
-     '}\n'),
     ('\tstruct objc_super sup = { self, class_getSuperclass([HakiosMetalDevice class]) };\n'
      '\treturn ((BOOL (*)(struct objc_super *, SEL, MTLGPUFamily))objc_msgSendSuper)(&sup, _cmd, family);\n'
      '}\n',
-     '\tif (hm_apple3_on() && (family == (MTLGPUFamily)1003 || family == (MTLGPUFamily)3002)) {\n'
-     '\t\tif (family == (MTLGPUFamily)1003 && !hm_ca_b3a8_on() && hm_caller_is_quartzcore(__builtin_return_address(0))) {\n'
-     '\t\t\treturn NO;   /* preserve Safari/WebKit HM_CA_B3A8=0 */\n'
-     '\t\t}\n'
-     '\t\tHM_ONCE("HM_APPLE3=1: answered YES to MTLGPUFamilyApple3/Common2\\n");\n'
-     '\t\treturn YES;\n'
-     '\t}\n'
      '\tstruct objc_super sup = { self, class_getSuperclass([HakiosMetalDevice class]) };\n'
      '\treturn ((BOOL (*)(struct objc_super *, SEL, MTLGPUFamily))objc_msgSendSuper)(&sup, _cmd, family);\n'
      '}\n\n'
-     '/* (GPU-08) Non-uniform threadgroups & optional 4-lane quad ops */\n'
-     '- (BOOL)supportsNonUniformThreadgroupSize { return hm_nonuniform_tg_on() ? YES : NO; }\n'
-     '- (BOOL)supportsQuadGroup { return hm_quad_ops_on() ? YES : NO; }\n'
-     '- (BOOL)isQuadDataSharingSupported { return hm_quad_ops_on() ? YES : NO; }\n'
-     '- (BOOL)supportsQuadShufflesAndBroadcast { return hm_quad_ops_on() ? YES : NO; }\n'),
+     '/* (GPU-08) Non-uniform threadgroups */\n'
+     '- (BOOL)supportsNonUniformThreadgroupSize { return hm_nonuniform_tg_on() ? YES : NO; }\n'),
     ('- (void)dispatchThreads:(MTLSize)threads threadsPerThreadgroup:(MTLSize)size\n'
      '{\n'
      '\tHMT(HMT_COMPUTE, _commandBuffer);   /* (redfin hm-trace) */\n'
@@ -7472,11 +7444,9 @@ def main():
     src = apply(src, HM_CAMFIX_EDITS)   # (ws-hm-camfix) F4 commit lifetime, F6 HM_MSAA_FALLBACK
     src = apply(src, HM_PHOTOS_EDITS)   # (ws-hm-photos) HM_PLANE_SHADOW
     src = apply(src, HM_PLANES_EDITS)   # (ws-hm-planes) HM_PLANE_NATIVE, HM_PLANE_SEED
-    src = apply(src, HM_PLANES_DUMP_EDITS)   # (ws-hm-planes) HM_PLANE_DUMP, HM_540_FRESH (test switches)
     src = apply(src, HM_PLANES_SWZ_EDITS)   # (ws-hm-planes) HM_540_SWIZZLE
     src = apply(src, PHASE2_EDITS)   # (upstream 5c7defe71, 4e7237211, de30abf66, 4de967cd, 4d86b443c)
     src = apply(src, HM_MEMLESS_EDITS)   # (redfin memless) HM_MEMLESS, HM_MEMLESS_LOG
-    src = apply(src, HM_VTMTS_EDITS)   # (GPU-06) HM_VTMTS
     src = apply(src, HM_GPU10_EDITS)   # (GPU-10) upstream d7170b7f buffer_holds_region
     src = apply(src, HM_GPU11_EDITS)   # (GPU-11) upstream 9fb61a08 ATX watermark + purgeable memory + memory-pressure source
     src = apply(src, HM_GPU12_EDITS)   # (GPU-12) HM_MEMLESS_LAZY zero-allocation memoryless textures

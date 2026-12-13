@@ -163,8 +163,13 @@ bool encodeAny(pm4::Stream& stream, const Kernel& k, const uint32_t groups[3], u
             continue;
         }
         auto zeroUnboundOn = []() -> bool {
+#ifdef __APPLE__
+            static const bool on = [] { const char* e = getenv("HM_ZERO_UNBOUND"); return e == nullptr || e[0] == 0 || atoi(e) != 0; }();
+            return on;
+#else
             const char* e = getenv("HM_ZERO_UNBOUND");
             return e != nullptr && e[0] != 0 && atoi(e) != 0;
+#endif
         };
         const uint32_t bufIdx = (k.uboMapped && u < kMaxHwUbos) ? k.uboMap[u] : u;
         if (bufIdx >= buffers.size() || buffers[bufIdx].buffer == nullptr) {
@@ -247,8 +252,12 @@ bool encodeAny(pm4::Stream& stream, const Kernel& k, const uint32_t groups[3], u
         TexConst d{};
         if (k.numBufs != 0 || slot < k.numSsbos) {
             // a text kernel's @buf, or a device buffer (an SSBO) of an AIR kernel: Metal's [[buffer(slot)]]
+#ifdef __APPLE__
+            static const bool zeroUnbound = [] { const char* e = getenv("HM_ZERO_UNBOUND"); return e == nullptr || e[0] == 0 || atoi(e) != 0; }();
+#else
             const char* zuEnv = getenv("HM_ZERO_UNBOUND");
             const bool zeroUnbound = zuEnv != nullptr && zuEnv[0] != 0 && atoi(zuEnv) != 0;
+#endif
             if (k.numBufs == 0 && zeroUnbound && (slot >= buffers.size() || buffers[slot].buffer == nullptr)) {
                 // (redfin GPU-14) optional unbound AIR compute buffer (e.g. CoreML bias/aux buffer): bind the
                 // table's zeroed scratch hole (real mapped memory, never faulting on speculative/guarded reads)
@@ -381,8 +390,12 @@ bool encodeAny(pm4::Stream& stream, const Kernel& k, const uint32_t groups[3], u
             continue;
         }
         const uint32_t bufIdx = (k.uboMapped && r.block < kMaxHwUbos) ? k.uboMap[r.block] : r.block;
+#ifdef __APPLE__
+        static const bool zeroUnbound = [] { const char* e = getenv("HM_ZERO_UNBOUND"); return e == nullptr || e[0] == 0 || atoi(e) != 0; }();
+#else
         const char* zuEnv = getenv("HM_ZERO_UNBOUND");
         const bool zeroUnbound = zuEnv != nullptr && zuEnv[0] != 0 && atoi(zuEnv) != 0;
+#endif
         if (zeroUnbound && (bufIdx >= buffers.size() || buffers[bufIdx].buffer == nullptr) &&
             r.sizeDwords != 0 && r.sizeDwords % 4 == 0 && r.offsetVec4 + r.sizeDwords / 4 <= k.constlen) {
             ranges.push_back(Range{r.offsetVec4, r.sizeDwords / 4, 0, std::vector<uint32_t>(r.sizeDwords, 0u)});

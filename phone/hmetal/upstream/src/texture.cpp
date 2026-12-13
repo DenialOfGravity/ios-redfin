@@ -621,7 +621,14 @@ std::atomic<uint64_t> gXrReuse[6];
 }
 
 int Texture::xrReuseMode() {
-    static const int m = [] { const char* e = getenv("HM_XR_REUSE"); return e != nullptr && e[0] != 0 ? atoi(e) : 0; }();
+    static const int m = [] {
+        const char* e = getenv("HM_XR_REUSE");
+#ifdef __APPLE__
+        return e != nullptr && e[0] != 0 ? atoi(e) : 1;
+#else
+        return e != nullptr && e[0] != 0 ? atoi(e) : 0;
+#endif
+    }();
     return m;
 }
 

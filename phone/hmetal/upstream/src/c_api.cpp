@@ -735,7 +735,11 @@ bool plugFast() {
     int v = plugFastSet.load(std::memory_order_relaxed);
     if (v < 0) {
         const char* e = getenv("HM_PLUG_FAST");
+#ifdef __APPLE__
+        v = e == nullptr || e[0] == '\0' || e[0] != '0';
+#else
         v = e != nullptr && e[0] == '1';
+#endif
         plugFastSet.store(v, std::memory_order_relaxed);
     }
     return v != 0;
