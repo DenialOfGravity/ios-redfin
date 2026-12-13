@@ -1,0 +1,22 @@
+# GPU-38: GPU stack factorisation, HakiosMetalCA.orig.m commit, and deep dead-code retirement
+
+| | |
+|---|---|
+| State | todo |
+| Owner | unassigned |
+| Branch | `task/GPU-38` (worktree `~/wt/GPU-38`) |
+| Priority | tier 1 of 4 |
+| Value / complexity | 5/5 (replaces 7,500-line Python-embedded ObjC `plugin.py` patcher with compiler-checked `.m`/`.h` modules, retires dead v1 `SweetMetal` & ~6,500 lines of rejected GPU experiments/legacy Mesa/A618-A640 code, and splits `render.cpp`/`compiler.cpp`/`c_api.cpp`/`texture.cpp`/`a6xx.hpp`/`air_to_nir.c`/`sweet_gpu.c` monoliths) / 4/5 |
+| Phone use | medium (`mosaic.sh` 16/16 + 8/8 UBWC, `HM_UBWC_DISPLAY=0` visual checks, verified RAM-boot + 10-min smoke for kernel v1 retirement & `sweet_gpu.c` split) |
+| Owner needed | no (owner approved committing `HakiosMetalCA.orig.m` and retiring dead v1 `SweetMetal` on 2026-12-13) |
+| Depends on | `GPU-37`, `GPU-39` Part 1 (scheduler quick win) |
+| Related | `GPU-36`, `GPU-37`, `GPU-39` |
+| Learnings | `gpu`, `hmetal`, `gmem`, `metal`, `cull`, `fpsbench`, `iosurface` |
+| Visual check | yes — `HM_UBWC_DISPLAY=0` sanity shots on Home and Control Center (verified first by `mosaic.sh`) |
+| Kernel changes | yes — retire dead v1 `SweetMetal` (`sweetmtl=1`) from `SweetAccelerator.cpp` / `sweet_gpu.c`, prune dead A618/A640 `#if A6_GPU_ID` branches, and split `sweet_gpu.c` cleanly |
+
+## Goal
+
+Factorise the monolithic GPU codebase (`plugin.py`, `render.cpp`, `compiler.cpp`, `c_api.cpp`, `texture.cpp`, `a6xx.hpp`, `air_to_nir.c`, `sweet_gpu.c`), commit `HakiosMetalCA.orig.m` directly into git, retire dead v1 `SweetMetal` (`sweetmtl=1`, preserving `sweetmtl=2` / `SweetMetal2` Turnip fallback), and delete remaining rejected GPU experiments with zero functional or performance regression.
+
+## Checkpoints
