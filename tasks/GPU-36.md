@@ -101,3 +101,4 @@ Eliminate the active historical regressions and bloat in three clean, verifiable
 
 - 2026-12-13 (created from full read-only historical GPU audit of `GPU-01`–`GPU-35`).
 - 2026-12-13 21:22 GPU-36/rorya [rtr-0062 (FEDA2604)]: starting Part A (userspace P0 hot-path fixes). Learnings read: gpu (L31-L33), hmetal (L7-L9), gmem (L3-L5), metal (L3-L5), cull (L1), fpsbench (L1-L3), iosurface (L3-L5). Registered GPU-36 & GPU-37 briefs and created worktree ~/wt/GPU-36.
+- 2026-12-13 21:51 GPU-36/rorya [rtr-0062 (FEDA2604)]: Part A verified (edd4b7ea7d): 447/447 a620 Mesa + 18/18 transport + 227/227 e2e (fixed pre-existing systemd 0002 umask stage-cache rejection via fchmod 0644); mosaic.sh 16/16 t256+lin & 8/8 ubwc exact match; HM_PROF=1 finishHandlers 607 -> 247 us/buf (-59% even with HM_TRACE=1), submit 321 -> 289 us/buf, deferVsTex 0 calls. Next: Part B (promote defaults, prune dead experiments, clean env/hm-env.default).
