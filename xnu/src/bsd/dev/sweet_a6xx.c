@@ -1380,6 +1380,13 @@ uint32_t a6_submit_ibs_async_wait(struct a6_gpu *g, const uint64_t *iova, const 
 	return ++g->fence;
 }
 
+bool a6_rb_has_room(struct a6_gpu *g, uint32_t nibs)
+{
+	uint32_t need = 4u * nibs + 40u;
+	uint32_t r = rd32(GREG(CP_RB_RPTR)), used = (g->wptr + A6_RING_DW - r) % A6_RING_DW;
+	return used + need < A6_RING_DW;
+}
+
 uint32_t a6_submit_ib_async(struct a6_gpu *g, uint64_t iova, uint32_t dwords, unsigned timeout_ms)
 {
 	return a6_submit_ibs_async(g, &iova, &dwords, 1, timeout_ms);
@@ -1466,6 +1473,13 @@ static void map_gpu_low(struct a6_gpu *g)
 
 static uint64_t pt_alloc(struct a6_gpu *g)
 {
+	if (g->pt_free_head != 0) {
+		uint64_t pa = g->pt_free_head, next = 0;
+		a6_read(pa, &next, 8);
+		g->pt_free_head = next;
+		zero_pa(pa, 0x1000);
+		return pa;
+	}
 	const uint32_t arena = (uint32_t)((A6_OFF_SQE - A6_OFF_PT_ARENA) / 0x1000);
 	uint64_t pa = g->pt_next < arena ? a6_pool_pa(g, A6_OFF_PT_ARENA + 0x1000ull * g->pt_next) :
 	    a6_pt_extra(g->pt_next - arena);
@@ -1574,8 +1588,32 @@ void a6_unmap(struct a6_gpu *g, uint64_t iova, uint64_t size)
 		uint64_t next = (va | 0x1fffffull) + 1;
 		if (next > end)
 			next = end;
-		if (l3)
-			a6_write(l3 + 8 * ((va >> 12) & 0x1ff), zeros, (size_t)((next - va) >> 12) * 8);
+		if (l3) {
+			uint64_t cnt = (next - va) >> 12;
+			a6_write(l3 + 8 * ((va >> 12) & 0x1ff), zeros, (size_t)cnt * 8);
+			/* GPU-36: reclaim empty L3 page tables (va >= 1 GB) so pt_next never exhausts and 2 MB blocks can reuse the slot.
+			 * Caller runs CB_TLBIVA (non-leaf+leaf) + TLBSYNC under sweet_gpu_lock before any pt_alloc can reuse l3. */
+			if (va >= 0x40000000ull) {
+				bool empty = (cnt == 512);
+				if (!empty) {
+					static uint64_t chk[512];
+					a6_read(l3, chk, sizeof(chk));
+					empty = true;
+					for (unsigned j = 0; j < 512; j++) {
+						if (chk[j] & 1) {
+							empty = false;
+							break;
+						}
+					}
+				}
+				if (empty) {
+					wr64(l2 + 8 * ((va >> 21) & 0x1ff), 0);
+					a6_write(l3, &g->pt_free_head, 8);
+					g->pt_free_head = l3;
+					g->pt_reclaimed++;
+				}
+			}
+		}
 		else if (l2 && (e & 3) == 1 && va >= 0x40000000ull) {
 			/* 1316: a 2 MB block (a6_map_pages_big; never below 1 GB, the boot-time pool/FB blocks) */
 			wr64(l2 + 8 * ((va >> 21) & 0x1ff), 0);
@@ -1770,7 +1808,7 @@ static int gpu_cp_init(struct a6_gpu *g, bool resume)
 		{ 0x001f, (1u << 30) | 0x1fffff },	/* RBBM_INTERFACE_HANG_INT_CNTL */
 #endif
 #if A6_GPU_ID == 618 || A6_GPU_ID == 620
-		{ 0x0e19, 1 },				/* UCHE_CLIENT_PF (kgsl) */
+		{ 0x0e19, 4 },				/* UCHE_CLIENT_PF (GPU-36: match Mesa/HakiosMetal=4) */
 #else
 		{ 0x0e19, (1u << 7) | 1 },		/* UCHE_CLIENT_PF */
 #endif
