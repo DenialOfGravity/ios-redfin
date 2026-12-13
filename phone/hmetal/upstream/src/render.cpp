@@ -713,9 +713,8 @@ bool placeCopies(std::vector<PushedRange>* ranges, uint32_t* at, const Stage& st
 
 struct StageTextures {
     uint32_t numTex = 0, numSamp = 0;
-    uint32_t texWords[kMaxTextureSlots][16] = {};
-    uint32_t sampWords[kMaxTextureSlots][4] = {};
-    std::vector<const Texture*> used;
+    uint32_t texWords[kMaxTextureSlots][16];
+    uint32_t sampWords[kMaxTextureSlots][4];
 };
 
 const char* elementOf(uint8_t e) { return e == kElemFloat ? "float" : e == kElemUint ? "uint" : e == kElemInt ? "int" : "?"; }
@@ -767,35 +766,33 @@ Attachment attachmentOf(const RenderPass& p, uint32_t i) {
 
 bool stageTextures(const Stage& fs, const Bindings& b, const RenderPass& pass, StageTextures* out, std::string* why, const GmemPlan* gmem = nullptr) {
     const Kernel& k = fs.k;
-    const std::string name = stageName(fs);
     out->numTex = k.numTextureSlots;
     if (out->numTex == 0) {
         if (fs.numSamplerPrefetch != 0) {
-            return refuse(why, name + " prefetches a texture and loads none: ir3's tables disagree");
+            return refuse(why, std::string(stageName(fs)) + " prefetches a texture and loads none: ir3's tables disagree");
         }
         return true;
     }
+    auto name = [&fs]() { return std::string(stageName(fs)); };
     for (uint32_t t = 0; t < out->numTex; t++) {
         const KernelTexture& kt = k.textures[t];
-        if (kt.kind != kTexSampled) continue;
+        if (kt.kind != kTexSampled) {
+            memset(out->texWords[t], 0, 64);
+            continue;
+        }
         if (kt.fbTarget != 0) {
             // a framebuffer fetch's slot (compiler.cpp: lowerFbRead): the attachment it reads, at the level the pass draws
             const Attachment a = attachmentOf(pass, kt.fbTarget - 1u);
             if (a.texture == nullptr) {
-                return refuse(why, name + " reads [[color(" + n(kt.fbTarget - 1u) + ")]] through framebuffer fetch and the pass has no colour attachment " +
+                return refuse(why, name() + " reads [[color(" + n(kt.fbTarget - 1u) + ")]] through framebuffer fetch and the pass has no colour attachment " +
                                        n(kt.fbTarget - 1u));
             }
             if (a.slice != 0) {
-                return refuse(why, name + " reads [[color(" + n(kt.fbTarget - 1u) + ")]] through framebuffer fetch from slice " + n(a.slice) +
+                return refuse(why, name() + " reads [[color(" + n(kt.fbTarget - 1u) + ")]] through framebuffer fetch from slice " + n(a.slice) +
                                        ": a fetch from a layer, face or plane past the first is not served");
             }
             TexConst d = a.texture->levelDescriptor(a.level);
             if (gmem != nullptr) {
-                // In a tile the attachment is its bin in GMEM, which the fetch reads where the draws before it in the
-                // tile left it (tu_emit_input_attachments' patch for GMEM): GMEM's layout, the bin's width a row, the bin
-                // at GMEM's base (0 on this chip: the kernel's GMEM_BASE, as Linux answers for the A650 family) plus the
-                // attachment's place; the TP takes the tile's corner off the coordinates (SP_TP_WINDOW_OFFSET). No
-                // swap: GMEM holds the components in the RB's order, and the store puts the swap back.
                 d.dword[0] &= ~(A6XX_TEX_CONST_0_TILE_MODE__MASK | A6XX_TEX_CONST_0_SWAP__MASK);
                 d.dword[0] |= A6XX_TEX_CONST_0_TILE_MODE(TILE6_2);
                 d.dword[2] = A6XX_TEX_CONST_2_TYPE(A6XX_TEX_2D) | A6XX_TEX_CONST_2_PITCH(gmem->binW * a.texture->info().bytesPerPixel);
@@ -812,81 +809,69 @@ bool stageTextures(const Stage& fs, const Bindings& b, const RenderPass& pass, S
                 const Texture* tex = b.textures[t];
                 TexConst d = tex->sampledDescriptor();
                 memcpy(out->texWords[t], d.dword, sizeof d.dword);
-                out->used.push_back(tex);
                 continue;
             }
             const uint32_t bi = kt.lutBuffer - 1u;
             if (bi >= b.buffers.size() || b.buffers[bi].buffer == nullptr) {
-                return refuse(why, name + ": no buffer bound at index " + n(bi) + " (a 131072-byte LUT buffer it reads)");
+                return refuse(why, name() + ": no buffer bound at index " + n(bi) + " (a 131072-byte LUT buffer it reads)");
             }
             const Binding& x = b.buffers[bi];
             const uint64_t iova = x.buffer->gpuAddress() + x.offset;
             if (x.offset > x.buffer->length() || x.buffer->length() - x.offset < 131072u || iova % 64u != 0u) {
-                return refuse(why, name + ": buffer " + n(bi) + " bound as 131072-byte LUT texture must hold >= 131072 bytes at a 64-byte-aligned offset");
+                return refuse(why, name() + ": buffer " + n(bi) + " bound as 131072-byte LUT texture must hold >= 131072 bytes at a 64-byte-aligned offset");
             }
             TexConst d = a6xx::texture2d(iova, 256, 256, 512, 1, FMT6_16_UINT, WZYX, false, false);
             memcpy(out->texWords[t], d.dword, sizeof d.dword);
             continue;
         }
         if (t >= b.textures.size() || b.textures[t] == nullptr) {
-            return refuse(why, name + ": no texture bound at index " + n(t));
+            return refuse(why, name() + ": no texture bound at index " + n(t));
         }
         const Texture* tex = b.textures[t];
         if (kt.isNull || ((b.nullMask >> t) & 1) != 0) {
-            // The null texture's slot, bound by the draw (CommandQueue::nullTexture), and sampled in whatever dimension
-            // and class the shader asked for it in -- fixed_frag_lph_cph asks as 2D and as 3D through the one slot, and
-            // the table has no 17th for a second descriptor. One 2D 1x1 descriptor serves both: on the phone a 3D sample
-            // through it reads its one texel as the 2D sample does (probe 9s), so whatever is in that texel is what both read.
             TexConst d = tex->sampledDescriptor();
             memcpy(out->texWords[t], d.dword, sizeof d.dword);
-            out->used.push_back(tex);
             continue;
         }
         if (!tex->isShaped(kt)) {
-            return refuse(why, name + " samples texture " + n(t) + " as " +
+            return refuse(why, name() + " samples texture " + n(t) + " as " +
                                    (kt.dim == kTexDim1D ? "1D" : kt.dim == kTexDim2D ? "2D" : kt.dim == kTexDim3D ? "3D" : kt.dim == kTexDimCube ? "a cube" : kt.dim == kTexDimMS ? "2D multisample" : "another kind") +
                                    (kt.isArray ? " array" : "") + " and texture " + n(t) + " is of type " + n(uint32_t(tex->type())) +
                                    ": 1D, 2D, 2D array, 2D multisample, cube and 3D, each as itself, are served in a draw");
         }
         if (kt.element != tex->info().element) {
-            return refuse(why, "texture " + n(t) + " is " + tex->info().name + " (" + elementOf(tex->info().element) + "); " + name + " reads it as texture2d<" +
+            return refuse(why, "texture " + n(t) + " is " + tex->info().name + " (" + elementOf(tex->info().element) + "); " + name() + " reads it as texture2d<" +
                                    elementOf(kt.element) + ">");
         }
-        // (upstream 22e6af71) a texture made without shader-read usage is sampled all the same, as Apple's driver
-        // samples it -- Metal's validation layer alone holds a draw to the usage: PosterBoard's downsample_4_frag_lph
-        // samples a target it made as a render target only, and the draw was refused; a colour texture's layout here
-        // is the same whatever its usage
         TexConst d = tex->sampledDescriptor();
         memcpy(out->texWords[t], d.dword, sizeof d.dword);
-        out->used.push_back(tex);
     }
     out->numSamp = 1;
-    for (uint32_t m = 0; m < kMaxTextureSlots; m++) {
-        if ((k.samplerMask >> m) & 1) out->numSamp = m + 1;
+    if (k.samplerMask != 0) {
+        for (uint32_t m = 0; m < kMaxTextureSlots; m++) {
+            if ((k.samplerMask >> m) & 1) out->numSamp = m + 1;
+        }
     }
     for (uint32_t m = 0; m < out->numSamp; m++) {
-        if (((k.samplerMask >> m) & 1) == 0) continue;
-        if (m >= b.samplers.size() || b.samplers[m] == nullptr) {
-            // nothing bound: Metal leaves a sample through it undefined, and an uber shader declares samplers a draw does
-            // not reach. All-zero words are a valid sampler (nearest, repeat), so what such a slot reads is defined here.
+        if (((k.samplerMask >> m) & 1) == 0 || m >= b.samplers.size() || b.samplers[m] == nullptr) {
             memset(out->sampWords[m], 0, 16);
             continue;
         }
         memcpy(out->sampWords[m], b.samplers[m]->words, 16);
     }
     if (fs.numSamplerPrefetch > kMaxSamplerPrefetch) {
-        return refuse(why, name + " has " + n(fs.numSamplerPrefetch) + " texture prefetches: ir3 makes at most " + n(kMaxSamplerPrefetch));
+        return refuse(why, name() + " has " + n(fs.numSamplerPrefetch) + " texture prefetches: ir3 makes at most " + n(kMaxSamplerPrefetch));
     }
     for (uint32_t i = 0; i < fs.numSamplerPrefetch; i++) {
         const SamplerPrefetch& pf = fs.prefetch[i];
         if (pf.bindless != 0) {
-            return refuse(why, name + "'s prefetch " + n(i) + " is bindless: the textures here are SB6_FS_TEX tables");
+            return refuse(why, name() + "'s prefetch " + n(i) + " is bindless: the textures here are SB6_FS_TEX tables");
         }
         if (pf.cmd != TEX_PREFETCH_SAM) {
-            return refuse(why, name + "'s prefetch " + n(i) + " is not a plain sample (TEX_PREFETCH_SAM): no other prefetch is written here");
+            return refuse(why, name() + "'s prefetch " + n(i) + " is not a plain sample (TEX_PREFETCH_SAM): no other prefetch is written here");
         }
         if (pf.texId >= out->numTex || k.textures[pf.texId].kind != kTexSampled || ((k.samplerMask >> pf.sampId) & 1) == 0) {
-            return refuse(why, name + "'s prefetch " + n(i) + " samples texture " + n(pf.texId) + " with sampler " + n(pf.sampId) +
+            return refuse(why, name() + "'s prefetch " + n(i) + " samples texture " + n(pf.texId) + " with sampler " + n(pf.sampId) +
                                    ": not a texture and a sampler the FS declares");
         }
     }
@@ -947,11 +932,11 @@ static_assert(kMaxGfxIbos >= kMaxVertexBuffers, "the table holds an IBO per Meta
 struct GfxIbos {
     uint32_t count = 0;
     uint64_t holeMask = 0;
-    uint32_t words[kMaxGfxIbos][16] = {};
-    std::vector<const Buffer*> used;
+    uint32_t words[kMaxGfxIbos][16];
 };
 
 bool gfxIbos(const Stage& vs, const Bindings& vsb, const Stage& fs, const Bindings& fsb, uint32_t fsBase, GfxIbos* out, std::string* why) {
+    if (vs.k.numIbos == 0 && fs.k.numIbos == 0) return true;
     const Binding* chosen[kMaxGfxIbos] = {};
     bool filled[kMaxGfxIbos] = {};
     for (const auto& [s, b] : {std::pair<const Stage*, const Bindings*>{&vs, &vsb}, {&fs, &fsb}}) {
@@ -985,7 +970,6 @@ bool gfxIbos(const Stage& vs, const Bindings& vsb, const Stage& fs, const Bindin
                 }
                 TexConst d = bufferIbo(x.buffer->gpuAddress() + x.offset, uint32_t(elements));
                 memcpy(out->words[tableSlot], d.dword, sizeof d.dword);
-                out->used.push_back(x.buffer);
             }
             out->count = std::max(out->count, tableSlot + 1);
         }
@@ -1018,12 +1002,14 @@ bool gfxIbos(const Stage& vs, const Bindings& vsb, const Stage& fs, const Bindin
                 memcpy(out->words[tableSlot], d.dword, sizeof d.dword);
                 filled[tableSlot] = true;
                 out->holeMask &= ~(1ull << tableSlot);
-                out->used.push_back(tex->buffer().get());
             } else if (!filled[tableSlot]) {
                 out->holeMask |= (1ull << tableSlot);
             }
             out->count = std::max(out->count, tableSlot + 1);
         }
+    }
+    for (uint32_t i = 0; i < out->count; i++) {
+        if (!filled[i]) memset(out->words[i], 0, 64);
     }
     return true;
 }
@@ -1789,14 +1775,6 @@ bool encodeDraw(pm4::Stream& stream, const Program& program, const RenderPass& p
                     fsTex.numSamp = e.numSamp;
                     if (e.numTex != 0) memcpy(fsTex.texWords, e.texWords, 64ull * e.numTex);
                     if (e.numSamp != 0) memcpy(fsTex.sampWords, e.sampWords, 16ull * e.numSamp);
-                    for (uint32_t t = 0; t < fs.k.numTextureSlots; t++) {
-                        const KernelTexture& kt = fs.k.textures[t];
-                        if (kt.kind == kTexSampled && kt.fbTarget == 0 &&
-                            (kt.lutBuffer == 0 || ((fsBindings.nullMask >> t) & 1) != 0) &&
-                            t < fsBindings.textures.size() && fsBindings.textures[t] != nullptr) {
-                            fsTex.used.push_back(fsBindings.textures[t]);
-                        }
-                    }
                     fsTexCached = true;
                     break;
                 }
@@ -1973,13 +1951,15 @@ bool encodeDraw(pm4::Stream& stream, const Program& program, const RenderPass& p
                                   : lsc;
     // --- the link: ir3_link_shaders over the two stages' tables (src/link.cpp), recomputed here so that a hand-built
     // Program needs none and the one linkProgram stored cannot disagree with the registers
-    Linkage linkHere{};
-    const Linkage* linkOf = &linkHere;
+    Linkage linkHere;
+    const Linkage* linkOf = nullptr;
     if (memo != nullptr) {
         if (!memo->linked) return refuse(why, memo->why);
         linkOf = &memo->link;
-    } else if (!render::link(vs, fs, &linkHere, why)) {
-        return false;
+    } else {
+        linkHere = Linkage{};
+        if (!render::link(vs, fs, &linkHere, why)) return false;
+        linkOf = &linkHere;
     }
     const Linkage& link = *linkOf;
     if (link.cnt == 0 || link.cnt > kMaxStageOutputs || link.positionLoc == kLocNone || link.maxLoc == 0) {
@@ -4874,14 +4854,27 @@ PassCullNote cullNote(const Program& program, const RenderPass& pass, const Draw
         }
     }
     if (program.fs.fbRead != 0 && n.reads == 0) n.reads |= 1u;
-    for (const Bindings* b : {&vs, &fs}) {
-        for (const Texture* t : b->textures) {
-            for (uint32_t i = 0; t != nullptr && i < kMaxColorOutputs; i++) {
-                const render::Attachment at = render::attachmentOf(pass, i);
-                if (at.texture != nullptr && t->buffer() == at.texture->buffer()) {
-                    n.fetch = true;
-                    n.reads |= uint8_t(1u << i);
-                    n.readsFull |= uint8_t(1u << i);
+    const Buffer* attBufs[kMaxColorOutputs];
+    uint32_t nAtt = 0;
+    uint8_t attIdx[kMaxColorOutputs];
+    if (pass.color0 != nullptr) { attBufs[nAtt] = pass.color0->buffer().get(); attIdx[nAtt++] = 0; }
+    for (uint32_t i = 0; i < kMaxColorOutputs - 1; i++) {
+        if (pass.more[i].texture != nullptr) {
+            attBufs[nAtt] = pass.more[i].texture->buffer().get();
+            attIdx[nAtt++] = uint8_t(i + 1);
+        }
+    }
+    if (nAtt != 0) {
+        for (const Bindings* b : {&vs, &fs}) {
+            for (const Texture* t : b->textures) {
+                if (t == nullptr) continue;
+                const Buffer* tb = t->buffer().get();
+                for (uint32_t j = 0; j < nAtt; j++) {
+                    if (tb == attBufs[j]) {
+                        n.fetch = true;
+                        n.reads |= uint8_t(1u << attIdx[j]);
+                        n.readsFull |= uint8_t(1u << attIdx[j]);
+                    }
                 }
             }
         }
@@ -6012,9 +6005,9 @@ bool CommandBuffer::draw(const Program& program, const RenderPass& passGiven, co
         }
         stream_.truncate(open_->df.start);
         open_->regs.rollback();   // (ws-hm-int13: was a copy of the table saved as the draw was armed)
-        open_->staticKey = open_->df.staticKey;
-        open_->cache = open_->df.cache;   // (ws-hm-drawcpu)
-        open_->groups = open_->df.groups;   // (redfin hm-perf) HM_GROUP_SKIP
+        open_->staticKey.clear();
+        open_->cache = render::DrawCache{};   // (GPU-31) invalidate on rare deadfill take-back instead of copying 1.2KB every draw
+        open_->groups.known = 0;
         open_->lastFetched = open_->df.lastFetched;
         open_->draws--;
         counts_.draws--;
@@ -6054,16 +6047,6 @@ bool CommandBuffer::draw(const Program& program, const RenderPass& passGiven, co
     if (gmem && (options.gmemBinning || gmemBinning_) && queue_.binningOk() && options.gmemBinningStage < 3) encodeOptions.visCullUse = true;
     // (ws-hm-drawcpu) HM_DRAW_SKIP: in a sysmem pass going on with the same program (staticKey), what the last draw left
     // loaded; in any other pass, or HM_DRAW_SKIP=table there, the whole table as before
-    render::DrawCache nextCache;
-    render::DrawCache* cache = nullptr;
-    if ((skip & (render::kSkipProgram | render::kSkipTextures)) && !gmem && !dual && options.dedupRegs) {
-        if (joins && staticSame && !open_->gmem && !open_->dual) nextCache = open_->cache;
-        if (!(skip & render::kSkipProgram)) nextCache.vsProgram = nextCache.fsProgram = 0;
-        if (!(skip & render::kSkipTextures)) nextCache.fsTexKnown = false;
-        cache = &nextCache;
-    }
-    // (redfin hm-perf) HM_GROUP_SKIP: in a sysmem pass going on from a draw whose deduplication forgot nothing (staticKey),
-    // the keys of the register groups that draw wrote; a draw of a new pass starts with none
     const uint32_t scTlReg = a6xx::regGrasScScreenScissor(a6xx::REG_A6XX_GRAS_SC_SCREEN_SCISSOR_TL, 0);
     const uint32_t scBrReg = scTlReg + 1;
     const uint32_t mlDceMask = clearDceMode() != 0 && !gmem && !dual && cullPassOk(pass) ? (render::memlessAttachments(pass) & ~1u) : 0;
@@ -6073,12 +6056,42 @@ bool CommandBuffer::draw(const Program& program, const RenderPass& passGiven, co
         open_->regs.forget(scTlReg);
         open_->regs.forget(scBrReg);
     }
-    render::GroupKeys nextGroups;
+    // (GPU-31) On joins into an open sysmem pass, update open_->cache & open_->groups in place (avoids ~2KB memset+memcpy/draw)
+    const bool inPlace = joins && !gmem && !dual && !open_->gmem && !open_->dual && options.dedupRegs;
+    static thread_local render::DrawCache freshCache;
+    render::DrawCache* cache = nullptr;
+    if ((skip & (render::kSkipProgram | render::kSkipTextures)) && !gmem && !dual && options.dedupRegs) {
+        if (inPlace) {
+            if (!staticSame) {
+                open_->cache.valid = false;
+                open_->cache.vsProgram = open_->cache.fsProgram = 0;
+                open_->cache.fsTexKnown = false;
+                open_->cache.progLoader = open_->cache.texLoader = -1;
+                open_->cache.skippedProg = open_->cache.skippedTex = false;
+            }
+            cache = &open_->cache;
+        } else {
+            freshCache.valid = false;
+            freshCache.vsProgram = freshCache.fsProgram = 0;
+            freshCache.fsTexKnown = false;
+            freshCache.progLoader = freshCache.texLoader = -1;
+            freshCache.skippedProg = freshCache.skippedTex = false;
+            cache = &freshCache;
+        }
+        if (!(skip & render::kSkipProgram)) cache->vsProgram = cache->fsProgram = 0;
+        if (!(skip & render::kSkipTextures)) cache->fsTexKnown = false;
+    }
+    static thread_local render::GroupKeys freshGroups;
     render::GroupKeys* groups = nullptr;
     if (render::groupSkipOn() && !gmem && !dual && options.dedupRegs) {
-        if (joins && !open_->gmem && !open_->dual && open_->options.dedupRegs && !open_->staticKey.empty()) nextGroups = open_->groups;
-        if (isMlOnly) nextGroups.known &= ~render::GroupKeys::kViewport;
-        groups = &nextGroups;
+        if (inPlace) {
+            if (!open_->options.dedupRegs || open_->staticKey.empty()) open_->groups.known = 0;
+            groups = &open_->groups;
+        } else {
+            freshGroups.known = 0;
+            groups = &freshGroups;
+        }
+        if (isMlOnly) groups->known &= ~render::GroupKeys::kViewport;
     }
     struct TakeCtx {
         CommandBuffer* cb;
@@ -6126,6 +6139,10 @@ bool CommandBuffer::draw(const Program& program, const RenderPass& passGiven, co
         if (direct) {
             open_->regs.rollback();
             stream_.truncate(directStart);
+        }
+        if (inPlace) {
+            open_->cache.valid = false;
+            open_->groups.known = 0;
         }
         gmemClears_ = 0;
         if (!joins) rollbackNewPass();
@@ -6344,28 +6361,31 @@ bool CommandBuffer::draw(const Program& program, const RenderPass& passGiven, co
         open_->dfPx = df2Px;
         open_->df.start = cullStart;
         if (!direct) open_->regs.mark();   // (ws-hm-int13: was open_->df.regs = open_->regs, the whole table copied every draw; HM_DRAW_DIRECT: marked before its writes)
-        open_->df.staticKey = open_->staticKey;
-        open_->df.cache = open_->cache;   // (ws-hm-drawcpu)
-        open_->df.groups = open_->groups;   // (redfin hm-perf) HM_GROUP_SKIP
         open_->df.lastFetched = open_->lastFetched;
     }
     if (direct) {
         if (!dfArm) open_->regs.unmark();
         open_->staticKey = directDedup.forgot ? StaticKey() : staticKey;
-        open_->cache = (cache != nullptr && !directDedup.forgot) ? nextCache : render::DrawCache{};
-        if (groups != nullptr && !directDedup.forgot) open_->groups = nextGroups;
-        else open_->groups.known = 0;
+        if (cache == nullptr || directDedup.forgot) open_->cache.valid = false;
+        if (groups == nullptr || directDedup.forgot) open_->groups.known = 0;
     } else if (options.dedupRegs && open_->options.dedupRegs) {
         bool forgot = appendDeduped(into, body, open_->gmem ? open_->bodyRegs : open_->regs);
         if (open_->dual) forgot = appendDeduped(open_->sysStream, bodySys, open_->regs) || forgot;
         open_->staticKey = forgot ? StaticKey() : staticKey;
-        open_->cache = (cache != nullptr && !forgot) ? nextCache : render::DrawCache{};   // (ws-hm-drawcpu)
-        if (groups != nullptr && !forgot && !open_->gmem && !open_->dual) open_->groups = nextGroups;   // (redfin hm-perf)
-        else open_->groups.known = 0;
+        if (cache != nullptr && !forgot) {
+            if (!inPlace) open_->cache = freshCache;
+        } else {
+            open_->cache.valid = false;
+        }
+        if (groups != nullptr && !forgot && !open_->gmem && !open_->dual) {
+            if (!inPlace) open_->groups = freshGroups;
+        } else {
+            open_->groups.known = 0;
+        }
     } else {
         appendStream(into, body);
         if (open_->dual) appendStream(open_->sysStream, bodySys);
-        open_->cache = render::DrawCache{};   // (ws-hm-drawcpu)
+        open_->cache.valid = false;
         open_->groups.known = 0;
     }
     if ((open_->cullOk || open_->dceOk) && &into == &stream_) {
@@ -6393,11 +6413,11 @@ bool CommandBuffer::draw(const Program& program, const RenderPass& passGiven, co
         const bool noted = (open_->cullOk || open_->dceOk) && &into == &stream_ && !open_->cull.empty() && open_->cull.back().start == cullStart;
         const int32_t me = noted ? int32_t(open_->cull.size() - 1) : -1;
         if (noted) {
-            open_->cull.back().progLoader = nextCache.skippedProg ? nextCache.progLoader : -1;
-            open_->cull.back().texLoader = nextCache.skippedTex ? nextCache.texLoader : -1;
+            open_->cull.back().progLoader = cache->skippedProg ? cache->progLoader : -1;
+            open_->cull.back().texLoader = cache->skippedTex ? cache->texLoader : -1;
         }
-        if (!nextCache.skippedProg) open_->cache.progLoader = me;
-        if (!nextCache.skippedTex) open_->cache.texLoader = me;
+        if (!cache->skippedProg) open_->cache.progLoader = me;
+        if (!cache->skippedTex) open_->cache.texLoader = me;
     }
     if (timed) drawStamp(uint32_t(2 * (drawsProfiled_.size() - 1) + 1));
     if (traceTs) traceStamp(uint32_t(traceDraws_.size() - 1));   // (redfin hm-trace)
