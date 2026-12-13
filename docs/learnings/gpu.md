@@ -143,3 +143,7 @@ Evidence: GPU-36 rtr-0063/0064 early panic vs rtr-0065 pool wc=1 verified
 ### L35 · 2026-12-13 22:35 · GPU-36/rorya · rtr-0065 (A42A18BD) · observed
 kern.sweet_defer_pbind=1 (thread_bind_cluster_type(th, 'P', false) in sweet_ui_thread_named) pins hakios.metal.defer strictly to P-cluster (CPU6/7), cutting A55 E-core spill from 16.2% to 0.0% (1561.9ms/1561.9ms on CPU6/7 in 8s CC trace).
 Evidence: GPU-36 rtr-0065 trace logs/traces/gpu36-pbind-1213-222008
+
+### L36 · 2026-12-13 23:37 · GPU-37/rorya · rtr-0065 (A42A18BD) · observed
+HM_FS_MIN_REGS=downsample_8:24,downsample_4:24 raises SP_FS_CTRL_REG0.FULLREGFOOTPRINT to 24 on Adreno 620 TP-L1-thrashing blur downsamples (bit-exact, zero shader change), hitting a U-curve optimum at 24 regs (CC 6s trace GPU mean 5.07->4.86ms, perf 5.26->4.89ms; 32/40 regress).
+Evidence: GPU-37 6-point sweep + HM_PERF paired trace + 16/16+8/8 mosaic
