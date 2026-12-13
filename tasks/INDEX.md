@@ -3,11 +3,10 @@
 Generated from the task files by `pa tasks` tooling (track.py index) on every state change: do not edit it.
 The task file is the truth. Live view with activity and STALE flags: `pa tasks` (`--all` for done ones).
 
-## doing (2)
+## doing (1)
 
 | Task | Title | Owner | Priority | Value / complexity | Phone | Owner needed | Depends on |
 |---|---|---|---|---|---|---|---|
-| [GPU-35](GPU-35.md) | Control Center >=80 fps and Settings open/open2 GPU optimization | local | tier 2 of 4 | 5/5 (push Control Center active-motion FPS from ~70 fps toward >=80 fps and cut Settings `open`/`open2` GPU overrun from 12.9-16.9 ms toward the 11.1 ms 90 Hz budget) / 4/5 | heavy (`HM_TRACE=2` per-draw GPU timing, shader ir3 inspection, `mosaic.sh`, `HM_UBWC_DISPLAY=0` visual checks, interleaved `ABBA` `fpsbench`) | no | GPU-34 (`3733e5b0`) |
 | [SYS-07](SYS-07.md) | Research & design: Hardware-backed AppleKeyStore (SEP replacement) via QSEE / Titan M | SYS-07/gemini | tier 4 of 4 | 3/5 (real hardware-sealed Keychain / Data Protection keys instead of stub keystore) / 5/5 | none for Phase 1 (research & security design); heavy for Phase 2 (QSEE/Titan M integration + boot/lock tests) | yes (sign-off on any key-wrapping / data-protection migration before touching persisted keychain data) | KMV-02 (kernel QSEECOM path makes QSEE Keymaster/Gatekeeper access much cleaner; helpful, not required for Phase 1) |
 
 ## blocked (1)
@@ -40,7 +39,7 @@ The task file is the truth. Live view with activity and STALE flags: `pa tasks` 
 | [NET-06](NET-06.md) | Research & design: native Bluetooth host transport (Skywalk and stock BlueTool) | NET-06/pi | tier 4 of 4 | 2/5 (eliminates the last 2 Bluetooth userland plist overrides: custom bluetool stub and BT_HCI_TRANSPORT env var) / 4/5 | none for Phase 1 (desk research); light for Phase 2 if Go | no | NET-04 (validate current kernel BT bridge first) |
 | [GPU-29](GPU-29.md) | Independent analyses of the GPU-28 stutter data (read-only, no phone) | unassigned (several agents, each adds its own analysis below) | - | ?/5 / 3/5 | **none** | no | GPU-28 (the data) |
 
-## done (126)
+## done (127)
 
 | Task | Title | Owner | Priority | Value / complexity | Phone | Owner needed | Depends on |
 |---|---|---|---|---|---|---|---|
@@ -83,6 +82,7 @@ The task file is the truth. Live view with activity and STALE flags: `pa tasks` 
 | [GPU-30](GPU-30.md) | UI stutter follow-up: offscreen UBWC blur targets, async CA specialisation, launch/thermal CPU caps, and replay-bench fixes | GPU-30/gemini-neon | tier 2 of 4 | 4/5 (targets both `2-vsync` blur-composition micro-stutter and `150-1,465 ms` shader/launch/thermal stalls identified in GPU-28/GPU-29, while ruling out dead-end GMEM CA tiling) / 3/5 | medium (`mosaic.sh`, `HM_UBWC_LOG=1` + `abshots.sh` visual gate, `3x` interleaved `replay-bench` A/Bs; RAM boot only if Part 4 touches `xnu/src`) | optional (visual glance at Control Center sliders/dock/folders under `backboardd:HM_UBWC_RT=1`, and preference call on `360 pt` vs `375 pt` default canvas if `360 pt` wins clearly) | `GPU-28` (`replay-bench.py` / `frame-causes.py` merged or cherry-picked), `GPU-29` (analysis baseline) |
 | [GPU-33](GPU-33.md) | Cross-encoder sysmem pass planner & clear DCE: non-adjacent pass hoisting, memoryless clear scissoring, and oversized-RT clear bounding | GPU-33/gemini | tier 2 of 4 | 4/5 (collapses 71.9% of Control Center 1125x2436 pass splits and eliminates 0.43-1.9 ms/frame of redundant sysmem clears) / 4/5 | medium (`mosaic.sh`, `HM_UBWC_DISPLAY=0` `abshots.sh` visual gate, `HM_PERF`/`HM_TRACE=2` short CC trace, `replay-bench.py` / `fpsbench` A/Bs) | no (optional final visual glance at Control Center sliders, widgets, and home bar) | nothing (builds on `GPU-30` `HM_UBWC_RT=1` and `GPU-31` `sweettrace` v2) |
 | [GPU-34](GPU-34.md) | Post-GPU-31/32/33 follow-ups: deferEncode/draw CPU hotspots, pages/open2/cc stutter, warm-cache HM_SPEC_ASYNC, and tooling fixes | local | tier 2 of 4 | 4/5 (targets the remaining 4.36 ms/frame defer CPU, `pages`/`open2`/`cc` hitches, safe default-on async pipeline compilation, and three tooling/profiler bugs) / 3/5 (independent parts: Part D quick fixes 1/5, Part C 2/5, Part A 3/5, Part B 3-4/5) | medium (`mosaic.sh`, `HM_PROF=1`/`HM_TRACE=1` short traces, `fpsbench` interleaved A/Bs, cold-cache `HM_SPEC_ASYNC` check) | no | nothing (builds on merged `GPU-31` `6bfc2cdc`, `GPU-32` `a54f707a`, `GPU-33` `ff0c7663`) |
+| [GPU-35](GPU-35.md) | Control Center >=80 fps and Settings open/open2 GPU optimization | local | tier 2 of 4 | 5/5 (push Control Center active-motion FPS from ~70 fps toward >=80 fps and cut Settings `open`/`open2` GPU overrun from 12.9-16.9 ms toward the 11.1 ms 90 Hz budget) / 4/5 | heavy (`HM_TRACE=2` per-draw GPU timing, shader ir3 inspection, `mosaic.sh`, `HM_UBWC_DISPLAY=0` visual checks, interleaved `ABBA` `fpsbench`) | no | GPU-34 (`3733e5b0`) |
 | [HK-04](HK-04.md) | Manifest: [boot] (baseline) and [flashed] (boot slot) as separate sections | HK-04/claude | tier 2 of 4 | 3/5 / 2/5 | light (state diff reads) | no | nothing |
 | [HK-05](HK-05.md) | Multi-agent phone CI/CD pipeline (resource locks, overlays, kernel trains, test runner) | HK-05/antigravity | tier 2 of 4 | 5/5 / 4/5 | light (validation of overlays, train boots, and fast verify after host unit tests pass) | yes (spec review before implementation; `build-apt` / `ccache` install once; final review before merge to `main`) | nothing |
 | [HK-06](HK-06.md) | Full HK-05 multi-agent support in redfin-mcp and sticky kernel-train co-residency | HK-06/antigravity | tier 2 of 4 | 4/5 / 2/5 | none (host MCP E2E + unit tests) | no (launch `Launch-Redfin-MCP.cmd` when ready) | HK-05 |

@@ -61,3 +61,4 @@ Profile the exact per-draw GPU costs and compiled `ir3` shaders inside Control C
     - `unlock`: on-time `81.1% -> 82.4%`, `gpu>vs 9.4% -> 0.0%`, `gpu p95 13.90 -> 8.50 ms`.
     - `cc`: `gpu p50/p95/max 5.23/16.80/27.93 -> 4.95/15.70/21.85 ms`, active FPS `72.3 -> 71.2` (`fastl3-1 72.8`, `85.8%` on-time, `8` stalls vs `10-12` base).
     - System total: GPU busy `17.17% -> 14.70%` (`-14.4%`), `GPU ms/frame 4.49 -> 3.96 ms`, `swap->latch 14.23 -> 13.55 ms`.
+- 2026-12-13 17:09 GPU-35/antigravity [rtr-0062 (FEDA2604)]: merged ee951d9b5a locally to main (e8b480ae), promoted in state/redfin.toml and applied on phone with 0 GPU drift; ready for owner push
