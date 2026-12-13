@@ -1703,6 +1703,7 @@ void a6_unmap_high(struct a6_gpu *g)
 	static const uint64_t zeros[511];
 	a6_write(a6_pool_pa(g, A6_OFF_GT_L1) + 8, zeros, sizeof(zeros));
 	g->pt_next = 0;
+	g->pt_free_head = 0;
 	/* Banks set up before 39-bit iovas were needed had T0SZ 32 and SEP 0. */
 	uint64_t c = SMMU_CB(g->gpu_cb);
 	wr32(c + CB_TCR, 25 | (1u << 8) | (1u << 10) | (3u << 12) | (1u << 23));

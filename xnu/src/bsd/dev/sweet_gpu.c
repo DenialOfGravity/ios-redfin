@@ -46,7 +46,8 @@ extern boolean_t pmap_valid_address(uint64_t pa);
 extern vm_map_address_t phystokv(uint64_t pa);
 extern vm_offset_t ml_io_map_unmappable(vm_offset_t phys_addr, vm_size_t size, unsigned int flags);
 extern vm_offset_t ml_io_map(vm_offset_t phys_addr, vm_size_t size);
-extern vm_offset_t ml_io_map_wcomb(vm_offset_t phys_addr, vm_size_t size);
+int sweet_gpu_pool_alloc_owned_quiet(uint64_t bytes, uint64_t *pa, int owner, int *zeroed, bool quiet);
+void sweet_gpu_pool_free(uint64_t pa, uint64_t bytes);
 extern int sweet_defer_pbind;
 extern kern_return_t kernel_thread_start(thread_continue_t, void *, thread_t *);
 extern void thread_deallocate(thread_t);
@@ -211,7 +212,7 @@ a6_read(uint64_t pa, void *buf, size_t len)
 {
 	if (in_pool(pa, len)) {
 		if (addr_is_wc(pa)) {
-			__asm__ volatile ("dsb ld" ::: "memory");
+			__asm__ volatile ("dsb sy" ::: "memory");
 		} else {
 			flush_dcache64((addr64_t)pool_addr(pa), (unsigned)len, FALSE);
 		}
@@ -530,14 +531,45 @@ sweet_gpu_init(void)
 	if (!on) {
 		return;
 	}
+	/* GPU-36: allocate pool + PT_EXTRA from unmanaged HLOS gpool and map WC in kernel_map via
+	 * ml_io_map_unmappable (never ml_io_map_wcomb, which overflows the 32 MB io_submap; never WC over
+	 * kmem_alloc_contig managed RAM, which aliases the cacheable physmap). Fall back to managed RAM. */
+	uint64_t pool_pa_init = 0;
 	vm_offset_t va = 0;
-	if (kmem_alloc_contig(kernel_map, &va, A6_POOL_SIZE, PAGE_MASK, 0, (ppnum_t)(atop_64(A6_POOL_ALIGN) - 1),
-	    KMA_DATA | KMA_ZERO | KMA_PERMANENT, VM_KERN_MEMORY_IOKIT) != KERN_SUCCESS) {
-		a6_log("no contiguous pool\n");
-		return;
+	{
+		uint64_t g_pa = 0;
+		if (sweet_gpu_pool_alloc_owned_quiet(A6_POOL_SIZE + A6_POOL_ALIGN, &g_pa, -2, NULL, true) == 0) {
+			uint64_t aligned = (g_pa + A6_POOL_ALIGN - 1) & ~(A6_POOL_ALIGN - 1);
+			if (aligned > g_pa) {
+				sweet_gpu_pool_free(g_pa, aligned - g_pa);
+			}
+			uint64_t tail = (g_pa + A6_POOL_SIZE + A6_POOL_ALIGN) - (aligned + A6_POOL_SIZE);
+			if (tail > 0) {
+				sweet_gpu_pool_free(aligned + A6_POOL_SIZE, tail);
+			}
+			vm_offset_t wc = ml_io_map_unmappable((vm_offset_t)aligned, A6_POOL_SIZE, VM_WIMG_WCOMB);
+			if (wc != 0) {
+				bzero((void *)wc, A6_POOL_SIZE);
+				__asm__ volatile ("dsb sy" ::: "memory");
+				pool_pa_init = aligned;
+				pool_kva = wc;
+				pool_is_wc = true;
+			} else {
+				sweet_gpu_pool_free(aligned, A6_POOL_SIZE);
+			}
+		}
 	}
-	ppnum_t pn = pmap_find_phys(kernel_pmap, (addr64_t)va);
-	a6_init_state(&gpu, ptoa_64(pn));
+	if (pool_kva == 0) {
+		if (kmem_alloc_contig(kernel_map, &va, A6_POOL_SIZE, PAGE_MASK, 0, (ppnum_t)(atop_64(A6_POOL_ALIGN) - 1),
+		    KMA_DATA | KMA_ZERO | KMA_PERMANENT, VM_KERN_MEMORY_IOKIT) != KERN_SUCCESS) {
+			a6_log("no contiguous pool\n");
+			return;
+		}
+		pool_pa_init = ptoa_64(pmap_find_phys(kernel_pmap, (addr64_t)va));
+		pool_kva = va;
+		flush_dcache64((addr64_t)va, (unsigned)A6_POOL_SIZE, FALSE);
+	}
+	a6_init_state(&gpu, pool_pa_init);
 #if A6_GPU_ID == 620
 	uint32_t lvl = 3;	/* redfin: sweetgpufreq=1 (275), 2 (400), 3 (500), 4 (625) */
 #else
@@ -552,31 +584,33 @@ sweet_gpu_init(void)
 	}
 	gpu_irq_boot_args();    /* 0999 */
 	gpu.perf_level = lvl;
-	a6_log("level %u = %u MHz at boot (1043: kern.sweet_gpu_mhz reads it from boot)\n", lvl, a6_level_khz(lvl) / 1000);
-	flush_dcache64((addr64_t)va, (unsigned)A6_POOL_SIZE, FALSE);
+	a6_log("level %u = %u MHz at boot (1043: kern.sweet_gpu_mhz reads it from boot); pool wc=%d\n",
+	    lvl, a6_level_khz(lvl) / 1000, pool_is_wc ? 1 : 0);
 	{
-		vm_offset_t wc = ml_io_map_wcomb((vm_offset_t)gpu.pool_pa, A6_POOL_SIZE);
-		if (wc != 0) {
-			pool_kva = wc;
-			pool_is_wc = true;
-		} else {
-			pool_kva = va;
+		uint64_t p_pa = 0;
+		if (sweet_gpu_pool_alloc_owned_quiet(PT_EXTRA_SIZE, &p_pa, -2, NULL, true) == 0) {
+			vm_offset_t pwc = ml_io_map_unmappable((vm_offset_t)p_pa, PT_EXTRA_SIZE, VM_WIMG_WCOMB);
+			if (pwc != 0) {
+				bzero((void *)pwc, PT_EXTRA_SIZE);
+				__asm__ volatile ("dsb sy" ::: "memory");
+				pt_pa = p_pa;
+				pt_kva = pwc;
+				pt_is_wc = true;
+			} else {
+				sweet_gpu_pool_free(p_pa, PT_EXTRA_SIZE);
+			}
 		}
 	}
-	vm_offset_t pva = 0;
-	if (kmem_alloc_contig(kernel_map, &pva, PT_EXTRA_SIZE, PAGE_MASK, 0, 0,
-	    KMA_DATA | KMA_ZERO | KMA_PERMANENT, VM_KERN_MEMORY_IOKIT) == KERN_SUCCESS) {
-		pt_pa = ptoa_64(pmap_find_phys(kernel_pmap, (addr64_t)pva));
-		flush_dcache64((addr64_t)pva, (unsigned)PT_EXTRA_SIZE, FALSE);
-		vm_offset_t pwc = ml_io_map_wcomb((vm_offset_t)pt_pa, PT_EXTRA_SIZE);
-		if (pwc != 0) {
-			pt_kva = pwc;
-			pt_is_wc = true;
-		} else {
+	if (pt_kva == 0) {
+		vm_offset_t pva = 0;
+		if (kmem_alloc_contig(kernel_map, &pva, PT_EXTRA_SIZE, PAGE_MASK, 0, 0,
+		    KMA_DATA | KMA_ZERO | KMA_PERMANENT, VM_KERN_MEMORY_IOKIT) == KERN_SUCCESS) {
+			pt_pa = ptoa_64(pmap_find_phys(kernel_pmap, (addr64_t)pva));
 			pt_kva = pva;
+			flush_dcache64((addr64_t)pva, (unsigned)PT_EXTRA_SIZE, FALSE);
+		} else {
+			a6_log("no contiguous memory for more page tables\n");
 		}
-	} else {
-		a6_log("no contiguous memory for more page tables\n");
 	}
 	thread_t thread;
 	if (kernel_thread_start(gpu_thread, NULL, &thread) == KERN_SUCCESS) {
