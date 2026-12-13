@@ -2,8 +2,8 @@
 
 | | |
 |---|---|
-| State | todo |
-| Owner | unassigned |
+| State | doing |
+| Owner | GPU-36/rorya |
 | Branch | `task/GPU-36` (worktree `~/wt/GPU-36`) |
 | Priority | tier 1 of 4 |
 | Value / complexity | 5/5 (fixes active early-work regressions hitting every frame: broken `set*Bytes:` arena under `HM_NOUC=1`, 607 µs/buf synchronous `finishHandlers`, 16% A55 spill on `hakios.metal.defer`, 20% wasted shader-compile disassembly, 62.5 Hz no-op kernel DCVS lock contention, 512 locks/submit surface hold, and ~3,000+ lines of dead switches/env bloat) / 3/5 (clean, well-isolated parts with 100% exact pixel output) |
@@ -100,3 +100,4 @@ Eliminate the active historical regressions and bloat in three clean, verifiable
 ## Result log
 
 - 2026-12-13 (created from full read-only historical GPU audit of `GPU-01`–`GPU-35`).
+- 2026-12-13 21:22 GPU-36/rorya [rtr-0062 (FEDA2604)]: starting Part A (userspace P0 hot-path fixes). Learnings read: gpu (L31-L33), hmetal (L7-L9), gmem (L3-L5), metal (L3-L5), cull (L1), fpsbench (L1-L3), iosurface (L3-L5). Registered GPU-36 & GPU-37 briefs and created worktree ~/wt/GPU-36.
