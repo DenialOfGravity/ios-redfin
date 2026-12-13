@@ -2674,7 +2674,7 @@ HMI5_EDITS += [
      '\t\t\t[_specialised setObject:[NSNull null] forKey:key];\n\t\t\tmine = YES;\n'),
     ('\t\tdispatch_async(compiling, ^{\n\t\t\tstruct timespec t0, t1;\n\n\t\t\tclock_gettime(CLOCK_MONOTONIC, &t0);\n',
      '\t\tdispatch_async(compiling, ^{\n\t\t\tstruct timespec t0, t1;\n\n'
-     '\t\t\tif (hm_spec_steal_on()) {   /* (redfin hm-int5) taken over by a waiting thread: nothing left to do */\n'
+     '\t\t\tif (hm_spec_steal_on() && !wait) {   /* (redfin hm-int5) taken over by a waiting thread (not wait==1 HM_SPEC_ASYNC which stores NSNull) */\n'
      '\t\t\t\tBOOL taken;\n\n\t\t\t\t@synchronized(self) {\n\t\t\t\t\ttaken = [_specialised objectForKey:key] != hm_spec_queued();\n'
      '\t\t\t\t\tif (!taken) [_specialised setObject:[NSNull null] forKey:key];\n\t\t\t\t}\n'
      '\t\t\t\tif (taken) {\n\t\t\t\t\tif (hm_fps_on()) hm_print("specialise: %s: a waiting draw compiled it first (HM_SPEC_STEAL)\\n", hakios_metal_program_name(_program));\n'
