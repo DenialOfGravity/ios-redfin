@@ -33,3 +33,7 @@ Evidence: GPU-34 2e0642005a cold->warm isolated cache test (cold: 0 cached / 25 
 ### L8 · 2026-12-13 17:09 · GPU-35/antigravity · rtr-0062 (FEDA2604) · observed
 HM_FS_WAVE64_NOTEX=1 (enabled *:HM_FS_WAVE64_NOTEX=1 on A620) runs short non-textured colour-only fragment stages (<=64w, 0 tex/IBOs, !fbRead) in THREAD64, curing the A620 W5/W8 HLSQ->SP_FS wave-retirement bubble (2.15->0.80ms, open2 gpu>vs 84->0%, settings gpu p50 4.5->1.9ms). Textured fixed_frag_lph_cph regresses +6%..+27% in THREAD64 and blur shaders are flat; scope strictly to non-textured short stages.
 Evidence: GPU-35 ee951d9b5a, 3x base vs 2x fastl3 fpsbench
+
+### L9 · 2026-12-13 17:09 · GPU-35/antigravity · rtr-0062 (FEDA2604) · observed
+HM_FETCH_ORDER=3 must guard geometry extraction with needFetchRect = trackFetchDirty && (program.fs.fbRead != 0 || (joins && !open_->fetchDirtyFull)); eagerly running caGeometry on non-fbRead passes adds ~+0.85% bbd CPU and -2..3% cc/pages on-time, while the lazy guard eliminates CPU overhead on ~95% of draws and keeps the -1.1ms CC gpu p95 saving.
+Evidence: GPU-35 gpu35-opt vs gpu35-opt-nol3 vs gpu35-fastl3 fpsbench
