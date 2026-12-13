@@ -91,8 +91,6 @@ bool argumentBufferLayout(const void*, size_t, uint32_t, std::vector<std::pair<u
 
 namespace {
 
-std::mutex gCompilerLock;   // ir3 keeps state in the compiler object; one compilation at a time
-std::mutex gBackgroundCompilerLock;   // (redfin hm-cache) the background threads' compiler's (HM_COMPILE_SPLIT)
 // (redfin hm-cache) where a compile's time goes, this thread's totals (CompileStats): the front end, the known buffer's
 // folding (a specialisation), and the rest (ir3 and the stage's tables)
 thread_local uint64_t tTranslateNs = 0, tFoldNs = 0;
@@ -120,17 +118,7 @@ ir3_compiler* makeCompiler() {
     (void)glslInit;
     return ir3_compiler_create(nullptr, &id, fd_dev_info_raw(&id), &options);
 }
-// (redfin hm-cache) HM_COMPILE_SPLIT=1 (default): a thread marked background (the pre-warm, the specialiser's queue,
-// HM_CACHE_VERIFY's checks) compiles on a second ir3 compiler under a lock of its own (CompileTurn), so the render
-// thread never waits behind a background compile that runs at background priority on a little core -- the wait that
-// made AdrenoMetal's window server spend 755 ms of wall time on 88 ms of compiling (UniXNU/AdrenoMetal c135133).
-// One compilation at a time per compiler still: compileStage flips has_preamble on the compiler it holds.
-bool tlsCompilerOn() {
-    static const bool on = [] { const char* e = getenv("HM_COMPILE_TLS"); return e == nullptr || e[0] == 0 || atoi(e) != 0; }();
-    return on;
-}
-// (upstream 29e1664fb, redfin A620/A635-aware) one ir3_compiler per compiling thread: zero lock contention between
-// the render thread and background/parallel specialization threads; destroyed cleanly when the thread exits
+// Per-thread ir3_compiler (GPU-38: HM_COMPILE_TLS always on; retired legacy HM_COMPILE_SPLIT/PRIO mutexes)
 struct ThreadCompiler {
     ir3_compiler* compiler = nullptr;
     uint32_t chipId = 0;
@@ -151,16 +139,9 @@ struct ThreadCompiler {
         }
     }
 };
-thread_local int tCompilerSlot = 0;   // 1 inside a background CompileTurn with HM_COMPILE_TLS=0 + HM_COMPILE_SPLIT=1
 ir3_compiler* theCompiler() {
-    if (tlsCompilerOn()) {
-        thread_local ThreadCompiler mine;
-        return mine.get();
-    }
-    static ir3_compiler* compiler = makeCompiler();
-    if (tCompilerSlot == 0) return compiler;
-    static ir3_compiler* background = makeCompiler();
-    return background;
+    thread_local ThreadCompiler mine;
+    return mine.get();
 }
 // (redfin fix) nir_shader::options points at the compiler options used to build/clone a NIR shader. Because
 // FrontEndMemo caches m->nir across threads while ThreadCompiler frees per-thread ir3_compiler* on thread exit,
@@ -2725,63 +2706,14 @@ const char* stageCacheKeyText() { return cacheKeyText(); }
 namespace {
 thread_local bool tBackground = false;
 thread_local CompileStats tStats;
-std::mutex gTurnLock;
-std::condition_variable gTurnFree;
-int gForegroundWaiting = 0;
-bool prioOn() {
-    static const bool on = [] { const char* e = getenv("HM_COMPILE_PRIO"); return e == nullptr || e[0] == 0 || atoi(e) != 0; }();
-    return on;
-}
-bool splitOn() {
-    static const bool on = envOn("HM_COMPILE_SPLIT", true);
-    return on;
-}
 uint64_t nowNs() { return monoNs(); }
 uint64_t threadCpuNs() {
     struct timespec ts;
     if (clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts) != 0) return 0;
     return uint64_t(ts.tv_sec) * 1000000000ull + uint64_t(ts.tv_nsec);
 }
-// the compiler's lock, taken in turn: a background thread waits until no foreground one does
-class CompileTurn {
-public:
-    CompileTurn() {
-        if (tlsCompilerOn()) return;   // (upstream 29e1664fb) each thread owns its own ir3_compiler
-        const uint64_t t0 = nowNs();
-        if (tBackground && splitOn()) {
-            lock_ = std::unique_lock<std::mutex>(gBackgroundCompilerLock);
-            tCompilerSlot = 1;
-            slot_ = true;
-            tStats.waitNs += nowNs() - t0;
-            return;
-        }
-        const bool prio = prioOn();
-        if (prio && tBackground) {
-            std::unique_lock<std::mutex> g(gTurnLock);
-            gTurnFree.wait(g, [] { return gForegroundWaiting == 0; });
-        } else if (prio) {
-            std::lock_guard<std::mutex> g(gTurnLock);
-            gForegroundWaiting++;
-            counted_ = true;
-        }
-        lock_ = std::unique_lock<std::mutex>(gCompilerLock);
-        if (counted_) {
-            {
-                std::lock_guard<std::mutex> g(gTurnLock);
-                gForegroundWaiting--;
-            }
-            gTurnFree.notify_all();
-        }
-        tStats.waitNs += nowNs() - t0;
-    }
-    ~CompileTurn() {
-        if (slot_) tCompilerSlot = 0;
-    }
-private:
-    std::unique_lock<std::mutex> lock_;
-    bool counted_ = false;
-    bool slot_ = false;
-};
+// Each thread owns its own ThreadCompiler (no global compiler lock needed).
+class CompileTurn {};
 
 // (redfin hm-cache) HM_CACHE_VERIFY=N: one stage in N read from the cache (or the memo) compiled again on a thread of
 // its own, marked background, and compared (stageCacheDigest). A difference is said ("hm-cache: STALE ...": the

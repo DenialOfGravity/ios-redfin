@@ -3025,29 +3025,9 @@ uint32_t alignUp(uint32_t v, uint32_t a) { return (v + a - 1) / a * a; }
 uint32_t divUp(uint32_t v, uint32_t d) { return (v + d - 1) / d; }
 }  // namespace
 
-static std::atomic<int> gGmemUbwcTest{-1};
-void setGmemUbwcForTesting(int on) { gGmemUbwcTest = on; }
-// (GPU-03) HM_GMEM_COVERED=1 (default 0 until verified): a pass whose first draw is an opaque cover of its whole target
-// (cullNote: CoreAnimation's full-screen fill or the wallpaper's first layer) is drawn in GMEM whatever HM_GMEM says, and
-// the attachments that draw overwrites are not loaded into the tiles (their old pixels can not show). In sysmem every
-// layer above it is a read-modify-write of DRAM (~1.7 ms a full-screen textured layer on the A620); in tiles ~0.6 ms,
-// and the target is stored once (hmbench W7, GPU-03). Untextured colour fills are no cheaper in tiles (W5/W6): the
-// pass's draws are not judged by kind, only by the cover. UBWC targets need HM_GMEM_UBWC=1 as well (gmemPlan).
-// (gmemCoveredOn is defined with the other draw switches: cachedEnv, below)
-static bool gmemUbwcOn() {
-    const int t = gGmemUbwcTest.load();
-    if (t >= 0) return t != 0;
-    static const bool on = [] { const char* e = getenv("HM_GMEM_UBWC"); return e != nullptr && atoi(e) != 0; }();
-    return on;
-}
 
 static bool gmemDepthOn() {
     static const bool on = [] { const char* e = getenv("HM_GMEM_DEPTH"); return e != nullptr && atoi(e) != 0; }();
-    return on;
-}
-// (GPU-08) HM_GMEM_FBREAD=1 (default 0 for A/B): allow <=5-draw fbRead passes on small linear targets (<=8 tiles) into GMEM auto-tuner
-bool gmemFbreadOn() {
-    static const bool on = [] { const char* e = getenv("HM_GMEM_FBREAD"); return e != nullptr && atoi(e) != 0; }();
     return on;
 }
 
@@ -3076,7 +3056,7 @@ bool gmemPlan(const RenderPass& pass, GmemPlan* plan, std::string* why, uint32_t
             return refuse(why, which + ": GMEM takes single-sampled 4- and 8-byte float or integer formats");
         }
         if (a.level >= t.levels()) return refuse(why, which + ": no such level");
-        if (t.compressed() && !gmemUbwcOn()) return refuse(why, which + ": compressed (HM_GMEM_UBWC=1: its tiles loaded and stored through its flags)");
+        if (t.compressed()) return refuse(why, which + ": compressed (UBWC targets stay in sysmem)");
         const TextureLevel L = t.level(a.level);
         if (L.width != W || L.height != H) return refuse(why, which + ": not the window's size, " + n(W) + "x" + n(H));
         // The event blit moves whole 16 x 4 granules: past the right edge it reads and writes the row's padding, past
@@ -3830,22 +3810,6 @@ void appendStream(pm4::Stream& to, const pm4::Stream& from) {
 // time for a draw (12.4 us measured, probe "pass cost") goes on reading them. Written whatever it holds: a register
 // that is a command (HLSQ_INVALIDATE_CMD). Forgotten: everything, at a packet that may change registers behind the
 // stream's back -- anything but the waits, loads, draws, events and markers a draw is made of.
-// (redfin ws-hm-perf) switches, read once: HM_DUAL=upstream (a pass recorded both ways while its like had half the
-// GMEM bar or more), HM_SCRATCH=0 (four new streams a draw)
-// (ui90 ubwc-gmem) HM_GMEM_ATEND=1 (with HM_GMEM=N): every pass recorded both ways and put in GMEM or sysmem at its end by
-// its own draws, never by its like's history (backboardd's full-screen composite of 34 draws shares its like with that
-// target's passes of 4 and was judged by them: sysmem, 8.7 ms); the cost is each draw encoded twice
-static bool gmemAtEnd() {
-    static const bool v = [] { const char* e = getenv("HM_GMEM_ATEND"); return e != nullptr && atoi(e) != 0; }();
-    return v;
-}
-static bool dualUpstream() {
-    static const bool v = [] {
-        const char* e = getenv("HM_DUAL");
-        return e != nullptr && strcmp(e, "upstream") == 0;
-    }();
-    return v;
-}
 static bool scratchOn() {
     static const bool v = [] {
         const char* e = getenv("HM_SCRATCH");
@@ -4082,7 +4046,7 @@ namespace {
 std::atomic<uint64_t> gPassSplits[4];   // (redfin hmv4) CommandBuffer::passSplits
 // (ws-hm-perf2) HM_PASS_FLUSH / HM_PASS_STATIC / HM_PASS_MERGE, each -1 (the environment's) or what a test set
 std::atomic<int> gPassLazyForce{-1}, gPassStaticForce{-1}, gPassMergeForce{-1};
-std::atomic<int> gPassHoistForce{-1}, gClearDceForce{-1};   // (GPU-33) HM_PASS_HOIST / HM_CLEAR_DCE test overrides
+std::atomic<int> gClearDceForce{-1};   // (GPU-33) HM_CLEAR_DCE test override
 bool envSwitch(const char* name, const char* offValue) {
     const char* e = getenv(name);
     return e == nullptr || strcmp(e, offValue) != 0;
@@ -4476,8 +4440,7 @@ std::atomic<uint64_t> gFillsDropped{0};
 namespace {
 constexpr int kEnvUnread = INT_MIN;
 std::atomic<int> gEnvDeadFill{kEnvUnread}, gEnvCull{kEnvUnread}, gEnvDd{kEnvUnread}, gEnvSkipCull{kEnvUnread};
-std::atomic<int> gEnvGmemCovered{kEnvUnread};   // (GPU-03) HM_GMEM_COVERED
-std::atomic<int> gEnvPassHoist{kEnvUnread}, gEnvClearDce{kEnvUnread};   // (GPU-33) HM_PASS_HOIST / HM_CLEAR_DCE
+std::atomic<int> gEnvClearDce{kEnvUnread};   // (GPU-33) HM_CLEAR_DCE
 bool envCacheOn() {
     static const bool on = [] {
         const char* e = getenv("HM_ENV_CACHE");
@@ -4519,12 +4482,6 @@ int cachedEnv(std::atomic<int>& slot, int (*parse)()) {
     }
     return v;
 }
-int parseGmemCovered() { const char* e = getenv("HM_GMEM_COVERED"); return e != nullptr && atoi(e) != 0 ? 1 : 0; }
-int parsePassHoist() {
-    const char* e = getenv("HM_PASS_HOIST");
-    const int v = e != nullptr && e[0] != 0 ? atoi(e) : 0;
-    return v < 0 ? 0 : v;
-}
 int parseClearDce() {
     const char* e = getenv("HM_CLEAR_DCE");
     const int v = e != nullptr && e[0] != 0 ? atoi(e) : 1;   // (GPU-33) default ON (0 disables)
@@ -4533,7 +4490,7 @@ int parseClearDce() {
 }  // namespace
 namespace render {
 void reloadDrawEnvForTesting() {
-    for (std::atomic<int>* s : {&gEnvDeadFill, &gEnvCull, &gEnvDd, &gEnvSkipCull, &gEnvGmemCovered, &gEnvPassHoist, &gEnvClearDce}) {
+    for (std::atomic<int>* s : {&gEnvDeadFill, &gEnvCull, &gEnvDd, &gEnvSkipCull, &gEnvClearDce}) {
         s->store(kEnvUnread);
     }
     reloadFetchEnv();
@@ -4668,11 +4625,8 @@ std::atomic<uint64_t> gHoistDce[6];   // (GPU-33) [0] hoisted, [1] fused, [2] ab
 void hoistDceStats(uint64_t out[6]) {
     for (int i = 0; i < 6; i++) out[i] = gHoistDce[i].load(std::memory_order_relaxed);
 }
-std::atomic<uint64_t> gCoveredPasses{0};   // (GPU-03) HM_GMEM_COVERED: passes drawn in tiles for their first draw's cover
-uint64_t coveredPasses() { return gCoveredPasses.load(std::memory_order_relaxed); }
 std::atomic<uint64_t> gSkipCullFixes{0};   // (ws-hm-int11) HLSQ_INVALIDATE_CMD writes zeroed by HM_SKIP_CULL=inv
 int cullLevelEnv() { return cachedEnv(gEnvCull, parseCull); }
-bool gmemCoveredOn() { return cachedEnv(gEnvGmemCovered, parseGmemCovered) != 0; }   // (GPU-03) HM_GMEM_COVERED
 int deadFillMode() { return cachedEnv(gEnvDeadFill, parseDeadFill); }
 bool cullDdOn() { return cachedEnv(gEnvDd, parseDd) != 0; }
 // HM_DD's line for a culled draw: the first 400, then at most 40 every 5 s
@@ -5074,197 +5028,6 @@ PassCullNote cullNote(const Program& program, const RenderPass& pass, const Draw
     return n;
 }
 
-// (GPU-04) HM_FILL2D=1 (default 0, a prototype): CoreAnimation's plain colour fill drawn over a whole target as the
-// first draw of a pass becomes that pass's Clear -- the 2D engine's solid fill, ~1 ms a 1125x2436 target, where the
-// draw costs ~2.1 ms (hmbench W5: the fragment stage interpolates a float4 per pixel). When: an opaque cover of the
-// whole target writing colour 0 alone (cullNote), a single-sample target without depth or stencil, a fragment stage
-// that samples nothing, kills nothing and reads one varying (VAR0, four components), a vertex stage named
-// fixed_vert_lph_spc that outputs VAR0 from the very register an attribute arrived in (passed through: the colour is
-// the attribute's), and that attribute (Half4, Float4 or UChar4Normalized) the same at every vertex the draw names.
-
-// (GPU-03 Step 1) HM_PREFIX_DUMP=<path>: log per-draw hashes, geometry, blend, and textures of full-screen passes
-// to a file (never truncated by klog). Zero cost when unset.
-namespace {
-const char* prefixDumpPath() {
-    static const char* p = [] {
-        const char* e = getenv("HM_PREFIX_DUMP");
-        return (e != nullptr && e[0] != 0) ? e : nullptr;
-    }();
-    return p;
-}
-uint64_t fnv1a64(uint64_t h, const void* data, size_t n) {
-    const auto* b = static_cast<const uint8_t*>(data);
-    for (size_t i = 0; i < n; i++) {
-        h ^= b[i];
-        h *= 0x100000001b3ULL;
-    }
-    return h;
-}
-uint64_t hashBindingsBufs(const Bindings& bs, const Draw* dForIdx) {
-    uint64_t h = 0xcbf29ce484222325ULL;
-    for (size_t i = 0; i < bs.buffers.size(); i++) {
-        const Binding& b = bs.buffers[i];
-        if (b.buffer == nullptr) continue;
-        const uint32_t slot = uint32_t(i);
-        h = fnv1a64(h, &slot, sizeof slot);
-        const uint64_t len = b.buffer->length() > b.offset ? b.buffer->length() - b.offset : 0;
-        const uint64_t n = std::min<uint64_t>(len, 4096);
-        h = fnv1a64(h, &n, sizeof n);
-        if (n != 0 && b.buffer->contents() != nullptr) {
-            bool cached = false;
-            const uint8_t* p = render::cpuView(b.buffer, b.offset, n, &cached);
-            if (p != nullptr) h = fnv1a64(h, p, size_t(n));
-        } else {
-            const uint64_t ga = b.buffer->gpuAddress() + b.offset;
-            h = fnv1a64(h, &ga, sizeof ga);
-        }
-    }
-    if (dForIdx != nullptr && dForIdx->indexBuffer != nullptr) {
-        const uint64_t isz = dForIdx->indexType == 0 ? 2 : 4;
-        const uint64_t need = uint64_t(dForIdx->vertexCount) * isz;
-        const uint64_t avail = dForIdx->indexBuffer->length() > dForIdx->indexOffset ? dForIdx->indexBuffer->length() - dForIdx->indexOffset : 0;
-        const uint64_t n = std::min<uint64_t>({need, avail, 4096});
-        if (n != 0 && dForIdx->indexBuffer->contents() != nullptr) {
-            bool cached = false;
-            const uint8_t* p = render::cpuView(dForIdx->indexBuffer, dForIdx->indexOffset, n, &cached);
-            if (p != nullptr) h = fnv1a64(h, p, size_t(n));
-        }
-    }
-    return h;
-}
-void prefixDumpDraw(const Program& program, const RenderPass& pass, const Draw& d, const Bindings& vs, const Bindings& fs,
-                    uint32_t drawIdx, bool newPass, bool gmem, bool dual, bool cullOk) {
-    const char* path = prefixDumpPath();
-    if (path == nullptr || pass.color0 == nullptr) return;
-    const auto [W, H] = render::windowOf(pass);
-    if (W < 1000 || H < 2000) return;
-#ifdef __APPLE__
-    const char* proc = getprogname();
-    if (proc == nullptr || strcmp(proc, "backboardd") != 0) return;
-#else
-    const char* proc = "host";
-#endif
-    static std::mutex mu;
-    static FILE* fp = nullptr;
-    static uint32_t passSeq = 0;
-    static bool passActive = false;
-    std::lock_guard<std::mutex> g(mu);
-    if (newPass) {
-        passActive = (access("/var/local/hmetal/trace/prefix-go", F_OK) == 0);
-        if (passActive) passSeq++;
-    }
-    if (!passActive || passSeq > 200 || drawIdx >= 50) return;
-    if (fp == nullptr) {
-        fp = fopen(path, "a");
-        if (fp == nullptr) return;
-    }
-    if (newPass) {
-        uint32_t moreN = 0;
-        for (const ColorAttachment& a : pass.more) if (a.texture != nullptr) moreN++;
-        fprintf(fp, "PASS %u pid=%d proc=%s %ux%u fmt=%s ubwc=%d load=%u store=%u depth=%d sten=%d more=%u tex=%llu surf=%u gmem=%d dual=%d cullOk=%d\n",
-                passSeq, int(getpid()), proc, W, H, pass.color0->info().name, pass.color0->compressed() ? 1 : 0, unsigned(pass.load), unsigned(pass.store),
-                pass.depth != nullptr ? 1 : 0, pass.stencil != nullptr ? 1 : 0, moreN,
-                (unsigned long long)pass.color0->resourceId(), pass.color0->surface(), gmem ? 1 : 0, dual ? 1 : 0, cullOk ? 1 : 0);
-    }
-    double box[4] = {};
-    bool rect = false;
-    const char* why = nullptr;
-    const bool geo = caGeometry(program, d, vs, box, &rect, &why);
-    const PassCullNote cn = cullNote(program, pass, d, vs, fs, 0, false);
-    const uint64_t vsh = hashBindingsBufs(vs, &d);
-    const uint64_t fsh = hashBindingsBufs(fs, nullptr);
-    fprintf(fp, "  D %2u prog=%s vs=%s fs=%s fsw=%u prim=%u v=%u+%u idx=%d cull=%u blend=%d:%u,%u,%u/%u,%u,%u mask=0x%x kill=%d fbr=%d "
-                "vp=%.0f,%.0f,%.0f,%.0f sc=%u,%u,%u,%u geo=%d rect=%d box=%.1f,%.1f,%.1f,%.1f why=%s "
-                "cn[v=%d cov=%d full=%d w=0x%x ov=0x%x r=%d,%d,%d,%d c=%d,%d,%d,%d] vsh=%016llx fsh=%016llx texs=",
-            drawIdx, program.name ? program.name : "?", program.vs.k.name ? program.vs.k.name : "?",
-            program.fs.k.name ? program.fs.k.name : "?", program.fs.k.numWords, unsigned(d.primitive),
-            d.vertexStart, d.vertexCount, d.indexBuffer != nullptr ? 1 : 0, d.cullMode,
-            program.blend.enabled ? 1 : 0, program.blend.srcRgb, program.blend.dstRgb, program.blend.rgbOp,
-            program.blend.srcAlpha, program.blend.dstAlpha, program.blend.alphaOp, program.blend.writeMask,
-            program.fs.hasKill ? 1 : 0, program.fs.fbRead ? 1 : 0,
-            d.viewport.x, d.viewport.y, d.viewport.width, d.viewport.height,
-            d.scissor.x, d.scissor.y, d.scissor.width, d.scissor.height,
-            geo ? 1 : 0, rect ? 1 : 0, box[0], box[1], box[2], box[3], why ? why : "-",
-            cn.victim ? 1 : 0, cn.cover ? 1 : 0, cn.full ? 1 : 0, cn.writes, cn.over,
-            cn.r[0], cn.r[1], cn.r[2], cn.r[3], cn.c[0], cn.c[1], cn.c[2], cn.c[3],
-            (unsigned long long)vsh, (unsigned long long)fsh);
-    for (size_t i = 0; i < fs.textures.size(); i++) {
-        const Texture* t = fs.textures[i];
-        if (t == nullptr || ((fs.nullMask >> i) & 1)) continue;
-        const uint64_t wg = t->buffer() != nullptr ? t->buffer()->writeGen() : 0;
-        const uint32_t sw0 = (i < fs.samplers.size() && fs.samplers[i] != nullptr) ? fs.samplers[i]->words[0] : 0;
-        fprintf(fp, "%zu:%llu(%ux%u/%s/s%u/u%d/g%llu/sm%x),", i, (unsigned long long)t->resourceId(),
-                t->width(), t->height(), t->info().name, t->surface(), t->compressed() ? 1 : 0,
-                (unsigned long long)wg, sw0);
-    }
-    // (GPU-04) an untextured draw: each described vertex attribute's bytes at each of its first 6 vertices (whether the
-    // colour CoreAnimation interpolates is the same at every vertex: a 2D solid fill could stand in for the draw)
-    bool untextured = true;
-    for (size_t i = 0; i < fs.textures.size(); i++) {
-        if (fs.textures[i] != nullptr && !((fs.nullMask >> i) & 1)) untextured = false;
-    }
-    if (!untextured && program.fs.k.numWords <= 32) {
-        // (GPU-04) a small textured fragment stage (CA's image layers: samb with a bias from a constant): its words, and
-        // the constant file's first 8 vec4 as the UBO ranges push them, to read the bias a draw runs with
-        fprintf(fp, " fsw_hex=");
-        for (uint32_t i = 0; i < program.fs.k.numWords && program.fs.k.words != nullptr; i++) fprintf(fp, "%08x", program.fs.k.words[i]);
-        fprintf(fp, " consts=");
-        for (uint32_t r = 0; r < program.fs.k.numUboRanges && r < kMaxUboRanges; r++) {
-            const KernelUboRange& u = program.fs.k.uboRanges[r];
-            if (u.block >= fs.buffers.size() || fs.buffers[u.block].buffer == nullptr) continue;
-            const Binding& b = fs.buffers[u.block];
-            for (uint32_t i = 0; i < u.sizeDwords && u.offsetVec4 * 4 + i < 32; i++) {
-                const uint64_t off = b.offset + 4ull * (u.startDword + i);
-                if (off + 4 > b.buffer->length()) break;
-                bool c = false;
-                const uint8_t* q = render::cpuView(b.buffer, off, 4, &c);
-                if (q == nullptr) break;
-                float f;
-                memcpy(&f, q, 4);
-                fprintf(fp, "c%u.%c=%g,", u.offsetVec4 + i / 4, "xyzw"[i % 4], f);
-            }
-        }
-    }
-    if (untextured && d.indirect == nullptr) {
-        uint32_t ids[6];
-        const uint32_t nv = std::min<uint32_t>(d.vertexCount, 6);
-        bool idsOk = true;
-        for (uint32_t v = 0; v < nv; v++) {
-            if (d.indexBuffer != nullptr) {
-                const uint64_t isz = d.indexType == 0 ? 2 : 4;
-                bool c = false;
-                const uint8_t* ip = render::cpuView(d.indexBuffer, d.indexOffset + v * isz, isz, &c);
-                if (ip == nullptr) { idsOk = false; break; }
-                uint32_t x = 0;
-                memcpy(&x, ip, isz);
-                ids[v] = x + d.baseVertex;
-            } else {
-                ids[v] = d.vertexStart + v;
-            }
-        }
-        fprintf(fp, " attrs=");
-        for (uint32_t a = 0; idsOk && a < kMaxVertexAttributes; a++) {
-            const VertexAttribute& at = program.vertexDescriptor.attributes[a];
-            if (at.format == VertexFormat::kInvalid || at.bufferIndex >= vs.buffers.size()) continue;
-            const Binding& b = vs.buffers[at.bufferIndex];
-            const VertexLayout& L = program.vertexDescriptor.layouts[at.bufferIndex];
-            if (b.buffer == nullptr) continue;
-            fprintf(fp, "a%u(f%u,b%u,o%u,s%u):", a, unsigned(at.format), at.bufferIndex, at.offset, L.stride);
-            for (uint32_t v = 0; v < nv; v++) {
-                const uint64_t off = b.offset + uint64_t(L.step == VertexStep::kPerVertex ? ids[v] : 0) * L.stride + at.offset;
-                bool c = false;
-                const uint8_t* q = off + 16 <= b.buffer->length() ? render::cpuView(b.buffer, off, 16, &c) : nullptr;
-                if (q == nullptr) { fprintf(fp, "?|"); continue; }
-                for (int k = 0; k < 16; k++) fprintf(fp, "%02x", q[k]);
-                fprintf(fp, "|");
-            }
-            fprintf(fp, ";");
-        }
-    }
-    fprintf(fp, "\n");
-    if (drawIdx == 0 || drawIdx == 15 || drawIdx == 29) fflush(fp);
-}
-}  // namespace
 
 // (ws-hm-cull) the draw packets among stream words FROM..end (a draw's words just appended); false when a header does
 // not read back
@@ -5611,44 +5374,6 @@ bool CommandBuffer::draw(const Program& program, const RenderPass& passGiven, co
     // (ws-hm-perf2) HM_PASS_MERGE: into an open sysmem pass the store actions do not matter -- its draws write memory
     // whatever they are, and only a GMEM pass stores -- so a pass that differs from the open one by them alone joins it
     // (Store kept where either asks for it); and the slices are compared, which a pass into another layer differs by
-    auto addRange = [](std::vector<Range>& vec, uint64_t lo, uint64_t hi, bool depth = false) {
-        for (Range& r : vec) {
-            if (r.depth == depth && r.lo == lo && r.hi == hi) return;
-        }
-        vec.push_back(Range{lo, hi, depth});
-    };
-    auto rangesMeet = [](const std::vector<Range>& a, const std::vector<Range>& b) {
-        for (const Range& x : a) {
-            for (const Range& y : b) {
-                if (x.lo < y.hi && y.lo < x.hi) return true;
-            }
-        }
-        return false;
-    };
-    auto drawReadConflict = [&](const std::vector<Range>& writes) {
-        uint64_t lo, hi;
-        auto hit = [&](uint64_t a, uint64_t b) {
-            for (const Range& r : writes) {
-                if (a < r.hi && r.lo < b) return true;
-            }
-            return false;
-        };
-        for (const Bindings* b : {vsb, fsb}) {
-            for (const Texture* t : b->textures) {
-                if (memoryOf(t, &lo, &hi) && hit(lo, hi)) return true;
-            }
-            for (const Binding& x : b->buffers) {
-                if (memoryOf(x.buffer, &lo, &hi) && hit(lo, hi)) return true;
-            }
-        }
-        if (memoryOf(d.indexBuffer, &lo, &hi) && hit(lo, hi)) return true;
-        if (memoryOf(d.indirect, &lo, &hi) && hit(lo, hi)) return true;
-        return false;
-    };
-    auto passArea = [](const RenderPass& rp) -> uint64_t {
-        const auto [w, h] = render::windowOf(rp);
-        return uint64_t(w) * uint64_t(h);
-    };
     auto canJoinPass = [&](const OpenPass* p) {
         const bool m = passMerge() && p != nullptr && !p->gmem && !p->dual;
         bool j = p != nullptr && p->pass.color0 == pass.color0 && p->pass.level == pass.level && p->pass.slice == pass.slice &&
@@ -5665,36 +5390,6 @@ bool CommandBuffer::draw(const Program& program, const RenderPass& passGiven, co
         }
         return j;
     };
-    // (GPU-33) HM_PASS_HOIST: if an offscreen pass P_off is open over a suspended sysmem pass P_main, rotate P_off ahead
-    // of P_main only when the next pass either resumes P_main (fusing the split) or chains another independent offscreen pass;
-    // otherwise close P_main in place without a wasted rotation.
-    if (suspended_ != nullptr) {
-        if (!canJoinPass(open_.get())) {
-            bool worthHoist = canJoinPass(suspended_.get());
-            if (!worthHoist && !sideEffects(program, d) && suspended_->pass.color0 != pass.color0 &&
-                passArea(pass) < passArea(suspended_->pass)) {
-                std::vector<Range> nextWrites;
-                uint64_t lo, hi;
-                if (memoryOf(pass.color0, &lo, &hi)) addRange(nextWrites, lo, hi, false);
-                for (const ColorAttachment& a : pass.more) {
-                    if (memoryOf(a.texture, &lo, &hi)) addRange(nextWrites, lo, hi, false);
-                }
-                if (memoryOf(pass.depth, &lo, &hi)) addRange(nextWrites, lo, hi, true);
-                if (memoryOf(pass.stencil, &lo, &hi)) addRange(nextWrites, lo, hi, true);
-                if (!nextWrites.empty() && !rangesMeet(nextWrites, suspended_->writeRanges) &&
-                    !rangesMeet(nextWrites, suspended_->readRanges) && !drawReadConflict(suspended_->writeRanges)) {
-                    worthHoist = true;
-                }
-            }
-            if (worthHoist) completeHoist();
-            else abortHoist(false);
-        } else {
-            const bool fx = sideEffects(program, d);
-            if (fx || drawReadConflict(suspended_->writeRanges)) {
-                abortHoist(true);
-            }
-        }
-    }
     const bool merge = passMerge() && open_ != nullptr && !open_->gmem && !open_->dual;
     bool joins = canJoinPass(open_.get());
     if (joins && merge) {
@@ -5713,9 +5408,7 @@ bool CommandBuffer::draw(const Program& program, const RenderPass& passGiven, co
     // GMEM is decided as a pass opens, before its first draw is encoded (a draw in a tile is encoded for the tile:
     // encodeInPass). A draw a tile cannot replay ends a GMEM pass and opens a sysmem one of its own.
     std::string gmemWhy;
-    // (GPU-03) HM_GMEM_COVERED: GMEM for covered passes even with HM_GMEM=0 (every draw of such a pass judged as usual)
-    const bool gmemAllowed = gmem_ || (gmemCoveredOn() && (!joins || (open_ != nullptr && open_->coverLoad != 0)));
-    const bool tileable = options.gmem && gmemAllowed && render::gmemDrawOk(program, pass, d, *vsb, *fsb, &gmemWhy);
+    const bool tileable = options.gmem && gmem_ && render::gmemDrawOk(program, pass, d, *vsb, *fsb, &gmemWhy);
     const uint32_t needs = render::gmemNeeds(program, pass);
     const bool missed = tileable && joins && open_->gmem && (needs & open_->plan.unplanned) != 0;
     if (missed) {
@@ -5756,43 +5449,6 @@ bool CommandBuffer::draw(const Program& program, const RenderPass& passGiven, co
     }
     const uint64_t pPassT0 = (!joins && prof::on()) ? prof::now() : 0;
     if (!joins) {
-        // (GPU-33) HM_PASS_HOIST: suspend an ended sysmem pass P_main when an independent offscreen pass P_off opens
-        bool suspendedNow = false;
-        if (suspended_ == nullptr && open_ != nullptr && passHoistMode() >= 1 && passFlushLazy() && open_->hoistable &&
-            !open_->gmem && !open_->dual && open_->encoderEnded && !open_->hasSideEffects && !sideEffects(program, d) &&
-            open_->pass.color0 != pass.color0 && passArea(pass) < passArea(open_->pass)) {
-            std::string chkWhy;
-            if (render::checkTarget(pass, &chkWhy)) {
-                std::vector<Range> offWrites;
-                uint64_t lo, hi;
-                if (memoryOf(pass.color0, &lo, &hi)) addRange(offWrites, lo, hi, false);
-                for (const ColorAttachment& a : pass.more) {
-                    if (memoryOf(a.texture, &lo, &hi)) addRange(offWrites, lo, hi, false);
-                }
-                if (memoryOf(pass.depth, &lo, &hi)) addRange(offWrites, lo, hi, true);
-                if (memoryOf(pass.stencil, &lo, &hi)) addRange(offWrites, lo, hi, true);
-                if (!offWrites.empty() && !rangesMeet(offWrites, open_->writeRanges) &&
-                    !rangesMeet(offWrites, open_->readRanges) && !drawReadConflict(open_->writeRanges)) {
-                    open_->df.armed = false;
-                    open_->regs.unmark();
-                    offStart_ = (perfCur_ < perfEncs_.size() && perfBeginEnc_ == perfCur_ &&
-                                 perfBeginStreamAt_ >= open_->insertAt && perfBeginStreamAt_ <= stream_.size())
-                                    ? perfBeginStreamAt_
-                                    : stream_.size();
-                    open_->suspendedEnd = offStart_;
-                    open_->tracePass = tracePass_;
-                    open_->ubwcClass = lastPassUbwc_;
-                    open_->postDirty = std::move(dirty_);
-                    open_->postFlushed = std::move(flushed_);
-                    dirty_ = open_->preDirty;
-                    flushed_ = open_->preFlushed;
-                    carryOk_ = false;
-                    suspended_ = std::move(open_);
-                    suspendedNow = true;
-                }
-            }
-        }
-        if (!suspendedNow) {
             // (redfin hmv4) why a pass on the same target as the last did not go on (CommandBuffer::passSplits)
             const Texture* before = open_ != nullptr ? open_->pass.color0 : lastClosed_;
             if (pass.color0 != nullptr && before == pass.color0) {
@@ -5800,31 +5456,15 @@ bool CommandBuffer::draw(const Program& program, const RenderPass& passGiven, co
                 gPassSplits[why].fetch_add(1, std::memory_order_relaxed);
             }
             closePass(true);   // (ws-hm-perf2) another draw pass follows: HM_PASS_FLUSH=lazy may leave the tail out
-        }
     }
     render::GmemPlan plan;
     bool gmem = false, dual = false;
     uint64_t tuneKey = 0, kind = 0, memlessKey = 0;
     uint32_t ordinal = 0;
-    uint8_t coverLoad = 0;   // (GPU-03) HM_GMEM_COVERED
-    if (!joins && suspended_ == nullptr && tileable && gmemCoveredOn() && pass.depth == nullptr && pass.stencil == nullptr) {
-        const PassCullNote cn = cullNote(program, pass, d, *vsb, *fsb, 0, false);
-        if (cn.cover && cn.full && cn.writes != 0 && (cn.writes & ~cn.over) == 0) coverLoad = cn.over;
-    }
     if (joins) {
         gmem = open_->gmem;
         dual = open_->dual;
         plan = open_->plan;
-    } else if (suspended_ != nullptr) {
-        // (GPU-33) hoisted candidate P_off stays in sysmem so it leaves no GMEM/CCU mode switch before P_main
-        gmem = false;
-        dual = false;
-        gmemWhy_ = "hoisted offscreen candidate (sysmem)";
-    } else if (coverLoad != 0) {
-        // (GPU-03) HM_GMEM_COVERED: in tiles, every tile's load of COVER_LOAD skipped (the first draw writes every pixel)
-        gmem = render::gmemPlan(pass, &plan, &gmemWhy_);
-        if (!gmem) coverLoad = 0;
-        else gCoveredPasses.fetch_add(1, std::memory_order_relaxed);
     } else if (options.gmem && gmem_) {
         // (redfin memless) HM_MEMLESS: the memoryless attachments the pass at this place did not touch last time (nor
         // this first draw, nor a Clear) are left out of the bins, and a pass that keeps one in them is let past
@@ -5871,12 +5511,10 @@ bool CommandBuffer::draw(const Program& program, const RenderPass& passGiven, co
         if (gmem && gmemMinDraws_ != 0) {
             const uint32_t peak = queue_.peakDraws(kind, ordinal), last = queue_.lastDraws(kind, ordinal);
             uint32_t steady = 0;
-            if (gmemAtEnd()) {
-                dual = true;
-            } else if (peak != 0 && peak < gmemMinDraws_ / 2) {
+            if (peak != 0 && peak < gmemMinDraws_ / 2) {
                 gmem = false;
                 gmemWhy_ = "its like weighed " + std::to_string(peak) + " at most lately (draws, fetching ones weighted)";
-            } else if (!dualUpstream() && queue_.stableDraws(kind, ordinal, &steady)) {
+            } else if (queue_.stableDraws(kind, ordinal, &steady)) {
                 if (steady < gmemMinDraws_) {
                     gmem = false;
                     gmemWhy_ = "its like had " + std::to_string(steady) + " draws the last 4 times";
@@ -5896,9 +5534,7 @@ bool CommandBuffer::draw(const Program& program, const RenderPass& passGiven, co
             }
             const bool intFbSmall = program.fs.fbRead != 0 && hasIntColor && pass.color0 != nullptr && !pass.color0->compressed() &&
                                     (plan.tiles() <= 8 || memlessLift) && last >= 2;
-            const bool fbReadSmall = render::gmemFbreadOn() && program.fs.fbRead != 0 &&
-                                     pass.color0 != nullptr && !pass.color0->compressed() && plan.tiles() <= 8;
-            if (gmemAuto_ && last <= 5 && !fbReadSmall && !intFbSmall) {
+            if (gmemAuto_ && last <= 5 && !intFbSmall) {
                 gmem = false;
                 gmemWhy_ = "auto: its like had " + std::to_string(last) + " draws last time (5 or fewer: sysmem)";
             } else {
@@ -5912,49 +5548,8 @@ bool CommandBuffer::draw(const Program& program, const RenderPass& passGiven, co
     // reads it: its textures, buffers, index and indirect buffers. A new pass whose attachments meet such memory in the
     // other CCU (colour drawn as depth or the other way), or a GMEM pass (its tiles load through the caches), gets the
     // full barrier too.
-    const bool wasCarried = !joins && !gmem && !dual && passStatic() && carryOk_ && stream_.size() == carryEnd_;
-    const bool mainHoistable = !joins && suspended_ == nullptr && !gmem && !dual && passHoistMode() >= 1 && passFlushLazy() &&
-                               !profileDraws_ && traceDrawMode_ < 2 && !sideEffects(program, d) && pass.color0 != nullptr;
-    const bool carried = wasCarried && !mainHoistable;
-    const bool hoistInvalCheck = carried || joins || (!joins && suspended_ != nullptr) || (mainHoistable && wasCarried);
-    Piece passTable;
-    bool passTableReady = false;
-    const size_t beforePreMain = stream_.size();
-    size_t mainInsertAt = 0;
-    std::vector<Range> mainPreDirty, mainPreFlushed;
-    bool mainPreBarrierFullColor = false;
-    auto rollbackNewPass = [&]() {
-        stream_.truncate(beforePreMain);
-        if (!joins && suspended_ != nullptr) {
-            open_ = std::move(suspended_);
-            dirty_ = std::move(open_->postDirty);
-            flushed_ = std::move(open_->postFlushed);
-            tracePass_ = open_->tracePass;
-            lastPassUbwc_ = open_->ubwcClass;
-        }
-    };
-    if (mainHoistable) {
-        if (!piece(render::kTableBytes, &passTable, &why)) {
-            return fail(std::string("no memory for the pass's table: ") + why);
-        }
-        passTableReady = true;
-        render::tableStart(passTable.contents());
-        if (!wasCarried && (options.batchStart || options.ccuCntl)) {
-            render::Options preOpts = options;
-            preOpts.lrzOff = preOpts.passBegin = preOpts.marker = false;
-            const auto [w0, h0] = render::windowOf(pass);
-            render::passStart(stream_, w0 != 0 ? w0 : 1, h0 != 0 ? h0 : 1, passTable.gpuAddress(), preOpts);
-            if (options.batchStart) flushed_.clear();
-            mainInsertAt = stream_.size();
-        } else {
-            mainInsertAt = (perfCur_ < perfEncs_.size() && perfBeginEnc_ == perfCur_ && perfBeginStreamAt_ <= stream_.size())
-                               ? perfBeginStreamAt_
-                               : stream_.size();
-        }
-        mainPreDirty = dirty_;
-        mainPreFlushed = flushed_;
-    }
-    if (!dirty_.empty() || (!flushed_.empty() && hoistInvalCheck)) {
+    const bool carried = !joins && !gmem && !dual && passStatic() && carryOk_ && stream_.size() == carryEnd_;
+    if (!dirty_.empty() || (!flushed_.empty() && (carried || joins))) {
         bool full = false, inval = false;
         auto meet = [&](uint64_t lo, uint64_t hi) {
             for (const Range& r : dirty_) full = full || (lo < r.hi && r.lo < hi);
@@ -5984,8 +5579,7 @@ bool CommandBuffer::draw(const Program& program, const RenderPass& passGiven, co
         }
         if (full) {
             if (!barrier(true)) return false;
-            mainPreBarrierFullColor = true;
-        } else if (inval && hoistInvalCheck) {
+        } else if (inval && (carried || joins)) {
             if (!barrier(false)) return false;
         }
     }
@@ -5995,9 +5589,9 @@ bool CommandBuffer::draw(const Program& program, const RenderPass& passGiven, co
     pm4::Stream* streams = scratchOn() ? scratch_ : localStreams;
     for (int i = 0; i < 4; i++) streams[i].clear();
     pm4::Stream &head = streams[0], &body = streams[1], &headSys = streams[2], &bodySys = streams[3];
+    Piece passTable;
     if (!joins) {
-        if (!passTableReady && !piece(render::kTableBytes, &passTable, &why)) {
-            rollbackNewPass();
+        if (!piece(render::kTableBytes, &passTable, &why)) {
             return fail(std::string("no memory for the pass's table: ") + why);
         }
         if (gmem) {
@@ -6015,8 +5609,8 @@ bool CommandBuffer::draw(const Program& program, const RenderPass& passGiven, co
         // its WFI are what that pass's head already put in the registers: left out, and the window, MRT and draw
         // state deduplicated against what that pass's draws left there
         render::Options headOptions = options;
-        if (carried || mainHoistable || suspended_ != nullptr) headOptions.batchStart = headOptions.ccuCntl = false;
-        if (!carried && !mainHoistable && suspended_ == nullptr && options.batchStart) flushed_.clear();   // (the batch start's CACHE_INVALIDATE)
+        if (carried) headOptions.batchStart = headOptions.ccuCntl = false;
+        if (!carried && options.batchStart) flushed_.clear();   // (the batch start's CACHE_INVALIDATE)
         uint32_t forceZero = 0;
         for (uint32_t i = 0; i < kMaxColorOutputs; i++) {
             const Texture* t = i == 0 ? pass.color0 : pass.more[i - 1].texture;
@@ -6034,7 +5628,6 @@ bool CommandBuffer::draw(const Program& program, const RenderPass& passGiven, co
         if (!render::encodeBegin(head, pass, passTable.gpuAddress(), passTable.contents(), &why, headOptions, gmemClears_, forceZero) ||
             (dual && !render::encodeBegin(headSys, pass, passTable.gpuAddress(), passTable.contents(), &why, options, 0, forceZero))) {
             gmemClears_ = 0;
-            rollbackNewPass();
             return refuseWork(why);
         }
     }
@@ -6293,7 +5886,6 @@ bool CommandBuffer::draw(const Program& program, const RenderPass& passGiven, co
             open_->groups.known = 0;
         }
         gmemClears_ = 0;
-        if (!joins) rollbackNewPass();
         return refuseWork(why);
     }
     if (dual) {
@@ -6301,7 +5893,6 @@ bool CommandBuffer::draw(const Program& program, const RenderPass& passGiven, co
         Piece sysTable = table;
         if (program.fs.fbRead && !piece(render::kTableBytes, &sysTable, &why)) {
             gmemClears_ = 0;
-            if (!joins) rollbackNewPass();
             return fail(std::string("no memory for the draw's table: ") + why);
         }
         render::Options sysOptions = encodeOptions;
@@ -6309,14 +5900,8 @@ bool CommandBuffer::draw(const Program& program, const RenderPass& passGiven, co
         if (!render::encodeInPass(bodySys, program, pass, d, *vsb, *fsb, vsProgram, fsProgram, sysTable.gpuAddress(), sysTable.contents(), &why,
                                   sysOptions, nullptr, joins && (open_->lastFetched || render::fetchOrderMode() == 2))) {
             gmemClears_ = 0;
-            if (!joins) rollbackNewPass();
             return refuseWork(why);
         }
-    }
-    if (joins && open_->hoistedOver) {
-        counts_.passesFused++;
-        gHoistDce[1].fetch_add(1, std::memory_order_relaxed);
-        open_->hoistedOver = false;
     }
     if (!joins) {
         {
@@ -6356,8 +5941,6 @@ bool CommandBuffer::draw(const Program& program, const RenderPass& passGiven, co
             open_->regs = std::move(carryRegs_);
             open_->regs.unmark();   // (ws-hm-int13)
             counts_.headsCarried++;
-        } else if ((mainHoistable && wasCarried) || suspended_ != nullptr) {
-            counts_.headsCarried++;
         }
         carryOk_ = false;
         const size_t headStart = stream_.size();
@@ -6372,7 +5955,6 @@ bool CommandBuffer::draw(const Program& program, const RenderPass& passGiven, co
         const size_t headEnd = stream_.size();
         open_->dual = dual;
         open_->gmem = gmem;
-        open_->coverLoad = gmem ? coverLoad : 0;   // (GPU-03) HM_GMEM_COVERED
         open_->cullLevel = cullLevelEnv();   // (ws-hm-cull) HM_CULL, for the whole pass
         open_->cullOk = open_->cullLevel != 0 && !gmem && !dual && cullPassOk(pass);
         open_->dceOk = mlDceMask != 0;
@@ -6408,20 +5990,6 @@ bool CommandBuffer::draw(const Program& program, const RenderPass& passGiven, co
                 wi = next;
             }
         }
-        if (mainHoistable) {
-            open_->hoistable = true;
-            open_->insertAt = mainInsertAt;
-            open_->preDirty = std::move(mainPreDirty);
-            open_->preFlushed = std::move(mainPreFlushed);
-            open_->hadFullColorBarrier = mainPreBarrierFullColor;
-            uint64_t lo, hi;
-            if (memoryOf(pass.color0, &lo, &hi)) addRange(open_->writeRanges, lo, hi, false);
-            for (const ColorAttachment& a : pass.more) {
-                if (memoryOf(a.texture, &lo, &hi)) addRange(open_->writeRanges, lo, hi, false);
-            }
-            if (memoryOf(pass.depth, &lo, &hi)) addRange(open_->writeRanges, lo, hi, true);
-            if (memoryOf(pass.stencil, &lo, &hi)) addRange(open_->writeRanges, lo, hi, true);
-        }
         open_->plan = plan;
         open_->clears = gmemClears_;
         memcpy(open_->clearWords, gmemClearWords_, sizeof open_->clearWords);
@@ -6437,7 +6005,6 @@ bool CommandBuffer::draw(const Program& program, const RenderPass& passGiven, co
             if (ubwc) counts_.ubwcPasses++;
             if (lastPassUbwc_ >= 0 && lastPassUbwc_ != int(ubwc)) counts_.ubwcSwitches++;
             lastPassUbwc_ = int(ubwc);
-            open_->ubwcClass = lastPassUbwc_;
         }
     }
     if (open_->gmem) {
@@ -6476,9 +6043,6 @@ bool CommandBuffer::draw(const Program& program, const RenderPass& passGiven, co
     }
     if (program.fs.fbRead != 0) open_->fetches++;
     open_->draws++;
-    if (__builtin_expect(prefixDumpPath() != nullptr, 0)) {
-        prefixDumpDraw(program, pass, d, *vsb, *fsb, open_->draws - 1, !joins, open_->gmem, open_->dual, open_->cullOk);
-    }
     pm4::Stream& into = open_->gmem ? open_->bodies : stream_;
     const bool timed = profileDraws_ && !open_->gmem && drawsProfiled_.size() < kMaxProfiledDraws;
     if (timed) {
@@ -6607,20 +6171,6 @@ bool CommandBuffer::draw(const Program& program, const RenderPass& passGiven, co
     prof::Scope tEpi(prof::kDrawEpilogue);
     counts_.draws++;
     if ((profile_ || tuning_) && open_->tracePass < profiled_.size()) profiled_[open_->tracePass].draws++;
-    if (open_->hoistable) {
-        if (sideEffects(program, d)) open_->hasSideEffects = true;
-        uint64_t lo, hi;
-        for (const Bindings* b : {vsb, fsb}) {
-            for (const Texture* t : b->textures) {
-                if (memoryOf(t, &lo, &hi)) addRange(open_->readRanges, lo, hi, false);
-            }
-            for (const Binding& x : b->buffers) {
-                if (memoryOf(x.buffer, &lo, &hi)) addRange(open_->readRanges, lo, hi, false);
-            }
-        }
-        if (memoryOf(d.indexBuffer, &lo, &hi)) addRange(open_->readRanges, lo, hi, false);
-        if (memoryOf(d.indirect, &lo, &hi)) addRange(open_->readRanges, lo, hi, false);
-    }
     // a stage with device buffers may write them (ldib's table is stib's): respect per-slot bufferWriteMask
     for (const auto& [k, b] : {std::pair<const Kernel*, const Bindings*>{&program.vs.k, vsb}, {&program.fs.k, fsb}}) {
         for (size_t i = 0; i < b->buffers.size(); i++) {
@@ -7765,19 +7315,12 @@ void CommandBuffer::setPassModesForTesting(int lazy, int carry, int merge) {
     gPassStaticForce = carry;
     gPassMergeForce = merge;
 }
-int CommandBuffer::passHoistMode() {
-    const int f = gPassHoistForce.load(std::memory_order_relaxed);
-    return f < 0 ? cachedEnv(gEnvPassHoist, parsePassHoist) : f;
-}
 int CommandBuffer::clearDceMode() {
     const int f = gClearDceForce.load(std::memory_order_relaxed);
     return f < 0 ? cachedEnv(gEnvClearDce, parseClearDce) : f;
 }
-void CommandBuffer::setPassHoistForTesting(int mode) { gPassHoistForce.store(mode, std::memory_order_relaxed); }
 void CommandBuffer::setClearDceForTesting(int mode) { gClearDceForce.store(mode, std::memory_order_relaxed); }
 
-// (ws-hm-perf2) what a tail just flushed: the memory dirty_ named and the pass's attachments, in memory now, the texture
-// caches perhaps still holding what they read of it before (a CACHE_INVALIDATE drops that: the batch start's, a barrier's)
 bool CommandBuffer::appendRawForTesting(const pm4::Stream& stream) {   // (ws-hm-int6)
     appendStream(stream_, stream);
     return true;
@@ -7830,7 +7373,6 @@ bool CommandBuffer::barrier(bool full) {
     if (full) {
         counts_.barriers++;
         dirty_.clear();
-        if (open_ != nullptr && open_->hoistable && suspended_ == nullptr) open_->hadFullColorBarrier = true;
     } else {
         counts_.invalidates++;
     }
@@ -8087,114 +7629,7 @@ void CommandBuffer::memlessLog(const OpenPass& p, uint32_t load, uint32_t store)
     }
 }
 
-void CommandBuffer::completeHoist() {
-    if (suspended_ == nullptr) return;
-    if (open_ == nullptr) {
-        open_ = std::move(suspended_);
-        dirty_ = std::move(open_->postDirty);
-        flushed_ = std::move(open_->postFlushed);
-        tracePass_ = open_->tracePass;
-        lastPassUbwc_ = open_->ubwcClass;
-        return;
-    }
-    std::unique_ptr<OpenPass> mainPass = std::move(suspended_);
-    closePass(true);
-    const size_t offEnd = (perfCur_ < perfEncs_.size() && perfBeginEnc_ == perfCur_ &&
-                           perfBeginStreamAt_ > offStart_ && perfBeginStreamAt_ <= stream_.size())
-                              ? perfBeginStreamAt_
-                              : stream_.size();
-    const size_t ins = mainPass->insertAt;
-    if (ins < offStart_ && offStart_ < offEnd) {
-        const size_t delta = offEnd - offStart_;
-        const size_t mainLen = offStart_ - ins;
-        stream_.rotate(ins, offStart_, offEnd);
-        mainPass->insertAt += delta;
-        for (PassCullNote& cn : mainPass->cull) {
-            cn.start += delta;
-            for (uint32_t k = 0; k < cn.nAt; k++) cn.at[k] += uint32_t(delta);
-            if (cn.hasInv) cn.inv += uint32_t(delta);
-            if (cn.hasSc) {
-                cn.scTl += uint32_t(delta);
-                cn.scBr += uint32_t(delta);
-            }
-        }
-        for (OpenPass::ClearSpan& sp : mainPass->memlessClears) {
-            if (sp.end > sp.start) {
-                sp.start += uint32_t(delta);
-                sp.end += uint32_t(delta);
-            }
-        }
-        if (mainPass->df.armed) {
-            mainPass->df.start += delta;
-            mainPass->df.end += delta;
-        }
-        for (Mark& m : marks_) {
-            if (m.word >= ins && m.word < offStart_) m.word += uint32_t(delta);
-            else if (m.word >= offStart_ && m.word < offEnd) m.word -= uint32_t(mainLen);
-        }
-        counts_.passesHoisted++;
-        gHoistDce[0].fetch_add(1, std::memory_order_relaxed);
-        mainPass->hoistedOver = true;
-        if (cullDdOn()) {
-            const auto [wM, hM] = render::windowOf(mainPass->pass);
-            cullDd("dd: hoist: rotated offscreen pass (" + std::to_string(delta) + " words) ahead of " +
-                   std::to_string(wM) + "x" + std::to_string(hM));
-        }
-    }
-    for (const Range& r : dirty_) {
-        if (r.depth || !mainPass->hadFullColorBarrier) mainPass->postDirty.push_back(r);
-    }
-    for (const Range& r : flushed_) {
-        if (!mainPass->hadFullColorBarrier) mainPass->postFlushed.push_back(r);
-    }
-    mainPass->preDirty = std::move(dirty_);
-    mainPass->preFlushed = std::move(flushed_);
-    open_ = std::move(mainPass);
-    dirty_ = std::move(open_->postDirty);
-    flushed_ = std::move(open_->postFlushed);
-    tracePass_ = open_->tracePass;
-    lastPassUbwc_ = open_->ubwcClass;
-    carryOk_ = false;
-}
-
-void CommandBuffer::abortHoist(bool countAbort) {
-    if (suspended_ == nullptr) return;
-    std::unique_ptr<OpenPass> offPass = std::move(open_);
-    std::vector<Range> offDirty = std::move(dirty_);
-    std::vector<Range> offFlushed = std::move(flushed_);
-    open_ = std::move(suspended_);
-    cullResolve();
-    const uint32_t weight = gmemWeight(open_->draws, open_->fetches);
-    if (open_->kind != 0) {
-        queue_.noteDraws(open_->kind, open_->ordinal, weight);
-    }
-    if (open_->memlessKey != 0) {
-        queue_.noteMemlessTouched(open_->memlessKey, (open_->written | open_->read) & render::memlessAttachments(open_->pass));
-    }
-    dirty_ = std::move(open_->postDirty);
-    flushed_ = std::move(open_->postFlushed);
-    for (const Range& r : offDirty) dirty_.push_back(r);
-    for (const Range& r : offFlushed) flushed_.push_back(r);
-    uint64_t lo, hi;
-    if (memoryOf(open_->pass.color0, &lo, &hi)) dirty_.push_back(Range{lo, hi, false});
-    for (const ColorAttachment& a : open_->pass.more) {
-        if (memoryOf(a.texture, &lo, &hi)) dirty_.push_back(Range{lo, hi, false});
-    }
-    for (const Texture* t : {open_->pass.depth, open_->pass.stencil}) {
-        if (memoryOf(t, &lo, &hi)) dirty_.push_back(Range{lo, hi, true});
-    }
-    dirtyOptions_ = open_->options;
-    counts_.tailsSkipped++;
-    perfClose();
-    retirePass();
-    open_ = std::move(offPass);
-    tracePass_ = (profile_ || tuning_) && !profiled_.empty() ? uint32_t(profiled_.size() - 1) : 0xffffffffu;
-    carryOk_ = false;
-    if (countAbort) gHoistDce[2].fetch_add(1, std::memory_order_relaxed);
-}
-
 void CommandBuffer::closePass(bool lazy) {
-    if (!lazy && suspended_ != nullptr) abortHoist(false);
     if (open_ == nullptr) {
         if (!lazy) flushDirty();
         return;
@@ -8269,9 +7704,7 @@ void CommandBuffer::closePass(bool lazy) {
             const bool cleared = (open_->clears >> i) & 1;   // (cleared in the tiles: stored though no draw wrote it)
             if (t == nullptr || (!every && !cleared && (((open_->written | open_->read) >> i) & 1) == 0)) continue;
             if ((plan.skip >> i) & 1) continue;   // (redfin memless: no bin)
-            // (GPU-03) HM_GMEM_COVERED: an attachment the first draw overwrote whole is not loaded
-            const LoadAction la = ((open_->coverLoad >> i) & 1) ? LoadAction::kDontCare
-                                  : i == 0 ? open_->pass.load : open_->pass.more[i - 1].load;
+            const LoadAction la = i == 0 ? open_->pass.load : open_->pass.more[i - 1].load;
             const StoreAction sa = i == 0 ? open_->pass.store : open_->pass.more[i - 1].store;
             if ((memless >> i) & 1) {
                 const bool undefined = la != LoadAction::kLoad ||
@@ -8410,7 +7843,6 @@ void CommandBuffer::retirePass() {
         p->regs.clear();
         p->staticKey.clear();
         p->gmem = false;
-        p->coverLoad = 0;
         p->plan = render::GmemPlan{};
         p->bodies.clear();
         p->bodyRegs.unmark();
@@ -8450,15 +7882,6 @@ void CommandBuffer::retirePass() {
         p->cull.clear();
         for (auto& mc : p->memlessClears) mc = {};
         p->tracePass = 0xffffffffu;
-        p->ubwcClass = -1;
-        p->hoistable = p->hasSideEffects = p->hadFullColorBarrier = p->hoistedOver = false;
-        p->insertAt = p->suspendedEnd = 0;
-        p->preDirty.clear();
-        p->preFlushed.clear();
-        p->postDirty.clear();
-        p->postFlushed.clear();
-        p->readRanges.clear();
-        p->writeRanges.clear();
         sparePass_ = std::move(p);
     } else {
         open_.reset();

@@ -62,9 +62,6 @@ uint64_t fillsDropped();
 // pixels (each draw's area), [2] passes resolved, [3] culled under a full-target cover, [4] under a part cover, [5] draws
 // a reader kept, [6] HM_DEADFILL=2 take-backs under a full-target cover (also in fillsDropped), [7] their pixels
 void cullStats(uint64_t out[8]);
-// (GPU-03) HM_GMEM_COVERED: passes drawn in tiles because their first draw covered the target (render.cpp)
-uint64_t coveredPasses();
-bool gmemCoveredOn();
 // (GPU-33) HM_PASS_HOIST / HM_CLEAR_DCE process-wide counts: [0] offscreen passes hoisted, [1] non-adjacent passes fused,
 // [2] late-hazard hoist aborts, [3] memoryless clear draws scissor-shrunk, [4] memoryless clears CP_NOP'd, [5] clear pixels saved
 void hoistDceStats(uint64_t out[6]);
@@ -306,8 +303,8 @@ public:
                     // draw passes whose compressed-or-linear class differs from the draw pass before (each re-emits
                     // RB_MRT_FLAG_BUFFER and RB_RENDER_CNTL.FLAG_MRTS whatever HM_PASS_STATIC carried)
                     ubwcPasses = 0, ubwcGmemPasses = 0, ubwcCopies = 0, ubwcSwitches = 0,
-                    // (GPU-33) HM_PASS_HOIST / HM_CLEAR_DCE per-CB counts
-                    passesHoisted = 0, passesFused = 0, clearsShrunk = 0, clearsNoped = 0;
+                    // (GPU-33) HM_CLEAR_DCE per-CB counts
+                    clearsShrunk = 0, clearsNoped = 0;
                     uint64_t cpCopyBytes = 0; };   // (redfin hm-int4) fillsDropped: HM_DEADFILL's draws taken back (render.cpp)   // (gmemPasses of the passes drawn in tiles, binnedPasses of those binned)
     const Counts& counts() const { return counts_; }
     // With profiling on, the command processor writes its always-on counter (CP_ALWAYS_ON_COUNTER, 19.2 MHz) at the start
@@ -660,9 +657,6 @@ private:
         // in BODIES, deduplicated among themselves from nothing (BODY_REGS) since each tile replays them after the
         // tile's own register writes, and closePass puts them in the tiles.
         bool gmem = false;
-        // (GPU-03) HM_GMEM_COVERED: the attachments the pass's first draw overwrites whole (an opaque cover of the
-        // target, render.cpp cullNote): closePass does not load them into the tiles whatever their load action
-        uint8_t coverLoad = 0;
         render::GmemPlan plan;
         pm4::Stream bodies;
         RegShadow bodyRegs;
@@ -718,20 +712,13 @@ private:
         std::vector<PassCullNote> cull;
         // (GPU-33) HM_CLEAR_DCE: stream word span [start, end) of each attachment's initial sysmem clearStream in head
         struct ClearSpan { uint32_t start = 0, end = 0; } memlessClears[kMaxColorOutputs] = {};
-        // (GPU-33) HM_PASS_HOIST: state saved while an independent offscreen pass encodes & rotates ahead of this sysmem pass
         uint32_t tracePass = 0xffffffffu;
-        int ubwcClass = -1;
-        bool hoistable = false, hasSideEffects = false, hadFullColorBarrier = false, hoistedOver = false;
-        size_t insertAt = 0, suspendedEnd = 0;
-        std::vector<Range> preDirty, preFlushed, postDirty, postFlushed, readRanges, writeRanges;
     };
     void cullResolve();   // (ws-hm-cull) HM_CULL: the open pass's covered draws made CP_NOPs (closePass, before anything else)
     // (ws-hm-perf2) LAZY (a draw opening the next pass, HM_PASS_FLUSH=lazy): a sysmem pass ends without its tail, its
     // attachments noted as left in the CCU (dirty_); otherwise the tail, and what earlier lazily ended passes left
     // flushed with it (or alone, with no pass open)
     void closePass(bool lazy = false);
-    void completeHoist();   // (GPU-33) finish open_ (P_off), rotate ahead of suspended_ (P_main), and resume P_main
-    void abortHoist(bool countAbort = true); // (GPU-33) close suspended_ (P_main) in original place before P_off without rotating
     // (upstream 6f5c7f7a3) pass record recycling: keep streams, register shadows, and state allocations across passes
     std::unique_ptr<OpenPass> takePass();
     void retirePass();
@@ -752,9 +739,6 @@ private:
     bool barrier(bool full);
     int lastPassUbwc_ = -1;   // (ws-hm-int6) the class of the draw pass opened last: 1 compressed, 0 linear, -1 none yet
     std::unique_ptr<OpenPass> open_;
-    std::unique_ptr<OpenPass> suspended_;   // (GPU-33) HM_PASS_HOIST: suspended sysmem pass P_main while P_off encodes
-    size_t offStart_ = 0;                   // (GPU-33) stream_ word index where P_off (including perfBegin) began
-    size_t perfBeginStreamAt_ = size_t(-1); // (GPU-33) stream_ word index right before the current encoder's perfBegin stamp
     uint32_t perfBeginEnc_ = 0xffff;
     const Texture* lastClosed_ = nullptr;   // (redfin hmv4) the colour attachment 0 of the pass closed last (pass splits)
 public:
@@ -792,9 +776,7 @@ public:
     static void setPassModesForTesting(int lazy, int carry, int merge);
     // (GPU-33) HM_PASS_HOIST (0 off, 1 whole-texture independent offscreen hoisting) and HM_CLEAR_DCE (0 off, 1 memoryless
     // attachment_clear scissor shrinking + dead clear elimination). Tests: 0 / 1 override, -1 read environment again.
-    static int passHoistMode();
     static int clearDceMode();
-    static void setPassHoistForTesting(int mode);
     static void setClearDceForTesting(int mode);
     // (redfin hm-perf) HM_DRAW_DIRECT (default 1): a draw into the open sysmem pass encoded onto the stream through a
     // deduplicating filter instead of a scratch stream and appendDeduped (the same words). Tests: 1 / 0, -1 the environment's
