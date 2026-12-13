@@ -2,8 +2,8 @@
 
 | | |
 |---|---|
-| State | todo |
-| Owner | unassigned |
+| State | doing |
+| Owner | local |
 | Branch | `task/GPU-34` (worktree `~/wt/GPU-34`) |
 | Priority | tier 2 of 4 |
 | Value / complexity | 4/5 (targets the remaining 4.36 ms/frame defer CPU, `pages`/`open2`/`cc` hitches, safe default-on async pipeline compilation, and three tooling/profiler bugs) / 3/5 (independent parts: Part D quick fixes 1/5, Part C 2/5, Part A 3/5, Part B 3-4/5) |
@@ -90,3 +90,4 @@ Pooled 2x interleaved `fpsbench` on current `main` (`gpu31-p3-opt`, `2fbf04c09f`
 ## Result log
 
 - 2026-12-13 (created from GPU-31/32/33 closeout discoveries; see `docs/learnings/gpu.md` L31-L32, `docs/learnings/hmetal.md` L6, and `pa benchsum gpu31-p3-base gpu31-p3-opt`).
+- 2026-12-13 12:25 local [rtr-0062 (FEDA2604)]: Started GPU-34 (worktree ~/wt/GPU-34 on task/GPU-34). Learnings read: gpu (L21-L32), hmetal (L1-L6), fpsbench (L1-L2), gmem (L1-L4), cull (L1). Proceeding with Part D tooling/profiler fixes first.
