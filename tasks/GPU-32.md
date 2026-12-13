@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| State | doing |
+| State | done |
 | Owner | GPU-32/antigravity |
 | Branch | `task/GPU-32` (worktree `~/wt/GPU-32`) |
 | Priority | tier 3 of 4 |
@@ -66,3 +66,4 @@ visible cold-cache freezes without a visible missing layer.
 
 ## Result log
 - 2026-12-13 01:14 GPU-32/antigravity [rtr-0062 (FEDA2604)]: starting: read learnings hmetal (L1-L5) and gpu (L1-L31); created ~/wt/GPU-32 on main (1d1b5d30); applying HM_SPEC_ASYNC control-flow fix + async specialise log + HM_UBWC_MIN unset(512x512) label fix in plugin.py.
+- 2026-12-13 01:30 GPU-32/antigravity [rtr-0062 (FEDA2604)]: merged: task/GPU-32 (302c2faf) into main (a54f707a), not pushed. Promoted HakiosMetal.bundle b2a3e72a77: fixed HM_SPEC_ASYNC=1 control flow (&& !start on 5s wait block) + second bug discovered live (HM_SPEC_STEAL worker check guarded with && !wait so wait==1 NSNull jobs actually compile) + async specialise completion log + stale HM_UBWC_MIN=unset(512x512) label. Cold-cache A/B (isolated empty cache in /var/local/scratch, reverted): HM_SPEC_ASYNC=1 (PID 4184) completed 32/32 async compiles, 0 sync waits, 0 'not done in 5 s', 0 encode hitches >50ms (max 47.9ms), 1 total HANG (boot GPU 306ms); HM_SPEC_ASYNC=0 (PID 4673) had 30 sync waits (1628ms total), 13 encode hitches >50ms, 6 encode freezes >100ms (max 331.3ms), 10 HANGs. Visual check (HM_UBWC_DISPLAY=0, reverted): Home/CC/Connectivity long-press/Brightness long-press/Spotlight all complete with 0 missing layers. mosaic.sh 16/16 exact ([], HM_SPEC_ASYNC=1). Kept HM_SPEC_ASYNC=0 opt-in for backboardd (warm cache hits in 1-2ms sync without dropping frame-1 static draws). Overlay dropped; HakiosMetal.bundle hash drift 0 on main.

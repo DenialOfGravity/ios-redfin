@@ -3,11 +3,10 @@
 Generated from the task files by `pa tasks` tooling (track.py index) on every state change: do not edit it.
 The task file is the truth. Live view with activity and STALE flags: `pa tasks` (`--all` for done ones).
 
-## doing (2)
+## doing (1)
 
 | Task | Title | Owner | Priority | Value / complexity | Phone | Owner needed | Depends on |
 |---|---|---|---|---|---|---|---|
-| [GPU-32](GPU-32.md) | HakiosMetal: fix HM_SPEC_ASYNC=1 (async specialisation waits 5 s on the render thread and never compiles) | GPU-32/antigravity | tier 3 of 4 | 2/5 (with a warm stage cache the synchronous path costs 1-2 ms per configuration; the win is cold-cache freezes) / 2/5 | light (one backboardd A/B with a cold specialisation cache, visual check of CC long-press) | no | nothing |
 | [SYS-07](SYS-07.md) | Research & design: Hardware-backed AppleKeyStore (SEP replacement) via QSEE / Titan M | SYS-07/gemini | tier 4 of 4 | 3/5 (real hardware-sealed Keychain / Data Protection keys instead of stub keystore) / 5/5 | none for Phase 1 (research & security design); heavy for Phase 2 (QSEE/Titan M integration + boot/lock tests) | yes (sign-off on any key-wrapping / data-protection migration before touching persisted keychain data) | KMV-02 (kernel QSEECOM path makes QSEE Keymaster/Gatekeeper access much cleaner; helpful, not required for Phase 1) |
 
 ## blocked (1)
@@ -41,7 +40,7 @@ The task file is the truth. Live view with activity and STALE flags: `pa tasks` 
 | [GPU-29](GPU-29.md) | Independent analyses of the GPU-28 stutter data (read-only, no phone) | unassigned (several agents, each adds its own analysis below) | - | ?/5 / 3/5 | **none** | no | GPU-28 (the data) |
 | [GPU-31](GPU-31.md) | Render-server efficiency in sysmem: blur downsample cost, full-screen pass count, CPU/GPU overlap; GPU-28 tooling debt | unassigned | - | 4/5 / 4/5 | medium (replay-bench A/Bs, short HM_PERF traces, `hmbench`/`perfrun.sh`) | no | GPU-28 (merged: `replay-bench.py`, `touch-replay.py`, `frame-causes.py`, kernel `replay`), GPU-29 (analyses) |
 
-## done (123)
+## done (124)
 
 | Task | Title | Owner | Priority | Value / complexity | Phone | Owner needed | Depends on |
 |---|---|---|---|---|---|---|---|
@@ -119,6 +118,7 @@ The task file is the truth. Live view with activity and STALE flags: `pa tasks` 
 | [GPU-19](GPU-19.md) | Live triage of GPU-17 sweep: 30 compiler aborts, failing and spilling shaders that real apps reach | unassigned | tier 3 of 4 | 3/5 (turns GPU-17's 1,716 failures / 3,324 spills into the short list that real apps hit; finds compiler aborts) / 2/5 | light (pull current HakiosMetal logs, cache entries and traces; optional klog greps while opening Maps / Notes / passcode UI) | no | GPU-17 (sweep data in `$P/research/gpu17/`) |
 | [GPU-22](GPU-22.md) | IOSurface release traps: trap 4 detaches, trap 5 releases (lookup race) | unassigned | tier 3 of 4 | 2/5 (removes a rare unmapped-surface crash path in multithreaded IOSurface users: backboardd, WebKit, mediaserverd) / 1/5 | light | no | nothing |
 | [GPU-24](GPU-24.md) | CoreML and Vision on the GPU: measure where ML runs (no Neural Engine), then fix the MPS/Espresso refusals and spills that real features hit | GPU-24/pi | tier 3 of 4 | 3/5 (Live Text, Visual Look Up, Photos search and people/scene analysis faster and off the CPU; the GPU is the only ML accelerator iOS can use here) / 3/5 for part 1, unknown for part 2 until part 1 sizes it | medium (part 1: trigger ML features, collect hm logs, oslog and CPU profiles; part 2: A/B runs and v4 bench) | no (optional glance that Live Text and Photos search results look right after part 2) | nothing |
+| [GPU-32](GPU-32.md) | HakiosMetal: fix HM_SPEC_ASYNC=1 (async specialisation waits 5 s on the render thread and never compiles) | GPU-32/antigravity | tier 3 of 4 | 2/5 (with a warm stage cache the synchronous path costs 1-2 ms per configuration; the win is cold-cache freezes) / 2/5 | light (one backboardd A/B with a cold specialisation cache, visual check of CC long-press) | no | nothing |
 | [KMV-02](KMV-02.md) | Move the fingerprint / QSEECOM path into the kernel | KMV-02/claude | tier 3 of 4 | 3/5 / 4/5 | heavy | Re-enrol a finger at the end if the template store has to move. | nothing |
 | [KMV-03](KMV-03.md) | fastrpcd audit (ADSP FastRPC) | KMV-03/mcp | tier 3 of 4 | 2/5 / 2/5 | light | no | nothing |
 | [KMV-06](KMV-06.md) | Camera sensor control and 3A timing in the kernel | KMV-06/pi | tier 3 of 4 | 3/5 / 4/5 | heavy | no | nothing |
