@@ -1046,15 +1046,15 @@ note = "AirFair moved aside (FairPlay off; KNOWN-GOOD rk3a notes)"
 
 [[bundle]]
 path = "/var/local/hmetal/lib/HakiosMetal.bundle"
-source = "builds/hmetal-mesa/task_GPU-33-cd788eb04c/bench/HakiosMetal.bundle"
+source = "builds/hmetal-mesa/task_GPU-32-b2a3e72a77/bench/HakiosMetal.bundle"
 target = "hmetal-mesa"
-ref = "task/GPU-33"
-sha = "cd788eb04c"
-note = "2026-12-13 (GPU-33): HM_CLEAR_DCE=1 default ON (memoryless color1..N clear scissor shrink + dead clear CP_NOP; 3x fpsbench open +3.2 pts, settings +1.0 pt & hitches halved, mosaic 16/16, visual clean) + HM_PASS_HOIST=0 opt-in; A620 host 441/441+18/18+226/226. Previous 74057afc31 (GPU-31)."
+ref = "task/GPU-32"
+sha = "b2a3e72a77"
+note = "2026-12-13 (GPU-32): fix HM_SPEC_ASYNC=1 (add && !start to 5s wait guard + && !wait to HM_SPEC_STEAL worker check so async compiles run; log completion when HM_SPEC_ASYNC=1; stays opt-in 0 so warm-cache 1ms hits never drop frame-1 static draws) + fix stale HM_UBWC_MIN=unset(512x512) log label; mosaic 16/16, cold-cache A/B 32/32 async compiles & 0 >100ms encode freezes vs 6 (max 331ms) sync, visual clean. Previous cd788eb04c (GPU-33)."
 restart = "backboardd"
 CFBundleIdentifier = "org.redfin.hakios-metal-bench"
 CFBundleVersion = "1"
-files = { HakiosMetal = "fcc28cc67b8ddd78e7bd36ca6bab51dfa655548699e259d9d91cf8cd3bdb020a", "Info.plist" = "4e5e31dbeee1dddbe8cee3b74cbe495dd24ffeb0849aeca21fc9b0405417aebe", "_CodeSignature/CodeResources" = "e781679dae33d09ac39a2fb4f7be1d9bd9ee0475cb62945404ae142933984acf" }
+files = { HakiosMetal = "5e13ac169b92068585d983cf6178f9e02c50d37c10d8c41783aa1440d0550db4", "Info.plist" = "4e5e31dbeee1dddbe8cee3b74cbe495dd24ffeb0849aeca21fc9b0405417aebe", "_CodeSignature/CodeResources" = "e56a50a2de04076dff589a16a7fbf1093736306cbc68747ace651eba5c21e9ba" }
 [[bundle]]
 path = "/var/local/hmetal/lib/SweetMetal2.bundle"
 source = "builds/metal2/da1d8a3bf8542d5db1e29ae6c70b7816cd3fde87-da1d8a3bf8/SweetMetal2.bundle"
