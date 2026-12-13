@@ -12,7 +12,7 @@
 #   MOSAIC_GOLDEN=/tmp/golden.tsv tools/agent/prof/mosaic.sh "HM_UBWC_MEMLESS=1"
 set -euo pipefail
 export PA_ACTOR=${PA_ACTOR:-GPU-09/antigravity}
-P=${PA_BIN:-$HOME/bin/pa}
+PA=${PA_BIN:-$HOME/bin/pa}
 BIN=${MOSAIC_BIN:-/var/local/scratch/hmbench}
 LIB=${MOSAIC_LIB:-/var/local/scratch/hmbench.metallib}
 SZ=${MOSAIC_SIZE:-360x640}
@@ -24,7 +24,7 @@ run_one() {
 	local cmd="for c in $CELLS; do wls=\${c%:*}; src=\${c##*:}; \
 for try in 1 2 3; do out=\$(env $envspec $BIN --device hm --only \$wls --lib $LIB --frames 2 --warm 1 --size $SZ --src \$src --rt surf 2>&1 | grep '^RESULT  hm' || true); \
 [ -n \"\$out\" ] && { printf '%s\n' \"\$out\" | sed \"s|^|\$src |\"; break; }; done; done"
-	$P sh "$cmd" 2>&1 | awk '$2 == "RESULT" { print $1 "\t" $4 "\t" $13 }'
+	$PA sh "$cmd" 2>&1 | awk '$2 == "RESULT" { print $1 "\t" $4 "\t" $13 }'
 }
 
 TMPDIR=$(mktemp -d)

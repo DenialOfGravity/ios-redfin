@@ -741,8 +741,12 @@ int main(int argc, char **argv)
 				}
 				int pts[8][2] = { { 10, 10 }, { 540, 1170 }, { 100, 300 }, { 700, 900 }, { 300, 2000 }, { 1000, 2300 }, { 270, 1500 }, { 800, 120 } };
 				int n = snprintf(sum, sizeof(sum), "%016llx", (unsigned long long)h);
-				for (int k = 0; k < 8 && n < (int)sizeof(sum) - 10; k++) {
-					const uint8_t *p = base + (size_t)pts[k][1] * rowBytes + pts[k][0] * 4;
+				for (int k = 0; k < 8 && W > 0 && H > 0 && n < (int)sizeof(sum) - 10; k++) {
+					int px = (int)((int64_t)pts[k][0] * W / 1080);
+					int py = (int)((int64_t)pts[k][1] * H / 2340);
+					if (px < 0) px = 0; else if (px >= W) px = W - 1;
+					if (py < 0) py = 0; else if (py >= H) py = H - 1;
+					const uint8_t *p = base + (size_t)py * rowBytes + (size_t)px * 4;
 					n += snprintf(sum + n, sizeof(sum) - n, " %02x%02x%02x%02x", p[2], p[1], p[0], p[3]);   /* RGBA */
 				}
 				if (dump) {

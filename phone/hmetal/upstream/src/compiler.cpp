@@ -58,7 +58,7 @@ std::unique_ptr<CompiledKernel> compileAir(const void*, size_t, std::string* why
     return nullptr;
 }
 
-std::unique_ptr<CompiledStage> compileStage(const void*, size_t, std::string* why, const FunctionConstants&, uint32_t, const KnownBuffer*, uint8_t, const YcbcrLowering*) {
+std::unique_ptr<CompiledStage> compileStage(const void*, size_t, std::string* why, const FunctionConstants&, uint32_t, const KnownBuffer*, uint8_t, const YcbcrLowering*, bool) {
     *why = "no compiler in this build: it is linked in with MESA_BUILD= (tools/compiler.mk), and was not";
     return nullptr;
 }
@@ -3174,7 +3174,7 @@ int knownControlMask(const void* bitcode, size_t size, const FunctionConstants& 
 }
 
 std::unique_ptr<CompiledStage> compileStageImpl(const void* bitcode, size_t size, std::string* why, const FunctionConstants& constants, uint32_t iboBase,
-                                               const KnownBuffer* known, uint8_t rotation = 0, const YcbcrLowering* ycbcr = nullptr) {   // (ws-hm-perf: compileStage below)
+                                               const KnownBuffer* known, uint8_t rotation = 0, const YcbcrLowering* ycbcr = nullptr, bool cacheOnly = false) {   // (ws-hm-perf: compileStage below)
     const std::string name = stageCacheName(bitcode, size, constants, iboBase, known, rotation, ycbcr);
     // the memo's key: the cache's name, or (no cache configured) the same hash made here
     std::string memoKey = name;
@@ -3255,6 +3255,10 @@ std::unique_ptr<CompiledStage> compileStageImpl(const void* bitcode, size_t size
                 return s;
             }
         }
+    }
+    if (cacheOnly) {
+        if (why != nullptr) *why = "not in cache";
+        return nullptr;
     }
     std::unique_ptr<CompiledStage> chosen = compileStageFresh(bitcode, size, why, constants, iboBase, known, rotation, ycbcr);
     {   // (redfin hm-trace)
@@ -4017,14 +4021,14 @@ void fsWave64Apply(CompiledStage* s) {
 }
 
 std::unique_ptr<CompiledStage> compileStage(const void* bitcode, size_t size, std::string* why, const FunctionConstants& constants, uint32_t iboBase,
-                                           const KnownBuffer* known, uint8_t rotation, const YcbcrLowering* ycbcr) {
+                                           const KnownBuffer* known, uint8_t rotation, const YcbcrLowering* ycbcr, bool cacheOnly) {
     if (!perf::on(perf::kShaders)) {
-        std::unique_ptr<CompiledStage> s = compileStageImpl(bitcode, size, why, constants, iboBase, known, rotation, ycbcr);
+        std::unique_ptr<CompiledStage> s = compileStageImpl(bitcode, size, why, constants, iboBase, known, rotation, ycbcr, cacheOnly);
         fsWave64Apply(s.get());
         return s;
     }
     const int64_t t0 = hakios::trace::nowNs();
-    std::unique_ptr<CompiledStage> s = compileStageImpl(bitcode, size, why, constants, iboBase, known, rotation, ycbcr);
+    std::unique_ptr<CompiledStage> s = compileStageImpl(bitcode, size, why, constants, iboBase, known, rotation, ycbcr, cacheOnly);
     fsWave64Apply(s.get());
     if (s != nullptr) perfShader(s->name, s->stage.k, s->ir3, s->stage.kind == kStageFragment ? 1 : 0, hakios::trace::nowNs() - t0);
     return s;

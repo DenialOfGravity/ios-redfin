@@ -412,6 +412,9 @@ hakios_metal_program *hakios_metal_program_new_bitcode_constants(const void *vs_
  * descriptor and sample count come with it. NULL with the reason. */
 hakios_metal_program *hakios_metal_program_specialize(hakios_metal_program *base, const void *fs_bitcode, size_t fs_size,
     const hakios_metal_constant *fs_constants, unsigned fs_count, unsigned binding, const void *bytes, size_t length);
+/* (GPU-34) cache-only variant of hakios_metal_program_specialize: checks memo/disk/seed stage cache without compiling; returns NULL on miss */
+hakios_metal_program *hakios_metal_program_specialize_cached(hakios_metal_program *base, const void *fs_bitcode, size_t fs_size,
+    const hakios_metal_constant *fs_constants, unsigned fs_count, unsigned binding, const void *bytes, size_t length);
 /* (redfin hm-int4) which of the first LENGTH bytes of the fragment function's constant buffer at [[buffer(BINDING)]] it
  * reads (MASK[i] 1 or 0; all 1 when it reads that buffer at an offset known only at run time): how many, or -1 with the
  * reason. A byte it does not read decides nothing hakios_metal_program_specialize folds: a configuration's key may

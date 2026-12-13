@@ -89,6 +89,16 @@ struct CompiledKernel {
     bool hasThreadgroupArg = false;
     uint32_t threadgroupArgBase = 0;
     Ir3Stats ir3;   // (ws-hm-perf)
+    mutable int8_t hasArgbufsCached = -1;   // (GPU-34) -1 unknown, 0 none, 1 has argbuf members
+    bool hasArgbufs() const {
+        if (hasArgbufsCached >= 0) return hasArgbufsCached != 0;
+        bool any = false;
+        for (const Resource& r : resources) {
+            if (r.argbufSet != ~0u) { any = true; break; }
+        }
+        hasArgbufsCached = any ? 1 : 0;
+        return any;
+    }
 };
 
 // a vertex or fragment function compiled here (render.hpp's Stage), owning what its Stage points into
@@ -104,6 +114,16 @@ struct CompiledStage {
     std::string name;
     std::string listing;
     Ir3Stats ir3;   // (ws-hm-perf)
+    mutable int8_t hasArgbufsCached = -1;   // (GPU-34) -1 unknown, 0 none, 1 has argbuf members
+    bool hasArgbufs() const {
+        if (hasArgbufsCached >= 0) return hasArgbufsCached != 0;
+        bool any = false;
+        for (const Resource& r : resources) {
+            if (r.argbufSet != ~0u) { any = true; break; }
+        }
+        hasArgbufsCached = any ? 1 : 0;
+        return any;
+    }
 };
 
 // a VS and an FS linked for one colour format (render.hpp's Program), owning both stages
@@ -219,7 +239,7 @@ int knownControlMask(const void* bitcode, size_t size, const FunctionConstants& 
 void setCompileBackground(bool on);
 std::unique_ptr<CompiledStage> compileStage(const void* bitcode, size_t size, std::string* why, const FunctionConstants& constants = {},
                                            uint32_t iboBase = 0, const KnownBuffer* known = nullptr, uint8_t rotation = 0,
-                                           const YcbcrLowering* ycbcr = nullptr);
+                                           const YcbcrLowering* ycbcr = nullptr, bool cacheOnly = false);
 // compileStage's choice for a stage that spilled with ir3's preamble (WITH) and was compiled again without it (WITHOUT):
 // the one that spills less, then the one with fewer registers; WITH on a tie. (CoreAnimation's fixed_frag_lph_cpf: 48
 // registers and 512 bytes of spills with the preamble, 21 and none without; its draws 6.6 ms each so, 2.6 without.)

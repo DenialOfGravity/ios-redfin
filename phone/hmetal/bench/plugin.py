@@ -2331,7 +2331,21 @@ HMC_EDITS = [
      '\t\tif (p == NULL) hm_print("specialise: %s\\n", hakios_metal_error());\n', SPEC_MINE_NEW),
     # HM_SPEC_ASYNC (opt-in): a configuration not specialised before compiled on the queue, its draws left out meanwhile
     ('\tif (wait && found == NULL && !mine) {\n\t\t/* being specialised on the queue',
-     '\tif (mine && hm_spec_async()) {   /* (redfin hm-cache) HM_SPEC_ASYNC=1 */\n'
+     '\tif (mine && hm_spec_async()) {   /* (redfin hm-cache / GPU-34) HM_SPEC_ASYNC=1: warm cache sync, cold miss async */\n'
+     '\t\tstruct timespec t0, t1;\n'
+     '\t\tclock_gettime(CLOCK_MONOTONIC, &t0);\n'
+     '\t\thakios_metal_program *cp = hakios_metal_program_specialize_cached(_program, [_fsAir bytes], [_fsAir length], _fsConstants, _fsConstantCount,\n'
+     '\t\t                                                                  (unsigned)_specBinding, [key bytes], [key length]);\n'
+     '\t\tif (cp != NULL) {\n'
+     '\t\t\tclock_gettime(CLOCK_MONOTONIC, &t1);\n'
+     '\t\t\t@synchronized(self) {\n'
+     '\t\t\t\t[_specialised setObject:[NSValue valueWithPointer:cp] forKey:key];\n'
+     '\t\t\t}\n'
+     '\t\t\thm_print("specialise (cached, HM_SPEC_ASYNC): %s for %u bytes of its buffer %d: %u instruction words, not %u, in %.2f ms\\n",\n'
+     '\t\t\t         hakios_metal_program_name(_program), _specLength, _specBinding, hakios_metal_program_stage_words(cp, 1),\n'
+     '\t\t\t         hakios_metal_program_stage_words(_program, 1), (t1.tv_sec - t0.tv_sec) * 1e3 + (t1.tv_nsec - t0.tv_nsec) / 1e6);\n'
+     '\t\t\treturn cp;\n'
+     '\t\t}\n'
      '\t\tmine = NO;\n\t\tstart = YES;\n'
      '\t\thm_v7_left_out(_program, "its specialisation for this configuration is being compiled (HM_SPEC_ASYNC)");\n'
      '\t} else if (wait && found == NULL && !mine && hm_spec_async()) {\n'

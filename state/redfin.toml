@@ -1046,15 +1046,15 @@ note = "AirFair moved aside (FairPlay off; KNOWN-GOOD rk3a notes)"
 
 [[bundle]]
 path = "/var/local/hmetal/lib/HakiosMetal.bundle"
-source = "builds/hmetal-mesa/task_GPU-31-2fbf04c09f/bench/HakiosMetal.bundle"
+source = "builds/hmetal-mesa/task_GPU-34-961db68f0d/bench/HakiosMetal.bundle"
 target = "hmetal-mesa"
-ref = "task/GPU-31"
-sha = "2fbf04c09f"
-note = "2026-12-13 (GPU-31 Part 3): cut defer/encode/submit CPU cost across 3 passes: (1) HM_DEFER_OPT=1 (default ON, 0 kill-switch) eliding empty set_vertex_textures & initial CB setter posts, inline tagged fast-path Job dispatch, coalesced deferNowNs, deferred DrawPost teardown + batch pool return post-commit, 150us mid-frame spin while uncommitted CB open, zero-atomic fastBufRef/fastTexRef, 4-entry programAddress MRU; (2) O(1) BO dedup in Gpu::submit (was O(N*M) nested scan without break) & CommandBuffer::use(), O(1) pm4::ibRuns fast path, HM_PROF=1 wired to render::setNotice; (3) render.cpp pass eliminating ~13.5KB/draw stack zeroing/copies & ~768 heap allocs/frame (in-place DrawCache/GroupKeys, no dead StageTextures/GfxIbos vectors, lazy stageName/Linkage, compact cullNote). Verified: 444/444 host + 18/18 transport + 226/226 e2e (a620), mosaic 16/16 exact (1080x2340 x4 modes), CC trace dj 532->265 (-50%), dq p50 5636->4981us (-11.6%), ks p50 2653->2015us (-24.0%), submit 532->321us (-40%), Pages dq 2785->2383us (-14.4%) ks 1833->1479us (-19.3%); 2x interleaved fpsbench cc on-time 79.8->82.9% hitches 47->37 stalls 25->16 lost/s 246->208, pages 81.5->82.8% hitches 250->222, open 72.8->84.3%, settings 98.2->98.6%, bbd cpu 37.85->36.60%. Previous b2a3e72a77 (GPU-32)."
+ref = "task/GPU-34"
+sha = "961db68f0d"
+note = "2026-12-13 (GPU-34): (Part D) fixed hmbench OOB debug pixel sample at 360x640 (5x mosaic 16/16 exact, 0 crashes), pa/pf-env.sh/mosaic.sh PF/P env clobber on pa state revert, and verified DSP-15 HM_PROF=2+HM_DEFER=1 stability; (Part C) added cache-only hakios_metal_program_specialize_cached fast path for HM_SPEC_ASYNC=1 (25/25 warm disk hits in 0.88-1.22ms, 0 dropped draws, cold misses async with 0 >100ms freezes, visual shots clean -> promoted backboardd:HM_SPEC_ASYNC=1); (Part A) cached Texture::sampledDescriptor(), lock-free ProgramMemo dropMask/noticeOnce, zero-alloc inline PushedRange, O(1) vertexFormatInfo LUT, live DirectDedup cull offsets bypassing cullFindDraws, caGeometry stack/atomic cleanup, hasArgbufs skip, finishRecycle/Handlers sub-timers (CC ks p50 2015->1908us -5.3%, Pages dq mean 3005->2810us -6.5% ks 1963->1719us -12.4%); (Part B) characterized pages/cc post-lift settle disp_w>3 hitches (84/101 pages, 8/14 cc) and open2 A620 fill saturation (3x 1125x2436 = 10.12/12.21ms @ 192-196% SP). Verified: 444/444 host + 18/18 transport + 226/226 e2e (a620), mosaic 16/16 (360x640), 2x ABBA fpsbench cc on-time 83.9->84.9% stalls 35->29 lost/s 240.3->223.4, pages 84.8->85.4% thread 81->66, close2 93.5->97.1%, fps all 36.8->37.35. Previous 2fbf04c09f (GPU-31)."
 restart = "backboardd"
 CFBundleIdentifier = "org.redfin.hakios-metal-bench"
 CFBundleVersion = "1"
-files = { HakiosMetal = "41ce5ec1d9359af3b3a76616653c14080d1e65904ad63435f33726a7d499aeca", "Info.plist" = "4e5e31dbeee1dddbe8cee3b74cbe495dd24ffeb0849aeca21fc9b0405417aebe", "_CodeSignature/CodeResources" = "8ecf1dd0e4cd60fc7361536018d781e2e445585821dc03526c0b405a67dcb832" }
+files = { HakiosMetal = "6988f1fcaa0c0706195e36f6d135f041a301136b608e42ca066ec13a76013d09", "Info.plist" = "4e5e31dbeee1dddbe8cee3b74cbe495dd24ffeb0849aeca21fc9b0405417aebe", "_CodeSignature/CodeResources" = "017ffca55214c950c7381ac541a11fe9ffc313a56f5a57fbf5f041dd39fd5191" }
 [[bundle]]
 path = "/var/local/hmetal/lib/SweetMetal2.bundle"
 source = "builds/metal2/da1d8a3bf8542d5db1e29ae6c70b7816cd3fde87-da1d8a3bf8/SweetMetal2.bundle"
@@ -1461,11 +1461,13 @@ MobileSlideShow:HM_GMEM_DEPTH=1
 
 # 2026-12-11 (GPU-30): scoped UBWC for backboardd offscreen blur RTs (>=500x500: 1127x2438/1131x2442/568x1224/509x1099
 # -35% to -65% GPU time; <500x500 stays linear and the small multi-tap downsamples get slower on UBWC); ZERO=12288 zeroes
-# recycled pixels up to 1127x2438 (a 513x1103 target was first used by a scissored dontcare pass). HM_SPEC_ASYNC stays 0:
-# its async path waits 5 s and never compiles (GPU-30 result log).
+# recycled pixels up to 1127x2438 (a 513x1103 target was first used by a scissored dontcare pass).
 backboardd:HM_UBWC_RT=1
 backboardd:HM_UBWC_MIN=500x500
 backboardd:HM_UBWC_ZERO=12288
+# 2026-12-13 (GPU-32 + GPU-34 Part C): HM_SPEC_ASYNC=1 probes memo/disk/seed cache synchronously (~1ms, 0 dropped frame-1 draws on warm cache)
+# and compiles true cold misses asynchronously on hakios.metal.specialise (0 >100ms encode freezes).
+backboardd:HM_SPEC_ASYNC=1
 """
 mode = "755"
 

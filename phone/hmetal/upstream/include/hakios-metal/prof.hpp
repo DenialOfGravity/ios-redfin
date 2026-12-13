@@ -25,6 +25,8 @@ enum Phase : unsigned {
     kFlushAfter,    // waiter: dc civac of written imports after the fence
     kFaultsDone,    // waiter: GET_PARAM FAULTS after the fence
     kFinish,        // waiter: CommandBuffer::finish (the completion callback: the plug-in's handlers)
+    kFinishRecycle, //   finish: kept_/forgetKeeps/giveSlabs/keptAny teardown
+    kFinishHandlers,//   finish: ObjC completion handlers
     kDeferDraw,     // defer: drawCommon whole (c_api.cpp)
     kDeferCoreDraw, //   defer: CommandBuffer::draw
     kDrawPrologue,  //     draw: xr/yc/freshen/null/programAddress
@@ -40,7 +42,7 @@ enum Phase : unsigned {
 
 inline const char* name(unsigned p) {
     static const char* const names[kCount] = {"submit", " closePass", " commandBo", " copyWords", " faultsAtCommit", " gpuSubmit",
-                                              "  flushBefore", "  ioSubmit", "waitIo", "flushAfter", "faultsDone", "finish",
+                                              "  flushBefore", "  ioSubmit", "waitIo", "flushAfter", "faultsDone", "finish", " finishRecycle", " finishHandlers",
                                               "deferDraw", " deferCoreDraw", "  drawPrologue", "  drawPassOpen", "  drawCullNote",
                                               "  deferEncode", "  drawEpilogue", "deferRelease", "deferVsTex", "deferSpin"};
     return p < kCount ? names[p] : "?";

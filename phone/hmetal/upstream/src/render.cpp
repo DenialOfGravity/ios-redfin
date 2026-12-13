@@ -228,9 +228,12 @@ bool checkStage(const Stage& s, std::string* why, uint8_t rotation = 0) {
 // multiples of 8. Such a range is loaded direct from the bytes as they are when the draw is encoded: a snapshot, which
 // is what -setFragmentBytes: gives anyway, and what a caller that writes its uniforms before encoding cannot tell apart.
 struct PushedRange {
-    uint32_t offsetVec4, units;
-    uint64_t from;
-    std::vector<uint32_t> words;   // non-empty: load these direct instead of reading FROM
+    uint32_t offsetVec4 = 0, units = 0;
+    uint64_t from = 0;
+    std::vector<uint32_t> words;   // non-empty: heap fallback for >16 direct dwords
+    uint32_t inlineWords[16]{};    // (GPU-34) zero-alloc inline storage for <=16 direct dwords
+    uint32_t inlineCount = 0;
+    bool allZero = false;          // (GPU-34) zero-alloc direct zeros (zero-unbound UBO)
     // FROM not a multiple of 16: copied by the command processor to the draw's table at COPY_AT first and loaded from
     // there (placeCopies), or, past the table's room, read by this processor into WORDS. The buffers are write-combined
     // for this processor, and its reads of them go to memory one by one: CoreAnimation binds its uniforms at multiples
@@ -265,11 +268,21 @@ bool zeroUnboundOn() {
 void (*gNotice)(const char*) = nullptr;
 std::mutex gPadSeenLock;
 std::set<std::tuple<const void*, uint32_t, uint32_t>> gPadSeen;
-void noticeOnce(const void* key, uint32_t stage, uint32_t block, const std::string& text) {
+template <typename Fn>
+void noticeOnce(const void* key, uint32_t stage, uint32_t block, Fn&& makeText, ProgramMemo* memo = nullptr) {
+    const uint32_t slot = stage == kStageVertex ? 0u : stage == kStageFragment ? 1u : stage == 0x100u ? 2u : 3u;
+    if (memo != nullptr && slot < 3u && block < 64u) {
+        if ((memo->padNoticed[slot].load(std::memory_order_relaxed) & (1ull << block)) != 0) return;
+    }
     {
         std::lock_guard<std::mutex> g(gPadSeenLock);
-        if (!gPadSeen.insert({key, stage, block}).second) return;
+        const bool inserted = gPadSeen.insert({key, stage, block}).second;
+        if (memo != nullptr && slot < 3u && block < 64u) {
+            memo->padNoticed[slot].fetch_or(1ull << block, std::memory_order_relaxed);
+        }
+        if (!inserted) return;
     }
+    const std::string text = makeText();
     if (gNotice != nullptr) gNotice(text.c_str()); else std::fprintf(stderr, "hakios-metal: %s\n", text.c_str());
 }
 
@@ -277,7 +290,7 @@ void noticeOnce(const void* key, uint32_t stage, uint32_t block, const std::stri
 // in whole vec4 and padded -- a 16-byte float4 is pushed as 64 bytes -- so the read must stay inside the bound object's
 // pages, not inside the length bound; it must land inside the stage's constlen). False with *why naming the stage.
 bool pushedRanges(const Stage& s, const Bindings& b, std::vector<PushedRange>* out, std::string* why, const uint32_t* readEnd = nullptr,
-                  const void* key = nullptr) {
+                  const void* key = nullptr, ProgramMemo* memo = nullptr) {
     const Kernel& k = s.k;
     auto name = [&s]() { return std::string(stageName(s)); };   // (built only for a refusal: a string a draw is an allocation a draw)
     for (uint32_t i = 0; i < k.numUboRanges; i++) {
@@ -288,20 +301,36 @@ bool pushedRanges(const Stage& s, const Bindings& b, std::vector<PushedRange>* o
             if (r.offsetVec4 + r.sizeDwords / 4 > k.constlen) {
                 return refuse(why, name() + ": its constant data's range at vec4 " + n(r.offsetVec4) + " runs past its constlen of " + n(k.constlen));
             }
-            PushedRange p{r.offsetVec4, r.sizeDwords / 4, 0, std::vector<uint32_t>(r.sizeDwords, 0u)};
+            out->emplace_back();
+            PushedRange& p = out->back();
+            p.offsetVec4 = r.offsetVec4;
+            p.units = r.sizeDwords / 4;
+            uint32_t* dst = nullptr;
+            if (r.sizeDwords <= 16) {
+                p.inlineCount = r.sizeDwords;
+                std::memset(p.inlineWords, 0, size_t(r.sizeDwords) * 4);
+                dst = p.inlineWords;
+            } else {
+                p.words.assign(r.sizeDwords, 0u);
+                dst = p.words.data();
+            }
             for (uint32_t d = 0; d < r.sizeDwords; d++) {
                 const uint64_t at = uint64_t(r.startDword + d) * 4;
-                if (at + 4 <= k.constantDataSize) p.words[d] = k.words[k.constantDataOffset / 4 + r.startDword + d];
+                if (at + 4 <= k.constantDataSize) dst[d] = k.words[k.constantDataOffset / 4 + r.startDword + d];
             }
-            out->push_back(std::move(p));
             continue;
         }
         const uint32_t bufIdx = (k.uboMapped && r.block < kMaxHwUbos) ? k.uboMap[r.block] : r.block;
         if (bufIdx >= b.buffers.size() || b.buffers[bufIdx].buffer == nullptr) {
             if (zeroUnboundOn() && r.sizeDwords != 0 && r.sizeDwords % 4 == 0 && r.offsetVec4 + r.sizeDwords / 4 <= k.constlen) {
                 noticeOnce(key, s.kind, bufIdx,
-                           std::string("zero-unbound: ") + name() + " pushes " + n(r.sizeDwords * 4) + " zero bytes for unbound constant buffer " + n(bufIdx));
-                out->push_back(PushedRange{r.offsetVec4, r.sizeDwords / 4, 0, std::vector<uint32_t>(r.sizeDwords, 0u)});
+                           [&]() { return std::string("zero-unbound: ") + name() + " pushes " + n(r.sizeDwords * 4) + " zero bytes for unbound constant buffer " + n(bufIdx); },
+                           memo);
+                out->emplace_back();
+                PushedRange& p = out->back();
+                p.offsetVec4 = r.offsetVec4;
+                p.units = r.sizeDwords / 4;
+                p.allZero = true;
                 continue;
             }
             return refuse(why, name() + ": no buffer bound at index " + n(bufIdx) + " (its constant buffer)");
@@ -324,12 +353,15 @@ bool pushedRanges(const Stage& s, const Bindings& b, std::vector<PushedRange>* o
             const uint64_t have = bytes > from ? std::min<uint64_t>(bytes - from, uint64_t(r.sizeDwords) * 4) : 0;
             padded = true;
             padDwords = uint32_t(have / 4);
-            const uint32_t re = readEnd != nullptr && bufIdx < kMaxUboBuffers ? readEnd[bufIdx] : 0;
             noticeOnce(key, s.kind, bufIdx,
-                       std::string("padded: ") + name() + " pushes " + n(r.sizeDwords * 4) + " bytes at " + n(from) + " of constant buffer " + n(bufIdx) +
-                           ", " + n(bytes) + " bound: the bound bytes and zeros past them; its loads reach " +
-                           (re == 0 ? std::string("? (not known)") : re == ~0u ? std::string("an unbounded offset") : "byte " + n(re)) + ": " +
-                           (re != 0 && re != ~0u && re <= bytes ? "exact (the zeros are never read)" : "NOT exact (a load reads past the binding)"));
+                       [&]() {
+                           const uint32_t re = readEnd != nullptr && bufIdx < kMaxUboBuffers ? readEnd[bufIdx] : 0;
+                           return std::string("padded: ") + name() + " pushes " + n(r.sizeDwords * 4) + " bytes at " + n(from) + " of constant buffer " + n(bufIdx) +
+                               ", " + n(bytes) + " bound: the bound bytes and zeros past them; its loads reach " +
+                               (re == 0 ? std::string("? (not known)") : re == ~0u ? std::string("an unbounded offset") : "byte " + n(re)) + ": " +
+                               (re != 0 && re != ~0u && re <= bytes ? "exact (the zeros are never read)" : "NOT exact (a load reads past the binding)");
+                       },
+                       memo);
         } else if (uint64_t(r.startDword) * 4 + uint64_t(r.sizeDwords) * 4 > mapped) {
             return refuse(why, name() + " reads " + n(r.sizeDwords * 4) + " bytes at " + n(r.startDword * 4) + " of constant buffer " + n(bufIdx) + "; " +
                                    n(bytes) + " are bound and " + n(mapped) + " mapped behind the offset");
@@ -337,7 +369,11 @@ bool pushedRanges(const Stage& s, const Bindings& b, std::vector<PushedRange>* o
         if (r.offsetVec4 + r.sizeDwords / 4 > k.constlen) {
             return refuse(why, name() + ": constant buffer " + n(bufIdx) + "'s range at vec4 " + n(r.offsetVec4) + " runs past its constlen of " + n(k.constlen));
         }
-        PushedRange p{r.offsetVec4, r.sizeDwords / 4, x.buffer->gpuAddress() + x.offset + 4ull * r.startDword, {}};
+        out->emplace_back();
+        PushedRange& p = out->back();
+        p.offsetVec4 = r.offsetVec4;
+        p.units = r.sizeDwords / 4;
+        p.from = x.buffer->gpuAddress() + x.offset + 4ull * r.startDword;
         p.padded = padded;
         p.padDwords = padDwords;
         if (p.from % 16 != 0 || padded) {
@@ -345,7 +381,6 @@ bool pushedRanges(const Stage& s, const Bindings& b, std::vector<PushedRange>* o
             p.buffer = x.buffer;
             p.bufferOffset = x.offset + 4ull * r.startDword;
         }
-        out->push_back(std::move(p));
     }
     return true;
 }
@@ -416,6 +451,17 @@ const VertexFormatInfo kVertexFormats[] = {
     {VertexFormat::kHalf, FMT6_16_FLOAT, WZYX, 2, true, "Half"},   // fd6_format_table.c:76
 };
 const VertexFormatInfo* vertexFormatInfo(VertexFormat f) {
+    // (GPU-34) O(1) lookup table replacing 49-entry linear scan per vertex attribute per draw
+    static const auto kLut = [] {
+        std::array<const VertexFormatInfo*, 64> t{};
+        for (const VertexFormatInfo& i : kVertexFormats) {
+            const uint32_t idx = uint32_t(i.format);
+            if (idx < t.size()) t[idx] = &i;
+        }
+        return t;
+    }();
+    const uint32_t idx = uint32_t(f);
+    if (idx < kLut.size() && kLut[idx] != nullptr) return kLut[idx];
     for (const VertexFormatInfo& i : kVertexFormats) {
         if (i.format == f) return &i;
     }
@@ -1541,15 +1587,23 @@ bool encodeDraw(pm4::Stream& stream, const Program& program, const RenderPass& p
     std::optional<Stage> fsCopy;
     const Stage* fsDrawn = &program.fs;
     if (dropMask != 0 && memo != nullptr) {
-        std::lock_guard<std::mutex> g(memo->m);
-        for (const ProgramMemo::Drawn& dw : memo->drawn) {
-            if (dw.mask == dropMask) fsDrawn = dw.fs.get();
-        }
-        if (fsDrawn == &program.fs) {
-            std::unique_ptr<Stage> s = std::make_unique<Stage>(program.fs);
-            drop(*s);
-            fsDrawn = s.get();
-            memo->drawn.push_back(ProgramMemo::Drawn{dropMask, std::move(s)});
+        if (memo->fastDropMask.load(std::memory_order_acquire) == dropMask) {
+            fsDrawn = memo->fastDropFs.load(std::memory_order_relaxed);
+        } else {
+            std::lock_guard<std::mutex> g(memo->m);
+            for (const ProgramMemo::Drawn& dw : memo->drawn) {
+                if (dw.mask == dropMask) fsDrawn = dw.fs.get();
+            }
+            if (fsDrawn == &program.fs) {
+                std::unique_ptr<Stage> s = std::make_unique<Stage>(program.fs);
+                drop(*s);
+                fsDrawn = s.get();
+                memo->drawn.push_back(ProgramMemo::Drawn{dropMask, std::move(s)});
+            }
+            if (memo->fastDropMask.load(std::memory_order_relaxed) == 0) {
+                memo->fastDropFs.store(fsDrawn, std::memory_order_relaxed);
+                memo->fastDropMask.store(dropMask, std::memory_order_release);
+            }
         }
     } else if (memo == nullptr) {
         fsCopy.emplace(program.fs);   // (HM_LINK_MEMO=0: a copy every draw, as before)
@@ -1576,7 +1630,7 @@ bool encodeDraw(pm4::Stream& stream, const Program& program, const RenderPass& p
     std::vector<PushedRange>& vsRanges = tlsVsRanges;
     std::vector<PushedRange>& fsRanges = tlsFsRanges;
     vsRanges.clear(), fsRanges.clear();
-    if (!pushedRanges(vs, vsBindings, &vsRanges, why, program.cbReadEnd[0], &program) || !pushedRanges(fs, fsBindings, &fsRanges, why, program.cbReadEnd[1], &program)) {
+    if (!pushedRanges(vs, vsBindings, &vsRanges, why, program.cbReadEnd[0], &program, memo) || !pushedRanges(fs, fsBindings, &fsRanges, why, program.cbReadEnd[1], &program, memo)) {
         return false;
     }
     {
@@ -1647,8 +1701,8 @@ bool encodeDraw(pm4::Stream& stream, const Program& program, const RenderPass& p
                                    ": the private memory bound has " + n(pm.perFiber) + (pm.perWave ? " laid out a wave" : "") + " at " + n(pm.address));
         }
     }
-    // --- the target ---
-    if (!checkTarget(pass, why)) {
+    // --- the target --- (GPU-34: skip redundant checkTarget on draws joining an already-validated pass)
+    if ((whole || cache == nullptr || !cache->valid) && !checkTarget(pass, why)) {
         return false;
     }
     // a pipeline's rasterSampleCount other than the attachments' is drawn at the attachments' count: Metal's API
@@ -1707,8 +1761,10 @@ bool encodeDraw(pm4::Stream& stream, const Program& program, const RenderPass& p
         if (blends[i].enabled) blendMask |= 1u << i;
     }
     StageTextures vsTex, fsTex;
-    if (!stageTextures(vs, vsBindings, pass, &vsTex, why, gmem)) {
-        return false;
+    if (vs.k.numTextureSlots != 0 || vs.numSamplerPrefetch != 0) {
+        if (!stageTextures(vs, vsBindings, pass, &vsTex, why, gmem)) {
+            return false;
+        }
     }
     bool fsTexCached = false;
     uint64_t tcKey = 0;
@@ -1837,13 +1893,17 @@ bool encodeDraw(pm4::Stream& stream, const Program& program, const RenderPass& p
     // with the missing test disabled and notice once per pipeline instead of refusing (e.g. Maps VectorKit).
     const bool stencilOn = st.enabled && pass.stencil != nullptr;
     if (st.enabled && !stencilOn) {
-        noticeOnce(&program, 0x100u, 0u, std::string(stageName(vs)) + "+" + stageName(fs) +
-                                             ": stencil test enabled with no stencil attachment; running with stencil test disabled");
+        noticeOnce(&program, 0x100u, 0u,
+                   [&]() { return std::string(stageName(vs)) + "+" + stageName(fs) +
+                                  ": stencil test enabled with no stencil attachment; running with stencil test disabled"; },
+                   memo);
     }
     const bool depthOn = depthTest && pass.depth != nullptr;
     if (depthTest && !depthOn) {
-        noticeOnce(&program, 0x100u, 1u, std::string(stageName(vs)) + "+" + stageName(fs) +
-                                             ": depth test enabled with no depth attachment; running with depth test disabled");
+        noticeOnce(&program, 0x100u, 1u,
+                   [&]() { return std::string(stageName(vs)) + "+" + stageName(fs) +
+                                  ": depth test enabled with no depth attachment; running with depth test disabled"; },
+                   memo);
     }
     // --- the draw ---
     pc_di_primtype prim = DI_PT_TRILIST;
@@ -2291,6 +2351,16 @@ bool encodeDraw(pm4::Stream& stream, const Program& program, const RenderPass& p
                 stream.packet(pm4::kWaitMemWrites, nullptr, 0);
                 stream.waitForMe();
                 loadIndirect(stream, s, ST6_CONSTANTS, r.offsetVec4, r.units, table + r.copyAt);
+            } else if (r.allZero) {
+                static const uint32_t kZeroWords[64]{};
+                if (r.units * 4 <= 64) {
+                    loadDirect(stream, s, ST6_CONSTANTS, r.offsetVec4, r.units, kZeroWords, r.units * 4);
+                } else {
+                    std::vector<uint32_t> z(r.units * 4, 0u);
+                    loadDirect(stream, s, ST6_CONSTANTS, r.offsetVec4, r.units, z.data(), uint32_t(z.size()));
+                }
+            } else if (r.inlineCount != 0) {
+                loadDirect(stream, s, ST6_CONSTANTS, r.offsetVec4, r.units, r.inlineWords, r.inlineCount);
             } else if (!r.words.empty()) {
                 loadDirect(stream, s, ST6_CONSTANTS, r.offsetVec4, r.units, r.words.data(), uint32_t(r.words.size()));
             } else {
@@ -3827,6 +3897,13 @@ namespace {
 struct DirectDedup {
     CommandBuffer::RegShadow* regs;
     bool forgot;
+    // (GPU-34) live capture of cullFindDraws packet offsets while writing directly to stream_
+    uint32_t scReg = 0;
+    uint32_t at[2]{0, 0};
+    uint8_t nAt = 0;
+    bool tooManyDraws = false;
+    uint32_t inv = 0, scTl = 0, scBr = 0;
+    bool hasInv = false, hasSc = false;
     static bool hold(void* c, uint32_t reg, uint32_t value) {
         DirectDedup* d = static_cast<DirectDedup*>(c);
         return d->regs->hold(reg, value) && reg != a6xx::REG_A6XX_HLSQ_INVALIDATE_CMD;
@@ -3836,6 +3913,25 @@ struct DirectDedup {
         if (!dedupKeeps(opcode)) {
             d->regs->clear();
             d->forgot = true;
+        }
+    }
+    static void onRegWrite(void* c, uint32_t reg, uint32_t count, size_t firstValWord) {
+        DirectDedup* d = static_cast<DirectDedup*>(c);
+        if (reg <= a6xx::REG_A6XX_HLSQ_INVALIDATE_CMD && a6xx::REG_A6XX_HLSQ_INVALIDATE_CMD < reg + count) {
+            d->inv = uint32_t(firstValWord + (a6xx::REG_A6XX_HLSQ_INVALIDATE_CMD - reg));
+            d->hasInv = true;
+        }
+        if (reg <= d->scReg && d->scReg + 1 < reg + count) {
+            d->scTl = uint32_t(firstValWord + (d->scReg - reg));
+            d->scBr = d->scTl + 1;
+            d->hasSc = true;
+        }
+    }
+    static void onPacketAt(void* c, uint32_t opcode, size_t hdrWord) {
+        DirectDedup* d = static_cast<DirectDedup*>(c);
+        if (opcode == a6xx::CP_DRAW_INDX_OFFSET || opcode == a6xx::CP_DRAW_INDIRECT_MULTI) {
+            if (d->nAt >= 2) d->tooManyDraws = true;
+            else d->at[d->nAt++] = uint32_t(hdrWord);
         }
     }
 };
@@ -4571,12 +4667,17 @@ namespace {
 // (ws-hm-int12) HM_NOUC: a binding's bytes as caGeometry loads them. In place (HM_NOUC=0: each load a read of the
 // write-combined mapping, as before; or the buffer's cacheable shadow), or with HM_NOUC=1 the range a draw needs copied
 // once into WIN (prefetch) and the loads served from there; a load outside the window reads in place (counted).
-struct GeoSrc {
+template <size_t kWin = 2048>
+struct GeoSrcT {
     const uint8_t* p = nullptr;
     uint64_t len = 0;
     bool cached = false;
     uint64_t lo = 0, hi = 0;   // [lo, hi) of p copied into win
-    uint8_t win[2048];
+    uint64_t shadowBytes = 0;
+    uint8_t win[kWin];
+    ~GeoSrcT() {
+        if (shadowBytes != 0) render::ucCount(render::kUcShadow, shadowBytes);
+    }
     bool open(const Buffer* b, uint64_t offset) {
         len = 0;
         if (b == nullptr || b->contents() == nullptr || b->length() <= offset) return false;
@@ -4596,7 +4697,7 @@ struct GeoSrc {
     // N bytes at O (the caller checked O + N <= len)
     void get(uint64_t o, void* dst, size_t n) {
         if (cached) {
-            render::ucCount(render::kUcShadow, n);
+            shadowBytes += n;
             memcpy(dst, p + o, n);
         } else if (o >= lo && o + n <= hi) {
             memcpy(dst, win + (o - lo), n);
@@ -4606,6 +4707,7 @@ struct GeoSrc {
         }
     }
 };
+using GeoSrc = GeoSrcT<2048>;
 
 // CoreAnimation's fixed_vert_lph_spc geometry in pixels: the box of its vertices (X0 Y0 X1 Y1, not rounded), and
 // whether they are exactly one rectangle drawn once (RECT). False when not known.
@@ -4617,7 +4719,7 @@ bool caGeometry(const Program& p, const Draw& d, const Bindings& vs, double box[
     *rect = false;
     // (GPU-33) HM_CLEAR_DCE: CoreAnimation's path_blit_vert_lph (paired with attachment_clear_frag_lph) draws a 4-vertex
     // triangle-strip quad from a float4 rect in [[buffer(1)]] at 16 * baseInstance through the 2D affine matrix in [[buffer(2)]].
-    if (p.vs.k.name != nullptr && strcmp(p.vs.k.name, "path_blit_vert_lph") == 0) {
+    if (p.vs.k.name != nullptr && p.vs.k.name[0] == 'p' && strcmp(p.vs.k.name, "path_blit_vert_lph") == 0) {
         if (CommandBuffer::clearDceMode() == 0) return nope("vs_name");
         if (d.indirect != nullptr || d.indexBuffer != nullptr || d.instanceCount != 1) return nope("inst_or_indirect");
         if (d.primitive != Primitive::kTriangleStrip || d.vertexStart != 0 || d.vertexCount != 4) return nope("prim_vcnt");
@@ -4660,7 +4762,7 @@ bool caGeometry(const Program& p, const Draw& d, const Bindings& vs, double box[
         if (rx0 < rx1 && ry0 < ry1) *rect = true;
         return true;
     }
-    if (p.vs.k.name == nullptr || strcmp(p.vs.k.name, "fixed_vert_lph_spc") != 0) return nope("vs_name");
+    if (p.vs.k.name == nullptr || p.vs.k.name[0] != 'f' || strcmp(p.vs.k.name, "fixed_vert_lph_spc") != 0) return nope("vs_name");
     if (d.indirect != nullptr || d.instanceCount != 1) return nope("inst_or_indirect");
     const bool tri = d.primitive == Primitive::kTriangle, strip = d.primitive == Primitive::kTriangleStrip;
     if (!(tri ? d.vertexCount >= 3 && d.vertexCount <= 64 && d.vertexCount % 3 == 0 : strip && d.vertexCount == 4)) return nope("prim_vcnt");
@@ -4676,10 +4778,13 @@ bool caGeometry(const Program& p, const Draw& d, const Bindings& vs, double box[
     float mat[16];
     for (uint32_t k = 0; k < 8 && k < vs.buffers.size(); k++) {
         if (k == a.bufferIndex || vs.buffers[k].buffer == nullptr) continue;
-        GeoSrc mb;   // (ws-hm-int12) HM_NOUC: one copy of the 64 bytes (or the shadow's)
-        if (!mb.open(vs.buffers[k]) || mb.len < 64 || (vs.buffers[k].offset & 3) != 0) return nope("mat_open");
-        mb.prefetch(0, 64);
-        mb.get(0, mat, sizeof mat);
+        const Binding& kb = vs.buffers[k];
+        if (kb.buffer->contents() == nullptr || kb.buffer->length() <= kb.offset || kb.buffer->length() - kb.offset < 64 || (kb.offset & 3) != 0) return nope("mat_open");
+        bool mcached = false;
+        const uint8_t* mp = render::cpuView(kb.buffer, kb.offset, 64, &mcached);
+        if (mp == nullptr) return nope("mat_open");
+        memcpy(mat, mp, sizeof mat);
+        render::ucCount(mcached ? render::kUcShadow : (render::noUc() ? render::kUcBulk : render::kUcScattered), sizeof mat);
         m = mat;
         break;
     }
@@ -4695,7 +4800,7 @@ bool caGeometry(const Program& p, const Draw& d, const Bindings& vs, double box[
     if (!std::isfinite(vp.x) || !std::isfinite(vp.y) || !std::isfinite(vp.width) || !std::isfinite(vp.height) || !(vp.width > 0) || !(vp.height > 0)) {
         return nope("vp");
     }
-    GeoSrc ixs;   // (ws-hm-int12) HM_NOUC: the indices copied once, then the vertices they name (prefetch below)
+    GeoSrcT<256> ixs;   // (GPU-34: vertexCount <= 64, max 256 B indices)
     const bool indexed = d.indexBuffer != nullptr;
     uint64_t ilen = 0;
     if (indexed) {
@@ -6120,8 +6225,8 @@ bool CommandBuffer::draw(const Program& program, const RenderPass& passGiven, co
     const bool direct = joins && !gmem && !dual && !open_->gmem && !open_->dual && options.dedupRegs && open_->options.dedupRegs &&
                         !(profileDraws_ && drawsProfiled_.size() < kMaxProfiledDraws) && traceDrawMode_ < 2 && drawDirectOn();
     const size_t directStart = stream_.size();
-    DirectDedup directDedup{direct ? &open_->regs : nullptr, false};
-    const pm4::RegFilter directFilter{&DirectDedup::hold, &DirectDedup::packet, &directDedup};
+    DirectDedup directDedup{direct ? &open_->regs : nullptr, false, scTlReg};
+    const pm4::RegFilter directFilter{&DirectDedup::hold, &DirectDedup::packet, &directDedup, &DirectDedup::onRegWrite, &DirectDedup::onPacketAt};
     if (direct) {
         open_->regs.mark();
         stream_.packet(pm4::kNop, nullptr, 0);   // (appendDeduped's marker of where an encoder began)
@@ -6400,7 +6505,19 @@ bool CommandBuffer::draw(const Program& program, const RenderPass& passGiven, co
             open_->cull.push_back(cullNote(program, pass, d, *vsb, *fsb, cullStart, cullDdOn()));
         }
         PassCullNote& cn = open_->cull.back();
-        if (!cullFindDraws(stream_, cullStart, &cn)) cn.victim = false;
+        if (direct) {
+            cn.nAt = directDedup.nAt;
+            cn.at[0] = directDedup.at[0];
+            cn.at[1] = directDedup.at[1];
+            cn.inv = directDedup.inv;
+            cn.hasInv = directDedup.hasInv;
+            cn.scTl = directDedup.scTl;
+            cn.scBr = directDedup.scBr;
+            cn.hasSc = directDedup.hasSc;
+            if (directDedup.tooManyDraws || cn.nAt == 0) cn.victim = false;
+        } else {
+            if (!cullFindDraws(stream_, cullStart, &cn)) cn.victim = false;
+        }
     }
     if (isMlOnly) {
         open_->regs.forget(scTlReg);

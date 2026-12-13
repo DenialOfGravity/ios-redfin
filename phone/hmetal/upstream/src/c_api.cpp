@@ -2752,10 +2752,11 @@ hakios_metal_program* hakios_metal_program_new_bitcode_constants(const void* vsB
     return trMade;
 }
 
-hakios_metal_program* hakios_metal_program_specialize(hakios_metal_program* base, const void* fsBitcode, size_t fsSize, const hakios_metal_constant* fsConstants,
-                                                     unsigned fsCount, unsigned binding, const void* bytes, size_t length) {
+namespace {
+hakios_metal_program* programSpecializeImpl(hakios_metal_program* base, const void* fsBitcode, size_t fsSize, const hakios_metal_constant* fsConstants,
+                                            unsigned fsCount, unsigned binding, const void* bytes, size_t length, bool cacheOnly) {
     if (base == nullptr || fsBitcode == nullptr || fsSize == 0 || bytes == nullptr) {
-        failed("a specialisation needs the program, its fragment function's bitcode and the buffer's bytes");
+        if (!cacheOnly) failed("a specialisation needs the program, its fragment function's bitcode and the buffer's bytes");
         return nullptr;
     }
     std::string why;
@@ -2764,10 +2765,18 @@ hakios_metal_program* hakios_metal_program_specialize(hakios_metal_program* base
     known.bytes.assign(static_cast<const uint8_t*>(bytes), static_cast<const uint8_t*>(bytes) + length);
     const auto fc = constantsOf(fsConstants, fsCount);
     if (specCtrlOnly()) {
-        std::string maskWhy;
         std::vector<uint8_t> ctrl;
-        if (knownControlMask(fsBitcode, fsSize, fc, binding, length, &ctrl, &maskWhy) >= 0) {
+        if (cacheOnly) {
+            // (GPU-34) Never translate AIR synchronously on a cache-only probe: a missing control mask implies a cold stage miss.
+            if (knownControlMaskCached(fsBitcode, fsSize, fc, binding, length, &ctrl) < 0) {
+                return nullptr;
+            }
             known.fold = std::move(ctrl);
+        } else {
+            std::string maskWhy;
+            if (knownControlMask(fsBitcode, fsSize, fc, binding, length, &ctrl, &maskWhy) >= 0) {
+                known.fold = std::move(ctrl);
+            }
         }
     }
     const Program& was = base->program->program;
@@ -2776,18 +2785,19 @@ hakios_metal_program* hakios_metal_program_specialize(hakios_metal_program* base
         int64_t t0;
         hakios_metal_program* base;
         size_t length;
+        bool active;
         ~TraceSpec() {
-            if (hakios::trace::on()) hakios::trace::event("program-specialise", hakios_metal_program_name(base), t0, hakios::trace::nowNs() - t0, length);
+            if (active && hakios::trace::on()) hakios::trace::event("program-specialise", hakios_metal_program_name(base), t0, hakios::trace::nowNs() - t0, length);
         }
-    } trSpec{trT0, base, length};
-    std::unique_ptr<CompiledStage> fs = compileStage(fsBitcode, fsSize, &why, fc, was.fsIboBase, &known);
+    } trSpec{trT0, base, length, !cacheOnly};
+    std::unique_ptr<CompiledStage> fs = compileStage(fsBitcode, fsSize, &why, fc, was.fsIboBase, &known, 0, nullptr, cacheOnly);
     if (fs == nullptr) {
-        failed(why);
+        if (!cacheOnly) failed(why);
         return nullptr;
     }
     std::unique_ptr<CompiledProgram> p = linkProgram(base->program->vs, std::move(fs), PixelFormat(base->color), &why);
     if (p == nullptr) {
-        failed(why);
+        if (!cacheOnly) failed(why);
         return nullptr;
     }
     // the pipeline's own state, which the base was given after it was linked
@@ -2810,6 +2820,17 @@ hakios_metal_program* hakios_metal_program_specialize(hakios_metal_program* base
         r->rot = std::move(rc);
     }
     return r;
+}
+}  // namespace
+
+hakios_metal_program* hakios_metal_program_specialize(hakios_metal_program* base, const void* fsBitcode, size_t fsSize, const hakios_metal_constant* fsConstants,
+                                                     unsigned fsCount, unsigned binding, const void* bytes, size_t length) {
+    return programSpecializeImpl(base, fsBitcode, fsSize, fsConstants, fsCount, binding, bytes, length, false);
+}
+
+hakios_metal_program* hakios_metal_program_specialize_cached(hakios_metal_program* base, const void* fsBitcode, size_t fsSize, const hakios_metal_constant* fsConstants,
+                                                            unsigned fsCount, unsigned binding, const void* bytes, size_t length) {
+    return programSpecializeImpl(base, fsBitcode, fsSize, fsConstants, fsCount, binding, bytes, length, true);
 }
 
 unsigned long long hakios_metal_fills_dropped(void) { return fillsDropped(); }
@@ -3225,15 +3246,17 @@ int drawCommon(hakios_metal_cb* cb, hakios_metal_program* p, const struct hakios
         fsb.samplers[index] = &sampler;
     }
     // both stages' argument-buffer members, from what the sets hold, at the indices the front end gave them
-    std::vector<std::shared_ptr<const void>> members;
-    std::string whyMembers;
-    if (!bindArgumentBuffers((*progRef)->vs->resources, &vsb, &members, &whyMembers) ||
-        !bindArgumentBuffers((*progRef)->fs->resources, &fsb, &members, &whyMembers)) {
-        failed(whyMembers);
-        cb->cb->refuse(whyMembers);
-        return -1;
+    if ((*progRef)->vs->hasArgbufs() || (*progRef)->fs->hasArgbufs()) {
+        std::vector<std::shared_ptr<const void>> members;
+        std::string whyMembers;
+        if (!bindArgumentBuffers((*progRef)->vs->resources, &vsb, &members, &whyMembers) ||
+            !bindArgumentBuffers((*progRef)->fs->resources, &fsb, &members, &whyMembers)) {
+            failed(whyMembers);
+            cb->cb->refuse(whyMembers);
+            return -1;
+        }
+        for (auto& m : members) cb->cb->keepAlive(std::move(m));
     }
-    for (auto& m : members) cb->cb->keepAlive(std::move(m));
     YcbcrLowering yc{};
     std::string whyYc;
     if (prepareYcbcrBindings((*progRef)->fs->stage.k, &fsb, cb->cb.get(), &yc, &whyYc)) {

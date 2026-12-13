@@ -646,6 +646,8 @@ public:
     bool takeStale() const { return stale_.exchange(false); }   // true once a draw is to copy the rows in
     void markStale() const { stale_ = true; }
 private:
+    mutable std::atomic<bool> sampledDescReady_{false};   // (GPU-34) cached sampledDescriptor()
+    mutable a6xx::TexConst sampledDesc_{};
     uint64_t ubwcOffset_ = 0;
     uint32_t ubwcPitch_ = 0, ubwcLayerSize_ = 0, ubwcLogW_ = 0, ubwcLogH_ = 0;
     void takeUbwc(const Texture& p) {
