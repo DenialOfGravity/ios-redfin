@@ -147,3 +147,7 @@ Evidence: GPU-36 rtr-0065 trace logs/traces/gpu36-pbind-1213-222008
 ### L36 · 2026-12-13 23:37 · GPU-37/rorya · rtr-0065 (A42A18BD) · observed
 HM_FS_MIN_REGS=downsample_8:24,downsample_4:24 raises SP_FS_CTRL_REG0.FULLREGFOOTPRINT to 24 on Adreno 620 TP-L1-thrashing blur downsamples (bit-exact, zero shader change), hitting a U-curve optimum at 24 regs (CC 6s trace GPU mean 5.07->4.86ms, perf 5.26->4.89ms; 32/40 regress).
 Evidence: GPU-37 6-point sweep + HM_PERF paired trace + 16/16+8/8 mosaic
+
+### L37 · 2026-12-14 00:21 · GPU-39/rorya · rtr-0067 (DEB53EE5) · observed
+GPU-39 Part 1: kern.sweet_ui_pbind=15 (soft-binding display + render-server + SpringBoard/appmain to P-cluster via TH_SFLAG_BOUND_SOFT) cuts UI critical-path CPU time -13.7% (2621->2261 ms, 0.0% A55 E-core spill across all 4 UI threads); partial binding pushes the unbound UI thread MORE onto A55 (19.4->33% or 40.9->52.2%). ABBA fpsbench confirms pages 82.1->83.3% (hitches 14.2->12.6/100), open 86.4->89.5%, settings hitches 6->2 (0 stalls, fps 34.2->36.8), cc stalls 33->26.
+Evidence: rtr-0066 pa trace sweep (pbind=0,1,5,9,13,15) + ABBA fpsbench gpu39p1-base vs gpu39p1-pb15; verified boot rtr-0067 (2d485779)
