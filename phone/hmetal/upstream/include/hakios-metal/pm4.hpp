@@ -76,6 +76,9 @@ struct RegFilter {
     bool (*hold)(void* ctx, uint32_t reg, uint32_t value);   // true: REG holds VALUE already (the write is left out)
     void (*packet)(void* ctx, uint32_t opcode);              // a type-7 packet of OPCODE is about to be written
     void* ctx;
+    // (GPU-34) optional live capture of emitted register/packet stream offsets (avoids cullFindDraws re-scan)
+    void (*onRegWrite)(void* ctx, uint32_t reg, uint32_t count, size_t firstValWord) = nullptr;
+    void (*onPacketAt)(void* ctx, uint32_t opcode, size_t hdrWord) = nullptr;
 };
 
 // A stream of packets being written. Addresses are the GPU's (the IOVA of a buffer plus an offset).

@@ -249,6 +249,10 @@ struct ProgramMemo {
         std::unique_ptr<Stage> fs;
     };
     std::vector<Drawn> drawn;
+    // (GPU-34) lock-free fast paths for dropMask lookup, checkStage memo, and noticeOnce
+    std::atomic<uint32_t> fastDropMask{0};
+    std::atomic<const Stage*> fastDropFs{nullptr};
+    std::atomic<uint64_t> padNoticed[3]{};
     // (redfin ui90) HM_STATE_BLOCK (default 1): pre-encoded VPC + FS inputs + FS outputs per (Program, key)
     struct StateBlock {
         uint64_t key;

@@ -1670,6 +1670,7 @@ bool Texture::readSlices(uint32_t level, uint32_t x, uint32_t y, uint32_t z, uin
 }
 
 a6xx::TexConst Texture::sampledDescriptor() const {
+    if (sampledDescReady_.load(std::memory_order_acquire)) return sampledDesc_;
     // PITCHALIGN = log2(pitch alignment / 64) = log2(cpp) for the pitch texturePitch chose (fd6_layout.c:194-201, fd6_view.c:244);
     // a surface's rows carry the alignment their pitch has, wrapSurface worked it out
     // (redfin hm-int5) a Depth16Unorm's layout has fdl6's tiled pitchalign 2 (texturePitch), so its PITCHALIGN is 2
@@ -1724,6 +1725,10 @@ a6xx::TexConst Texture::sampledDescriptor() const {
         d.dword[8] = uint32_t(chroma >> 32);
     }
     d.dword[0] = swizzleWord(d.dword[0]);
+    if (buffer_ != nullptr) {
+        sampledDesc_ = d;
+        sampledDescReady_.store(true, std::memory_order_release);
+    }
     return d;
 }
 

@@ -3246,15 +3246,17 @@ int drawCommon(hakios_metal_cb* cb, hakios_metal_program* p, const struct hakios
         fsb.samplers[index] = &sampler;
     }
     // both stages' argument-buffer members, from what the sets hold, at the indices the front end gave them
-    std::vector<std::shared_ptr<const void>> members;
-    std::string whyMembers;
-    if (!bindArgumentBuffers((*progRef)->vs->resources, &vsb, &members, &whyMembers) ||
-        !bindArgumentBuffers((*progRef)->fs->resources, &fsb, &members, &whyMembers)) {
-        failed(whyMembers);
-        cb->cb->refuse(whyMembers);
-        return -1;
+    if ((*progRef)->vs->hasArgbufs() || (*progRef)->fs->hasArgbufs()) {
+        std::vector<std::shared_ptr<const void>> members;
+        std::string whyMembers;
+        if (!bindArgumentBuffers((*progRef)->vs->resources, &vsb, &members, &whyMembers) ||
+            !bindArgumentBuffers((*progRef)->fs->resources, &fsb, &members, &whyMembers)) {
+            failed(whyMembers);
+            cb->cb->refuse(whyMembers);
+            return -1;
+        }
+        for (auto& m : members) cb->cb->keepAlive(std::move(m));
     }
-    for (auto& m : members) cb->cb->keepAlive(std::move(m));
     YcbcrLowering yc{};
     std::string whyYc;
     if (prepareYcbcrBindings((*progRef)->fs->stage.k, &fsb, cb->cb.get(), &yc, &whyYc)) {

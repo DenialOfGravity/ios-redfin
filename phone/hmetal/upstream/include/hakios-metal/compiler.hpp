@@ -89,6 +89,16 @@ struct CompiledKernel {
     bool hasThreadgroupArg = false;
     uint32_t threadgroupArgBase = 0;
     Ir3Stats ir3;   // (ws-hm-perf)
+    mutable int8_t hasArgbufsCached = -1;   // (GPU-34) -1 unknown, 0 none, 1 has argbuf members
+    bool hasArgbufs() const {
+        if (hasArgbufsCached >= 0) return hasArgbufsCached != 0;
+        bool any = false;
+        for (const Resource& r : resources) {
+            if (r.argbufSet != ~0u) { any = true; break; }
+        }
+        hasArgbufsCached = any ? 1 : 0;
+        return any;
+    }
 };
 
 // a vertex or fragment function compiled here (render.hpp's Stage), owning what its Stage points into
@@ -104,6 +114,16 @@ struct CompiledStage {
     std::string name;
     std::string listing;
     Ir3Stats ir3;   // (ws-hm-perf)
+    mutable int8_t hasArgbufsCached = -1;   // (GPU-34) -1 unknown, 0 none, 1 has argbuf members
+    bool hasArgbufs() const {
+        if (hasArgbufsCached >= 0) return hasArgbufsCached != 0;
+        bool any = false;
+        for (const Resource& r : resources) {
+            if (r.argbufSet != ~0u) { any = true; break; }
+        }
+        hasArgbufsCached = any ? 1 : 0;
+        return any;
+    }
 };
 
 // a VS and an FS linked for one colour format (render.hpp's Program), owning both stages

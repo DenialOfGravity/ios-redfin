@@ -48,7 +48,10 @@ Header decode(uint32_t word) {
 
 void Stream::command(uint32_t opcode, uint32_t count) {
     assert(count <= kMaxType7Count);
-    if (filter_ != nullptr) filter_->packet(filter_->ctx, opcode);
+    if (filter_ != nullptr) {
+        if (filter_->onPacketAt != nullptr) filter_->onPacketAt(filter_->ctx, opcode, words_.size());
+        filter_->packet(filter_->ctx, opcode);
+    }
     words_.push_back(type7(opcode, count));
 }
 
@@ -68,11 +71,15 @@ void Stream::filteredRegisters(uint32_t reg, const uint32_t* values, uint32_t co
                 if (runLen == 0) runStart = k;
                 runLen++;
             } else if (runLen != 0) {
+                if (filter_->onRegWrite != nullptr) filter_->onRegWrite(filter_->ctx, reg + runStart, runLen, words_.size() + 1);
                 rawRegisters(reg + runStart, values + runStart, runLen);
                 runLen = 0;
             }
         }
-        if (runLen != 0) rawRegisters(reg + runStart, values + runStart, runLen);
+        if (runLen != 0) {
+            if (filter_->onRegWrite != nullptr) filter_->onRegWrite(filter_->ctx, reg + runStart, runLen, words_.size() + 1);
+            rawRegisters(reg + runStart, values + runStart, runLen);
+        }
         reg += n;
         values += n;
         count -= n;
@@ -128,7 +135,10 @@ void Stream::indirect(uint64_t a, uint32_t words) {
 
 void Stream::packet(uint32_t opcode, const uint32_t* words, uint32_t count) {
     assert(count <= kMaxType7Count);
-    if (filter_ != nullptr) filter_->packet(filter_->ctx, opcode);
+    if (filter_ != nullptr) {
+        if (filter_->onPacketAt != nullptr) filter_->onPacketAt(filter_->ctx, opcode, words_.size());
+        filter_->packet(filter_->ctx, opcode);
+    }
     uint32_t* w = grow(1 + size_t(count));   // (ws-hm-int13: was a push_back and an insert)
     w[0] = type7(opcode, count);
     if (count != 0) std::memcpy(w + 1, words, size_t(count) * 4);

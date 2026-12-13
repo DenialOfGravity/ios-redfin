@@ -955,6 +955,7 @@ void CommandBuffer::finish(Status s, bool recycle) {
         }
     }
     if (recycle) {
+        prof::Scope tRec(prof::kFinishRecycle);
         kept_.clear();
         forgetKeeps();   // (ws-hm-plugcpu)
         slab_.reset();
@@ -966,10 +967,13 @@ void CommandBuffer::finish(Status s, bool recycle) {
             ycDecoded_.clear();
         }
     }
-    for (auto& h : handlers_) {
-        h(*this);
+    {
+        prof::Scope tHand(prof::kFinishHandlers);
+        for (auto& h : handlers_) {
+            h(*this);
+        }
+        handlers_.clear();
     }
-    handlers_.clear();
     {
         std::lock_guard<std::mutex> g(lock_);
         finished_ = true;
