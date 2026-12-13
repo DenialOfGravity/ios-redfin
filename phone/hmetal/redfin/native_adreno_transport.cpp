@@ -36,6 +36,7 @@
 #include <map>
 #include <mutex>
 #include <set>
+#include <unordered_map>
 #include <vector>
 
 #include <fcntl.h>
@@ -104,9 +105,14 @@ bool flushAll() {
 // write-back, hakios_metal_surface_cpu_access for the plug-in), a CPU-written seed's clean before the next submission
 // (dc civac: the same invalidate), or the buffer's close here. NOT covered: a CPU read of the surface in ANOTHER
 // process (IOSurfaceLock there: a screenshot, a recorder) and a CPU copy in the kernel; hence the default always.
-bool flushAfterLazy() {   // (read at every fence that passes with work to flush: a test switches it)
+bool flushAfterLazy() {
+#ifdef __APPLE__
+    static const bool on = [] { const char* e = getenv("HM_FLUSH_AFTER"); return e != nullptr && strcmp(e, "lazy") == 0; }();
+    return on;
+#else
     const char* e = getenv("HM_FLUSH_AFTER");
     return e != nullptr && strcmp(e, "lazy") == 0;
+#endif
 }
 #if defined(__APPLE__)
 bool readRegU32(io_registry_entry_t entry, CFStringRef key, uint32_t* out) {
@@ -335,7 +341,7 @@ public:
             auto* a = static_cast<HakiosCpuAccess*>(data);
             return cpuAccess(g, a->handle, a->surface);
         }
-        case kGemSubmit: return size == sizeof(MsmGemSubmit) ? submit(*static_cast<MsmGemSubmit*>(data)) : EINVAL;
+        case kGemSubmit: return size == sizeof(MsmGemSubmit) ? submit(g, *static_cast<MsmGemSubmit*>(data)) : EINVAL;
         case kWaitFence: {
             if (size != sizeof(MsmWaitFence)) return EINVAL;
             auto* w = static_cast<MsmWaitFence*>(data);
@@ -428,6 +434,8 @@ private:
         uint32_t cleanSeed = 0;  // a surface's: its seed at the last clean/invalidate here (seedKnown)
         bool seedKnown = false;
         bool invalPending = false;   // (ws-hm-int6) HM_FLUSH_AFTER=lazy: the fence's invalidate left for a CPU access
+        bool inWriteDirty = false;   // (GPU-36) tracked in writeDirtyBos_ for O(dirty) waitFence
+        uint32_t listGen = 0, listIdx = 0;   // (GPU-36) O(1) dedup stamp in listBos()
         bool kcoh = false;           // (xnu 1314) the kernel owns this import's cache maintenance (kernelCoherent())
     };
 
@@ -716,9 +724,14 @@ private:
 
     bool gateFlagRefused_ = false;
     uint32_t gateFlagged_ = 0, gateBare_ = 0;
-    uint32_t gateFlag(const MsmSubmitBo* bos, const std::vector<Bo*>& named, uint32_t n) {
+    uint32_t gateFlag(const MsmSubmitBo* bos, Bo* const* named, uint32_t n) {
+#ifdef __APPLE__
+        static const bool gateOn = [] { const char* e = getenv("HM_GATE_FLAG"); return e != nullptr && atoi(e) != 0; }();
+        if (gateFlagRefused_ || !gateOn) return 0;
+#else
         const char* e = getenv("HM_GATE_FLAG");
         if (gateFlagRefused_ || e == nullptr || atoi(e) == 0) return 0;
+#endif
         uint32_t w = 1125, h = 2436;
         resolveDisplaySurfaceSize(nullptr, &w, &h);
         for (uint32_t i = 0; i < n; i++) {
@@ -747,40 +760,51 @@ private:
     bool boListRefused_ = false;
     int boListOn_ = -1;
     uint32_t boListed_ = 0, boListTooMany_ = 0;
-    uint32_t listBos(const MsmSubmitBo* bos, const std::vector<Bo*>& named, uint32_t n, NativeAdrenoAbiSubmitBo* out) {
+    uint32_t listBos(const MsmSubmitBo* bos, Bo* const* named, uint32_t n, NativeAdrenoAbiSubmitBo* out) {
         if (boListOn_ < 0) {
             const char* e = getenv("HM_SUBMIT_BOLIST");
             boListOn_ = e == nullptr || atoi(e) != 0;
         }
         if (!boListOn_ || boListRefused_) return UINT32_MAX;
+        if (++listGen_ == 0) {
+            for (auto& [h, b] : bos_) b.listGen = 0;
+            listGen_ = 1;
+        }
+        const uint32_t gen = listGen_;
         uint32_t k = 0;
         for (uint32_t i = 0; i < n; i++) {
-            const Bo* b = named[i];
+            Bo* b = named[i];
             if (!b->imported) continue;
             const uint32_t w = (bos[i].flags & kSubmitBoWrite) ? NativeAdrenoAbiSubmitBoWrite : 0;
-            uint32_t j = 0;
-            while (j < k && out[j].handle != b->handle) j++;
-            if (j < k) {
-                out[j].flags |= w;
+            if (b->listGen == gen) {
+                out[b->listIdx].flags |= w;
                 continue;
             }
             if (k == kMaxListedBos) {
                 boListTooMany_++;
                 return UINT32_MAX;
             }
+            b->listGen = gen;
+            b->listIdx = k;
             out[k++] = NativeAdrenoAbiSubmitBo{b->handle, w, 0};
         }
         return k;
     }
 
-    int submit(MsmGemSubmit& s) {
+    int submit(std::unique_lock<std::mutex>& g, MsmGemSubmit& s) {
         if (s.nr_cmds == 0 || s.nr_cmds > NativeAdrenoAbiMaxBuffers || s.nr_bos == 0 || (s.queueid != 0 && queues_.count(s.queueid) == 0)) return EINVAL;
         const auto* bos = reinterpret_cast<const MsmSubmitBo*>(uintptr_t(s.bos));
         const auto* cmds = reinterpret_cast<const MsmSubmitCmd*>(uintptr_t(s.cmds));
         for (uint32_t i = 0; i < s.nr_cmds; i++) {
             if (cmds[i].type != kSubmitCmdBuf || cmds[i].submit_idx >= s.nr_bos || cmds[i].size == 0 || cmds[i].size % 4 != 0) return EINVAL;
         }
-        std::vector<Bo*> named(s.nr_bos);
+        Bo* namedStack[64];
+        std::vector<Bo*> namedHeap;
+        Bo** named = namedStack;
+        if (s.nr_bos > 64) {
+            namedHeap.resize(s.nr_bos);
+            named = namedHeap.data();
+        }
         for (uint32_t i = 0; i < s.nr_bos; i++) {
             auto b = bos_.find(bos[i].handle);
             if (b == bos_.end()) {
@@ -807,13 +831,18 @@ private:
             if (uint64_t(cmds[i].submit_offset) + cmds[i].size > ib.bytes) return EINVAL;
         }
         const Bo& ib = *named[cmds[0].submit_idx];
-        // (xnu 1314) the BO list first: a kernel-coherent submission needs it
-        SubmitWithBos m{};
+        // (xnu 1314) the BO list first: a kernel-coherent submission needs it (GPU-36: avoid zeroing 4 KB m.bos[])
+        SubmitWithBos m;
+        memset(&m.q, 0, sizeof(m.q));
+        m.list = NativeAdrenoAbiSubmitBoList{};
         const uint32_t nl = listBos(bos, named, s.nr_bos, m.bos);
         bool kc = nl != UINT32_MAX && !kcohRefused_ && kernelCoherent();
-        // imported pages the GPU reads (or overwrites in part): what the CPU wrote goes to memory first
+        // imported pages the GPU reads (or overwrites in part): what the CPU wrote goes to memory first.
+        // (GPU-36) Flush outside lock_ (held by flushing_++) so waitFence/gemNew do not stall behind multi-MB dc civac.
         const bool all = flushAll();
-        for (Bo* b : named) {
+        std::vector<std::pair<void*, uint64_t>> preFlush;
+        for (uint32_t i = 0; i < s.nr_bos; i++) {
+            Bo* b = named[i];
             if (!b->imported || b->readOnly || (kc && b->kcoh)) continue;   // (xnu 1314) kcoh: the kernel's; GPU-25: RO cleaned once at import
             if (b->surface != nullptr && !all) {
                 const uint32_t seed = IOSurfaceGetSeed(b->surface);   // before the flush: a write after it moves it on
@@ -821,8 +850,16 @@ private:
                 b->cleanSeed = seed;
                 b->seedKnown = true;
             }
-            dcacheFlush(b->importBase, b->bytes, true);
             b->invalPending = false;   // (ws-hm-int6) dc civac: cleaned and invalidated
+            preFlush.emplace_back(b->importBase, b->bytes);
+        }
+        if (!preFlush.empty()) {
+            flushing_++;
+            g.unlock();
+            for (const auto& [p, n] : preFlush) dcacheFlush(p, n, true);
+            g.lock();
+            flushing_--;
+            flushed_.notify_all();
         }
         if (!rd_.dir.empty() && rdArmed() != 0) rdDump(s, bos, named, ib, cmds[0]);   // (ws-hm-csdiff) HM_RD_DUMP
         NativeAdrenoAbiSubmit& q = m.q;
@@ -848,7 +885,8 @@ private:
                     kcohRefused_ = true;
                     kc = false;
                     fprintf(stderr, "hakios-metal: the kernel refuses kernel-coherent submissions (before redfin xnu 1314); our own cache maintenance from now\n");
-                    for (Bo* b : named) {
+                    for (uint32_t i = 0; i < s.nr_bos; i++) {
+                        Bo* b = named[i];
                         if (!b->imported || !b->kcoh) continue;
                         dcacheFlush(b->importBase, b->bytes, true);
                         b->invalPending = false;
@@ -888,6 +926,10 @@ private:
                     named[i]->invalPending = true;   // (xnu 1314) a CPU access of ours: the kernel's invalidate (IOSurfaceLock)
                 } else {
                     named[i]->writeFence = fence;
+                    if (!named[i]->inWriteDirty) {
+                        named[i]->inWriteDirty = true;
+                        writeDirtyBos_.push_back(bos[i].handle);
+                    }
                 }
             }
         }
@@ -922,25 +964,44 @@ private:
         // the ranges are taken under the lock and flushed without it: a submission on the caller's thread does not
         // wait for megabytes of dc civac here. The BO is held meanwhile (flushing_: closeBo waits for it).
         std::vector<std::pair<void*, uint64_t>> ranges;
-        const bool lazy = flushAfterLazy();
-        uint32_t dw = 0, dh = 0;
-        if (lazy) resolveDisplaySurfaceSize("HM_FLUSH_AFTER_SURF", &dw, &dh);
-        for (auto& [h, b] : bos_) {
-            if (b.imported && !b.readOnly && fencePassed(b.writeFence, passedFence_)) {
-                if (lazy && b.surface != nullptr && IOSurfaceGetWidth(b.surface) == dw && IOSurfaceGetHeight(b.surface) == dh) {
-                    // (ws-hm-int6) HM_FLUSH_AFTER=lazy: a display surface's invalidate waits for a CPU access
-                    b.writeFence = 0;
-                    b.invalPending = true;
-                    if (lazySkipped_++ == 0) {
-                        fprintf(stderr, "hakios-metal: HM_FLUSH_AFTER=lazy: first fence invalidate left pending (IOSurface %u, %ux%u, %llu KB)\n", b.surfaceId, dw, dh,
-                                (unsigned long long)(b.bytes >> 10));
-                    }
-                    lazySkippedBytes_ += b.bytes;
+        if (!writeDirtyBos_.empty()) {
+            const bool lazy = flushAfterLazy();
+            uint32_t dw = 0, dh = 0;
+            if (lazy) resolveDisplaySurfaceSize("HM_FLUSH_AFTER_SURF", &dw, &dh);
+            for (size_t i = 0; i < writeDirtyBos_.size();) {
+                auto it = bos_.find(writeDirtyBos_[i]);
+                if (it == bos_.end()) {
+                    writeDirtyBos_[i] = writeDirtyBos_.back();
+                    writeDirtyBos_.pop_back();
                     continue;
                 }
-                ranges.emplace_back(b.importBase, b.bytes);
-                b.writeFence = 0;
-                if (b.surface != nullptr && b.seedKnown) b.cleanSeed = IOSurfaceGetSeed(b.surface);   // (just invalidated: clean)
+                Bo& b = it->second;
+                if (!b.imported || b.readOnly || b.writeFence == 0) {
+                    b.inWriteDirty = false;
+                    writeDirtyBos_[i] = writeDirtyBos_.back();
+                    writeDirtyBos_.pop_back();
+                    continue;
+                }
+                if (fencePassed(b.writeFence, passedFence_)) {
+                    b.writeFence = 0;
+                    b.inWriteDirty = false;
+                    writeDirtyBos_[i] = writeDirtyBos_.back();
+                    writeDirtyBos_.pop_back();
+                    if (lazy && b.surface != nullptr && IOSurfaceGetWidth(b.surface) == dw && IOSurfaceGetHeight(b.surface) == dh) {
+                        // (ws-hm-int6) HM_FLUSH_AFTER=lazy: a display surface's invalidate waits for a CPU access
+                        b.invalPending = true;
+                        if (lazySkipped_++ == 0) {
+                            fprintf(stderr, "hakios-metal: HM_FLUSH_AFTER=lazy: first fence invalidate left pending (IOSurface %u, %ux%u, %llu KB)\n", b.surfaceId, dw, dh,
+                                    (unsigned long long)(b.bytes >> 10));
+                        }
+                        lazySkippedBytes_ += b.bytes;
+                        continue;
+                    }
+                    ranges.emplace_back(b.importBase, b.bytes);
+                    if (b.surface != nullptr && b.seedKnown) b.cleanSeed = IOSurfaceGetSeed(b.surface);   // (just invalidated: clean)
+                    continue;
+                }
+                i++;
             }
         }
         if (!ranges.empty()) {
@@ -1015,7 +1076,7 @@ private:
         return rdLeft_;
     }
 
-    void rdDump(const MsmGemSubmit& s, const MsmSubmitBo* bos, const std::vector<Bo*>& named, const Bo& ib, const MsmSubmitCmd& cmd) {
+    void rdDump(const MsmGemSubmit& s, const MsmSubmitBo* bos, Bo* const* named, const Bo& ib, const MsmSubmitCmd& cmd) {
         const auto& e = rd_;
         char path[600];
         snprintf(path, sizeof path, "%s/hm_%s_%d_submit%05u.rd", e.dir.c_str(), rddump::progName(), int(getpid()), rdSeq_);
@@ -1069,7 +1130,9 @@ private:
     NativeAdrenoAbiParams params_{};
     NativeAdrenoAbiDeviceInfo info_{};
     std::map<uint64_t, uint64_t> free_;   // GPU address -> bytes free there
-    std::map<uint32_t, Bo> bos_;          // the core's handles
+    std::unordered_map<uint32_t, Bo> bos_; // the core's handles (O(1) lookup, pointer-stable)
+    std::vector<uint32_t> writeDirtyBos_; // (GPU-36) imported BOs with pending writeFence
+    uint32_t listGen_ = 0;                // (GPU-36) O(1) listBos() dedup generation
     std::map<uint32_t, uint64_t> queues_; // the core's queue ids -> the kernel's
     std::set<uint32_t> unserved_;
     struct Closed { uint32_t surfaceId; uint64_t bytes, iova; bool imported; int64_t at; };

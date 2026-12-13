@@ -66,6 +66,8 @@
 #include "fixtures/a620/tri_flat_vs_air.hpp"
 #include "hakios-metal/a6xx.hpp"
 #include "test.hpp"
+#include <cstdlib>
+namespace { struct EnableListingsForTest { EnableListingsForTest() { setenv("HAKIOS_METAL_LISTING", "1", 0); } } gEnableListingsForTest; }
 
 // (redfin) the compiler fixtures of the chip the suite runs as: ir3 compiles otherwise for the A620 (tests/fixtures/a620/,
 // phone/hmetal/mesa/gen-fixtures.sh) than for the A635 (tests/fixtures/, hakios' own)

@@ -96,7 +96,10 @@ uint64_t poolSoftBytes() {
     static const uint64_t mb = [] { const char* e = getenv("HM_POOL_SOFT_MB"); return e != nullptr ? uint64_t(strtoull(e, nullptr, 10)) : 0ull; }();
     return mb << 20;
 }
-bool poolTrimOn() { const char* e = getenv("HM_POOL_TRIM"); return e == nullptr || e[0] == 0 || atoi(e) != 0; }   // (redfin hm-int4) 0: no trimming, outgrown private buffers kept (hm-int3)
+bool poolTrimOn() {
+    static const bool on = [] { const char* e = getenv("HM_POOL_TRIM"); return e == nullptr || e[0] == 0 || atoi(e) != 0; }();
+    return on;
+}   // (redfin hm-int4) 0: no trimming, outgrown private buffers kept (hm-int3)
 int64_t poolIdleNs() {
     static const int64_t s = [] { const char* e = getenv("HM_POOL_IDLE_S"); return e != nullptr && e[0] != 0 ? int64_t(atoi(e)) : 10; }();
     return s * 1000000000ll;

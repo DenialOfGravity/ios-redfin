@@ -1780,9 +1780,9 @@ bool fillKernel(Translation& t, const KernelHome& out, uint32_t highestSampler, 
     }
     out.words.assign(t.bin, t.bin + v->info.size / 4);
     out.immediates.assign(cs->immediates, cs->immediates + cs->immediates_count);
-    // (HAKIOS_METAL_LISTING=0: none -- the disassembly is a fifth of a CoreAnimation stage's compile, and the window
-    // server reads no listing)
-    static const bool listings = [] { const char* e = getenv("HAKIOS_METAL_LISTING"); return e == nullptr || e[0] != '0'; }();
+    // (GPU-36) HAKIOS_METAL_LISTING defaults to 0: disassembly is ~20% of a CoreAnimation stage's compile and
+    // production never reads out.listing. Set HAKIOS_METAL_LISTING=1 for diagnostics / compiler_test.
+    static const bool listings = [] { const char* e = getenv("HAKIOS_METAL_LISTING"); return e != nullptr && e[0] != '0' && e[0] != '\0'; }();
     if (listings) {
         char* text = nullptr;
         size_t length = 0;

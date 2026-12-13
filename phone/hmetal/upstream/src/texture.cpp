@@ -823,7 +823,7 @@ void Texture::xrCompanionSize(uint32_t* w, uint32_t* h) const {
 // (redfin hm-int5) HM_XR_TRACE=N (default 12): the first N companions a process uses said, with the surface's and the
 // texture's sizes and the load: what the write-back's region is ("xr: companion ...")
 void Texture::xrTrace(const XrTarget& t, bool load) const {
-    static const uint32_t n = [] { const char* e = getenv("HM_XR_TRACE"); return e != nullptr && e[0] ? uint32_t(atoi(e)) : 12u; }();
+    static const uint32_t n = [] { const char* e = getenv("HM_XR_TRACE"); return e != nullptr && e[0] ? uint32_t(atoi(e)) : 0u; }();
     static std::atomic<uint32_t> said{0};
     if (xrSaid_.exchange(true) || said.load() >= n || said.fetch_add(1) >= n) return;
     char line[256];
@@ -2023,8 +2023,13 @@ std::shared_ptr<Texture> Texture::wrapSurfacePlane(Gpu& gpu, uint32_t surfaceId,
 
 // (redfin ws-hm-ubwc) HM_UBWC_DISPLAY: 0 (default) a UBWC surface is refused; 1 it is drawn compressed
 bool ubwcDisplayOn() {
-    const char* e = getenv("HM_UBWC_DISPLAY");   // (read at each compressed surface's wrap: a few a second at most)
+#ifdef __APPLE__
+    static const bool on = [] { const char* e = getenv("HM_UBWC_DISPLAY"); return e != nullptr && atoi(e) != 0; }();
+    return on;
+#else
+    const char* e = getenv("HM_UBWC_DISPLAY");
     return e != nullptr && atoi(e) != 0;
+#endif
 }
 
 // (redfin ws-hm-ubwc) a UBWC surface (wrapSurface): the kernel's layout checked against the one fdl6 gives this chip for

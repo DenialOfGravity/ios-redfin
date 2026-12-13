@@ -4178,7 +4178,7 @@ bool xrLateOn() {
 // against the sum at the decode: a difference = another process's GPU wrote the rows after they were read (the drawn copy
 // was stale). Counted ('changed after decode' in the plug-in's surfaces line) and the first 40 said. 0: no check.
 bool xrCheckOn() {
-    static const bool on = [] { const char* e = getenv("HM_XR_CHECK"); return e == nullptr || e[0] != '0'; }();
+    static const bool on = [] { const char* e = getenv("HM_XR_CHECK"); return e != nullptr && e[0] != '\0' && e[0] != '0'; }();
     return on;
 }
 // (redfin hmv10) HM_XR_WB_SYNC=1 (default): an XR target's write-back into its surface's rows done on the completion
@@ -4201,7 +4201,7 @@ std::atomic<uint64_t> gXrEnc[5];   // (redfin hm-int5) CommandBuffer::xrEncodeSt
 // the processor's codes for the same texels (every 8th row): "xr: encode verify ..." (a later buffer that drew the
 // companion again before this completion makes a difference that is not the kernel's: said as such)
 void xrEncodeVerify(const XrDrawn& d) {
-    static const uint32_t n = [] { const char* e = getenv("HM_XR_VERIFY"); return e != nullptr && e[0] ? uint32_t(atoi(e)) : 4u; }();
+    static const uint32_t n = [] { const char* e = getenv("HM_XR_VERIFY"); return e != nullptr && e[0] ? uint32_t(atoi(e)) : 0u; }();
     static std::atomic<uint32_t> done{0};
     if (n == 0 || done.load() >= n || done.fetch_add(1) >= n) return;
     const Texture& c = *d.target->tex;
@@ -5063,7 +5063,7 @@ PassCullNote cullNote(const Program& program, const RenderPass& pass, const Draw
     }
     double box[4];
     bool rect = false;
-    const bool geo = pass.rotation == 0 && caGeometry(program, d, vs, box, &rect);
+    const bool geo = areaOk && pass.rotation == 0 && caGeometry(program, d, vs, box, &rect);
     n.geomKnown = geo && areaOk;
     if (geo && areaOk) {
         // the vertices' box rounded outward, within the area: (GPU-03) the pixels whose centres may lie inside it (single
@@ -7042,7 +7042,7 @@ bool xrGpuOn() {
 // (redfin hmv11) HM_XR_GPU_VERIFY=N (default 4): the first N GPU decodes compared, at their completion, with a
 // processor decode of the same rows (every 8th row) and said; 0 none
 uint32_t xrGpuVerifyCount() {
-    static const uint32_t n = [] { const char* e = getenv("HM_XR_GPU_VERIFY"); return e != nullptr && e[0] != 0 ? uint32_t(strtoul(e, nullptr, 0)) : 4u; }();
+    static const uint32_t n = [] { const char* e = getenv("HM_XR_GPU_VERIFY"); return e != nullptr && e[0] != 0 ? uint32_t(strtoul(e, nullptr, 0)) : 0u; }();
     return n;
 }
 std::atomic<uint64_t> gXrGpu[6];
@@ -7532,7 +7532,7 @@ bool ycbcrGpuOn() {
     return f < 0 ? on : f != 0;
 }
 uint32_t ycbcrVerifyCount() {
-    static const uint32_t n = [] { const char* e = getenv("HM_YCBCR_VERIFY"); return e != nullptr && e[0] != 0 ? uint32_t(strtoul(e, nullptr, 0)) : 2u; }();
+    static const uint32_t n = [] { const char* e = getenv("HM_YCBCR_VERIFY"); return e != nullptr && e[0] != 0 ? uint32_t(strtoul(e, nullptr, 0)) : 0u; }();
     return n;
 }
 const CompiledKernel* ycKernel() {
