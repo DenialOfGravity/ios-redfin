@@ -451,52 +451,58 @@ bool encodeAny(pm4::Stream& stream, const Kernel& k, const uint32_t groups[3], u
         reg64(stream, REG_A6XX_SP_TP_BORDER_COLOR_BASE_ADDR, table + kTableBorderColorAt);
         reg64(stream, REG_A6XX_SP_PS_TP_BORDER_COLOR_BASE_ADDR, table + kTableBorderColorAt);
     }
-    if (o.invalidateCmd) {
-        // whatever state loads are still queued for any stage are dropped before the new program's
-        reg(stream, REG_A6XX_HLSQ_INVALIDATE_CMD,
-            A6XX_HLSQ_INVALIDATE_CMD_VS_STATE | A6XX_HLSQ_INVALIDATE_CMD_HS_STATE | A6XX_HLSQ_INVALIDATE_CMD_DS_STATE |
-                A6XX_HLSQ_INVALIDATE_CMD_GS_STATE | A6XX_HLSQ_INVALIDATE_CMD_FS_STATE | A6XX_HLSQ_INVALIDATE_CMD_CS_STATE |
-                A6XX_HLSQ_INVALIDATE_CMD_CS_IBO | A6XX_HLSQ_INVALIDATE_CMD_GFX_IBO);
-    }
-    reg(stream, REG_A6XX_HLSQ_CS_CNTL, hlsqCsCntl(k.constlen));
-    {
-        uint32_t v[2] = {spCsConfig(nibo, k.numSamp, k.numSamp), k.instrlen};   // SP_CS_CONFIG, SP_CS_INSTRLEN
-        stream.registers(REG_A6XX_SP_CS_CONFIG, v, 2);
-    }
-    reg(stream, REG_A6XX_SP_CS_CTRL_REG0,
-        spCsCtrlReg0(uint32_t(k.maxReg + 1), uint32_t(k.maxHalfReg + 1), k.branchstackHw, threadsize, k.mergedRegs, k.earlyPreamble && chip().hasEarlyPreamble));
-    // the shared memory and constant split, in both the SP's and (gen4's) the HLSQ's copy, the same value: Gallium gives
-    // the HLSQ the real size where computerator writes 1, and the one that is right when they disagree is not measured
-    uint32_t ctrl1 = spCsCtrlReg1(shared, k.constlen);
-    reg(stream, REG_A6XX_SP_CS_CTRL_REG1, ctrl1);
-    // (redfin) the copies exist on gen4 alone (has_lpac): an A620 has no such registers
-    const bool lpac = chip().hasLpac;
-    if (o.hlsqCopies && lpac) {
-        reg(stream, REG_A6XX_HLSQ_CS_CTRL_REG1, ctrl1);
-    }
-    {
-        uint32_t v[2] = {csCntl0(k.workGroupIdRegid, k.localIdRegid), csCntl1(threadsize)};
-        stream.registers(REG_A6XX_HLSQ_CS_CNTL_0, v, 2);   // HLSQ_CS_CNTL_0, HLSQ_CS_CNTL_1
-        if (o.hlsqCopies && lpac) {
-            stream.registers(REG_A6XX_SP_CS_CNTL_0, v, 2); // SP_CS_CNTL_0, SP_CS_CNTL_1 (has_lpac)
+    if (o.skipProgram) {
+        if (o.invalidateCmd && nibo != 0) {
+            reg(stream, REG_A6XX_HLSQ_INVALIDATE_CMD, A6XX_HLSQ_INVALIDATE_CMD_CS_IBO);
         }
+    } else {
+        if (o.invalidateCmd) {
+            // whatever state loads are still queued for any stage are dropped before the new program's
+            reg(stream, REG_A6XX_HLSQ_INVALIDATE_CMD,
+                A6XX_HLSQ_INVALIDATE_CMD_VS_STATE | A6XX_HLSQ_INVALIDATE_CMD_HS_STATE | A6XX_HLSQ_INVALIDATE_CMD_DS_STATE |
+                    A6XX_HLSQ_INVALIDATE_CMD_GS_STATE | A6XX_HLSQ_INVALIDATE_CMD_FS_STATE | A6XX_HLSQ_INVALIDATE_CMD_CS_STATE |
+                    A6XX_HLSQ_INVALIDATE_CMD_CS_IBO | A6XX_HLSQ_INVALIDATE_CMD_GFX_IBO);
+        }
+        reg(stream, REG_A6XX_HLSQ_CS_CNTL, hlsqCsCntl(k.constlen));
+        {
+            uint32_t v[2] = {spCsConfig(nibo, k.numSamp, k.numSamp), k.instrlen};   // SP_CS_CONFIG, SP_CS_INSTRLEN
+            stream.registers(REG_A6XX_SP_CS_CONFIG, v, 2);
+        }
+        reg(stream, REG_A6XX_SP_CS_CTRL_REG0,
+            spCsCtrlReg0(uint32_t(k.maxReg + 1), uint32_t(k.maxHalfReg + 1), k.branchstackHw, threadsize, k.mergedRegs, k.earlyPreamble && chip().hasEarlyPreamble));
+        // the shared memory and constant split, in both the SP's and (gen4's) the HLSQ's copy, the same value: Gallium gives
+        // the HLSQ the real size where computerator writes 1, and the one that is right when they disagree is not measured
+        uint32_t ctrl1 = spCsCtrlReg1(shared, k.constlen);
+        reg(stream, REG_A6XX_SP_CS_CTRL_REG1, ctrl1);
+        // (redfin) the copies exist on gen4 alone (has_lpac): an A620 has no such registers
+        const bool lpac = chip().hasLpac;
+        if (o.hlsqCopies && lpac) {
+            reg(stream, REG_A6XX_HLSQ_CS_CTRL_REG1, ctrl1);
+        }
+        {
+            uint32_t v[2] = {csCntl0(k.workGroupIdRegid, k.localIdRegid), csCntl1(threadsize)};
+            stream.registers(REG_A6XX_HLSQ_CS_CNTL_0, v, 2);   // HLSQ_CS_CNTL_0, HLSQ_CS_CNTL_1
+            if (o.hlsqCopies && lpac) {
+                stream.registers(REG_A6XX_SP_CS_CNTL_0, v, 2); // SP_CS_CNTL_0, SP_CS_CNTL_1 (has_lpac)
+            }
+        }
+        {
+            uint32_t v[3] = {0, uint32_t(program), uint32_t(program >> 32)};   // SP_CS_OBJ_FIRST_EXEC_OFFSET, SP_CS_OBJ_START lo, hi
+            stream.registers(REG_A6XX_SP_CS_OBJ_FIRST_EXEC_OFFSET, v, 3);
+        }
+        if (k.pvtmemSize != 0) {
+            // SP_CS_PVT_MEM_PARAM, _ADDR lo, hi, _SIZE and the stack offset as tu6_emit_xs writes a stage's (the draw's the same)
+            uint32_t v[4] = {A6XX_SP_CS_PVT_MEM_PARAM_MEMSIZEPERITEM(pm.perFiber), uint32_t(pm.address), uint32_t(pm.address >> 32),
+                             A6XX_SP_CS_PVT_MEM_SIZE_TOTALPVTMEMSIZE(pm.perSp) | (pm.perWave ? A6XX_SP_CS_PVT_MEM_SIZE_PERWAVEMEMLAYOUT : 0u)};
+            stream.registers(REG_A6XX_SP_CS_PVT_MEM_PARAM, v, 4);
+            reg(stream, REG_A6XX_SP_CS_PVT_MEM_HW_STACK_OFFSET, A6XX_SP_CS_PVT_MEM_HW_STACK_OFFSET_OFFSET(pm.perSp));
+        } else if (o.pvtmemZero) {
+            uint32_t v[4] = {0, 0, 0, 0};   // SP_CS_PVT_MEM_PARAM, _ADDR lo, hi, _SIZE: no private memory
+            stream.registers(REG_A6XX_SP_CS_PVT_MEM_PARAM, v, 4);
+            reg(stream, REG_A6XX_SP_CS_PVT_MEM_HW_STACK_OFFSET, 0);
+        }
+        loadIndirect(stream, ST6_SHADER, 0, std::min({k.instrlen, chip().instrCacheSize, o.preloadCap != 0 ? o.preloadCap : chip().instrCacheSize}), program);
     }
-    {
-        uint32_t v[3] = {0, uint32_t(program), uint32_t(program >> 32)};   // SP_CS_OBJ_FIRST_EXEC_OFFSET, SP_CS_OBJ_START lo, hi
-        stream.registers(REG_A6XX_SP_CS_OBJ_FIRST_EXEC_OFFSET, v, 3);
-    }
-    if (k.pvtmemSize != 0) {
-        // SP_CS_PVT_MEM_PARAM, _ADDR lo, hi, _SIZE and the stack offset as tu6_emit_xs writes a stage's (the draw's the same)
-        uint32_t v[4] = {A6XX_SP_CS_PVT_MEM_PARAM_MEMSIZEPERITEM(pm.perFiber), uint32_t(pm.address), uint32_t(pm.address >> 32),
-                         A6XX_SP_CS_PVT_MEM_SIZE_TOTALPVTMEMSIZE(pm.perSp) | (pm.perWave ? A6XX_SP_CS_PVT_MEM_SIZE_PERWAVEMEMLAYOUT : 0u)};
-        stream.registers(REG_A6XX_SP_CS_PVT_MEM_PARAM, v, 4);
-        reg(stream, REG_A6XX_SP_CS_PVT_MEM_HW_STACK_OFFSET, A6XX_SP_CS_PVT_MEM_HW_STACK_OFFSET_OFFSET(pm.perSp));
-    } else if (o.pvtmemZero) {
-        uint32_t v[4] = {0, 0, 0, 0};   // SP_CS_PVT_MEM_PARAM, _ADDR lo, hi, _SIZE: no private memory
-        stream.registers(REG_A6XX_SP_CS_PVT_MEM_PARAM, v, 4);
-        reg(stream, REG_A6XX_SP_CS_PVT_MEM_HW_STACK_OFFSET, 0);
-    }
-    loadIndirect(stream, ST6_SHADER, 0, std::min({k.instrlen, chip().instrCacheSize, o.preloadCap != 0 ? o.preloadCap : chip().instrCacheSize}), program);
     if (immUnits != 0) {
         loadDirect(stream, ST6_CONSTANTS, k.immediatesOffsetVec4, immUnits, imm.data(), uint32_t(imm.size()));
     }
@@ -726,16 +732,56 @@ bool CommandBuffer::dispatchAny(const Kernel& k, const uint32_t* groups, const B
         }
         withScratch.textures[i] = decoded;
     }
+    // (GPU-37) HM_UBWC_FASTZERO: ensure any sampled UBWC RT is zeroed before compute reads it
+    for (const Texture* t : b->textures) {
+        if (t != nullptr && t->compressed() && t->needsUbwcZero()) {
+            if (!ensureUbwcZeroed(*t, render::Options{})) return false;
+        }
+    }
+    // (GPU-37) HM_CS_BATCH (default 1): batch consecutive compute dispatches without per-dispatch RB_DONE_TS +
+    // CACHE_FLUSH_TS DRAM polls; emit a single CACHE_FLUSH_TS in closeCompute() before render/blit/copy/commit.
+    auto csBatchOn = []() {
+#ifdef __APPLE__
+        static const bool on = [] { const char* e = getenv("HM_CS_BATCH"); return e == nullptr || e[0] == 0 || atoi(e) != 0; }();
+        return on;
+#else
+        const char* e = getenv("HM_CS_BATCH");
+        return e == nullptr || e[0] == 0 || atoi(e) != 0;
+#endif
+    };
+    compute::Options useOpts = options;
+    const bool batch = csBatchOn() && options.tail && !options.tailTimestampBit;
+    const uint32_t sharedBytes = std::max(k.sharedSize, b->sharedBytes);
+    if (batch) {
+        useOpts.tail = false;
+        if (csOpen_) {
+            useOpts.prelude = false;
+            useOpts.tpState = false;
+            useOpts.marker = false;
+            useOpts.invalidateFirst = false;
+            if (csLastProg_ == program && csLastShared_ == sharedBytes && k.pvtmemSize == 0 &&
+                options.preloadCap == 0 && options.invalidateCmd && !options.pvtForcePerFiber) {
+                useOpts.skipProgram = true;
+            }
+        }
+    } else if (csOpen_) {
+        closeCompute();
+    }
     pm4::Stream added;
     const bool encoded = args != nullptr ? compute::encodeIndirect(added, k, args->gpuAddress() + offset, loc, *b, immediates, program, table.gpuAddress(),
-                                                                   table.contents(), &why, options)
-                                         : compute::encode(added, k, groups, loc, *b, immediates, program, table.gpuAddress(), table.contents(), &why, options);
+                                                                   table.contents(), &why, useOpts)
+                                         : compute::encode(added, k, groups, loc, *b, immediates, program, table.gpuAddress(), table.contents(), &why, useOpts);
     if (!encoded) {
         return refuseWork(why);
     }
     counts_.dispatches++;
     const std::vector<uint32_t>& w = added.words();
     closePass();   // a dispatch reads what the draws before it wrote: their pass's tail first
+    if (batch) {
+        csOpen_ = true;
+        csLastProg_ = program;
+        csLastShared_ = sharedBytes;
+    }
     stampStart(kPassDispatch, groups ? groups[0] : 0, groups ? groups[1] : 0);
     stream_.packet(pm4::kNop, nullptr, 0);   // (a marker between encoders in the stream, for whoever reads it back)
     for (size_t i = 0; i < w.size();) {
@@ -776,6 +822,27 @@ bool CommandBuffer::dispatchAny(const Kernel& k, const uint32_t* groups, const B
         }
     }
     return true;
+}
+
+void CommandBuffer::closeCompute() {
+    if (!csOpen_) return;
+    csOpen_ = false;
+    csLastProg_ = 0;
+    csLastShared_ = 0;
+    Piece ts;
+    std::string why;
+    if (piece(16, &ts, &why)) {
+        std::memset(ts.contents(), 0, 16);
+        const uint64_t addr = ts.gpuAddress();
+        uint32_t ev[4] = {a6xx::CP_EVENT_WRITE_0_EVENT(a6xx::CACHE_FLUSH_TS), uint32_t(addr), uint32_t(addr >> 32), 2};
+        stream_.packet(a6xx::CP_EVENT_WRITE, ev, 4);
+        uint32_t wait[4] = {0, uint32_t(addr), uint32_t(addr >> 32), 2};
+        stream_.packet(a6xx::CP_WAIT_MEM_GTE, wait, 4);
+    } else {
+        uint32_t ev = a6xx::CP_EVENT_WRITE_0_EVENT(a6xx::CACHE_FLUSH_AND_INV_EVENT);
+        stream_.packet(a6xx::CP_EVENT_WRITE, &ev, 1);
+    }
+    stream_.waitForIdle();
 }
 
 }  // namespace hakios::metal

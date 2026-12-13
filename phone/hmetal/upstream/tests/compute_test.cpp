@@ -1469,3 +1469,40 @@ TEST(a_kernel_longer_than_the_instruction_cache_gets_the_instrlen_workaround) {
         CHECK_EQ(c->writeGen(), gC0);
     }
 }
+
+// (GPU-37) HM_CS_BATCH: consecutive compute dispatches share a single CACHE_FLUSH_TS at closeCompute()
+// and skip redundant SP_CS_* / ST6_SHADER program reloads when kernel + shared size are unchanged.
+TEST(gpu37_batched_compute_dispatches_single_flush_and_skip_program_reload) {
+    Rig r;
+    auto out = buffer(r, 4096, 0);
+    auto cb = r.queue->commandBuffer();
+    const uint32_t c[4] = {0x5678, 0, 0, 0};
+    for (int i = 0; i < 3; i++) {
+        CHECK(cb->dispatch(kernels::fill_id, kGroups16, nullptr, {Binding{out.get(), 0}}, c));
+    }
+    cb->commit();
+    cb->waitUntilCompleted();
+    CHECK(cb->status() == CommandBuffer::kCompleted);
+    CHECK_EQ(r.fake->stats().faults, 0u);
+    CHECK_EQ(r.fake->stats().dispatches, 3u);
+    const std::vector<uint32_t> w = cb->streamForTesting();
+    uint32_t flushes = 0, shaderLoads = 0, execs = 0;
+    for (size_t i = 0; i < w.size();) {
+        const pm4::Header h = pm4::decode(w[i]);
+        if (h.kind == pm4::Header::kBad) break;
+        if (h.kind == pm4::Header::kCommand) {
+            if (h.opcode == a6xx::CP_EXEC_CS) execs++;
+            if (h.opcode == a6xx::CP_EVENT_WRITE && h.count >= 1 && (w[i + 1] & 0xffu) == a6xx::CACHE_FLUSH_TS) flushes++;
+            if (h.opcode == a6xx::CP_LOAD_STATE6_FRAG && h.count >= 1) {
+                const uint32_t w0 = w[i + 1];
+                const uint32_t ty = (w0 & a6xx::CP_LOAD_STATE6_0_STATE_TYPE__MASK) >> a6xx::CP_LOAD_STATE6_0_STATE_TYPE__SHIFT;
+                const uint32_t blk = (w0 & a6xx::CP_LOAD_STATE6_0_STATE_BLOCK__MASK) >> a6xx::CP_LOAD_STATE6_0_STATE_BLOCK__SHIFT;
+                if (ty == a6xx::ST6_SHADER && blk == a6xx::SB6_CS_SHADER) shaderLoads++;
+            }
+        }
+        i += 1 + h.count;
+    }
+    CHECK_EQ(execs, 3u);
+    CHECK_EQ(flushes, 1u);
+    CHECK_EQ(shaderLoads, 1u);
+}

@@ -662,7 +662,7 @@ bool encode(pm4::Stream& stream, const Program& program, const RenderPass& pass,
 // tail into the pass's TABLE. encode is the three over one table.
 // (SKIP_CLEARS: colour attachments whose Clear a GMEM pass does in its tiles instead)
 bool encodeBegin(pm4::Stream& stream, const RenderPass& pass, uint64_t table, uint8_t* tableCpu, std::string* why,
-                 const Options& options = Options{}, uint32_t skipClears = 0);
+                 const Options& options = Options{}, uint32_t skipClears = 0, uint32_t forceZero = 0);
 // (GMEM: the pass's plan when it is drawn in tiles -- the attachments' bins in RB_MRT's BASE_GMEM, a framebuffer fetch
 // reading its bin in GMEM; nullptr in sysmem. AFTER_FETCH: the draw before it in the pass read its attachments too, so
 // in raster order a fetch needs no barrier)
