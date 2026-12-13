@@ -139,3 +139,7 @@ Evidence: GPU-34 961db68f0d: 444/444+18/18+226/226 a620 tests, mosaic 16/16 (360
 ### L34 · 2026-12-13 22:35 · GPU-36/rorya · rtr-0065 (A42A18BD) · observed
 Never call ml_io_map_wcomb for large GPU buffers (e.g. A6_POOL_SIZE 16MB + PT_EXTRA 8MB): it allocates KMA_NOFAIL in the 32MB io_submap and panics at early boot; also WC over kmem_alloc_contig managed RAM aliases the cacheable physmap. Allocate from unmanaged HLOS gpool (sweet_gpu_pool_alloc_owned_quiet) and map via ml_io_map_unmappable(..., VM_WIMG_WCOMB) into kernel_map.
 Evidence: GPU-36 rtr-0063/0064 early panic vs rtr-0065 pool wc=1 verified
+
+### L35 · 2026-12-13 22:35 · GPU-36/rorya · rtr-0065 (A42A18BD) · observed
+kern.sweet_defer_pbind=1 (thread_bind_cluster_type(th, 'P', false) in sweet_ui_thread_named) pins hakios.metal.defer strictly to P-cluster (CPU6/7), cutting A55 E-core spill from 16.2% to 0.0% (1561.9ms/1561.9ms on CPU6/7 in 8s CC trace).
+Evidence: GPU-36 rtr-0065 trace logs/traces/gpu36-pbind-1213-222008
