@@ -2465,6 +2465,7 @@ bool writeFileAtomically(const std::string& path, const std::string& data) {
     const std::string tmp = path + ".tmp." + std::to_string(getpid()) + "." + std::to_string(seq.fetch_add(1, std::memory_order_relaxed));
     FILE* f = fopen(tmp.c_str(), "wb");
     if (f == nullptr) return false;
+    (void)fchmod(fileno(f), 0644);   // (GPU-36) clear S_IWGRP/S_IWOTH regardless of process umask (e.g. systemd 0002)
     const bool written = fwrite(data.data(), 1, data.size(), f) == data.size();
     fclose(f);
     if (!written || rename(tmp.c_str(), path.c_str()) != 0) {
