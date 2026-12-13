@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| State | doing |
+| State | done |
 | Owner | local |
 | Branch | `task/GPU-34` (worktree `~/wt/GPU-34`) |
 | Priority | tier 2 of 4 |
@@ -91,3 +91,4 @@ Pooled 2x interleaved `fpsbench` on current `main` (`gpu31-p3-opt`, `2fbf04c09f`
 
 - 2026-12-13 (created from GPU-31/32/33 closeout discoveries; see `docs/learnings/gpu.md` L31-L32, `docs/learnings/hmetal.md` L6, and `pa benchsum gpu31-p3-base gpu31-p3-opt`).
 - 2026-12-13 12:25 local [rtr-0062 (FEDA2604)]: Started GPU-34 (worktree ~/wt/GPU-34 on task/GPU-34). Learnings read: gpu (L21-L32), hmetal (L1-L6), fpsbench (L1-L2), gmem (L1-L4), cull (L1). Proceeding with Part D tooling/profiler fixes first.
+- 2026-12-13 13:19 GPU-34/antigravity [rtr-0062 (FEDA2604)]: Merged task/GPU-34 locally into main (not pushed). All 4 parts complete: Part D fixed hmbench.m:742 OOB sample (5x mosaic 360x640 16/16 exact, 0 crashes), pa/pf-env.sh/mosaic.sh PF/P env clobber, and verified DSP-15 HM_PROF=2+HM_DEFER=1 stability; Part C added warm-cache hakios_metal_program_specialize_cached (25/25 warm hits in 0.88-1.22ms, 0 drops, clean visual shots) and promoted backboardd:HM_SPEC_ASYNC=1; Part A landed Texture desc cache, lock-free ProgramMemo, inline PushedRange, O(1) vertexFormatInfo LUT, live DirectDedup cull offsets, caGeometry cleanup, hasArgbufs skip, and finishRecycle/Handlers sub-timers (CC ks p50 -5.3%, Pages dq mean -6.5% ks -12.4%); Part B characterized pages/cc post-lift settle disp_w>3 hitches (84/101 pages, 8/14 cc) and open2 A620 fill saturation (3x 1125x2436 = 10.12/12.21ms @ 192-196% SP). Promoted HakiosMetal.bundle 961db68f0d + backboardd:HM_SPEC_ASYNC=1 (444+18+226 a620 tests, mosaic 16/16, 2x ABBA fpsbench cc 83.9->84.9% stalls 35->29 lost/s 240.3->223.4, pages 84.8->85.4% thread 81->66, close2 93.5->97.1%, fps all 36.8->37.35). Phone matches main on managed GPU paths, overlay dropped.
