@@ -4424,8 +4424,8 @@ int parsePassHoist() {
 }
 int parseClearDce() {
     const char* e = getenv("HM_CLEAR_DCE");
-    const int v = e != nullptr && e[0] != 0 ? atoi(e) : 0;
-    return v < 0 ? 0 : v;
+    const int v = e != nullptr && e[0] != 0 ? atoi(e) : 1;   // (GPU-33) default ON (0 disables)
+    return v <= 0 ? 0 : v;
 }
 }  // namespace
 namespace render {
