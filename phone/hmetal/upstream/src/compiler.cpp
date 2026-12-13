@@ -4033,15 +4033,21 @@ bool fsWave64NoTexOn() {
 #endif
 }
 std::atomic<uint64_t> gFsWave64{0};
-// (GPU-37) HM_FS_MIN_REGS=substr:N,substr2:N2 (default unset): raise SP_FS_CTRL_REG0.FULLREGFOOTPRINT
-// (maxReg = max(maxReg, N-1)) on matching fragment shaders to throttle concurrent waves competing for
-// Adreno 620's 16 KB TP L1 cache (100% bit-exact, zero shader change; e.g. downsample_8:16).
+// (GPU-37) HM_FS_MIN_REGS=substr:N,substr2:N2 (default "downsample_8:24,downsample_4:24" on __APPLE__, "0" off):
+// raise SP_FS_CTRL_REG0.FULLREGFOOTPRINT (maxReg = max(maxReg, N-1)) on TP-L1-thrashing blur downsamples to
+// throttle concurrent waves competing for Adreno 620's 16 KB TP L1 (100% bit-exact, zero shader change;
+// Control Center 6-point sweep: mean GPU time 5.07 -> 4.86 ms, perf run 5.26 -> 4.89 ms, mosaic 16/16 + 8/8 exact).
 uint32_t fsMinRegsFor(const std::string& name) {
     static const std::vector<std::pair<std::string, uint32_t>> rules = [] {
         std::vector<std::pair<std::string, uint32_t>> out;
         const char* e = getenv("HM_FS_MIN_REGS");
-        if (e == nullptr || e[0] == 0) return out;
-        std::string s(e), cur;
+#ifdef __APPLE__
+        std::string s = (e != nullptr) ? std::string(e) : std::string("downsample_8:24,downsample_4:24");
+#else
+        std::string s = (e != nullptr) ? std::string(e) : std::string();
+#endif
+        if (s.empty() || s == "0") return out;
+        std::string cur;
         for (char c : s + ",") {
             if (c == ',' || c == ' ') {
                 size_t col = cur.find(':');
