@@ -17,3 +17,7 @@ Evidence: GPU-10: perfrun.sh W5/W8/W10/W12; benchsum gpu10-p1p3 vs gpu10-gmem64 
 ### L4 · 2026-12-11 21:27 · GPU-28/claude · rgpu28c (5C8336AD) · observed
 Re-test of GPU-03 HM_GMEM_COVERED=1 + HM_GMEM_UBWC=1 (backboardd) with hardware binning on (default since GPU-10), on a replay of a real 3-min owner session (replay-bench, same stretch 0-96 s, each after a render restart): still clearly slower. homescreen on-time 84.4 -> 72.2 %, hitch/100 1.9 -> 4.7, frames with GPU > 1 vsync 9.8 -> 31.0 %, GPU/frame p50 6.1 -> 8.5 ms; Safari 82.1 -> 74.1 %, Settings 94.3 -> 71.8 %. Binning does not rescue tile mode for CA composition on the A620; the remaining lever is fewer/cheaper full-screen sysmem passes.
 Evidence: GPU-28 2026-12-11 rgpu28c: logs/replay-bench/ab_sys-210948 vs ab_gmem-211650 (bench-pace, ab_sys cut at ab_gmem divergence 96.2 s)
+
+### L5 · 2026-12-13 17:09 · GPU-35/antigravity · rtr-0062 (FEDA2604) · observed
+L5 (GPU-35): low-draw UBWC GMEM (HM_GMEM_COVERED>=2 + HM_GMEM_UBWC=1 on 2-4 draw passes with Idst + HM_MEMLESS) regresses +0.59 to +1.16 ms/pass on A620 due to bin/resolve overhead; keep low-draw passes in sysmem.
+Evidence: logs/analyses/gpu35/ab-t2-b/ and GPU-35 task log
