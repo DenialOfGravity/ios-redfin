@@ -576,7 +576,7 @@ hm_ubwc_rt(MTLTextureDescriptor *descriptor, MTLTextureUsage usage)
 		on = e == NULL || e[0] != '0';
 		hm_print("HM_UBWC_RT=%s: render targets %s (ws-hm-ubwc2: HM_UBWC_MIN=%s HM_UBWC_ALIGN=%s HM_UBWC_FETCH=%s HM_UBWC_ZERO=%s HM_UBWC_LOG=%s)\n",
 			 e != NULL ? e : "unset", on ? "compressed (UBWC) where served" : "linear",
-			 getenv("HM_UBWC_MIN") ? getenv("HM_UBWC_MIN") : "unset(16x16)", getenv("HM_UBWC_ALIGN") ? getenv("HM_UBWC_ALIGN") : "unset(0)",
+			 getenv("HM_UBWC_MIN") ? getenv("HM_UBWC_MIN") : "unset(512x512)", getenv("HM_UBWC_ALIGN") ? getenv("HM_UBWC_ALIGN") : "unset(0)",
 			 getenv("HM_UBWC_FETCH") ? getenv("HM_UBWC_FETCH") : "unset(1)", getenv("HM_UBWC_ZERO") ? getenv("HM_UBWC_ZERO") : "unset(2048)",
 			 getenv("HM_UBWC_LOG") ? getenv("HM_UBWC_LOG") : "unset(0)");
 	}
@@ -1459,7 +1459,7 @@ HMV7_FOR_NEW = r'''- (hakios_metal_program *)hakiosProgramFor:(hakios_metal_buff
 			if (p == NULL) {
 				hm_print("specialise: %s for its buffer %d: %s; its own program goes on\n", hakios_metal_program_name(_program), _specBinding,
 					 hakios_metal_error());
-			} else if (hm_fps_on()) {
+			} else if (hm_fps_on() || hm_spec_async()) {
 				hm_print("specialise: %s for %u bytes of its buffer %d: %u instruction words, not %u, in %.0f ms\n", hakios_metal_program_name(_program),
 					 _specLength, _specBinding, hakios_metal_program_stage_words(p, 1), hakios_metal_program_stage_words(_program, 1),
 					 (t1.tv_sec - t0.tv_sec) * 1e3 + (t1.tv_nsec - t0.tv_nsec) / 1e6);
@@ -2337,7 +2337,7 @@ HMC_EDITS = [
      '\t} else if (wait && found == NULL && !mine && hm_spec_async()) {\n'
      '\t\thm_v7_left_out(_program, "its specialisation for this configuration is being compiled or failed (HM_SPEC_ASYNC)");\n'
      '\t\treturn NULL;\n\t}\n'
-     '\tif (wait && found == NULL && !mine) {\n\t\t/* being specialised on the queue'),
+     '\tif (wait && found == NULL && !mine && !start) {\n\t\t/* being specialised on the queue'),
     # HM_SPEC_QOS: the specialiser's queue at user-initiated QoS, on the background compiler
     ('\t\t\tcompiling = dispatch_queue_create("hakios.metal.specialise", DISPATCH_QUEUE_SERIAL);\n',
      '\t\t\tcompiling = dispatch_queue_create("hakios.metal.specialise", hm_spec_qos_on() ?   /* (redfin hm-cache) HM_SPEC_QOS */\n'
