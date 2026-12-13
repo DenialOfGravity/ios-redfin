@@ -3757,7 +3757,10 @@ void encodeBytes(pm4::Stream& stream, uint64_t from, uint64_t to, uint64_t lengt
     passTail(stream, table, o, false);
 }
 
-void setNotice(void (*fn)(const char*)) { gNotice = fn; }
+void setNotice(void (*fn)(const char*)) {
+    gNotice = fn;
+    prof::sink().store(fn, std::memory_order_release);
+}
 void notice(const std::string& text) {
     if (gNotice != nullptr) gNotice(text.c_str()); else std::fprintf(stderr, "hakios-metal: %s\n", text.c_str());
 }
@@ -5280,6 +5283,7 @@ static void memlessDemote(const Texture* t) {
 
 bool CommandBuffer::draw(const Program& program, const RenderPass& passGiven, const Draw& d, const Bindings& vsGiven, const Bindings& fsGiven,
                          const render::Options& options) {
+    const uint64_t pT0 = prof::on() ? prof::now() : 0;
     if (status_ > kEnqueued) {
         return fail("draw after commit");
     }
@@ -5511,6 +5515,7 @@ bool CommandBuffer::draw(const Program& program, const RenderPass& passGiven, co
     if (fsProgram == 0) {
         return fail(std::string("no memory for the fragment program: ") + why);
     }
+    if (pT0 != 0) prof::add(prof::kDrawPrologue, prof::now() - pT0);
     // (ws-hm-drawcpu) HM_DRAW_SKIP=table: a sysmem draw's table is taken by the encoder once it knows the parts it uses
     const uint32_t skip = render::drawSkip();
     Piece table;
@@ -5690,6 +5695,7 @@ bool CommandBuffer::draw(const Program& program, const RenderPass& passGiven, co
          (open_->pass.stencil != nullptr && open_->pass.stencil == pass.stencil && pass.stencilLoad == LoadAction::kLoad))) {
         open_->goesOn = true;
     }
+    const uint64_t pPassT0 = (!joins && prof::on()) ? prof::now() : 0;
     if (!joins) {
         // (GPU-33) HM_PASS_HOIST: suspend an ended sysmem pass P_main when an independent offscreen pass P_off opens
         bool suspendedNow = false;
@@ -5959,6 +5965,8 @@ bool CommandBuffer::draw(const Program& program, const RenderPass& passGiven, co
             return refuseWork(why);
         }
     }
+    if (pPassT0 != 0) prof::add(prof::kDrawPassOpen, prof::now() - pPassT0);
+    const uint64_t pCullT0 = prof::on() ? prof::now() : 0;
     // (redfin hm-int4) HM_DEADFILL: the pass's last draw taken back when this one overwrites every pixel of it
     const int dfMode = !profileDraws_ ? deadFillMode() : 0;
     const uint32_t dfRole = dfMode != 0 ? deadFillRole(program, pass, d) : 0;
@@ -5983,6 +5991,7 @@ bool CommandBuffer::draw(const Program& program, const RenderPass& passGiven, co
         df2Over = cn.over;
         df2Px = uint64_t(cn.r[2] - cn.r[0]) * uint64_t(cn.r[3] - cn.r[1]);
     }
+    if (pCullT0 != 0) prof::add(prof::kDrawCullNote, prof::now() - pCullT0);
     const bool dfKeyed = joins && (dfRole & 2) && open_->df.key == dfKey && !dfKey.empty();
     const bool dfCovered = joins && df2Full && open_->dfVictim && (open_->dfWrites & ~df2Over) == 0;
     if (joins && (dfKeyed || dfCovered) && !open_->gmem && !open_->dual && open_->df.armed && stream_.size() == open_->df.end) {
@@ -6397,6 +6406,7 @@ bool CommandBuffer::draw(const Program& program, const RenderPass& passGiven, co
         std::swap(open_->df.key, dfKey);   // (ws-hm-int13: the old key's storage reused next draw)
         open_->df.armed = true;
     }
+    prof::Scope tEpi(prof::kDrawEpilogue);
     counts_.draws++;
     if ((profile_ || tuning_) && open_->tracePass < profiled_.size()) profiled_[open_->tracePass].draws++;
     if (open_->hoistable) {
