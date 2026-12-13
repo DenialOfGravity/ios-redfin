@@ -87,19 +87,17 @@ inline void buffer() {
     const uint64_t b = s.buffers.fetch_add(1) + 1;
     if (b < every()) return;
     s.buffers.store(0);
-    char line[4096];
-    int n = snprintf(line, sizeof line, "hm-prof: %llu buffers; flushed before %.1f MB/buffer (%llu skipped by seed), after %.1f MB/buffer\n",
-                     (unsigned long long)b, double(s.bytesBefore.exchange(0)) / 1e6 / double(b), (unsigned long long)s.skipsBefore.exchange(0),
-                     double(s.bytesAfter.exchange(0)) / 1e6 / double(b));
-    for (unsigned p = 0; p < kCount && n > 0 && n < int(sizeof line); p++) {
+    void (*fn)(const char*) = sink().load(std::memory_order_relaxed);
+    char row[256];
+    snprintf(row, sizeof row, "hm-prof: %llu buffers; flushed before %.1f MB/buffer (%llu skipped by seed), after %.1f MB/buffer",
+             (unsigned long long)b, double(s.bytesBefore.exchange(0)) / 1e6 / double(b), (unsigned long long)s.skipsBefore.exchange(0),
+             double(s.bytesAfter.exchange(0)) / 1e6 / double(b));
+    if (fn != nullptr) fn(row); else fprintf(stderr, "%s\n", row);
+    for (unsigned p = 0; p < kCount; p++) {
         const uint64_t ns = s.ns[p].exchange(0), c = s.calls[p].exchange(0);
-        n += snprintf(line + n, sizeof line - size_t(n), "hm-prof:   %-16s %7llu calls %9.1f us/call %9.1f us/buffer\n", name(p),
-                      (unsigned long long)c, c ? double(ns) / 1e3 / double(c) : 0.0, double(ns) / 1e3 / double(b));
-    }
-    if (void (*fn)(const char*) = sink().load(std::memory_order_relaxed); fn != nullptr) {
-        fn(line);
-    } else {
-        fputs(line, stderr);
+        snprintf(row, sizeof row, "hm-prof:   %-16s %7llu calls %9.1f us/call %9.1f us/buffer", name(p),
+                 (unsigned long long)c, c ? double(ns) / 1e3 / double(c) : 0.0, double(ns) / 1e3 / double(b));
+        if (fn != nullptr) fn(row); else fprintf(stderr, "%s\n", row);
     }
 }
 struct Scope {

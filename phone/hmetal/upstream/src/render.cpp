@@ -6449,7 +6449,7 @@ bool CommandBuffer::draw(const Program& program, const RenderPass& passGiven, co
             if (t != nullptr) {
                 const bool writes = i < kMaxTextureSlots && k->textures[i].kind == kTexImage && k->textures[i].write;
                 use(*t->buffer(), writes);
-                keep(t->buffer());
+                keepOnce(t->buffer());
                 if (writes) {
                     uint64_t lo, hi;
                     if (memoryOf(t, &lo, &hi)) dirty_.push_back(Range{lo, hi, false});

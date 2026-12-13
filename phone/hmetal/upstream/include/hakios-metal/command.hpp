@@ -473,7 +473,16 @@ private:
     void finish(Status s, bool recycle = true);
     void use(const Buffer& b, bool write) {
         if (write) b.bumpWriteGen();
-        uses_.push_back(BoUse{&b.bo(), write});
+        const Bo* bo = &b.bo();
+        const uint8_t bit = write ? 2u : 1u;
+        const size_t slot = (uintptr_t(bo) * 11400714819323198485ull) >> (64 - 8);
+        if (useSeen_[slot].bo == bo) {
+            if ((useSeen_[slot].flags & bit) != 0) return;
+            useSeen_[slot].flags |= bit;
+        } else {
+            useSeen_[slot] = UseSeen{bo, bit};
+        }
+        uses_.push_back(BoUse{bo, write});
     }
 public:
     // What each register written in a pass holds, for appendDeduped: a draw writes some 500 of them and almost all
@@ -847,6 +856,8 @@ private:
     std::atomic<Status> status_{kNotEnqueued};
     std::string error_;
     pm4::Stream stream_;
+    struct UseSeen { const Bo* bo = nullptr; uint8_t flags = 0; };
+    UseSeen useSeen_[256]{};
     std::vector<BoUse> uses_;
     std::vector<std::shared_ptr<const Buffer>> kept_;   // the buffers it uses stay alive until it completes
     std::vector<std::shared_ptr<const void>> keptAny_;
