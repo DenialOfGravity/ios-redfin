@@ -146,7 +146,7 @@ set -uo pipefail
 . "$(dirname "$(readlink -f "$0")")/pf-env.sh"
 T=${T:-$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)}	# tools/agent in the checkout
 PA_LIB=1 source "$T/phone-agent.sh" || { echo "pa: cannot load phone-agent.sh"; exit 2; }
-[ -n "${PA_ACTOR:-}" ] && P="$P" python3 -I "$T/phonelog.py" touch 2>/dev/null	# the holder's lease: renewed by its own pa calls
+[ -n "${PA_ACTOR:-}" ] && PF="$P" P="$P" python3 -I "$T/phonelog.py" touch 2>/dev/null	# the holder's lease: renewed by its own pa calls
 set +e
 FORWARD=" cycle exp mon-start mon-stop netlog-start netlog-stop reload attach net net-use build-apt "
 PT=/var/local/bin/toybox PTF=/var/local/bin/toybox-full
@@ -196,7 +196,7 @@ pa_put() {	# -> state.py put --temp (state lock, cycle check, managed roots, fir
 	[ -f "$l" ] || { echo "no local file $l"; return 2; }
 	l=$(realpath "$l")
 	run "state put $l $r $m --temp --by pa"; rc=$?
-	P="$P" python3 -I "$T/phonelog.py" add put --args "$r" --rc $rc --detail "from ${l#$P/} sha $(sha256sum "$l" | cut -c1-16)${kg:+; $kg}"
+	PF="$P" P="$P" python3 -I "$T/phonelog.py" add put --args "$r" --rc $rc --detail "from ${l#$P/} sha $(sha256sum "$l" | cut -c1-16)${kg:+; $kg}"
 	if [ $rc = 0 ]; then
 		[ -n "$kg" ] && echo "journaled with your note (KNOWN-GOOD.txt is retired: pa log)"
 	fi
@@ -205,7 +205,7 @@ pa_put() {	# -> state.py put --temp (state lock, cycle check, managed roots, fir
 
 klog_pa() {	# the PA for the running kernel, best guess
 	local lb kd pa
-	lb=$(P="$P" python3 -I "$T/phonelog.py" image 2>/dev/null)
+	lb=$(PF="$P" P="$P" python3 -I "$T/phonelog.py" image 2>/dev/null)
 	kd=$(sed -n 's/^kernel *\(builds\/xnu\/[^/ ]*\)\/.*/\1/p' "$P/$lb/README.txt" 2>/dev/null | head -1)
 	[ -n "$kd" ] && pa=$(grep -o -m1 '0x[0-9a-fA-F]*' "$P/$kd/KLOG_PA.txt" 2>/dev/null | head -1)
 	[ -n "$pa" ] || pa=$(curl -s -m 2 localhost:8765/api/now | python3 -c 'import json,sys; k=json.load(sys.stdin).get("klog") or {}; print(k.get("pa") or k.get("klog_pa") or "")' 2>/dev/null)
@@ -268,7 +268,7 @@ EOF
 	local u bt st
 	u=$(sed -n 's/^kern\.uuid: *\([0-9A-Fa-f-]\{36\}\).*/\1/p' <<<"$ph" | head -1)
 	bt=$(sed -n 's/^kern\.boottime: *\([0-9a-fA-F]\{16,\}\).*/\1/p' <<<"$ph" | head -1)
-	st=$(P="$P" python3 -I "$T/phonelog.py" status ${u:+--uuid "$u"} ${bt:+--boottime "$bt"} 2>&1)
+	st=$(PF="$P" P="$P" python3 -I "$T/phonelog.py" status ${u:+--uuid "$u"} ${bt:+--boottime "$bt"} 2>&1)
 	ST="$st" FB="$fb" PH="$ph" NOW="$now" HOST="$h" JSON="$json" SHORT="$short" PF="$P" python3 - <<'EOF'
 import json, os
 ph = os.environ['PH']; host = os.environ['HOST']
@@ -889,7 +889,7 @@ pa_journal() {	# RC ARGS: journal the actions that change the phone (pa put and 
 	crashdump|crash) [[ ${1:-} =~ ^(list|show)$ ]] && return 0;;
 	*) [[ $JOURNALED == *" $act "* ]] || return 0;;
 	esac
-	P="$P" python3 -I "$T/phonelog.py" add "$act" --args "$*" --rc "$rc" >/dev/null	# stderr: a note when you are not the holder
+	PF="$P" P="$P" python3 -I "$T/phonelog.py" add "$act" --args "$*" --rc "$rc" >/dev/null	# stderr: a note when you are not the holder
 }
 pa_run_scoped() {
 	local cls=shared task= wait_s= cmd=()
@@ -907,9 +907,9 @@ pa_run_scoped() {
 	[ -n "$task" ] && pargs+=(--task "$task")
 	[ -n "$wait_s" ] && pargs+=(--wait "$wait_s")
 	if [ ${#cmd[@]} -eq 1 ]; then
-		PATH="$T:$PATH" P="$P" python3 -I "$T/palock.py" "${pargs[@]}" -- bash -c "${cmd[0]}"
+		PATH="$T:$PATH" PF="$P" P="$P" python3 -I "$T/palock.py" "${pargs[@]}" -- bash -c "${cmd[0]}"
 	else
-		PATH="$T:$PATH" P="$P" python3 -I "$T/palock.py" "${pargs[@]}" -- "${cmd[@]}"
+		PATH="$T:$PATH" PF="$P" P="$P" python3 -I "$T/palock.py" "${pargs[@]}" -- "${cmd[@]}"
 	fi
 }
 pa_dispatch() {
@@ -919,17 +919,17 @@ if [ "${PA_INNER_LOCKED:-0}" != 1 ]; then
 	case $act in
 	disp|wake|sleep|shot|tap|tap-ui|swipe|key)
 		if [ "${PA_HAVE_SCREEN_LOCK:-0}" != 1 ]; then
-			PA_CAP_SKIP=1 PA_INNER_LOCKED=1 P="$P" python3 -I "$T/palock.py" exec --class screen -- "$T/pa" "$act" "$@"
+			PA_CAP_SKIP=1 PA_INNER_LOCKED=1 PF="$P" P="$P" python3 -I "$T/palock.py" exec --class screen -- "$T/pa" "$act" "$@"
 			return $?
 		fi;;
 	trace|session)
 		if [[ "${PA_LOCK_HELD:-}" != *"perf:EX"* ]]; then
-			PA_CAP_SKIP=1 PA_INNER_LOCKED=1 P="$P" python3 -I "$T/palock.py" exec --class perf -- "$T/pa" "$act" "$@"
+			PA_CAP_SKIP=1 PA_INNER_LOCKED=1 PF="$P" P="$P" python3 -I "$T/palock.py" exec --class perf -- "$T/pa" "$act" "$@"
 			return $?
 		fi;;
 	sh|get|klog|oslog|snap|ui)
 		if [ -z "${PA_LOCK_HELD:-}" ]; then
-			PA_CAP_SKIP=1 PA_INNER_LOCKED=1 P="$P" python3 -I "$T/palock.py" exec --class shared -- "$T/pa" "$act" "$@"
+			PA_CAP_SKIP=1 PA_INNER_LOCKED=1 PF="$P" P="$P" python3 -I "$T/palock.py" exec --class shared -- "$T/pa" "$act" "$@"
 			return $?
 		fi;;
 	esac
@@ -938,17 +938,17 @@ case $act in
 	help|-h|--help) pa_help "${1:-}";;
 	start)	local resume= a2=()
 		for x in "$@"; do [ "$x" = --resume ] && resume=1 || a2+=("$x"); done
-		P="$P" python3 -I "$T/phonelog.py" start "${a2[@]}" || return
-		P="$P" python3 -I "$T/track.py" learnings --task "${a2[0]}" 2>/dev/null || true	# HK-09
-		if [ -n "$resume" ]; then P="$P" python3 -I "$T/track.py" resume "${a2[0]}"; fi;;
-	end|note|log|holder|flashed|approve) P="$P" python3 -I "$T/phonelog.py" "$act" "$@";;
+		PF="$P" P="$P" python3 -I "$T/phonelog.py" start "${a2[@]}" || return
+		PF="$P" P="$P" python3 -I "$T/track.py" learnings --task "${a2[0]}" 2>/dev/null || true	# HK-09
+		if [ -n "$resume" ]; then PF="$P" P="$P" python3 -I "$T/track.py" resume "${a2[0]}"; fi;;
+	end|note|log|holder|flashed|approve) PF="$P" P="$P" python3 -I "$T/phonelog.py" "$act" "$@";;
 	run) pa_run_scoped "$@";;
-	lease) P="$P" python3 -I "$T/palock.py" lease "$@";;
-	locks) P="$P" python3 -I "$T/palock.py" status "$@";;
+	lease) PF="$P" P="$P" python3 -I "$T/palock.py" lease "$@";;
+	locks) PF="$P" P="$P" python3 -I "$T/palock.py" status "$@";;
 	overlay) PHONE_AGENT_INSIDE=1 PF="$P" REPO="$REPO" python3 -I "$T/state.py" overlay "$@";;
 	train) PF="$P" P="$P" REPO="$REPO" python3 -I "$T/train.py" "$@";;
 	test) PF="$P" P="$P" REPO="$REPO" python3 -I "$T/testrunner.py" "$@";;
-	tasks|newtask|checkpoint|merge-check|learn|learnings) P="$P" python3 -I "$T/track.py" "$act" "$@";;
+	tasks|newtask|checkpoint|merge-check|learn|learnings) PF="$P" P="$P" python3 -I "$T/track.py" "$act" "$@";;
 	q) queue "$@";;
 	sh) [ $# -gt 0 ] || { echo "pa sh CMD"; exit 2; }; ssh_to "$(pick_host)" "$*";;
 	put) pa_put "$@";;
@@ -977,8 +977,8 @@ case $act in
 	trace) pa_trace "$@";;
 	session) exec bash "$T/pa-session.sh" "$@";;
 	session-stop) touch /tmp/pa-session.stop; echo "stop requested (the session stops its current chunk, pulls and analyses)";;
-	lock) P="$P" python3 -I "$T/phonelog.py" holder; echo "(pa lock is retired: use automatic resource locks, pa run --class ..., or pa lease acquire TASK)"
-		P="$P" python3 -I "$T/palock.py" status;;
+	lock) PF="$P" P="$P" python3 -I "$T/phonelog.py" holder; echo "(pa lock is retired: use automatic resource locks, pa run --class ..., or pa lease acquire TASK)"
+		PF="$P" P="$P" python3 -I "$T/palock.py" status;;
 	*)
 		if [[ $FORWARD == *" $act "* ]]; then queue "$act" "$@"
 		else run "$act $*"; fi;;
