@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| State | doing |
+| State | done |
 | Owner | GPU-36/rorya |
 | Branch | `task/GPU-36` (worktree `~/wt/GPU-36`) |
 | Priority | tier 1 of 4 |
@@ -103,3 +103,4 @@ Eliminate the active historical regressions and bloat in three clean, verifiable
 - 2026-12-13 21:22 GPU-36/rorya [rtr-0062 (FEDA2604)]: starting Part A (userspace P0 hot-path fixes). Learnings read: gpu (L31-L33), hmetal (L7-L9), gmem (L3-L5), metal (L3-L5), cull (L1), fpsbench (L1-L3), iosurface (L3-L5). Registered GPU-36 & GPU-37 briefs and created worktree ~/wt/GPU-36.
 - 2026-12-13 21:51 GPU-36/rorya [rtr-0062 (FEDA2604)]: Part A verified (edd4b7ea7d): 447/447 a620 Mesa + 18/18 transport + 227/227 e2e (fixed pre-existing systemd 0002 umask stage-cache rejection via fchmod 0644); mosaic.sh 16/16 t256+lin & 8/8 ubwc exact match; HM_PROF=1 finishHandlers 607 -> 247 us/buf (-59% even with HM_TRACE=1), submit 321 -> 289 us/buf, deferVsTex 0 calls. Next: Part B (promote defaults, prune dead experiments, clean env/hm-env.default).
 - 2026-12-13 22:04 GPU-36/rorya [rtr-0062 (FEDA2604)]: Part B verified (da556452db): 447/447 a620 Mesa + 18/18 transport + 227/227 e2e; mosaic.sh 16/16 t256+lin & 8/8 ubwc exact match with cleaned /var/local/hmetal/env & fresh SweetMetal2-shim.bundle. Part C kernel (09e697922a) built clean (ISA ok). About to RAM-boot Part C via pa train boot (recovery image: rtr-0062).
+- 2026-12-13 22:35 GPU-36/rorya [rtr-0065 (A42A18BD)]: merged: task/GPU-36 (35a829d2) into main (6b3475c6), not pushed. Booted verified as rtr-0065 (af927841, pool wc=1, kern.sweet_defer_pbind=1, 18+ min uptime, 0 GPU faults/hangs). Userspace (da556452db): Part A P0 hot-path fixes (finishHandlers 607->247us -59%, HM_NOUC arena fix, os_unfair_lock, _hmFastTbl 16-way, unordered_map+unlocked dcacheFlush+dirty waitFence transport, default-ON diagnostics off, fchmod 0644 stage cache) + Part B promoted 16 defaults, pruned 8 dead experiments (-409 LOC), trimmed /var/local/hmetal/env + Part C kernel (defer P-bind 16.2%->0.0% E-core, WC gpool/PT, 500ms pinned DCVS, IRQ fence_wait_soft, unlocked RB0 wait, SMMU L3 reclaim + CPRE skip, batched surface_gpu_hold, WC coh skip, v2 64KB skip + fReuse/import caps, LLCC wake check, UCHE_CLIENT_PF=4). Verified: 447/447 Mesa a620 + 18/18 transport + 227/227 e2e, mosaic 16/16 + 8/8 UBWC exact, HM_UBWC_DISPLAY=0 Home/CC shots clean, ABBA fpsbench (settings 96.0->97.3% hitches 10->5, open 80.2->82.6% gpu p95 25.3->18.6ms, close2 98.9->99.6%, cc ring hitches 7->1).

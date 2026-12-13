@@ -3,11 +3,10 @@
 Generated from the task files by `pa tasks` tooling (track.py index) on every state change: do not edit it.
 The task file is the truth. Live view with activity and STALE flags: `pa tasks` (`--all` for done ones).
 
-## doing (2)
+## doing (1)
 
 | Task | Title | Owner | Priority | Value / complexity | Phone | Owner needed | Depends on |
 |---|---|---|---|---|---|---|---|
-| [GPU-36](GPU-36.md) | Historical GPU audit cleanup & P0/P1 CPU, lock, and transport hot-path fixes | GPU-36/rorya | tier 1 of 4 | 5/5 (fixes active early-work regressions hitting every frame: broken `set*Bytes:` arena under `HM_NOUC=1`, 607 µs/buf synchronous `finishHandlers`, 16% A55 spill on `hakios.metal.defer`, 20% wasted shader-compile disassembly, 62.5 Hz no-op kernel DCVS lock contention, 512 locks/submit surface hold, and ~3,000+ lines of dead switches/env bloat) / 3/5 (clean, well-isolated parts with 100% exact pixel output) | heavy (userspace `HakiosMetal.bundle` + `m2shim` overlay A/Bs via `mosaic.sh`, `HM_TRACE=1`, `HM_PROF=1`, interleaved `ABBA` `fpsbench`, then 1 RAM-boot + 10-min smoke test for the kernel part) | no (unless retiring `/var/local/hmetal/{hm-only,ca/env}` or v1 `sweetmtl=1` code needs explicit owner yes per destructive-delete rule) | `GPU-35` (merged `feaa66c4`, baseline `HakiosMetal.bundle` `ee951d9b5a`, kernel `rtr-0062` `FEDA2604`) |
 | [SYS-07](SYS-07.md) | Research & design: Hardware-backed AppleKeyStore (SEP replacement) via QSEE / Titan M | SYS-07/gemini | tier 4 of 4 | 3/5 (real hardware-sealed Keychain / Data Protection keys instead of stub keystore) / 5/5 | none for Phase 1 (research & security design); heavy for Phase 2 (QSEE/Titan M integration + boot/lock tests) | yes (sign-off on any key-wrapping / data-protection migration before touching persisted keychain data) | KMV-02 (kernel QSEECOM path makes QSEE Keymaster/Gatekeeper access much cleaner; helpful, not required for Phase 1) |
 
 ## blocked (1)
@@ -41,7 +40,7 @@ The task file is the truth. Live view with activity and STALE flags: `pa tasks` 
 | [NET-06](NET-06.md) | Research & design: native Bluetooth host transport (Skywalk and stock BlueTool) | NET-06/pi | tier 4 of 4 | 2/5 (eliminates the last 2 Bluetooth userland plist overrides: custom bluetool stub and BT_HCI_TRANSPORT env var) / 4/5 | none for Phase 1 (desk research); light for Phase 2 if Go | no | NET-04 (validate current kernel BT bridge first) |
 | [GPU-29](GPU-29.md) | Independent analyses of the GPU-28 stutter data (read-only, no phone) | unassigned (several agents, each adds its own analysis below) | - | ?/5 / 3/5 | **none** | no | GPU-28 (the data) |
 
-## done (127)
+## done (128)
 
 | Task | Title | Owner | Priority | Value / complexity | Phone | Owner needed | Depends on |
 |---|---|---|---|---|---|---|---|
@@ -52,6 +51,7 @@ The task file is the truth. Live view with activity and STALE flags: `pa tasks` 
 | [GPU-04](GPU-04.md) | Per-draw GPU cost: slow colour fills, Control Center's blur chain, app-open snapshot passes | GPU-04/claude | tier 1 of 4 | 4/5 / 3/5 | heavy (hmbench, profiles, v4 bench) | no | GPU-03's HM_CULL fix merged (HakiosMetal ffac7d0edc: the baseline) |
 | [GPU-10](GPU-10.md) | HakiosMetal & Adreno 620 enhancements: completion QoS, GMEM binning, upstream backports, screen-off OPP | unassigned | tier 1 of 4 | 5/5 / 2/5 | medium (mosaic gate, tprobe, hmbench, fpsbench v4 A/B) | no | GPU-09 (done, `b3afd308`: `ir3sweep`, `mosaic.sh`, `tprobe`/`tsample`, `docs/redfin/gpu-perf-guide.md`) |
 | [GPU-16](GPU-16.md) | GPU pool exhaustion/fragmentation, 4K YCbCr copy OOM, Safari white-screen, Photos thumbnail pop-in flash, and mediaserverd refusal storm | GPU-16/antigravity | tier 1 of 4 | 5/5 (unblocks Gallery video playback, Safari YouTube rendering, Photos thumbnails, and eliminates 98% CPU `mediaserverd` OOM storms) / 3/5 | heavy (RAM boots + HakiosMetal / GPU pool testing with Photos, Gallery video, Safari YouTube, Camera) | yes (eyeball check on Photos grid tiles, Gallery video playback, Safari YouTube watch page) | GPU-12, GPU-13, DSP-06 |
+| [GPU-36](GPU-36.md) | Historical GPU audit cleanup & P0/P1 CPU, lock, and transport hot-path fixes | GPU-36/rorya | tier 1 of 4 | 5/5 (fixes active early-work regressions hitting every frame: broken `set*Bytes:` arena under `HM_NOUC=1`, 607 µs/buf synchronous `finishHandlers`, 16% A55 spill on `hakios.metal.defer`, 20% wasted shader-compile disassembly, 62.5 Hz no-op kernel DCVS lock contention, 512 locks/submit surface hold, and ~3,000+ lines of dead switches/env bloat) / 3/5 (clean, well-isolated parts with 100% exact pixel output) | heavy (userspace `HakiosMetal.bundle` + `m2shim` overlay A/Bs via `mosaic.sh`, `HM_TRACE=1`, `HM_PROF=1`, interleaved `ABBA` `fpsbench`, then 1 RAM-boot + 10-min smoke test for the kernel part) | no (unless retiring `/var/local/hmetal/{hm-only,ca/env}` or v1 `sweetmtl=1` code needs explicit owner yes per destructive-delete rule) | `GPU-35` (merged `feaa66c4`, baseline `HakiosMetal.bundle` `ee951d9b5a`, kernel `rtr-0062` `FEDA2604`) |
 | [HK-01](HK-01.md) | Retire leftover stand-ins and temp tools | unassigned | tier 1 of 4 | 3/5 / 2/5 | light | Owner OK needed for any file deletion on the phone. | nothing |
 | [HK-02](HK-02.md) | Phone state drift cleanup | unassigned | tier 1 of 4 | 3/5 / 1/5 | light | Owner OK for deletions. | nothing |
 | [HK-07](HK-07.md) | Agent guardrails across harnesses: push gate, merge gate, MCP reply cap, Pi/Antigravity context | unassigned | tier 1 of 4 | 4/5 / 2/5 | none (host tooling, hooks and tests) | no | nothing |
