@@ -41,3 +41,7 @@ Evidence: GPU-35 gpu35-opt vs gpu35-opt-nol3 vs gpu35-fastl3 fpsbench
 ### L10 · 2026-12-13 22:35 · GPU-36/rorya · rtr-0065 (A42A18BD) · observed
 writeFileAtomically() in compiler.cpp must call fchmod(fileno(f), 0644) because systemd-run --user runs with umask 0002 (creating 0664 files rejected by stageCacheLoad's S_IWGRP check); fixes pre-existing a_cached_stage_that_does_not_hold_together host test failure.
 Evidence: GPU-36 Part A 447/447 Mesa a620 host tests passing
+
+### L11 · 2026-12-13 23:37 · GPU-37/rorya · rtr-0065 (A42A18BD) · observed
+parseDrawSkip() previously returned kSkipAll before checking HM_SKIP_PROG when HM_DRAW_SKIP=all/unset; fixed and defaulted to noinv (kSkipProgImm|kSkipProgInv) on __APPLE__, skipping per-draw 5-stage HLSQ_INVALIDATE_CMD, shader-config regs, and compile-time immediate reloads on consecutive same-program draws (16/16+8/8 mosaic exact, SpringBoard dock clean).
+Evidence: GPU-37 0ddcb22b4b mosaic + Home/CC visual checks
