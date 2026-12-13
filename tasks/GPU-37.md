@@ -2,8 +2,8 @@
 
 | | |
 |---|---|
-| State | todo |
-| Owner | unassigned |
+| State | doing |
+| Owner | GPU-37/rorya |
 | Branch | `task/GPU-37` (worktree `~/wt/GPU-37`) |
 | Priority | tier 1 of 4 |
 | Value / complexity | 5/5 (cuts mid-swipe Control Center blur-pyramid TP L1 thrash, eliminates 10.9-14.2 ms cold UBWC zeroing stalls via `CP_BLIT` fast-clear, cuts per-draw `HLSQ_INVALIDATE_CMD` / UBO reload overhead, chains deferred decode/freshen work into parent CB, and adds multi-dispatch compute batching) / 4/5 |
@@ -58,3 +58,4 @@ Implement and A/B-verify the P2 GPU pipeline & throughput optimizations in `Haki
 ## Result log
 
 - 2026-12-13 (created from full historical GPU audit of `GPU-01`–`GPU-35`).
+- 2026-12-13 22:35 GPU-37/rorya [rtr-0065 (A42A18BD)]: starting GPU-37 on task/GPU-37 from merged GPU-36 main; read learnings: gpu, hmetal, gmem, metal, cull, fpsbench, iosurface. Implementing P2 pipeline opts: (1) kSkipProgInv/Imm + same-program state skip, (2) chain deferred XR/YCbCr/freshen into parent CB, (3) hardware CP_BLIT UBWC fast-zero replacing 10.9-14.2ms CPU memset, (4) compute dispatch batching, (5) CC downsample_8/4 TP L1 wave throttling + color1 DCE.

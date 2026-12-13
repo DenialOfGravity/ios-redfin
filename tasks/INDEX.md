@@ -3,10 +3,11 @@
 Generated from the task files by `pa tasks` tooling (track.py index) on every state change: do not edit it.
 The task file is the truth. Live view with activity and STALE flags: `pa tasks` (`--all` for done ones).
 
-## doing (1)
+## doing (2)
 
 | Task | Title | Owner | Priority | Value / complexity | Phone | Owner needed | Depends on |
 |---|---|---|---|---|---|---|---|
+| [GPU-37](GPU-37.md) | GPU throughput and pipeline optimizations | GPU-37/rorya | tier 1 of 4 | 5/5 (cuts mid-swipe Control Center blur-pyramid TP L1 thrash, eliminates 10.9-14.2 ms cold UBWC zeroing stalls via `CP_BLIT` fast-clear, cuts per-draw `HLSQ_INVALIDATE_CMD` / UBO reload overhead, chains deferred decode/freshen work into parent CB, and adds multi-dispatch compute batching) / 4/5 | heavy (`HM_TRACE=1`/`2`, `HM_PROF=1`, `mosaic.sh`, `HM_UBWC_DISPLAY=0` visual checks, interleaved `ABBA` `fpsbench`) | no | `GPU-36` |
 | [SYS-07](SYS-07.md) | Research & design: Hardware-backed AppleKeyStore (SEP replacement) via QSEE / Titan M | SYS-07/gemini | tier 4 of 4 | 3/5 (real hardware-sealed Keychain / Data Protection keys instead of stub keystore) / 5/5 | none for Phase 1 (research & security design); heavy for Phase 2 (QSEE/Titan M integration + boot/lock tests) | yes (sign-off on any key-wrapping / data-protection migration before touching persisted keychain data) | KMV-02 (kernel QSEECOM path makes QSEE Keymaster/Gatekeeper access much cleaner; helpful, not required for Phase 1) |
 
 ## blocked (1)
@@ -22,11 +23,10 @@ The task file is the truth. Live view with activity and STALE flags: `pa tasks` 
 | [TEL-06b](TEL-06b.md) | Bluetooth HFP call audio | unassigned | tier 4 of 4 | 3/5 / 5/5 | heavy | Several calls with a BT headset. | TEL-06a |
 | [TEL-10](TEL-10.md) | VoLTE / Wi-Fi calling research | TEL-10/pi | tier 4 of 4 | 2/5 / 5/5 | none | no | nothing |
 
-## todo (13)
+## todo (12)
 
 | Task | Title | Owner | Priority | Value / complexity | Phone | Owner needed | Depends on |
 |---|---|---|---|---|---|---|---|
-| [GPU-37](GPU-37.md) | GPU throughput and pipeline optimizations | unassigned | tier 1 of 4 | 5/5 (cuts mid-swipe Control Center blur-pyramid TP L1 thrash, eliminates 10.9-14.2 ms cold UBWC zeroing stalls via `CP_BLIT` fast-clear, cuts per-draw `HLSQ_INVALIDATE_CMD` / UBO reload overhead, chains deferred decode/freshen work into parent CB, and adds multi-dispatch compute batching) / 4/5 | heavy (`HM_TRACE=1`/`2`, `HM_PROF=1`, `mosaic.sh`, `HM_UBWC_DISPLAY=0` visual checks, interleaved `ABBA` `fpsbench`) | no | `GPU-36` |
 | [NET-04](NET-04.md) | Bluetooth on the kernel bridge: validation incl. LE | unassigned | tier 1 of 4 | 3/5 / 2/5 | light | Owner pairs headphones and an LE device (watch/tracker/keyboard) if available. | nothing |
 | [RES-01](RES-01.md) | Never-tried feature sweep | unassigned | tier 1 of 4 | 3/5 / 1/5 | heavy (interactive) | Some items need the owner (USB-C audio adapter, USB stick, BT LE device). | nothing |
 | [RES-03](RES-03.md) | Owner hands-on validation for Wave 1 + Wave 2 (MED-08, PWR-09, GPU-26) | RES-03/mcp | tier 1 of 4 | 5/5 (closes human hands-on sign-off on merged MED-08, PWR-09, and GPU-26, and gates flipping `kern.sweet_syssleep` default-on) / 1/5 | medium (interactive eyeball + incoming call/SMS + brief post-reset GPU/sleep checks) | yes (physical Power+Vol-Down fastboot reset, incoming call + SMS while asleep, visual HDR10/SDR/thumbnail glance) | `MED-08` (merged `2c7ed2f5`), `PWR-09` (merged `475e8f68`), `GPU-26` (merged `ac54ca74`, `HakiosMetal.bundle` `main-ac54ca74c3` in `state/redfin.toml` `b487a228`) |
