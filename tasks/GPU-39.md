@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| State | doing |
+| State | paused |
 | Owner | GPU-39/rorya |
 | Branch | `task/GPU-39` (worktree `~/wt/GPU-39`) |
 | Priority | tier 1 of 4 |
@@ -24,3 +24,4 @@
 
 ## Result log
 - 2026-12-13 23:57 GPU-39/rorya [rtr-0065 (A42A18BD)]: starting GPU-39 Part 1 (AMP Edge P-cluster binding for CA display/render-server/app-main via kern.sweet_ui_pbind); read learnings: gpu, hmetal, gmem, metal, cull, fpsbench, iosurface.
+- 2026-12-14 00:30 GPU-39/rorya [rtr-0067 (DEB53EE5)]: Part 1 merged into main (task/GPU-39@2d485779, verified rtr-0067, 10-min smoke clean): kern.sweet_ui_pbind=15 soft-binds display+render-server+appmain to P-cluster (-13.7% UI CPU time, 0.0% A55 spill; ABBA fpsbench pages 82.1->83.3% hitches 14.2->12.6/100, open 86.4->89.5%, settings hitches 6->2 0 stalls 34.2->36.8 fps, cc stalls 33->26). Pausing GPU-39 for GPU-38 factorisation before Part 2.
