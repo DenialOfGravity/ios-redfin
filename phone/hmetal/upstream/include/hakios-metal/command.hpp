@@ -77,6 +77,7 @@ struct PassCullNote {
     uint8_t reads = 0;                // (GPU-33) attachments it reads via fbRead / [[color(n)]] / attachment texture binding
     uint8_t readsFull = 0;            // (GPU-33) attachments sampled as a texture (arbitrary UVs: whole target live)
     bool victim = false;              // may be culled: no side effect, its area known, its draw packets found
+    bool geomKnown = false;           // (GPU-35) caGeometry succeeded: r[0..3] is exact pixel bounds
     bool cover = false, full = false; // a cover (CA's opaque rectangle), over the whole window
     bool fetch = false;               // reads attachments where it draws (fetch, [[color(n)]], an attachment sampled)
     bool blends = false;              // blending on an attachment it writes
@@ -695,6 +696,10 @@ private:
         render::GroupKeys groups;   // (redfin hm-perf) HM_GROUP_SKIP: the register groups the pass's last draw wrote (render::GroupKeys)
         render::DrawCache cache;   // (ws-hm-drawcpu) HM_DRAW_SKIP: what the pass's last draw left loaded (render::DrawCache)
         bool lastFetched = false;   // the last draw read its attachments (render::encodeInPass's AFTER_FETCH for the next)
+        // (GPU-35) HM_FETCH_ORDER=3: dirty screen rects written since the last sysmem fbRead barrier (padded to UBWC granule)
+        bool fetchDirtyFull = true;
+        uint32_t fetchDirtyCount = 0;
+        int32_t fetchDirtyRects[32][4] = {};
         // (ws-hm-cull) HM_DEADFILL=2: the held draw's attachments written, and whether it may be taken back by a cover
         uint8_t dfWrites = 0;
         bool dfVictim = false;

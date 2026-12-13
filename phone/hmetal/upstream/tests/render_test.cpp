@@ -10289,3 +10289,187 @@ TEST(gpu33_clear_dce_shrinks_and_nops_memoryless_color1) {
         CHECK_EQ(cb->counts().clearsNoped, 0u);
     }
 }
+
+TEST(gpu35_fetch_barrier_and_c0_clear_dce) {
+    struct EnvGuard {
+        const char* keys[6] = {"HM_FETCH_LIGHT", "HM_FETCH_ORDER", "HM_BARRIER_LIGHT", "HM_CLEAR_DCE", "HM_CULL", "HM_GMEM"};
+        std::string prev[6];
+        bool had[6] = {};
+        EnvGuard() {
+            for (int i = 0; i < 6; i++) {
+                if (const char* e = getenv(keys[i]); e != nullptr) { had[i] = true; prev[i] = e; }
+            }
+        }
+        ~EnvGuard() {
+            for (int i = 0; i < 6; i++) {
+                if (had[i]) setenv(keys[i], prev[i].c_str(), 1);
+                else unsetenv(keys[i]);
+            }
+            render::reloadDrawEnvForTesting();
+        }
+    } guard;
+
+    NoDeadFill noDeadFill;
+    setenv("HM_GMEM", "0", 1);
+    setenv("HM_CULL", "2", 1);
+    setenv("HM_CLEAR_DCE", "2", 1);
+    setenv("HM_FETCH_LIGHT", "1", 1);
+    setenv("HM_FETCH_ORDER", "3", 1);
+    setenv("HM_BARRIER_LIGHT", "1", 1);
+    render::reloadDrawEnvForTesting();
+
+    // 1. HM_BARRIER_LIGHT=1 drops CP_WAIT_REG_MEM from encodeBarrier()
+    {
+        pm4::Stream sLight, sFull;
+        render::encodeBarrier(sLight, 0x1000, true, false);
+        setenv("HM_BARRIER_LIGHT", "0", 1);
+        render::reloadDrawEnvForTesting();
+        render::encodeBarrier(sFull, 0x1000, true, false);
+        setenv("HM_BARRIER_LIGHT", "1", 1);
+        render::reloadDrawEnvForTesting();
+
+        auto countWaitRegMem = [](const pm4::Stream& st) {
+            uint32_t n = 0;
+            const auto& w = st.words();
+            for (size_t i = 0; i < w.size();) {
+                const pm4::Header h = pm4::decode(w[i]);
+                if (h.kind == pm4::Header::kBad) break;
+                if (h.kind == pm4::Header::kCommand && h.opcode == a6xx::CP_WAIT_REG_MEM) n++;
+                i += 1 + h.count;
+            }
+            return n;
+        };
+        CHECK_EQ(countWaitRegMem(sLight), 0u);
+        CHECK(countWaitRegMem(sFull) >= 1u);
+    }
+
+    // 2. HM_FETCH_LIGHT=1 + HM_FETCH_ORDER=3 on UBWC target: disjoint scissored fbRead elides barrier, overlapping emits barrier
+    {
+        Rig r;
+        auto c0 = target(r, 256, 256, kTextureUsageRenderTarget | kTextureUsageRead);
+        CHECK(c0 != nullptr);
+        if (c0 != nullptr) {
+            Program fbProg{kernels::tri_flat_vs_air, kernels::tri_fb_fs_air, Linkage{}, "fb_read"};
+            Program wrProg = flatProgram();
+            wrProg.fs.k.constlen = fbProg.fs.k.constlen;
+
+            RenderPass rp{};
+            rp.color0 = c0.get();
+            rp.load = LoadAction::kClear;
+            rp.store = StoreAction::kStore;
+            RenderPass rpLoad = rp;
+            rpLoad.load = LoadAction::kLoad;
+
+            uint64_t fc0[3] = {}, fc1[3] = {};
+            render::fetchCounts(fc0);
+
+            Draw dWrite = wholeDraw(3, 256, 256);
+            dWrite.scissor = Scissor{0, 0, 32, 32};
+            Draw dDisjoint = wholeDraw(3, 256, 256);
+            dDisjoint.scissor = Scissor{192, 192, 32, 32};
+            Draw dOverlap = wholeDraw(3, 256, 256);
+            dOverlap.scissor = Scissor{0, 0, 32, 32};
+
+            render::Options o;
+            o.gmem = false;
+            auto cb = r.queue->commandBuffer();
+            CHECK(cb->draw(fbProg, rp, dDisjoint, Bindings{}, Bindings{}, o));
+            CHECK(cb->draw(wrProg, rpLoad, dWrite, Bindings{}, Bindings{}, o));
+            CHECK(cb->draw(fbProg, rpLoad, dDisjoint, Bindings{}, Bindings{}, o));
+            CHECK(cb->draw(fbProg, rpLoad, dOverlap, Bindings{}, Bindings{}, o));
+            cb->encoderEnd();
+            cb->commit();
+            cb->waitUntilCompleted();
+            render::fetchCounts(fc1);
+
+            if (r.fake->stats().faults != 0u) std::printf("       gpu35_fetch lastFault: %s\n", r.fake->stats().lastFault.c_str());
+            CHECK(cb->status() == CommandBuffer::kCompleted);
+            CHECK_EQ(r.fake->stats().faults, 0u);
+            // 1st fbRead (after clear): barrier; 2nd fbRead (disjoint from [0..32]): elided; 3rd fbRead (overlaps [0..32]): barrier
+            CHECK_EQ(fc1[0] - fc0[0], 2u);
+            CHECK_EQ(fc1[1] - fc0[1], 1u);
+        }
+    }
+
+    // 3. HM_CLEAR_DCE=2: full-target opaque fixed_vert_lph_spc cover CP_NOPs color0 LoadAction::kClear,
+    //    while a surviving blended draw keeps LoadAction::kClear intact.
+    {
+        Rig r;
+        auto c0 = target(r, 128, 128, kTextureUsageRenderTarget | kTextureUsageRead);
+        CHECK(c0 != nullptr);
+
+        Program cov = flatProgram();
+        cov.vs.k.name = "fixed_vert_lph_spc";
+        cov.vertexDescriptor.attributes[0].format = VertexFormat::kFloat4;
+        cov.vertexDescriptor.attributes[0].offset = 0;
+        cov.vertexDescriptor.attributes[0].bufferIndex = 0;
+        cov.vertexDescriptor.layouts[0].stride = 16;
+
+        const float verts[16] = {
+            0.0f, 0.0f, 0.0f, 1.0f,
+            128.0f, 0.0f, 0.0f, 1.0f,
+            0.0f, 128.0f, 0.0f, 1.0f,
+            128.0f, 128.0f, 0.0f, 1.0f,
+        };
+        const float mat[16] = {
+            2.0f / 128.0f, 0, 0, 0,
+            0, -2.0f / 128.0f, 0, 0,
+            0, 0, 1, 0,
+            -1.0f, 1.0f, 0, 1.0f,
+        };
+        std::string why;
+        auto vb = newBuffer(*r.gpu, sizeof(verts), &why);
+        auto mb = newBuffer(*r.gpu, sizeof(mat), &why);
+        CHECK(vb != nullptr && mb != nullptr);
+        memcpy(vb->contents(), verts, sizeof(verts));
+        memcpy(mb->contents(), mat, sizeof(mat));
+        Bindings vsB;
+        vsB.buffers = {Binding{vb.get(), 0}, Binding{mb.get(), 0}};
+
+        Draw covDraw = wholeDraw(4, 128, 128);
+        covDraw.primitive = Primitive::kTriangleStrip;
+
+        RenderPass rp{};
+        rp.color0 = c0.get();
+        rp.load = LoadAction::kClear;
+        rp.store = StoreAction::kStore;
+
+        const uint32_t fillsBefore = r.fake->stats().fills;
+        render::Options o;
+        o.gmem = false;
+        auto cb = r.queue->commandBuffer();
+        CHECK(cb->draw(cov, rp, covDraw, vsB, Bindings{}, o));
+        cb->encoderEnd();
+        cb->commit();
+        cb->waitUntilCompleted();
+
+        CHECK(cb->status() == CommandBuffer::kCompleted);
+        CHECK_EQ(r.fake->stats().faults, 0u);
+        CHECK_EQ(cb->counts().clearsNoped, 1u);
+        CHECK_EQ(r.fake->stats().fills - fillsBefore, 0u);
+
+        // Negative case: surviving blended draw (partial scissor cover does not hide it) -> color0 clear NOT CP_NOP'd
+        Program blendProg = flatProgram();
+        blendProg.blend.enabled = true;
+        blendProg.blend.srcRgb = 4;   // MTLBlendFactorSourceAlpha
+        blendProg.blend.dstRgb = 5;   // MTLBlendFactorOneMinusSourceAlpha
+
+        Draw partCov = covDraw;
+        partCov.scissor = Scissor{0, 0, 64, 64};
+
+        RenderPass rpLoad = rp;
+        rpLoad.load = LoadAction::kLoad;
+        const uint32_t fillsBefore2 = r.fake->stats().fills;
+        auto cb2 = r.queue->commandBuffer();
+        CHECK(cb2->draw(blendProg, rp, wholeDraw(3, 128, 128), Bindings{}, Bindings{}, o));
+        CHECK(cb2->draw(cov, rpLoad, partCov, vsB, Bindings{}, o));
+        cb2->encoderEnd();
+        cb2->commit();
+        cb2->waitUntilCompleted();
+
+        CHECK(cb2->status() == CommandBuffer::kCompleted);
+        CHECK_EQ(r.fake->stats().faults, 0u);
+        CHECK_EQ(cb2->counts().clearsNoped, 0u);
+        CHECK_EQ(r.fake->stats().fills - fillsBefore2, 1u);
+    }
+}
