@@ -2,8 +2,8 @@
 
 | | |
 |---|---|
-| State | todo |
-| Owner | unassigned |
+| State | doing |
+| Owner | GPU-38/rorya |
 | Branch | `task/GPU-38` (worktree `~/wt/GPU-38`) |
 | Priority | tier 1 of 4 |
 | Value / complexity | 5/5 (replaces 7,500-line Python-embedded ObjC `plugin.py` patcher with compiler-checked `.m`/`.h` modules, retires dead v1 `SweetMetal` & ~6,500 lines of rejected GPU experiments/legacy Mesa/A618-A640 code, and splits `render.cpp`/`compiler.cpp`/`c_api.cpp`/`texture.cpp`/`a6xx.hpp`/`air_to_nir.c`/`sweet_gpu.c` monoliths) / 4/5 |
@@ -20,3 +20,6 @@
 Factorise the monolithic GPU codebase (`plugin.py`, `render.cpp`, `compiler.cpp`, `c_api.cpp`, `texture.cpp`, `a6xx.hpp`, `air_to_nir.c`, `sweet_gpu.c`), commit `HakiosMetalCA.orig.m` directly into git, retire dead v1 `SweetMetal` (`sweetmtl=1`, preserving `sweetmtl=2` / `SweetMetal2` Turnip fallback), and delete remaining rejected GPU experiments with zero functional or performance regression.
 
 ## Checkpoints
+
+## Result log
+- 2026-12-14 00:31 GPU-38/rorya [rtr-0067 (DEB53EE5)]: starting GPU-38 (HakiosMetalCA.orig.m commit + plugin.py modularisation + deep dead-code pruning + monolith splits + v1 SweetMetal retirement); read learnings: gpu, hmetal, gmem, metal, cull, fpsbench, iosurface.
