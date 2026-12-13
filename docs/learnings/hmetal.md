@@ -45,3 +45,7 @@ Evidence: GPU-36 Part A 447/447 Mesa a620 host tests passing
 ### L11 · 2026-12-13 23:37 · GPU-37/rorya · rtr-0065 (A42A18BD) · observed
 parseDrawSkip() previously returned kSkipAll before checking HM_SKIP_PROG when HM_DRAW_SKIP=all/unset; fixed and defaulted to noinv (kSkipProgImm|kSkipProgInv) on __APPLE__, skipping per-draw 5-stage HLSQ_INVALIDATE_CMD, shader-config regs, and compile-time immediate reloads on consecutive same-program draws (16/16+8/8 mosaic exact, SpringBoard dock clean).
 Evidence: GPU-37 0ddcb22b4b mosaic + Home/CC visual checks
+
+### L12 · 2026-12-13 23:37 · GPU-37/rorya · rtr-0065 (A42A18BD) · observed
+HM_UBWC_FASTZERO=1 avoids 10.9-14.2ms cold UBWC RT CPU memset stalls by zeroing only the ~16-32KB UBWC flag buffer on CPU and deferring pixel zeroing to GPU CP_BLIT solid-zero on non-Clear first use (skipped on full sysmem LoadAction::kClear).
+Evidence: GPU-37 0ddcb22b4b mosaic 8/8 UBWC exact, fpsbench open gpu p50 8.8->5.4ms
