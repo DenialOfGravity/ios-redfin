@@ -3723,17 +3723,31 @@ sweet_surface_gpu_hold(const uint32_t *ids, const uint64_t *pas, const uint8_t *
 	}
 	bool added = false, wake_pend = false;
 	uint64_t now = mach_absolute_time();
-	for (uint32_t i = 0; i < n; i++) {
-		SweetSurface *s = sweet_surface_copy(ids[i]);  /* retained: kept by the hold, else released below */
-		if (s == NULL) {
-			if (pend != NULL && fence != SWEET_SURF_FENCE_PENDING) {
-				pend[i] = 0;
-			}
-			continue;
+	for (uint32_t base = 0; base < n; base += 64) {
+		uint32_t batch = (n - base > 64) ? 64 : (n - base);
+		SweetSurface *surfs[64];
+		bool keptArr[64];
+		IOLockLock(sweet_surface_lock);
+		for (uint32_t k = 0; k < batch; k++) {
+			uint32_t id = ids[base + k];
+			SweetSurface *s = (id != 0 && id < SWEET_SURFACE_MAX_ID) ? sweet_surface_table[id] : NULL;
+			if (s != NULL) { s->retain(); }
+			surfs[k] = s;
+			keptArr[k] = false;
 		}
-		bool kept = false;
+		IOLockUnlock(sweet_surface_lock);
 		IOLockLock(sweet_inuse_lock);
-		if (s->pa0 != pas[i]) {
+		for (uint32_t k = 0; k < batch; k++) {
+			uint32_t i = base + k;
+			SweetSurface *s = surfs[k];
+			if (s == NULL) {
+				if (pend != NULL && fence != SWEET_SURF_FENCE_PENDING) {
+					pend[i] = 0;
+				}
+				continue;
+			}
+			bool kept = false;
+			if (s->pa0 != pas[i]) {
 			/* the id was reused by another surface since the import */
 			if (pend != NULL && fence != SWEET_SURF_FENCE_PENDING) {
 				pend[i] = 0;
@@ -3832,9 +3846,13 @@ sweet_surface_gpu_hold(const uint32_t *ids, const uint64_t *pas, const uint8_t *
 				s->gpuWriteFence = fence;
 			}
 		}
+			keptArr[k] = kept;
+		}
 		IOLockUnlock(sweet_inuse_lock);
-		if (!kept) {
-			s->release();
+		for (uint32_t k = 0; k < batch; k++) {
+			if (surfs[k] != NULL && !keptArr[k]) {
+				surfs[k]->release();
+			}
 		}
 	}
 	if (wake_pend) {

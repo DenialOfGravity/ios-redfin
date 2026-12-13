@@ -520,7 +520,13 @@ bool dropUnreadScratch(nir_shader* nir) {
     return true;
 }
 
-bool scratchFoldOn() { return envOn("HM_SCRATCH_FOLD", false); }
+bool scratchFoldOn() {
+#ifdef __APPLE__
+    return envOn("HM_SCRATCH_FOLD", true);
+#else
+    return envOn("HM_SCRATCH_FOLD", false);
+#endif
+}
 // (redfin hm-int4) HM_FC_OUTPUT_FOLD=1 (default): the front end leaves out a colour output whose air.function_constant
 // predicate the pipeline's constants make false, and llvm.used lists no longer keep the implicit predicates from folding
 // (umi 05f7477 air_to_nir.c, MIT). 0: every output written, as in hm-int3. Part of the stage cache's key with
@@ -1780,9 +1786,9 @@ bool fillKernel(Translation& t, const KernelHome& out, uint32_t highestSampler, 
     }
     out.words.assign(t.bin, t.bin + v->info.size / 4);
     out.immediates.assign(cs->immediates, cs->immediates + cs->immediates_count);
-    // (HAKIOS_METAL_LISTING=0: none -- the disassembly is a fifth of a CoreAnimation stage's compile, and the window
-    // server reads no listing)
-    static const bool listings = [] { const char* e = getenv("HAKIOS_METAL_LISTING"); return e == nullptr || e[0] != '0'; }();
+    // (GPU-36) HAKIOS_METAL_LISTING defaults to 0: disassembly is ~20% of a CoreAnimation stage's compile and
+    // production never reads out.listing. Set HAKIOS_METAL_LISTING=1 for diagnostics / compiler_test.
+    static const bool listings = [] { const char* e = getenv("HAKIOS_METAL_LISTING"); return e != nullptr && e[0] != '0' && e[0] != '\0'; }();
     if (listings) {
         char* text = nullptr;
         size_t length = 0;
@@ -2465,6 +2471,7 @@ bool writeFileAtomically(const std::string& path, const std::string& data) {
     const std::string tmp = path + ".tmp." + std::to_string(getpid()) + "." + std::to_string(seq.fetch_add(1, std::memory_order_relaxed));
     FILE* f = fopen(tmp.c_str(), "wb");
     if (f == nullptr) return false;
+    (void)fchmod(fileno(f), 0644);   // (GPU-36) clear S_IWGRP/S_IWOTH regardless of process umask (e.g. systemd 0002)
     const bool written = fwrite(data.data(), 1, data.size(), f) == data.size();
     fclose(f);
     if (!written || rename(tmp.c_str(), path.c_str()) != 0) {
@@ -4017,8 +4024,13 @@ bool fsWave64(const std::string& name) {
 // ~2.15 ms per 1125x2436 fill at 1.04-1.57 waves). Running them in THREAD64 cures the bubble (2.15 -> 0.80 ms, 2.7x
 // faster; open2 p90 13.0 -> 9.4 ms) with zero effect on textured shaders.
 bool fsWave64NoTexOn() {
+#ifdef __APPLE__
+    static const bool on = [] { const char* e = getenv("HM_FS_WAVE64_NOTEX"); return e == nullptr || e[0] == 0 || atoi(e) != 0; }();
+    return on;
+#else
     const char* e = getenv("HM_FS_WAVE64_NOTEX");
     return e != nullptr && e[0] != 0 && atoi(e) != 0;
+#endif
 }
 std::atomic<uint64_t> gFsWave64{0};
 void fsWave64Apply(CompiledStage* s) {

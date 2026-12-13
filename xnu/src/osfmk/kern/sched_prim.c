@@ -5077,6 +5077,7 @@ uint64_t sweet_cpu_idle_abs(int cpu);
  * core; line every 5 s while tagged threads run: SWEET UI: bigcore 5s: ... (sweet_thermal.c's 5 s tick).
  */
 int sweet_ui_bigcore = 127;      /* 1046: default 1 (CA display threads; was 0); sysctl kern.sweet_ui_bigcore changes it live */
+int sweet_defer_pbind = 1;       /* GPU-36: bind hakios.metal.defer strictly to P-cluster (CPU6/7) to eliminate 16% A55 spill */
 static uint32_t sweet_ui_tagged;
 static uint32_t sweet_ui_st_idle, sweet_ui_st_preempt, sweet_ui_st_fallback;
 static uint64_t sweet_ui_runs[2][2], sweet_ui_abs[2][2];     /* [class display, render-server][big, little] */
@@ -5125,7 +5126,8 @@ sweet_ui_thread_named(void *uth, const char *name)
 	} else if ((sweet_ui_bigcore & 32) && strncmp(name, "hakios.metal.defer", 18) == 0) {
 		f = TH_SFLAG_SWEET_UI_DISPLAY;  /* 1121: hakios-metal's HM_DEFER recording thread, display class (bit 1 places it) */
 	}
-	if (f == 0 && !(th->sched_flags & TH_SFLAG_SWEET_UI_MASK)) {
+	bool pbind_defer = (sweet_defer_pbind != 0 && strncmp(name, "hakios.metal.defer", 18) == 0);
+	if (f == 0 && !pbind_defer && !(th->sched_flags & TH_SFLAG_SWEET_UI_MASK)) {
 		return;
 	}
 	spl_t s = splsched();
@@ -5133,6 +5135,9 @@ sweet_ui_thread_named(void *uth, const char *name)
 	th->sched_flags = (th->sched_flags & ~TH_SFLAG_SWEET_UI_MASK) | f;
 	thread_unlock(th);
 	splx(s);
+	if (pbind_defer) {
+		thread_bind_cluster_type(th, 'P', false);
+	}
 	if (f != 0 && os_atomic_inc(&sweet_ui_tagged, relaxed) <= 16) {
 		printf("SWEET UI: tagged thread %llu %s (1041 class %d, kern.sweet_ui_bigcore %d)\n", thread_tid(th), name,
 		    f == TH_SFLAG_SWEET_UI_DISPLAY ? 1 : 2, sweet_ui_bigcore);

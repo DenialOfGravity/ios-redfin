@@ -46,6 +46,9 @@ extern boolean_t pmap_valid_address(uint64_t pa);
 extern vm_map_address_t phystokv(uint64_t pa);
 extern vm_offset_t ml_io_map_unmappable(vm_offset_t phys_addr, vm_size_t size, unsigned int flags);
 extern vm_offset_t ml_io_map(vm_offset_t phys_addr, vm_size_t size);
+int sweet_gpu_pool_alloc_owned_quiet(uint64_t bytes, uint64_t *pa, int owner, int *zeroed, bool quiet);
+void sweet_gpu_pool_free(uint64_t pa, uint64_t bytes);
+extern int sweet_defer_pbind;
 extern kern_return_t kernel_thread_start(thread_continue_t, void *, thread_t *);
 extern void thread_deallocate(thread_t);
 extern kern_return_t thread_terminate(thread_t);
@@ -71,6 +74,7 @@ int sweet_display_fit_x, sweet_display_fit_y, sweet_display_fit_w, sweet_display
 
 static struct a6_gpu gpu;
 static vm_offset_t pool_kva;
+static bool pool_is_wc, pt_is_wc;
 /* More GPU page tables than the pool's arena (~250 tables = 500 MB mapped): 2048 more (4 GB) */
 #define PT_EXTRA_SIZE   0x800000ULL
 static vm_offset_t pt_kva;
@@ -173,12 +177,22 @@ a6_wr(uint64_t pa, uint32_t v)
  * physical cache operations panic for RAM outside the physmap). Other managed
  * RAM: through the physmap. MMIO: words.
  */
+static bool
+addr_is_wc(uint64_t pa)
+{
+	return (pa >= gpu.pool_pa && pa < gpu.pool_pa + A6_POOL_SIZE) ? pool_is_wc : pt_is_wc;
+}
+
 int
 a6_write(uint64_t pa, const void *buf, size_t len)
 {
 	if (in_pool(pa, len)) {
 		memcpy((void *)pool_addr(pa), buf, len);
-		flush_dcache64((addr64_t)pool_addr(pa), (unsigned)len, FALSE);
+		if (addr_is_wc(pa)) {
+			__asm__ volatile ("dsb sy" ::: "memory");
+		} else {
+			flush_dcache64((addr64_t)pool_addr(pa), (unsigned)len, FALSE);
+		}
 		return 0;
 	}
 	if (pmap_valid_address(pa)) {
@@ -197,7 +211,11 @@ int
 a6_read(uint64_t pa, void *buf, size_t len)
 {
 	if (in_pool(pa, len)) {
-		flush_dcache64((addr64_t)pool_addr(pa), (unsigned)len, FALSE);
+		if (addr_is_wc(pa)) {
+			__asm__ volatile ("dsb sy" ::: "memory");
+		} else {
+			flush_dcache64((addr64_t)pool_addr(pa), (unsigned)len, FALSE);
+		}
 		memcpy(buf, (const void *)pool_addr(pa), len);
 		return 0;
 	}
@@ -513,14 +531,45 @@ sweet_gpu_init(void)
 	if (!on) {
 		return;
 	}
+	/* GPU-36: allocate pool + PT_EXTRA from unmanaged HLOS gpool and map WC in kernel_map via
+	 * ml_io_map_unmappable (never ml_io_map_wcomb, which overflows the 32 MB io_submap; never WC over
+	 * kmem_alloc_contig managed RAM, which aliases the cacheable physmap). Fall back to managed RAM. */
+	uint64_t pool_pa_init = 0;
 	vm_offset_t va = 0;
-	if (kmem_alloc_contig(kernel_map, &va, A6_POOL_SIZE, PAGE_MASK, 0, (ppnum_t)(atop_64(A6_POOL_ALIGN) - 1),
-	    KMA_DATA | KMA_ZERO | KMA_PERMANENT, VM_KERN_MEMORY_IOKIT) != KERN_SUCCESS) {
-		a6_log("no contiguous pool\n");
-		return;
+	{
+		uint64_t g_pa = 0;
+		if (sweet_gpu_pool_alloc_owned_quiet(A6_POOL_SIZE + A6_POOL_ALIGN, &g_pa, -2, NULL, true) == 0) {
+			uint64_t aligned = (g_pa + A6_POOL_ALIGN - 1) & ~(A6_POOL_ALIGN - 1);
+			if (aligned > g_pa) {
+				sweet_gpu_pool_free(g_pa, aligned - g_pa);
+			}
+			uint64_t tail = (g_pa + A6_POOL_SIZE + A6_POOL_ALIGN) - (aligned + A6_POOL_SIZE);
+			if (tail > 0) {
+				sweet_gpu_pool_free(aligned + A6_POOL_SIZE, tail);
+			}
+			vm_offset_t wc = ml_io_map_unmappable((vm_offset_t)aligned, A6_POOL_SIZE, VM_WIMG_WCOMB);
+			if (wc != 0) {
+				bzero((void *)wc, A6_POOL_SIZE);
+				__asm__ volatile ("dsb sy" ::: "memory");
+				pool_pa_init = aligned;
+				pool_kva = wc;
+				pool_is_wc = true;
+			} else {
+				sweet_gpu_pool_free(aligned, A6_POOL_SIZE);
+			}
+		}
 	}
-	ppnum_t pn = pmap_find_phys(kernel_pmap, (addr64_t)va);
-	a6_init_state(&gpu, ptoa_64(pn));
+	if (pool_kva == 0) {
+		if (kmem_alloc_contig(kernel_map, &va, A6_POOL_SIZE, PAGE_MASK, 0, (ppnum_t)(atop_64(A6_POOL_ALIGN) - 1),
+		    KMA_DATA | KMA_ZERO | KMA_PERMANENT, VM_KERN_MEMORY_IOKIT) != KERN_SUCCESS) {
+			a6_log("no contiguous pool\n");
+			return;
+		}
+		pool_pa_init = ptoa_64(pmap_find_phys(kernel_pmap, (addr64_t)va));
+		pool_kva = va;
+		flush_dcache64((addr64_t)va, (unsigned)A6_POOL_SIZE, FALSE);
+	}
+	a6_init_state(&gpu, pool_pa_init);
 #if A6_GPU_ID == 620
 	uint32_t lvl = 3;	/* redfin: sweetgpufreq=1 (275), 2 (400), 3 (500), 4 (625) */
 #else
@@ -535,17 +584,34 @@ sweet_gpu_init(void)
 	}
 	gpu_irq_boot_args();    /* 0999 */
 	gpu.perf_level = lvl;
-	a6_log("level %u = %u MHz at boot (1043: kern.sweet_gpu_mhz reads it from boot)\n", lvl, a6_level_khz(lvl) / 1000);
-	pool_kva = va;
-	vm_offset_t pva = 0;
-	if (kmem_alloc_contig(kernel_map, &pva, PT_EXTRA_SIZE, PAGE_MASK, 0, 0,
-	    KMA_DATA | KMA_ZERO | KMA_PERMANENT, VM_KERN_MEMORY_IOKIT) == KERN_SUCCESS) {
-		pt_pa = ptoa_64(pmap_find_phys(kernel_pmap, (addr64_t)pva));
-		pt_kva = pva;
-	} else {
-		a6_log("no contiguous memory for more page tables\n");
+	a6_log("level %u = %u MHz at boot (1043: kern.sweet_gpu_mhz reads it from boot); pool wc=%d\n",
+	    lvl, a6_level_khz(lvl) / 1000, pool_is_wc ? 1 : 0);
+	{
+		uint64_t p_pa = 0;
+		if (sweet_gpu_pool_alloc_owned_quiet(PT_EXTRA_SIZE, &p_pa, -2, NULL, true) == 0) {
+			vm_offset_t pwc = ml_io_map_unmappable((vm_offset_t)p_pa, PT_EXTRA_SIZE, VM_WIMG_WCOMB);
+			if (pwc != 0) {
+				bzero((void *)pwc, PT_EXTRA_SIZE);
+				__asm__ volatile ("dsb sy" ::: "memory");
+				pt_pa = p_pa;
+				pt_kva = pwc;
+				pt_is_wc = true;
+			} else {
+				sweet_gpu_pool_free(p_pa, PT_EXTRA_SIZE);
+			}
+		}
 	}
-	flush_dcache64((addr64_t)va, (unsigned)A6_POOL_SIZE, FALSE);
+	if (pt_kva == 0) {
+		vm_offset_t pva = 0;
+		if (kmem_alloc_contig(kernel_map, &pva, PT_EXTRA_SIZE, PAGE_MASK, 0, 0,
+		    KMA_DATA | KMA_ZERO | KMA_PERMANENT, VM_KERN_MEMORY_IOKIT) == KERN_SUCCESS) {
+			pt_pa = ptoa_64(pmap_find_phys(kernel_pmap, (addr64_t)pva));
+			pt_kva = pva;
+			flush_dcache64((addr64_t)pva, (unsigned)PT_EXTRA_SIZE, FALSE);
+		} else {
+			a6_log("no contiguous memory for more page tables\n");
+		}
+	}
 	thread_t thread;
 	if (kernel_thread_start(gpu_thread, NULL, &thread) == KERN_SUCCESS) {
 		thread_deallocate(thread);
@@ -838,8 +904,10 @@ dcvs_thread(void *arg __unused, wait_result_t wr __unused)
 				switches++;
 			}
 		}
-		asleep_idle = ((sweet_display_off && (sweet_pm_idle_flags & 1u)) || (sweet_wake_opt & 8u)) && !boost &&
-		    lvl == floor && idle_ms >= 160;
+		/* GPU-36: when awake with floor >= top == cur, DCVS is a no-op; sleep 500 ms instead of 16 ms to avoid 62.5 Hz sweet_gpu_lock grabs */
+		bool pinned_top = (!sweet_display_off && floor >= top && gpu.perf_level == top);
+		asleep_idle = pinned_top || (((sweet_display_off && (sweet_pm_idle_flags & 1u)) || (sweet_wake_opt & 8u)) && !boost &&
+		    lvl == floor && idle_ms >= 160);
 		gpu_mhz_now = (int)(a6_level_khz(gpu.perf_level) / 1000);
 		if (gpu_slumber_cfg && sweet_display_off && asleep_idle && idle_ms >= 1000 &&
 		    !back_fence && a6_fence_done(&gpu, gpu.fence)) {
@@ -882,7 +950,7 @@ sleep:
 		SWEET_WHERE(SWEET_STALL_GPU, "dcvs:sleep");      /* 1311 */
 		{
 			uint64_t dl;
-			clock_interval_to_deadline(asleep_idle ? 100u : 16u, NSEC_PER_MSEC, &dl);
+			clock_interval_to_deadline(asleep_idle ? 500u : 16u, NSEC_PER_MSEC, &dl);
 			(void)assert_wait_deadline(&dcvs_chan, THREAD_UNINT, dl);
 			thread_block(THREAD_CONTINUE_NULL);
 		}
@@ -1262,6 +1330,7 @@ gpu_recover_locked(const char *why)
 	a6_fence_force(&gpu);
 	progress_fence = gpu.fence;
 	progress_abs = mach_absolute_time();
+	tlbva_cpre = -1;
 	thread_wakeup((event_t)&gpu_irq_chan);  /* 0999: interrupt waiters see the forced fence now */
 }
 
@@ -1960,13 +2029,24 @@ sweet_gpu_fence_wait_soft(uint32_t fence, unsigned ms)
 	if (!gpu_ready || fence == 0) {
 		return 0;
 	}
-	uint64_t deadline;
+	uint64_t deadline, step;
 	clock_interval_to_deadline(ms, NSEC_PER_MSEC, &deadline);
+	nanoseconds_to_absolutetime(1000000ULL, &step);
 	while (!a6_fence_done(&gpu, fence)) {
-		if (!gpu_ready || mach_absolute_time() > deadline) {
+		uint64_t now = mach_absolute_time();
+		if (!gpu_ready || now >= deadline) {
 			return -1;
 		}
-		delay(100);
+		uint64_t wake = now + step;
+		if (wake > deadline) {
+			wake = deadline;
+		}
+		(void)assert_wait_deadline((event_t)&gpu_irq_chan, THREAD_UNINT, wake);
+		if (a6_fence_done(&gpu, fence)) {
+			clear_wait(current_thread(), THREAD_AWAKENED);
+			return 0;
+		}
+		thread_block(THREAD_CONTINUE_NULL);
 	}
 	return 0;
 }
@@ -2025,7 +2105,11 @@ display_mask_build(uint32_t r, uint32_t ext)
 			}
 		}
 	}
-	flush_dcache64((addr64_t)(uintptr_t)atlas, DISPLAY_MASK_PITCH * DISPLAY_MASK_DIM, FALSE);
+	if (pool_is_wc) {
+		__asm__ volatile ("dsb sy" ::: "memory");
+	} else {
+		flush_dcache64((addr64_t)(uintptr_t)atlas, DISPLAY_MASK_PITCH * DISPLAY_MASK_DIM, FALSE);
+	}
 }
 
 /*
@@ -3044,7 +3128,11 @@ sweet_gpu_pool_alloc_owned_quiet(uint64_t bytes, uint64_t *pa, int owner, int *z
 	gpool_init_locked();
 	uint32_t pick = gpool_nfree;
 	if (gpool_v2()) {
-		pick = sweet_gbud_alloc(size, pa, owner, zeroed) == 0 ? GPOOL_FREE_MAX : gpool_nfree;   /* 1315 */
+		/* GPU-36: sweet_gbud_alloc has its own gb_lock and zeroes unlocked; drop sweet_gpool_lock across it */
+		lck_mtx_unlock(&sweet_gpool_lock);
+		int gb_rc = sweet_gbud_alloc(size, pa, owner, zeroed);
+		lck_mtx_lock(&sweet_gpool_lock);
+		pick = gb_rc == 0 ? GPOOL_FREE_MAX : gpool_nfree;   /* 1315 */
 	}
 	bool best = gpool_fit_mode() != 0;
 	for (uint32_t i = 0; i < gpool_nfree && !gpool_v2(); i++) {
@@ -3291,6 +3379,8 @@ sysctl_sweet_gpu_cap_mb SYSCTL_HANDLER_ARGS
 	    is_cap && value == 0 ? " = no cap" : "");
 	return 0;
 }
+SYSCTL_INT(_kern, OID_AUTO, sweet_defer_pbind, CTLFLAG_RW | CTLFLAG_LOCKED,
+    &sweet_defer_pbind, 0, "GPU-36: bind hakios.metal.defer to P-cluster (CPU6/7)");
 SYSCTL_PROC(_kern, OID_AUTO, sweet_gpu_cap_mb, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED,
     (void *)1, 0, sysctl_sweet_gpu_cap_mb, "I", "SWEET GPU: v2 GPU-pool MB per non-system client (0 = no cap; boot sweetgpucap, 256)");
 SYSCTL_PROC(_kern, OID_AUTO, sweet_gpu_reserve_mb, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED,
@@ -3556,7 +3646,7 @@ static uint64_t tlbva_skip, tlbva_mapinv, tlbva_unmapinv, tlbva_ops, tlbva_full;
 static void
 tlbva_cpre_locked(void)
 {
-	if (gpu_slumbering) { return; }
+	if (gpu_slumbering || tlbva_cpre == 1) { return; }
 	uint64_t cb = A6_SMMU_CB(gpu.gpu_cb);
 	uint32_t a = a6_rd(cb + 0x4);
 	if (tlbva_cpre < 0) {
@@ -4185,6 +4275,15 @@ sweet_gpu_submit_v2(const uint64_t *iova, const uint32_t *dwords, unsigned n, ui
 		sweet_pace_trace_submit(pid, gf, pt_abs, mach_absolute_time());       /* 1113: entry, gate released */
 	}
 	lck_mtx_lock(&sweet_gpu_lock);
+	/* GPU-36: if RB0 is full, wait on gpu_irq_chan outside sweet_gpu_lock instead of spinning inside a6_submit_ibs_async_wait */
+	for (unsigned rb_wait = 0; rb_wait < ring_wait_ms && gpu_ready && !gpu_slumbering && !a6_rb_has_room(&gpu, n); rb_wait++) {
+		lck_mtx_unlock(&sweet_gpu_lock);
+		uint64_t rdl;
+		clock_interval_to_deadline(1u, NSEC_PER_MSEC, &rdl);
+		(void)assert_wait_deadline((event_t)&gpu_irq_chan, THREAD_UNINT, rdl);
+		thread_block(THREAD_CONTINUE_NULL);
+		lck_mtx_lock(&sweet_gpu_lock);
+	}
 	gpu_note_submit_locked();
 	uint64_t gpu_ticks = 0;
 	if (SWEET_TRACE_ON()) {        /* 0994: the GPU clock against mach time, every 50 ms at most */
@@ -4253,8 +4352,8 @@ sweet_gpu_wait_fence_ns(uint32_t fence, uint64_t timeout_ns)
 			return 0;
 		}
 		uint64_t now = mach_absolute_time();
-		if (now - last_check > check_abs) {
-			last_check = now;
+		uint64_t prev = __atomic_load_n(&last_check, __ATOMIC_RELAXED);
+		if (now - prev > check_abs && __atomic_compare_exchange_n(&last_check, &prev, now, false, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED)) {
 			lck_mtx_lock(&sweet_gpu_lock);
 			if (!a6_fence_done(&gpu, fence) && gpu_hung_locked(1000)) {
 				gpu_recover_locked("v2 fence wait");

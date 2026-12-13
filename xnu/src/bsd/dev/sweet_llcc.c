@@ -105,7 +105,10 @@ llcc_slices(bool on)
 		return;
 	}
 	if (on == llcc_slices_on) {
-		return;
+		if (!on || (llcc_rd(llcc_va, LLCC_STATUS(llcc_gpu_slices[0].sid)) & LLCC_ST_ACTIVE) != 0) {
+			return;
+		}
+		printf("SWEET LLCC: slice %u lost active state across sleep, re-activating\n", llcc_gpu_slices[0].sid);
 	}
 	for (unsigned i = 0; i < sizeof(llcc_gpu_slices) / sizeof(llcc_gpu_slices[0]); i++) {
 		uint32_t sid = llcc_gpu_slices[i].sid;

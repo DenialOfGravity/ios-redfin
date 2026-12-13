@@ -84,8 +84,11 @@ struct a6_gpu {
 	uint32_t fence;			/* last fence value submitted */
 	uint32_t hfi_seq;
 	uint32_t pt_next;		/* next free table in the arena */
+	uint64_t pt_free_head;		/* GPU-36: freelist of reclaimed 4K L3 page tables (PA; 0 = empty) */
+	uint32_t pt_reclaimed;		/* GPU-36: count of reclaimed L3 page tables */
 	uint32_t perf_level;		/* GMU perf vote: 1 (257 MHz) .. 5 (585 MHz); 0 = 1 */
 };
+bool a6_rb_has_room(struct a6_gpu *g, uint32_t nibs);
 
 /* ---- environment ---- */
 uint32_t a6_rd(uint64_t pa);

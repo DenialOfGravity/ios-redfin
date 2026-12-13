@@ -34,6 +34,10 @@ static struct {
 static void
 coh_flush(SweetSurface *s, volatile uint64_t *nops, volatile uint64_t *nbytes)
 {
+	if (s->mapCache == kIOMapWriteCombineCache) {
+		__asm__ volatile ("dsb sy" ::: "memory");
+		return;
+	}
 	uintptr_t va = s->kernelAddress();
 	uint64_t len = s->memory != NULL ? s->memory->getLength() : 0;
 	if (va == 0 || len == 0) {

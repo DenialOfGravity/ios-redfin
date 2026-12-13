@@ -221,6 +221,7 @@ class SweetAcceleratorUserClient : public IOUserClient {
 	uint64_t *fPageBuf;
 	uint64_t fEpoch, fFaults;       /* GPU resets seen; those that lost this client's work */
 	uint64_t fPoolBytes, fPoolPeak; /* GPU pool memory this client holds */
+	uint64_t fImportBytes;          /* GPU-36: wired bytes pinned via BoImport */
 	uint32_t fAllocs, fFrees, fImports, fImportFrees;	/* 0154: census for the holds line */
 	uint32_t fV2Errors;                     /* 0928: refused v2 calls (the first 40 logged) */
 	uint32_t fSpared, fImportRetries;       /* 0941: resets not reported (another's job), imports pinned on a retry */
@@ -413,14 +414,11 @@ SweetAcceleratorUserClient::initWithTask(task_t owningTask, void *securityID, UI
 	}
 	fTask = owningTask;
 	fLock = IOLockAlloc();
-	fMem = OSArray::withCapacity(64);
-	fMaps = OSArray::withCapacity(64);
-	fVA = IONew(uint64_t, SWEET_MTL_MAX_BUFFERS);
-	fLen = IONew(uint64_t, SWEET_MTL_MAX_BUFFERS);
-	if (fLock == NULL || fMem == NULL || fMaps == NULL || fVA == NULL || fLen == NULL) {
+	if (fLock == NULL) {
 		return false;
 	}
 	if (type == SWEET_V2_OPEN_TYPE || type == SWEET_V2_OPEN_DIRECT) {
+		/* GPU-36: skip 64 KB v1 fVA/fLen + OSArray allocations on v2 clients */
 		fBOCap = 256;
 		fBO = IONewZero(SweetV2BO, fBOCap);
 		fPageBuf = IONew(uint64_t, SWEET_V2_PAGEBUF);
@@ -434,6 +432,14 @@ SweetAcceleratorUserClient::initWithTask(task_t owningTask, void *securityID, UI
 		fPid = proc_selfpid();
 		fV2 = true;
 		sweet_mtl_registry_add(this);   /* 1097 */
+	} else {
+		fMem = OSArray::withCapacity(64);
+		fMaps = OSArray::withCapacity(64);
+		fVA = IONew(uint64_t, SWEET_MTL_MAX_BUFFERS);
+		fLen = IONew(uint64_t, SWEET_MTL_MAX_BUFFERS);
+		if (fMem == NULL || fMaps == NULL || fVA == NULL || fLen == NULL) {
+			return false;
+		}
 	}
 	return true;
 }
@@ -453,7 +459,13 @@ SweetAcceleratorUserClient::v2PoolAllowed(uint64_t len)
 		return true;
 	}
 	const char *why = NULL;
-	if (cap_mb != 0 && fPoolBytes + len > ((uint64_t)cap_mb << 20)) {
+	if (cap_mb != 0 && fPoolBytes + fReuseBytes + len > ((uint64_t)cap_mb << 20)) {
+		/* GPU-36: charge fReuseBytes against cap_mb; drain own reuse cache first before refusing */
+		if (fReuseBytes != 0 && fPoolBytes + len <= ((uint64_t)cap_mb << 20)) {
+			v2ReuseDrain();
+		}
+	}
+	if (cap_mb != 0 && fPoolBytes + fReuseBytes + len > ((uint64_t)cap_mb << 20)) {
 		why = "its cap (kern.sweet_gpu_cap_mb)";
 	} else if (sweet_gpu_pool_avail() < len + ((uint64_t)reserve_mb << 20)) {
 		/* 1097: other clients' reuse caches count as used; give them back before refusing */
@@ -918,6 +930,7 @@ SweetAcceleratorUserClient::v2Release(SweetV2BO *bo)
 	}
 	if (bo->imported) {
 		fImportFrees++;
+		if (fImportBytes >= bo->bytes) { fImportBytes -= bo->bytes; } else { fImportBytes = 0; }
 		bo->md->complete();
 		bo->md->release();
 	} else {
@@ -1243,6 +1256,10 @@ SweetAcceleratorUserClient::v2Method(uint32_t method, const void *in, uint32_t i
 		    rq->bytes > (1ULL << NativeAdrenoAbiMaxBoBytesShift)) {
 			return kIOReturnBadArgument;
 		}
+		if (!fSystem && fImportBytes + rq->bytes > (512ULL << 20)) {
+			v2_err_log("import", "client wired-import cap (512 MB) reached");
+			return kIOReturnNoMemory;
+		}
 		/*
 		 * 0941: the render server's imports (CA's surfaces, the camera's pictures) are tried again, up to 4 times
 		 * 2-8 ms apart, before they are refused: a pin that fails while the pages are busy (being faulted in,
@@ -1281,6 +1298,7 @@ SweetAcceleratorUserClient::v2Method(uint32_t method, const void *in, uint32_t i
 		IOReturn r = v2NewSlot(md, rq->bytes, true, &h);
 		if (r == kIOReturnSuccess) {
 			fImports++;
+			fImportBytes += rq->bytes;
 		}
 		IOLockUnlock(fLock);
 		if (r != kIOReturnSuccess) {

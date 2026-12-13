@@ -1027,16 +1027,16 @@ files = { "Info.plist" = "8737f502b722742a6a37bce8c512220fabc18add88717f4eb8fae5
 
 [[bundle]]
 path = "/System/Library/Extensions/SweetMetal2.bundle"
-source = "builds/hmetal-mesa/ws-hm-tripfilter-00b6839c11/bench/SweetMetal2-shim.bundle"
+source = "builds/hmetal-mesa/task_GPU-36-da556452db/bench/SweetMetal2-shim.bundle"
 target = "hmetal-mesa"
-ref = "00b6839c110de727b44c50e442c41fd6ac0218b0"
-sha = "00b6839c11"
-note = "2026-11-20: dispatcher from redfin-int 00b6839 (= ws-hm-tripfilter): a crash counts toward the crash trip only if Metal/GPU code (incl. QuartzCore, owner OK) is on the crashing thread or in lastExceptionBacktrace; others get a 'crash not counted' line in fallback.log; /var/local/hmetal/trip-any = old rule. Cause: 11-19 23:10Z mediaserverd tripped on Camera video-recording crashes (CMCapture, not Metal). All 3 files match the source build. Before: 2026-11-19 final: the Metal dispatcher (m2shim) from redfin-int 3f95250 = ws-hm-fallback: every fallback explains itself (trips/NAME.why, fallback.log), restarts on purpose (sweetctl intent) do not trip; pa snap metal line / pa fallback. All 3 files match the source build."
+ref = "task/GPU-36"
+sha = "da556452db"
+note = "2026-12-13 (GPU-36): rebuilt dispatcher from task/GPU-36 da556452db (same ws-hm-tripfilter logic). Previous 00b6839c11."
 restart = "backboardd"
 CFBundleIdentifier = "org.iosonpixel.SweetMetal2"
 CFBundleShortVersionString = "0.3-hm-int3"
 CFBundleVersion = "1"
-files = { "Info.plist" = "03dce88dc98d5e133f52951cb2dbd7b155ce477a882e843ea37495ac650c1d38", SweetMetal2 = "10acb17386d64c9f7a409f1f7a8cefc37ab67187df40585fba987c9ca81598ce", "_CodeSignature/CodeResources" = "0069cb81b167747c1e5b0b162bf1a670ecba22a273ca3aa98097465ae8d10ed3" }
+files = { "Info.plist" = "03dce88dc98d5e133f52951cb2dbd7b155ce477a882e843ea37495ac650c1d38", SweetMetal2 = "6a70287703d5d25314011aaaaecfbc5d30b572412c5f480dcf1439d49ec36c79", "_CodeSignature/CodeResources" = "22958685df31d5d3536f9c106b662be53fe700dee234185f7e7e7e1a8b5e9d84" }
 
 [[bundle]]
 path = "/var/local/disabled/SyncBundles/AirFair.syncBundle"
@@ -1046,15 +1046,15 @@ note = "AirFair moved aside (FairPlay off; KNOWN-GOOD rk3a notes)"
 
 [[bundle]]
 path = "/var/local/hmetal/lib/HakiosMetal.bundle"
-source = "builds/hmetal-mesa/task_GPU-35-ee951d9b5a/bench/HakiosMetal.bundle"
+source = "builds/hmetal-mesa/task_GPU-36-da556452db/bench/HakiosMetal.bundle"
 target = "hmetal-mesa"
-ref = "task/GPU-35"
-sha = "ee951d9b5a"
-note = "2026-12-13 (GPU-35): (1) HM_FS_WAVE64_NOTEX=1 (default 0, enabled *:HM_FS_WAVE64_NOTEX=1 on A620): runs ultra-short non-textured colour-only fragment stages (<=64w, 0 tex/IBO, !fbRead) in THREAD64, curing the A620 W5/W8 HLSQ->SP_FS wave-retirement bubble (2.15->0.80ms, 2.7x faster); (2) HM_FETCH_LIGHT=1 + lazy HM_FETCH_ORDER=3 (line/1024-vert bounds, needFetchRect fast-skip avoiding CPU transforms on non-fbRead passes): Turnip tu6_emit_flushes<A6XX> sysmem fbRead barriers + disjoint-rect UBWC elision; (3) HM_BARRIER_LIGHT=1: Turnip-style inter-pass encodeBarrier/clearStream without DRAM CP_WAIT_REG_MEM polls; (4) HM_CLEAR_DCE=2: CP_NOPs overwritten color0 LoadAction::kClear under opaque full-target covers; (5) backboardd:HM_CULL=3. Verified: 446/446 a635+a620 host + 447/447 Mesa a620 + 18/18 transport + 227/227 e2e, mosaic 16/16 (t256+lin) + 8/8 (ubwc) exact, HM_UBWC_DISPLAY=0 Home/CC/Settings visual shots clean; 3x base vs 2x fastl3 fpsbench: open2 actFPS 63.1->78.2 (+15.1, peak 87.5) on-time 61.7->89.1% gpu>vs 84.0->0.0% p50/p95 13.3/18.4->8.8/10.0ms, open 71.1->77.9 (+6.8) on-time 80.5->89.3% p95 25.3->15.5ms, close2 85.6->88.3 on-time 95.8->98.2%, settings gpu p50 4.5->1.9ms, unlock gpu>vs 9.4->0.0%, pages on-time 84.6->86.6%, cc gpu p95/max 16.8/27.9->15.7/21.9ms, total GPU busy 17.2->14.7% (-14.4%) ms/fr 4.49->3.96ms swap->latch 14.23->13.55ms. Previous 961db68f0d (GPU-34)."
+ref = "task/GPU-36"
+sha = "da556452db"
+note = "2026-12-13 (GPU-36): Historical GPU audit cleanup + P0/P1 fixes. Userspace: fixed HM_NOUC=1 setVertexBytes/setFragmentBytes arena bypass; os_unfair_lock replacing @synchronized(self) in CB; de-bloated hm_completed() + offloaded CB dealloc/recycle to hakios.metal.reap (finishHandlers 607->247us -59%); _hmIsXr/_hmPlainTex texture fast-path; 16-entry FNV _hmFastTbl; zero-call HMT() + smaller draw stack; flipped default-ON diagnostics off (HAKIOS_METAL_LISTING, HM_XR_*/HM_YCBCR_VERIFY); fchmod(0644) stage-cache fix; O(1) unordered_map + listGen_ + unlocked dcacheFlush + dirty-BO waitFence in native_adreno_transport; promoted 16 proven redfin defaults & pruned 8 dead experiments (-409 LOC) + trimmed /var/local/hmetal/env. Kernel (rtr-0065): kern.sweet_defer_pbind=1 (hakios.metal.defer E-core spill 16.2%->0.0%); unmanaged WC gpool + ml_io_map_unmappable for GPU pool/PT_EXTRA; 500ms pinned-top DCVS sleep; IRQ fence_wait_soft; unlocked RB0 wait; SMMU L3 reclaim + CPRE fast-skip; batched sweet_surface_gpu_hold; WC SweetSurfaceCoh skip; v2 64KB skip + fReuse/import caps; LLCC wake check; UCHE_CLIENT_PF=4. Verified: 447/447 Mesa a620 + 18/18 transport + 227/227 e2e, mosaic 16/16 + 8/8 UBWC exact, HM_UBWC_DISPLAY=0 Home/CC shots clean, ABBA fpsbench (settings 96.0->97.3% hitches 10->5, open 80.2->82.6% gpu p95 25.3->18.6ms, close2 98.9->99.6%, cc ring hitches 7->1), 18+ min uptime 0 faults. Previous ee951d9b5a (GPU-35)."
 restart = "backboardd"
 CFBundleIdentifier = "org.redfin.hakios-metal-bench"
 CFBundleVersion = "1"
-files = { HakiosMetal = "a29f5e1d81df42faaec2e38fa43fa2a0447b2c3e126b6c1fef567a56f62cdb9d", "Info.plist" = "4e5e31dbeee1dddbe8cee3b74cbe495dd24ffeb0849aeca21fc9b0405417aebe", "_CodeSignature/CodeResources" = "c72c90029b043dc26cbeef14d08486cfbb12d44c2131fe16a70aab11cf7cdf43" }
+files = { HakiosMetal = "e0c694637c0762a50847153c0a5c0413e8b7ea3abff2bf10e7ef62940a2526c1", "Info.plist" = "4e5e31dbeee1dddbe8cee3b74cbe495dd24ffeb0849aeca21fc9b0405417aebe", "_CodeSignature/CodeResources" = "8f1b8cb9e321797408f1ba753b3bd87ed8b8f8edc05acacb60111f90f50267cd" }
 [[bundle]]
 path = "/var/local/hmetal/lib/SweetMetal2.bundle"
 source = "builds/metal2/da1d8a3bf8542d5db1e29ae6c70b7816cd3fde87-da1d8a3bf8/SweetMetal2.bundle"
@@ -1334,110 +1334,48 @@ restart = "backboardd"
 [[flag]]
 path = "/var/local/hmetal/env"
 content = """
-# /var/local/hmetal/env (hm-int3): read by the dispatcher (bench/m2shim.m) in every process it puts on hakios-metal.
-# KEY=V        backboardd's
-# *:KEY=V      every hakios-metal process (backboardd too)
-# NAME:KEY=V   the process NAME (getprogname)
-# Keys HAKIOS_METAL_* and HM_* only. Applied in file order, the last one wins.
-# Only the switches that differ from the build's compiled default are set here; the commented lines are opt-ins.
+# /var/local/hmetal/env (GPU-36 cleaned): read by m2shim in every HakiosMetal process.
+# KEY=V        backboardd only
+# *:KEY=V      every HakiosMetal process (backboardd too)
+# NAME:KEY=V   process NAME (getprogname)
+# Proven global features are compiled defaults since GPU-36 (HM_CULL=2, HM_DEADFILL=2, HM_PLUG_FAST=1,
+# HM_DRAW_SKIP=all, HM_NOUC=1, HM_XR_REUSE=1, HM_BLEND_OPT=1, HM_PASS_FLUSH=lazy, HM_PASS_STATIC=1,
+# HM_PASS_MERGE=1, HM_FETCH_ORDER=1, HM_GMEM=auto, HM_MEMLESS=1, HM_UBWC_MEMLESS=1, HM_SCRATCH_FOLD=1,
+# HM_ZERO_UNBOUND=1, HM_CA_B3A8=1, HM_CB_PAD=2, HM_FS_WAVE64_NOTEX=1, HAKIOS_METAL_LISTING=0, HM_XR_CHECK=0).
 
-# backboardd: as on the phone since var12, HM_TRACE now off (1: on; the log rotates at 16 MB -> bbd-hm.log.1)
-HAKIOS_METAL_CA_PICK=exact
-HM_CB_PAD=2
-HM_UBWC_RT=0
-HM_TRACE=0
-HM_DENY=A2Xghfc
-HM_HANG_BLAME=1
-
-# CoreAnimation prefs the dispatcher sets in every hakios-metal process (0 = set false, as SweetMetal2 does; 1 = CA's own)
+# Global CoreAnimation prefs & telemetry
 *:HM_CA_DEEP_FB=0
 *:HM_CA_FB_COMPRESSION=0
 *:HM_CA_IOSURFACE_COMPRESSION=0
-
-# (hm-int3) the stage cache's check, for the first days on cache format 2: one stage or kernel in 20 read from the
-# cache, the memo or a seed compiled again in the background and compared (\"hm-cache: verify ok N of M\" / \"STALE\").
-# Back to 0 (the compiled default, off) once no STALE line has shown for a few days.
-*:HM_CACHE_VERIFY=20
-
-# (hm-int3) the pre-warm (compiled default 1 in every process that loads QuartzCore's library) in backboardd alone: since
-# hm-int2 every process is on hakios-metal, and N apps re-compiling the same manifests at once after a format change is
-# N times the work for one cache. The other processes find the stages backboardd made.
+*:HM_POOL_LOG=30
 *:HM_PREWARM=0
 HM_PREWARM=1
 
-# ---- opt-ins and switches at their compiled default (uncomment to change) ----
-# two-plane YCbCr ('420f'/'420v') surfaces: native = decoded on the GPU by ycbcr_decode (default); cpu = the processor copy
-#*:HM_YCBCR=cpu
-# an unseen configuration of a denied uber shader specialised on the queue, its draws left out meanwhile (default 0: waited for)
-#HM_SPEC_ASYNC=1
-# fold CA's constant scratch config struct (default 0). Part of the cache key: turning it on compiles every stage again
-#HM_SCRATCH_FOLD=1
-# the \"compile: pipeline ...\" wall/CPU lines (default: on with HM_PROF>=1)
-#HM_COMPILE_LOG=1
-# the pre-warm's start, seconds after QuartzCore's library is loaded (default 60)
-#HM_PREWARM_DELAY=60
-# ca-prof (default off; was on with HM_TRACE)
-#HM_CA_PROF_US=25000
-# the HANG trace: queued + running split, buffers that only queued skipped (default 1; 0: every slow buffer as before)
-#HM_HANG_EXEC=0
-# the cache key: format (default: HAKIOS_METAL_CACHE_FORMAT + the Mesa id) | build (the old key: empty after any core change)
-#HM_CACHE_KEY=build
-*:HM_POOL_LOG=30
-
-# (GPU-14) tolerate unbound optional non-vertex constant/device buffer slots (SceneKit Measure, CoreML mediaanalysisd)
-*:HM_ZERO_UNBOUND=1
-
-# j1115 (2026-11-15): ws-hm-ubwc2 compressed render targets, folder-backdrop clean, -0.3 ms/fr pages, -0.6 cc
-# 2026-11-26: OFF again. This later line overrode the HM_UBWC_RT=0 at the top, so UBWC render targets stayed on; Gemini
-# traced the Control Center slider striping / App Library search-bar artefacts / dock flicker to UBWC_RT=1 (+ CA compression).
-HM_UBWC_RT=0
-
-
-# k5-1115 App Library: CA b3a8 surfaces (MTLGPUFamilyApple3 answer)
-*:HM_CA_B3A8=1
-
-# k10-1116 profiling
-
-# 2026-12-04 (GPU-11): proven safe backboardd switches promoted globally (*:) so Maps, Safari, and all native Metal apps benefit.
-*:HM_CULL=2
-*:HM_DEADFILL=2
-*:HM_PLUG_FAST=1
-*:HM_DRAW_SKIP=all
-*:HM_NOUC=1
-*:HM_XR_REUSE=1
-# 2026-11-26 (hm-perf switch stack, Gemini Phase 2 continued; each checked on the phone, see claude/redfin-status-2026-11-25-hm-switch-stack.md).
-# HM_FETCH_ORDER=2 caused the App Library / Control Center diagonal blur split (no barrier after a non-fetching draw): 1 only.
-*:HM_CACHE_VERIFY=0
-*:HM_BLEND_OPT=1
+# backboardd: display scanout, defer, async specialization, scoped UBWC RTs, GPU-35 light barriers & cull
+HM_UBWC_DISPLAY=1
+HM_DEFER=1
+HM_GATE_FLAG=1
+backboardd:HM_SPEC_ASYNC=1
+backboardd:HM_UBWC_RT=1
+backboardd:HM_UBWC_MIN=500x500
+backboardd:HM_UBWC_ZERO=12288
 backboardd:HM_RT_CACHE=32
 backboardd:HM_RT_CACHE_IDLE_S=10
 backboardd:HM_RT_CACHE_SLACK=100
 backboardd:HM_POOL_KEEP_MB=16
-*:HM_XR_VERIFY=0
-*:HM_XR_GPU_VERIFY=0
-*:HM_YCBCR_VERIFY=0
-HM_DEFER=1
-*:HM_PASS_FLUSH=lazy
-*:HM_PASS_STATIC=1
-*:HM_PASS_MERGE=1
-*:HM_FETCH_ORDER=1
-*:HM_GMEM=auto
-HM_GATE_FLAG=1
-# 2026-12-01 (GPU-01) & 2026-12-04 (GPU-11): memoryless attachments kept in tiles and UBWC-compressed globally (*:).
-*:HM_MEMLESS=1
-*:HM_UBWC_MEMLESS=1
-*:HM_SCRATCH_FOLD=1
+backboardd:HM_FETCH_LIGHT=1
+backboardd:HM_FETCH_ORDER=3
+backboardd:HM_BARRIER_LIGHT=1
+backboardd:HM_CLEAR_DCE=2
+backboardd:HM_CULL=3
 
-# 2026-12-06 (GPU-16): Safari / WebKit.GPU on native HakiosMetal.
-# NEVER set HM_CA_B3A8=0 in Safari/WebKit (breaks alpha 'b3a8' tiles: plane 1 A8 stays 0x00 -> invisible UI/controls);
-# kernel sweetsurf10=1 also remaps Safari/WebKit 10-bit XR tile surfaces ('w30r','b3a8') to 1-plane 'BGRA'.
-*:HM_UBWC_RT=0
+# Safari / WebKit.GPU (never set HM_CA_B3A8=0 here)
 com.apple.WebKit.GPU:HM_RT_CACHE=24
 com.apple.WebKit.GPU:HM_RT_CACHE_SLACK=100
 com.apple.WebKit.GPU:HM_RT_CACHE_IDLE_S=10
 com.apple.WebKit.GPU:HM_POOL_KEEP_MB=8
 
-# ui90-xrenc + 2026-12-04 (GPU-11): Maps on native HakiosMetal (GMEM auto,128 + depth; RT_CACHE=64 fits the 42.2 MB MSAA + 14.1 MB depth targets to stop 1.5 GB/s pool thrash/OOM, IDLE_S=10 drops when backgrounded).
+# Maps (GMEM auto,128 + depth; 64 MB RT cache fits 42.2 MB MSAA + 14.1 MB depth)
 Maps:HM_GMEM=auto,128
 Maps:HM_GMEM_DEPTH=1
 Maps:HM_TEX_CACHE_ALL=1
@@ -1447,37 +1385,9 @@ Maps:HM_RT_CACHE_IDLE_S=10
 Maps:HM_POOL_KEEP_MB=8
 Maps:HM_BUF_CACHE=1
 
-HM_UBWC_DISPLAY=1
-
-# Fix CC slider striping + missing bottom + dock flicker: 0fc5f591 HM_TEX_CACHE omits width/height/rowBytes on fbTarget
-*:HM_TEX_CACHE=0
-
-# 2026-11-27 (Photos, p5-photos-gmemd128): its own full-screen 1125x2436 pass (depth/stencil, ~33 draws, 8.4 ms in
-# sysmem) into GMEM: pass GPU time 900 -> ~400 ms per 2 s, on-time frames 56% -> 74%, 4+-vsync frames 16 -> 0.
+# Photos (full-screen 1125x2436 depth/stencil pass into GMEM)
 MobileSlideShow:HM_GMEM=auto,128
 MobileSlideShow:HM_GMEM_DEPTH=1
-# 2026-11-27: the 64x1 xr groups (HM_XR_ROW, build default on) measured neutral (3.84 ms either way): kept at 8x8.
-*:HM_XR_ROW=0
-
-# 2026-12-11 (GPU-30): scoped UBWC for backboardd offscreen blur RTs (>=500x500: 1127x2438/1131x2442/568x1224/509x1099
-# -35% to -65% GPU time; <500x500 stays linear and the small multi-tap downsamples get slower on UBWC); ZERO=12288 zeroes
-# recycled pixels up to 1127x2438 (a 513x1103 target was first used by a scissored dontcare pass).
-backboardd:HM_UBWC_RT=1
-backboardd:HM_UBWC_MIN=500x500
-backboardd:HM_UBWC_ZERO=12288
-# 2026-12-13 (GPU-32 + GPU-34 Part C): HM_SPEC_ASYNC=1 probes memo/disk/seed cache synchronously (~1ms, 0 dropped frame-1 draws on warm cache)
-# and compiles true cold misses asynchronously on hakios.metal.specialise (0 >100ms encode freezes).
-backboardd:HM_SPEC_ASYNC=1
-# 2026-12-13 (GPU-35): A620 THREAD64 for short non-textured colour-only fragment stages (cures W5/W8 HLSQ->SP_FS
-# wave-retirement serialization bubble: 2.15->0.80ms, open2 gpu>vs 84.0->0.0%, gpu p50/p95 13.3/18.4->8.8/10.0ms);
-# Turnip-style light sysmem fbRead & inter-pass barriers, lazy disjoint-rect UBWC fetch ordering, color0 LoadAction::kClear
-# DCE under opaque full-target covers, and HM_CULL=3.
-*:HM_FS_WAVE64_NOTEX=1
-backboardd:HM_FETCH_LIGHT=1
-backboardd:HM_FETCH_ORDER=3
-backboardd:HM_BARRIER_LIGHT=1
-backboardd:HM_CLEAR_DCE=2
-backboardd:HM_CULL=3
 """
 mode = "755"
 

@@ -66,6 +66,8 @@
 #include "fixtures/a620/tri_flat_vs_air.hpp"
 #include "hakios-metal/a6xx.hpp"
 #include "test.hpp"
+#include <cstdlib>
+namespace { struct EnableListingsForTest { EnableListingsForTest() { setenv("HAKIOS_METAL_LISTING", "1", 0); } } gEnableListingsForTest; }
 
 // (redfin) the compiler fixtures of the chip the suite runs as: ir3 compiles otherwise for the A620 (tests/fixtures/a620/,
 // phone/hmetal/mesa/gen-fixtures.sh) than for the A635 (tests/fixtures/, hakios' own)
@@ -1736,6 +1738,7 @@ TEST(a_cached_stage_that_does_not_hold_together_is_compiled_again) {
     setenv("HAKIOS_METAL_CACHE", base, 1);
     unsetenv("HAKIOS_METAL_CACHE_SEED");
     setenv("HM_STAGE_MEMO", "0", 1);
+    setenv("HM_CACHE_WRITE_ASYNC", "0", 1);
     std::string why;
     auto first = compileStage(bc.data(), bc.size(), &why);
     CHECK(first != nullptr);
@@ -1781,6 +1784,7 @@ TEST(a_cached_stage_that_does_not_hold_together_is_compiled_again) {
             CHECK(open != nullptr && open->name == first->name);
         }
     }
+    unsetenv("HM_CACHE_WRITE_ASYNC");
     unsetenv("HM_STAGE_MEMO");
     unsetenv("HAKIOS_METAL_CACHE");
     if (DIR* dir = opendir(base)) {
