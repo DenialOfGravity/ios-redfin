@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| State | doing |
+| State | done |
 | Owner | GPU-38/rorya |
 | Branch | `task/GPU-38` (worktree `~/wt/GPU-38`) |
 | Priority | tier 1 of 4 |
@@ -24,3 +24,4 @@ Factorise the monolithic GPU codebase (`plugin.py`, `render.cpp`, `compiler.cpp`
 ## Result log
 - 2026-12-14 00:31 GPU-38/rorya [rtr-0067 (DEB53EE5)]: starting GPU-38 (HakiosMetalCA.orig.m commit + plugin.py modularisation + deep dead-code pruning + monolith splits + v1 SweetMetal retirement); read learnings: gpu, hmetal, gmem, metal, cull, fpsbench, iosurface.
 - 2026-12-14 01:10 GPU-38/rorya [rtr-0067 (DEB53EE5)]: Built GPU-38 userspace (hmetal-mesa 44fe8e60, 442+18+228 tests ok, -Wall -Werror plugin) and XNU kernel (a2e5cb01, retired sweetmtl=1 + A6_GPU_ID + split sweet_gpu.c); booting RAM train
+- 2026-12-14 01:22 GPU-38/rorya [rtr-0068 (D6BCD92C)]: merged: task/GPU-38 (dcfa898c) into main (f4ea6567), not pushed. Verified rtr-0068 (11+ min smoke, 0 GPU faults), 442/442 Mesa + 18/18 transport + 228/228 e2e, mosaic 16/16 + 8/8 UBWC exact, HM_UBWC_DISPLAY=0 Home/CC shots clean, fpsbench parity (pages 84.4%, settings 98.5% 1 hitch 0 stalls, cc 84.8%).
