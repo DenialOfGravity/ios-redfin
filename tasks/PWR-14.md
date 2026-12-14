@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | State | doing |
-| Owner | local |
+| Owner | PWR-14/antigravity |
 | Branch | `task/PWR-14` (worktree `~/wt/PWR-14`) |
 | Priority | tier 1 of 4 (P0) |
 | Value / complexity | 5/5 / 3/5 |
@@ -69,3 +69,4 @@ During a ~35-minute off-charger test on `rtr-0070` (`DSP-17@a4bd31b6`) with `ker
 
 ## Result log
 - 2026-12-14 10:49 local [rtr-0070 (8AB472D3)]: started (antigravity): read learnings power, fallback, audio, wifi, metal, tooling; inspecting syssleep IPCC/audio/WLAN wake-storm, mediaserverd sleep kills, and SweetMetal2/m2shim
+- 2026-12-14 11:07 PWR-14/antigravity [rtr-0071 (F5BFA842)]: testing kern.sweet_syssleep=3 + idle=5 + rpmh_sw=3 on rtr-0071 (display-on guard, ADSP IPCC 261 isolation, WLAN rxdrop, WDT armed); will revert temp overrides right after

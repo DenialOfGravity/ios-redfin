@@ -7,7 +7,7 @@ The task file is the truth. Live view with activity and STALE flags: `pa tasks` 
 
 | Task | Title | Owner | Priority | Value / complexity | Phone | Owner needed | Depends on |
 |---|---|---|---|---|---|---|---|
-| [PWR-14](PWR-14.md) | Fix syssleep wake-storm, mediaserverd sleep kills, and SweetMetal2 fallback crash-loop | local | tier 1 of 4 | 5/5 / 3/5 | heavy (kernel + userland build, syssleep + camera/audio/haptics tests, 10-min smoke) | no | nothing |
+| [PWR-14](PWR-14.md) | Fix syssleep wake-storm, mediaserverd sleep kills, and SweetMetal2 fallback crash-loop | PWR-14/antigravity | tier 1 of 4 | 5/5 / 3/5 | heavy (kernel + userland build, syssleep + camera/audio/haptics tests, 10-min smoke) | no | nothing |
 | [SYS-07](SYS-07.md) | Research & design: Hardware-backed AppleKeyStore (SEP replacement) via QSEE / Titan M | SYS-07/gemini | tier 4 of 4 | 3/5 (real hardware-sealed Keychain / Data Protection keys instead of stub keystore) / 5/5 | none for Phase 1 (research & security design); heavy for Phase 2 (QSEE/Titan M integration + boot/lock tests) | yes (sign-off on any key-wrapping / data-protection migration before touching persisted keychain data) | KMV-02 (kernel QSEECOM path makes QSEE Keymaster/Gatekeeper access much cleaner; helpful, not required for Phase 1) |
 
 ## blocked (1)
