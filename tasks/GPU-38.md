@@ -23,3 +23,4 @@ Factorise the monolithic GPU codebase (`plugin.py`, `render.cpp`, `compiler.cpp`
 
 ## Result log
 - 2026-12-14 00:31 GPU-38/rorya [rtr-0067 (DEB53EE5)]: starting GPU-38 (HakiosMetalCA.orig.m commit + plugin.py modularisation + deep dead-code pruning + monolith splits + v1 SweetMetal retirement); read learnings: gpu, hmetal, gmem, metal, cull, fpsbench, iosurface.
+- 2026-12-14 01:10 GPU-38/rorya [rtr-0067 (DEB53EE5)]: Built GPU-38 userspace (hmetal-mesa 44fe8e60, 442+18+228 tests ok, -Wall -Werror plugin) and XNU kernel (a2e5cb01, retired sweetmtl=1 + A6_GPU_ID + split sweet_gpu.c); booting RAM train
