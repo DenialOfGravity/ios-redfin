@@ -304,7 +304,7 @@ _Static_assert(sizeof(struct apple80211_sta_authorize) == 0x14, "sta_authorize l
 _Static_assert(sizeof(struct apple80211_sta_kick) == 0x10, "sta_kick layout");
 
 enum { EVENT_POWER_CHANGED = 1, EVENT_SSID_CHANGED = 2, EVENT_BSSID_CHANGED = 3, EVENT_LINK_CHANGED = 4, EVENT_ASSOC_DONE = 9,
-       EVENT_SCAN_DONE = 10, EVENT_STA_ARRIVE = 12, EVENT_STA_LEAVE = 13, EVENT_RSSI_CHANGED = 39 };
+       EVENT_SCAN_DONE = 10, EVENT_STA_ARRIVE = 12, EVENT_STA_LEAVE = 13, EVENT_RSSI_CHANGED = 39, EVENT_RESET_INTERFACE = 49 };
 
 static const char interface_name[16] = "en0";   /* (bsd/dev/redwood_net.c makes one interface, and that is its name) */
 
@@ -1327,6 +1327,8 @@ ap_set(const struct apple80211req *request, char *said, size_t said_size)
 			int err = sweet_wlan_ap_stop();
 			struct apple80211_link_changed link = { .down = 1, .involuntary = 0, .reason = 0 };
 			redwood_ap_net_link_state(false);
+			/* Notify hostapd to terminate cleanly so next start re-reads hostapd.conf and installs GTK */
+			redwood_apple80211_ap_event(EVENT_RESET_INTERFACE, NULL, 0);
 			redwood_apple80211_ap_event(EVENT_LINK_CHANGED, &link, sizeof(link));
 			return err;
 		}
