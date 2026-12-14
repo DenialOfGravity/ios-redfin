@@ -1,8 +1,10 @@
 // Textures and samplers as objects: the layout rule (fdl6_layout's pitch and size for a linear 2D image), the row
 // conversion between the caller's stride and the GPU's, the two descriptors against literals, the sampler words
 // against literals, and every refusal by its sentence. Nothing here reaches a dispatch; compute_test does that.
+#include <atomic>
 #include <cmath>
 #include <cstring>
+#include <thread>
 #include <vector>
 
 #include "hakios-metal/fake_gpu.hpp"
@@ -1491,4 +1493,35 @@ TEST(gpu26_native_500_and_p010_surface_wrap) {
     Texture::setYcbcrTpModeForTesting(1);
     CHECK_EQ(Texture::ycbcrTpMode(), 1);
     Texture::setYcbcrTpModeForTesting(-1);
+}
+
+TEST(purge_decoded_copies_never_self_deadlocks_on_concurrent_texture_drop) {
+    // GPU-40 regression: Texture::purgeDecodedCopies() used to drop temporary
+    // shared_ptr<Texture>s from gTextures.lock() while still holding gIdLock; if
+    // another thread dropped the last strong ref simultaneously, ~Texture()'s
+    // custom deleter re-entered non-recursive gIdLock on the same thread.
+    std::atomic<bool> done{false};
+    std::thread churn1([&]() {
+        Rig r;
+        for (int i = 0; i < 1200; i++) {
+            auto t = make(r, PixelFormat::kBGRA8Unorm, 16, 16);
+            CHECK(t != nullptr);
+        }
+    });
+    std::thread churn2([&]() {
+        Rig r;
+        for (int i = 0; i < 1200; i++) {
+            auto t = make(r, PixelFormat::kBGRA8Unorm, 16, 16);
+            CHECK(t != nullptr);
+        }
+        done.store(true, std::memory_order_release);
+    });
+    int sweeps = 0;
+    while (!done.load(std::memory_order_acquire) || sweeps < 200) {
+        (void)Texture::purgeDecodedCopies(1, nullptr);
+        sweeps++;
+    }
+    churn1.join();
+    churn2.join();
+    CHECK(sweeps >= 200);
 }
