@@ -2,8 +2,8 @@
 
 | | |
 |---|---|
-| State | todo |
-| Owner | unassigned |
+| State | doing |
+| Owner | NET-07/gemini |
 | Branch | `task/NET-07` (worktree `~/wt/NET-07`) |
 | Priority | tier 3 of 4 |
 | Value / complexity | 3/5 (Bluetooth keyboards, mice and game controllers usable in iOS) / 3/5 |
@@ -51,4 +51,4 @@ A Bluetooth keyboard types in Notes and a controller is seen by GameController.f
 It turns out to need a change to bluetoothd, backboardd or any other Apple binary.
 
 ## Result log
-
+- 2026-12-14 15:45 NET-07/gemini [rkmv09c (7A281597)]: Learnings read: tooling L1-L9 (no HID topic yet). Verified iOS 16.7 IOKit IOHIDUserDevice ABI from DSC (IOHIDResource service, selectors 0/1/2/3/5, IOConnectGetService, 24B IOSharedDataQueue header, _GCControllerManagerServer HIDEventSystemClient matching). Implementing IOHIDResource/IOHIDResourceUserClient/IOHIDUserDevice + HID descriptor parser in xnu/src/iokit/Kernel/arm/hid/.
