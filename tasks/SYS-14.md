@@ -2,8 +2,8 @@
 
 | | |
 |---|---|
-| State | todo |
-| Owner | unassigned |
+| State | doing |
+| Owner | SYS-14/antigravity |
 | Branch | `task/SYS-14` (worktree `~/wt/SYS-14`) |
 | Priority | tier 2 of 4 (P1) |
 | Value / complexity | 4/5 / 2/5 |
@@ -54,3 +54,4 @@ Two user-facing networking and authentication failures were confirmed in the 202
 - Fixing `SafariViewService` trust requires modifying Apple system binaries rather than an existing hook/configuration/entitlement path.
 
 ## Result log
+- 2026-12-14 11:46 SYS-14/antigravity [rtr-0071 (F5BFA842)]: started (antigravity): read learnings wifi, tooling, apps, launchd; diagnosing SafariViewService OAuth rejection (FBSOpenApplicationErrorDomain code 3) and QUIC/IPv6 30.5 s stalls
