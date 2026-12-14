@@ -485,7 +485,7 @@ SweetAcceleratorUserClient::free(void)
 	 * memory under the GPU would fault, or hand the VAs and pages to someone else while the GPU still
 	 * writes them: wait for its last fence first.
 	 */
-	if (fLastFence != 0 && (fV2 ? sweet_gpu_wait_fence_ns(fLastFence, 2000000000ULL) : sweet_gpu_wait_fence(fLastFence, 2000))) {
+	if (fLastFence != 0 && sweet_gpu_wait_fence_ns(fLastFence, 2000000000ULL)) {
 		IOLog("SWEET MTL: client freed with fence %u still pending\n", fLastFence);
 	}
 	sweet_surface_gpu_kick();       /* 1258: its jobs have landed (or were reset): their surface holds go now */
@@ -554,8 +554,7 @@ SweetAcceleratorUserClient::externalMethod(uint32_t selector, IOExternalMethodAr
 	SWEET_TRACE_END(SWT_ACCEL_SEL, m, r, fLastFence, 0);
 	/* 0928: every refused v2 call, the first 40 of each client (Turnip loses its device over most of them) */
 	if (r != kIOReturnSuccess && fV2Errors++ < 40) {
-		IOLog("SWEET MTL: v2 %s: method %u refused: 0x%x (#%u)
-", fName,
+		IOLog("SWEET MTL: v2 %s: method %u refused: 0x%x (#%u)\n", fName,
 		    isz >= 8 && w[0] == SWEET_V2_TUNNEL ? w[1] : selector, r, fV2Errors);
 	}
 	if (o != NULL) {
