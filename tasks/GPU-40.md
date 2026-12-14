@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| State | todo |
+| State | done |
 | Owner | |
 | Branch | `task/GPU-40` (worktree `~/wt/GPU-40`) |
 | Priority | tier 1 of 4 |
@@ -23,3 +23,4 @@ Fix the pre-existing `GPU-16` (`1358d841`) self-deadlock in `Texture::purgeDecod
 
 ## Result log
 - 2026-12-14 02:15 GPU-40/rorya [rtr-0069 (7C0977B9)]: starting
+- 2026-12-14 02:23 GPU-40/rorya [rtr-0069 (7C0977B9)]: merged: task/GPU-40 (9539bf68) into main (72f6214f), not pushed. Fixed pre-existing GPU-16 (1358d841) re-entrant gIdLock self-deadlock in Texture::purgeDecodedCopies() (defer non-matching shared_ptr<Texture> drops until after gIdLock unlocks), hardened Texture::adopt()/xrTarget()/xrLive() lock scopes, added multithreaded stress regression test. Verified: hmetal-mesa 7188cec479 (444/444 Mesa a620 + 18/18 transport + 222/222 e2e), installed on verified rtr-0069, backboardd restarted + awake with frames moving, hmbench sanity pass, 0 GPU faults/crashes.
