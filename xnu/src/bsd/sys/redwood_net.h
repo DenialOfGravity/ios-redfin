@@ -22,6 +22,7 @@
 #define _SYS_REDWOOD_NET_H_
 
 #ifdef KERNEL
+#include <stdbool.h>
 #include <sys/kpi_mbuf.h>
 
 #define REDWOOD_NET_FRAME_MAX   1514
@@ -57,7 +58,56 @@ void redwood_net_link_state(bool up);
 void redwood_net_init(void);            /* the links there are: each looks for its hardware (or its boot-arg) */
 /* an Apple80211 request (SIOCGA80211, SIOCSA80211) for the interface of a radio: redwood_apple80211.c */
 errno_t redwood_apple80211_ioctl(u_long command, void *data);
+errno_t redwood_apple80211_ap_ioctl(u_long command, void *data);
+void    redwood_apple80211_ap_event(uint32_t code, const void *data, uint32_t length);
 void redwood_virtio_net_init(void);     /* boot-arg virtio_net=1: QEMU's virtio network device */
+
+/* TEL-08: Personal Hotspot SoftAP virtual interface (ap1) and sweet_wlan AP backend */
+struct sweet_ap_start_cfg {
+	uint8_t  ssid[32];
+	uint8_t  ssid_len;
+	uint8_t  hidden;
+	uint16_t channel;
+	uint16_t freq;
+	uint16_t auth_lower;
+	uint16_t auth_upper;
+	uint16_t ie_len;
+	uint8_t  ie[512];
+};
+
+struct sweet_ap_state {
+	bool     created;
+	bool     running;
+	uint8_t  mac[6];
+	uint8_t  ssid[32];
+	uint8_t  ssid_len;
+	uint8_t  hidden;
+	uint16_t channel;
+	uint16_t freq;
+	uint16_t auth_lower;
+	uint16_t auth_upper;
+	uint32_t sta_count;
+};
+
+int  redwood_ap_net_create(const char *ifname, const uint8_t mac[6]);
+void redwood_ap_net_delete(void);
+void redwood_ap_net_link_state(bool up);
+void redwood_ap_net_input(const uint8_t *frame, size_t length);
+
+bool sweet_wlan_ap_enabled(void);
+int  sweet_wlan_ap_create(const char *ifname, uint8_t mac_inout[6]);
+int  sweet_wlan_ap_delete(void);
+int  sweet_wlan_ap_start(const struct sweet_ap_start_cfg *cfg);
+int  sweet_wlan_ap_stop(void);
+int  sweet_wlan_ap_set_ies(const uint8_t *ies, uint16_t len);
+int  sweet_wlan_ap_install_key(const uint8_t peer_mac[6], bool group, uint16_t key_idx, uint32_t cipher,
+    const uint8_t *key, uint32_t key_len);
+int  sweet_wlan_ap_sta_authorize(const uint8_t mac[6], bool authorize);
+int  sweet_wlan_ap_sta_kick(const uint8_t mac[6], uint16_t reason, bool deauth);
+int  sweet_wlan_ap_get_sta_ie(const uint8_t mac[6], uint8_t *out, uint32_t *len_inout);
+uint32_t sweet_wlan_ap_get_stations(uint8_t (*macs)[6], uint32_t max_count);
+void sweet_wlan_ap_get_state(struct sweet_ap_state *out);
+bool sweet_wlan_ap_tx_ether(const uint8_t *frame, size_t length);
 #endif /* KERNEL */
 
 #endif /* _SYS_REDWOOD_NET_H_ */

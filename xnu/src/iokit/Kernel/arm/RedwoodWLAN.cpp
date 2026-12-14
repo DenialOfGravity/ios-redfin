@@ -31,6 +31,8 @@
 #include <libkern/c++/OSNumber.h>
 
 extern "C" void RedwoodWLANStart(const char * interface, const uint8_t * address);
+extern "C" void RedwoodWLANStartVirtual(const char * interface, const uint8_t * address, const char * role);
+extern "C" void RedwoodWLANStopVirtual(void);
 
 class IO80211Controller : public IOService
 {
@@ -87,6 +89,9 @@ publish(IOService * service, IOService * provider, const char * name)
 	return service;
 }
 
+static IO80211Controller * g_controller = NULL;
+static RedwoodWLAN * g_virtual_ap = NULL;
+
 /* Once, when the interface of a radio exists. */
 void
 RedwoodWLANStart(const char * interface, const uint8_t * address)
@@ -113,6 +118,7 @@ RedwoodWLANStart(const char * interface, const uint8_t * address)
 		IOLog("RedwoodWLAN: the controller did not start\n");
 		return;
 	}
+	g_controller = controller; /* keep retained reference for virtual interfaces */
 
 	wlan->setProperty("IOInterfaceName", interface);
 	wlan->setProperty("BSD Name", interface);
@@ -133,5 +139,60 @@ RedwoodWLANStart(const char * interface, const uint8_t * address)
 	} else {
 		wlan->release();
 	}
-	controller->release();
+}
+
+/* TEL-08: publish virtual SoftAP interface (ap1) under IO80211Controller. */
+void
+RedwoodWLANStartVirtual(const char * interface, const uint8_t * address, const char * role)
+{
+	if (g_controller == NULL) {
+		IOLog("RedwoodWLAN: cannot create virtual %s without controller\n", interface);
+		return;
+	}
+	if (g_virtual_ap != NULL) {
+		return;
+	}
+	RedwoodWLAN * vap = OSTypeAlloc(RedwoodWLAN);
+	OSData * mac;
+	OSNumber * number;
+
+	if (vap == NULL || !vap->init()) {
+		OSSafeReleaseNULL(vap);
+		IOLog("RedwoodWLAN: cannot alloc virtual %s\n", interface);
+		return;
+	}
+	vap->setProperty("IOInterfaceName", interface);
+	vap->setProperty("BSD Name", interface);
+	vap->setProperty("IOInterfaceNamePrefix", "ap");
+	if ((number = OSNumber::withNumber(6ULL, 32)) != NULL) {        /* IFT_ETHER */
+		vap->setProperty("IOInterfaceType", number);
+		number->release();
+	}
+	if ((number = OSNumber::withNumber(1ULL, 32)) != NULL) {
+		vap->setProperty("IOInterfaceUnit", number);
+		number->release();
+	}
+	if ((mac = OSData::withBytes(address, 6)) != NULL) {
+		vap->setProperty("IOMACAddress", mac);
+		mac->release();
+	}
+	vap->setProperty("IOBuiltin", true);
+	vap->setProperty("IO80211InterfaceRole", "AP");
+	vap->setProperty("IO80211VirtualInterfaceRole", role != NULL ? role : "SoftAP");
+	if (publish(vap, g_controller, "RedwoodWLANAP") == NULL) {
+		IOLog("RedwoodWLAN: virtual %s did not start\n", interface);
+	} else {
+		g_virtual_ap = vap; /* keep retained reference until StopVirtual */
+		IOLog("RedwoodWLAN: published virtual %s (role=%s)\n", interface, role != NULL ? role : "SoftAP");
+	}
+}
+
+void
+RedwoodWLANStopVirtual(void)
+{
+	if (g_virtual_ap != NULL) {
+		g_virtual_ap->terminate(kIOServiceSynchronous);
+		g_virtual_ap->release();
+		g_virtual_ap = NULL;
+	}
 }
