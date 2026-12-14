@@ -577,9 +577,12 @@ std::unordered_map<uint64_t, Sampler> gSamplers;
 }  // namespace
 
 std::shared_ptr<Texture> Texture::adopt(Texture* t) {
-    std::lock_guard<std::mutex> g(gIdLock);
-    t->id_ = gNextId++;
-    const uint64_t id = t->id_;
+    uint64_t id = 0;
+    {
+        std::lock_guard<std::mutex> g(gIdLock);
+        id = gNextId++;
+    }
+    t->id_ = id;
     std::shared_ptr<Texture> s(t, [id](Texture* x) {
         {
             std::lock_guard<std::mutex> g2(gIdLock);
@@ -593,7 +596,10 @@ std::shared_ptr<Texture> Texture::adopt(Texture* t) {
         }
         delete x;
     });
-    gTextures[id] = s;
+    {
+        std::lock_guard<std::mutex> g(gIdLock);
+        gTextures[id] = s;
+    }
     return s;
 }
 

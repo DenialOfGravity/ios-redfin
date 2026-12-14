@@ -549,6 +549,7 @@ std::shared_ptr<Texture::XrTarget> Texture::xrTarget(Gpu& gpu, bool load, std::s
     std::shared_ptr<XrTarget> t;
     uint32_t cw = 0, ch = 0;
     xrCompanionSize(&cw, &ch);
+    std::shared_ptr<XrTarget> stale;  // (GPU-40) drop outside gXrLock so ~Texture never runs under gXrLock
     {
         std::lock_guard<std::mutex> g(gXrLock);
         t = xrTarget_;
@@ -556,7 +557,7 @@ std::shared_ptr<Texture::XrTarget> Texture::xrTarget(Gpu& gpu, bool load, std::s
             auto it = gXrBySurface.find(surface_);
             if (it != gXrBySurface.end()) {
                 t = it->second.lock();
-                if (t != nullptr && (t->tex->width() != cw || t->tex->height() != ch)) t = nullptr;
+                if (t != nullptr && (t->tex->width() != cw || t->tex->height() != ch)) stale = std::move(t);
             }
         }
         if (t == nullptr) {
@@ -594,6 +595,7 @@ std::shared_ptr<Texture::XrTarget> Texture::xrTarget(Gpu& gpu, bool load, std::s
 std::shared_ptr<Texture::XrTarget> Texture::xrLive() const {
     if (info_->xr == 0) return nullptr;
     std::shared_ptr<XrTarget> t;
+    std::shared_ptr<XrTarget> stale;
     {
         std::lock_guard<std::mutex> g(gXrLock);
         t = xrTarget_;
@@ -602,7 +604,7 @@ std::shared_ptr<Texture::XrTarget> Texture::xrLive() const {
             if (it != gXrBySurface.end()) t = it->second.lock();
             uint32_t cw = 0, ch = 0;
             xrCompanionSize(&cw, &ch);
-            if (t != nullptr && (t->tex->width() != cw || t->tex->height() != ch)) t = nullptr;
+            if (t != nullptr && (t->tex->width() != cw || t->tex->height() != ch)) stale = std::move(t);
         }
     }
     return t != nullptr && t->live() ? t : nullptr;
@@ -907,6 +909,7 @@ uint64_t Texture::dropIdleDecodedCopies(bool forceAll) const {
 
 uint64_t Texture::purgeDecodedCopies(uint64_t budgetBytes, const Texture* keep) {
     std::vector<std::shared_ptr<Texture>> live;
+    std::vector<std::shared_ptr<Texture>> dropped;  // (GPU-40) release after gIdLock unlocks: ~Texture deleter locks gIdLock
     {
         std::lock_guard<std::mutex> g(gIdLock);
         live.reserve(gTextures.size());
@@ -914,10 +917,13 @@ uint64_t Texture::purgeDecodedCopies(uint64_t budgetBytes, const Texture* keep) 
             if (auto t = kv.second.lock()) {
                 if (t.get() != keep && (t->yc_.matrix != 0 || t->info_->xr != 0)) {
                     live.push_back(std::move(t));
+                } else {
+                    dropped.push_back(std::move(t));
                 }
             }
         }
     }
+    dropped.clear();
     if (budgetBytes == 0) {
         uint64_t freed = purgeYcCopyPool(0);
         for (const auto& t : live) freed += t->dropIdleDecodedCopies(true);
