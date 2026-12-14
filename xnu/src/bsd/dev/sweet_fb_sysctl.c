@@ -450,14 +450,11 @@ SYSCTL_INT(_kern, OID_AUTO, sweet_ubwc_mdss2, CTLFLAG_RW | CTLFLAG_LOCKED, &swee
     "SWEET MDP: 0x1XY = MDSS UBWC_CTRL_2 Y, PREDICTION_MODE X at the next UBWC switch (1120, 0 never)");
 
 int sweet_scangate_flag = 1;
-static volatile int scangate_flag_pid = -1;
 SYSCTL_INT(_kern, OID_AUTO, sweet_scangate_flag, CTLFLAG_RW | CTLFLAG_LOCKED, &sweet_scangate_flag, 0,
     "SWEET SCANOUT: gate only display-writing submits of processes that flag them (1104, default 1)");
 
 /* 1325: present-path GPU ring gate (0 off, 1..3 max display submits in flight when !sweet_scan_geom_active()) */
 static int sweet_present_gate = 1;
-static uint32_t present_disp_fences[4];
-static uint32_t present_disp_idx;
 SYSCTL_INT(_kern, OID_AUTO, sweet_present_gate, CTLFLAG_RW | CTLFLAG_LOCKED, &sweet_present_gate, 0,
     "SWEET GPU: max backboardd display submits in flight on 2D present path (1325, default 1)");
 

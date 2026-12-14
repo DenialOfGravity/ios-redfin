@@ -2,7 +2,7 @@
 # through a tiny IOKit/IOSurface shim (shim/). No iOS SDK needed.
 #
 #   make test      transport_test (the transport's own cases), as the A635 and as the A620
-#   make e2e       upstream's command, compute and render suites with every Gpu on the transport -> fake service ->
+#   make e2e       upstream's command, compute and render_encode render suites with every Gpu on the transport -> fake service ->
 #                  upstream's FakeGpu packet interpreter (HMETAL_TEST_TRANSPORT), as both chips
 #   make all       both
 CXX      ?= c++
@@ -12,8 +12,8 @@ CXXFLAGS ?= -O1 -g
 override CXXFLAGS += -std=c++17 -Wall -Wextra -Werror -pthread -I$(HERE)/shim -I$(HERE)/.. -I$(HERE) -I$(UP)/include -I$(UP)/tests -I$(abspath ../../../turnip)
 CHIP     ?= a635 a620
 OUT       = out
-CORE      = $(addprefix $(UP)/,src/pm4.cpp src/gpu.cpp src/command.cpp src/compute.cpp src/texture.cpp src/render.cpp \
-	src/link.cpp src/compiler.cpp src/metallib.cpp src/c_api.cpp src/fake_gpu.cpp)
+CORE      = $(addprefix $(UP)/,src/pm4.cpp src/gpu.cpp src/command.cpp src/compute.cpp src/texture.cpp texture_codecs.cpp src/render_encode.cpp render.cpp \
+	src/link.cpp src/compiler_cache.cpp compiler.cpp src/metallib.cpp src/c_api_resources.cpp c_api.cpp src/fake_gpu.cpp)
 OURS      = ../native_adreno_transport.cpp fake_native_adreno.cpp
 DEPS      = $(wildcard ../*.hpp ../*.cpp *.hpp *.cpp shim/*/*.h $(UP)/include/hakios-metal/*.hpp $(UP)/src/*.cpp $(UP)/tests/*.cpp $(UP)/tests/*.hpp)
 

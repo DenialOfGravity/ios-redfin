@@ -3467,6 +3467,10 @@ bool sweet_scan_geom_active(void);             /* 1325: SweetFramebuffer.cpp: tr
  * for (p scanout gate 2); and each process's last fence (the swapper's frame is done at its own last submit, not at
  * the latest of anyone's: r39's fence waits included other clients' work queued after it).
  */
+static volatile int scangate_flag_pid = -1;
+static uint32_t present_disp_fences[4];
+static uint32_t present_disp_idx;
+
 void sweet_gpu_scan_word(uint32_t v);
 void
 sweet_gpu_scan_word(uint32_t v)
