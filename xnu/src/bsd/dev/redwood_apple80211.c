@@ -1147,6 +1147,7 @@ ap_get(struct apple80211req *request)
 	case 254:
 	case 207:
 	case 51:
+	case 106:
 		return get(request);
 	case 15:                                /* OP_MODE: APPLE80211_M_HOSTAP = 8 */
 		request->req_val = 8;
@@ -1301,6 +1302,7 @@ ap_set(const struct apple80211req *request, char *said, size_t said_size)
 	case 51:                                /* COUNTRY_CODE */
 	case 77:                                /* 0x4d: RSN_CONF (hostapd) */
 		return 0;
+	case 24:                                /* IBSS_MODE / AP_MODE (WiFiVirtualInterface on ap1) */
 	case 25: {                              /* HOST_AP_MODE: val=1 start, val=2/0 stop */
 		if (request->req_val == 2 || request->req_val == 0 || request->req_len == 0) {
 			snprintf(said, said_size, " (stop SoftAP)");

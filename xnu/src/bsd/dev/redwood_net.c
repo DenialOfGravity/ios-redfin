@@ -367,6 +367,10 @@ redwood_net_attach(const struct redwood_net_link *link)
 		/* (a radio's address is the phone's own: not for the log; and iOS's Wi-Fi side finds the interface by a service) */
 		printf("net: en0 attached on %s (a radio), link %s\n", link->name, net_link_up ? "up" : "down");
 		RedwoodWLANStart("en0", address);
+		if (sweet_wlan_ap_enabled()) {
+			uint8_t ap_zero[6] = { 0 };
+			(void)sweet_wlan_ap_create("ap1", ap_zero);
+		}
 	} else {
 		printf("net: en0 attached on %s, address %02x:%02x:%02x:%02x:%02x:%02x, link %s\n", link->name, address[0],
 		    address[1], address[2], address[3], address[4], address[5], net_link_up ? "up" : "down");

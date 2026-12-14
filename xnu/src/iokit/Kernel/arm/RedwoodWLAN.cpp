@@ -59,6 +59,23 @@ public:
 
 OSDefineMetaClassAndStructors(RedwoodWLAN, IONetworkInterface);
 
+class IO80211VirtualInterface : public IOService
+{
+	OSDeclareDefaultStructors(IO80211VirtualInterface);
+
+public:
+	virtual IOReturn newUserClient(task_t owningTask, void * securityID, UInt32 type, OSDictionary * properties,
+	    IOUserClient ** handler) APPLE_KEXT_OVERRIDE;
+};
+
+OSDefineMetaClassAndStructors(IO80211VirtualInterface, IOService);
+
+IOReturn
+IO80211VirtualInterface::newUserClient(task_t owningTask, void * securityID, UInt32 type, OSDictionary * properties, IOUserClient ** handler)
+{
+	return kIOReturnUnsupported;
+}
+
 /* There is none (see the top); that somebody asked shows that the service was found. */
 IOReturn
 RedwoodWLAN::newUserClient(task_t owningTask, void * securityID, UInt32 type, OSDictionary * properties, IOUserClient ** handler)
@@ -90,7 +107,7 @@ publish(IOService * service, IOService * provider, const char * name)
 }
 
 static IO80211Controller * g_controller = NULL;
-static RedwoodWLAN * g_virtual_ap = NULL;
+static IO80211VirtualInterface * g_virtual_ap = NULL;
 
 /* Once, when the interface of a radio exists. */
 void
@@ -152,7 +169,7 @@ RedwoodWLANStartVirtual(const char * interface, const uint8_t * address, const c
 	if (g_virtual_ap != NULL) {
 		return;
 	}
-	RedwoodWLAN * vap = OSTypeAlloc(RedwoodWLAN);
+	IO80211VirtualInterface * vap = OSTypeAlloc(IO80211VirtualInterface);
 	OSData * mac;
 	OSNumber * number;
 
