@@ -2,8 +2,8 @@
 
 | | |
 |---|---|
-| State | todo |
-| Owner | unassigned |
+| State | doing |
+| Owner | local |
 | Branch | `task/GPU-41` (worktree `~/wt/GPU-41`) |
 | Priority | tier 3 of 4 (P2) |
 | Value / complexity | 3/5 / 2/5 |
@@ -58,3 +58,4 @@ Three GPU/Metal userspace issues were confirmed in the 2026-12-14 triage logs (`
 - Fixing `HM_CA_DEEP_FB` / deep pixel formats regresses `backboardd` or UBWC scanout stability.
 
 ## Result log
+- 2026-12-14 12:18 local [rtr-0071 (F5BFA842)]: Started GPU-41 on task/GPU-41 (~/wt/GPU-41). Read learnings: gpu (L1-L38, incl. L1 Maps RT cache, L5 GPU-08 XR10/Apple4+, L6 Maps lazy memoryless), hmetal (L13-L15), metal (L1-L5), tooling (L16-L18). Investigating Notes PencilKit CAMetalLayer setPixelFormat SIGABRT, Maps/MapKit GPU pool exhaustion, and Google Maps vector tiles.
