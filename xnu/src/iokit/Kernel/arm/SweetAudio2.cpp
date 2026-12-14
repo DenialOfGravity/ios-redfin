@@ -1049,6 +1049,7 @@ IOAudio2Device::setControlValue(uint32_t ctrlID, uint32_t val, uint32_t *actualO
 	IOLockLock(fLock);
 	IOReturn ret = kIOReturnSuccess;
 	uint32_t actual = val;
+	SA2_DBG("%s: SetControlValue(id=%u, val=0x%x)\n", fUID, ctrlID, val);
 
 	if (fRole == kRoleSpeaker && ctrlID == 1u) {
 		if (actual > 384u) {
@@ -1796,6 +1797,9 @@ fail:
 	return ENOMEM;
 }
 
+extern "C" int SweetBBVPublish(bool on, const char *why);
+extern "C" int SweetBBVPublished(void);
+
 extern "C" void
 SweetIOAudio2Init(void)
 {
@@ -1812,12 +1816,15 @@ SweetIOAudio2Init(void)
 	}
 	gSA2Inited = true;
 
-	uint32_t on = 0; /* bringup default 0; flip to 1 once verified (KMV-09) */
+	uint32_t on = 1; /* KMV-09: native kernel IOAudio2Device default on (ioaudio2=0 to fall back) */
 	PE_parse_boot_argn("ioaudio2", &on, sizeof(on));
 	if (on) {
-		(void)SweetIOAudio2SetEnabled(true, "boot-arg ioaudio2=1");
+		if (SweetBBVPublished()) {
+			(void)SweetBBVPublish(false, "superseded by IOAudio2");
+		}
+		(void)SweetIOAudio2SetEnabled(true, "default");
 	} else {
-		SA2_LOG("ready (kern.sweet_ioaudio2=0; set kern.sweet_ioaudio2=1 or boot-arg ioaudio2=1 to publish)\n");
+		SA2_LOG("disabled by boot-arg ioaudio2=0 (set kern.sweet_ioaudio2=1 to publish)\n");
 	}
 }
 

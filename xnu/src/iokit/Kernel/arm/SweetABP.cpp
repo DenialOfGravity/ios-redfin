@@ -74,6 +74,7 @@ int SweetABPPublish(bool on, const char *why);
 int SweetABPPublished(void);
 int SweetBBVPublish(bool on, const char *why);       /* 1092 */
 int SweetBBVPublished(void);
+int SweetIOAudio2IsEnabled(void);
 int SweetABPDeliver(unsigned pipe, uint32_t sess, const void *data, uint32_t len);
 int SweetABPStats(char *buf, size_t len);
 void SweetABPSetBootstage(uint32_t stage);
@@ -1845,6 +1846,10 @@ SweetBBVPublish(bool on, const char *why)
 {
 	if (!abp_started || bbv_lock == NULL) {
 		return ENXIO;
+	}
+	if (on && SweetIOAudio2IsEnabled()) {
+		IOLog("SWEET BBV: kern.sweet_ioaudio2=1 already publishes \"Baseband Voice\"; skipping stub (%s)\n", why);
+		return EBUSY;
 	}
 	IOLockLock(bbv_lock);
 	if (on == (bbv_service != NULL)) {
