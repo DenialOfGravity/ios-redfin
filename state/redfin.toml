@@ -1015,15 +1015,15 @@ files = { "AppIcon60x60@2x.png" = "bafb34036ef3e903128e7e839af6f71074a1befc211a4
 
 [[bundle]]
 path = "/System/Library/Audio/Plug-Ins/HAL/RedwoodAudio.driver"
-source = "builds/userland/task_KMV-09-742c21fa03/RedwoodAudio.driver"
+source = "builds/userland/task_KMV-09-82df49be35/RedwoodAudio.driver"
 target = "userland"
 ref = "task/KMV-09"
-sha = "742c21fa03"
-note = "2026-12-10 (KMV-09 Piece A): drop vtvenc.dylib dlopen from inject_media.c (rely on native ExampleIPB.videoencoder) and fix venus_up() to check kern.sweet_venus_on + kern.sweet_venus_kernel (or venusd.sock). Previous a60649e767 (KMV-11)."
+sha = "82df49be35"
+note = "2026-12-14 (KMV-09 Piece C): audio_plugin.c stands down (0 devices) when kern.sweet_ioaudio2=1 so kernel IOAudio2Device owns Speaker/Hawking/Actuator/Codec/Baseband Voice while inject_media.c/camera stay active. Previous 742c21fa03 (KMV-09 Piece A)."
 restart = "mediaserverd"
 CFBundleIdentifier = "com.redwood.audio"
 CFBundleVersion = "1"
-files = { "Info.plist" = "8737f502b722742a6a37bce8c512220fabc18add88717f4eb8fae5524a08d6fd", RedwoodAudio = "418bd07bef4e57174179bfbc2d2be1347ff7a08bc77541c2cf33f0f3d49cb3c4", "_CodeSignature/CodeResources" = "d2e2111153b1577826830721700db06230437bdd60d4373f633f81f227ab3155" }
+files = { "Info.plist" = "8737f502b722742a6a37bce8c512220fabc18add88717f4eb8fae5524a08d6fd", RedwoodAudio = "08ec8f1e1860a68253b819f591f70b3fbe5339947acf9c246622a4a0f915f66d", "_CodeSignature/CodeResources" = "d2e2111153b1577826830721700db06230437bdd60d4373f633f81f227ab3155" }
 
 [[bundle]]
 path = "/System/Library/Extensions/SweetMetal2.bundle"

@@ -95,6 +95,7 @@
 #include <fcntl.h>
 #include <math.h>
 #include <sys/ioctl.h>
+#include <sys/sysctl.h>
 #include <mach/mach_time.h>
 #include <pthread.h>
 #include <stdarg.h>
@@ -555,6 +556,15 @@ initialize(__unused AudioServerPlugInDriverRef driver, AudioServerPlugInHostRef 
 	mach_timebase_info(&timebase);
 	ticks_per_second = 1e9 * timebase.denom / timebase.numer;
 	ticks_per_frame = ticks_per_second / REDWOOD_AUDIO_RATE;
+	{
+		int ioa2 = 0;
+		size_t ioa2_sz = sizeof(ioa2);
+		if (sysctlbyname("kern.sweet_ioaudio2", &ioa2, &ioa2_sz, NULL, 0) == 0 && ioa2 != 0) {
+			devices_present = 0;
+			say("redwood: audio: standing down (kern.sweet_ioaudio2=1: native kernel IOAudio2Device active)\n");
+			return 0;
+		}
+	}
 	sink = open(REDWOOD_AUDIO_DEVICE, O_WRONLY);
 	call_route_flag();
 	say("redwood: audio: the speaker is with the HAL (%s: %s)\n", REDWOOD_AUDIO_DEVICE, sink < 0 ? strerror(errno) : "open");
@@ -802,6 +812,7 @@ property(AudioObjectID object, const AudioObjectPropertyAddress *address, UInt32
 			for (unsigned i = 0; i < DEVICES; i++) {
 				LIST(devices[i].object);
 			}
+			v.empty = v.size == 0;
 			break;
 		case kAudioPlugInPropertyBoxList:
 			v.empty = true;

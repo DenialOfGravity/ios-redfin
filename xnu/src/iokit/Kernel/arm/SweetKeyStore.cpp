@@ -104,6 +104,7 @@ OSDefineMetaClassAndStructors(AppleKeyStore, IOService);
 
 extern "C" void sweet_venus_publish(void);
 extern "C" void sweet_m2scaler_publish(void);
+extern "C" void SweetIOAudio2Init(void);
 
 bool
 AppleKeyStore::start(IOService *provider)
@@ -120,6 +121,7 @@ AppleKeyStore::start(IOService *provider)
 	}
 	sweet_venus_publish();
 	sweet_m2scaler_publish();
+	SweetIOAudio2Init();
 	return true;
 }
 

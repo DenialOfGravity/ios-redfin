@@ -1124,6 +1124,65 @@ mic_dev_close(__unused dev_t dev, __unused int flags, __unused int type, __unuse
 	return 0;
 }
 
+
+/* ---- KMV-09: kernel-internal bridge for SweetAudio2.cpp (Codec input) ---- */
+void
+sweet_mic_kernel_start(void)
+{
+	ios_wants = 1;
+	thread_wakeup(&mic_wake);
+}
+
+void
+sweet_mic_kernel_stop(void)
+{
+	ios_wants = 0;
+	ios_closed_us = now_us();
+}
+
+uint32_t
+sweet_mic_kernel_read(int16_t *out, uint32_t frames)
+{
+	uint64_t written, avail, want;
+	uint32_t copied = 0;
+
+	if (out == NULL || frames == 0 || !running) {
+		return 0;
+	}
+	lck_mtx_lock(&read_lock);
+	written = __atomic_load_n(&ring_written, __ATOMIC_ACQUIRE);
+	want = frames;
+	avail = written - ring_read;
+	if (avail > RING_MOST) {
+		ring_skipped += avail - RING_KEEP;
+		ring_read = written - RING_KEEP;
+		avail = RING_KEEP;
+	}
+	if (!ring_primed) {
+		if (avail < RING_KEEP) {
+			lck_mtx_unlock(&read_lock);
+			return 0;
+		}
+		ring_primed = true;
+	}
+	if (avail < want) {
+		ring_dry++;
+		ring_primed = false;
+	}
+	while (want > 0 && avail > 0) {
+		uint64_t at = ring_read % RING_FRAMES;
+		uint64_t n = want < avail ? want : avail;
+		n = n < RING_FRAMES - at ? n : RING_FRAMES - at;
+		memcpy(out + copied, &ring[at], (size_t)(n * sizeof(int16_t)));
+		ring_read += n;
+		copied += (uint32_t)n;
+		want -= n;
+		avail -= n;
+	}
+	lck_mtx_unlock(&read_lock);
+	return copied;
+}
+
 static const struct cdevsw mic_cdevsw = {
 	.d_open = mic_dev_open, .d_close = mic_dev_close, .d_read = mic_dev_read, .d_write = eno_rdwrt,
 	.d_ioctl = eno_ioctl, .d_stop = eno_stop, .d_reset = eno_reset, .d_select = eno_select,

@@ -29,7 +29,9 @@
 #include <miscfs/devfs/devfs.h>
 #include <pexpert/pexpert.h>
 #include <kern/locks.h>
+#include <sys/sysctl.h>
 #include <sys/redwood_audio.h>
+#include "sweet_audio_abi.h"
 
 void sweet_audio_init(void);
 extern int sweet_haptic_drive(unsigned ms, unsigned strength);
@@ -208,4 +210,89 @@ sweet_audio_init(void)
 	printf("SWEET AUDIO: /dev/redwood-audio %s, /dev/redwood-haptic %s (major %d)\n", a ? "ready" : "failed",
 	    h ? "ready" : "failed", major);
 }
+
+/* ---- KMV-09: kernel-internal bridge for SweetAudio2.cpp (IOAudio2Device) ---- */
+int sweet_haptic_mode = 0;      /* 0 decoupled (default), 1 coupled, 2 strict */
+int sweet_ioaudio2_debug = 0;
+
+SYSCTL_INT(_kern, OID_AUTO, sweet_haptic_mode, CTLFLAG_RW | CTLFLAG_LOCKED, &sweet_haptic_mode, 0,
+    "KMV-09: actuator haptic decoupling mode (0=decoupled, 1=coupled, 2=strict)");
+SYSCTL_INT(_kern, OID_AUTO, sweet_ioaudio2_debug, CTLFLAG_RW | CTLFLAG_LOCKED, &sweet_ioaudio2_debug, 0,
+    "KMV-09: verbose IOAudio2Device kernel logging");
+
+static int
+sysctl_sweet_ioaudio2(__unused struct sysctl_oid *oidp, __unused void *arg1, __unused int arg2, struct sysctl_req *req)
+{
+	int v = SweetIOAudio2IsEnabled(), changed = 0;
+	int e = sysctl_io_number(req, v, sizeof(v), &v, &changed);
+	if (e == 0 && changed) {
+		if (proc_suser(req->p) != 0) {
+			return EPERM;
+		}
+		e = SweetIOAudio2SetEnabled(v != 0, v ? "kern.sweet_ioaudio2=1" : "kern.sweet_ioaudio2=0");
+		if (e == EALREADY) {
+			e = 0;
+		}
+	}
+	return e;
+}
+SYSCTL_PROC(_kern, OID_AUTO, sweet_ioaudio2, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0, sysctl_sweet_ioaudio2, "I",
+    "KMV-09: 1 = native kernel IOAudio2Device services published (Speaker/Hawking/Actuator/Codec/Baseband Voice)");
+
+uint32_t
+sweet_audio_write_speaker(const int16_t *frames, uint32_t count)
+{
+	uint32_t took = 0;
+
+	if (frames == NULL || count == 0) {
+		return 0;
+	}
+	sa.audio_frames += count;
+	lck_mtx_lock(&sa_sink_lock);
+	if (sa_sink != NULL) {
+		took = sa_sink(frames, count);
+		sa.sunk_frames += took;
+	}
+	lck_mtx_unlock(&sa_sink_lock);
+	uint32_t w = ++sa.audio_writes;
+	if (w == 1 || (w & 0xfff) == 0) {
+		printf("SWEET AUDIO: speaker (IOAudio2): %u writes, %llu frames (%llu s), to %s%s\n", w,
+		    sa.audio_frames, sa.audio_frames / AUDIO_RATE, sa_sink_name,
+		    sa_sink != NULL ? "" : " (dropped)");
+	}
+	return took;
+}
+
+void
+sweet_audio_write_haptic(const int16_t *samples, uint32_t count)
+{
+	if (samples == NULL || count == 0) {
+		return;
+	}
+	sa_haptic(samples, count);
+	uint32_t w = ++sa.haptic_writes;
+	if (w == 1 || (w & 0xfff) == 0) {
+		printf("SWEET AUDIO: actuator (IOAudio2): %u writes, %llu frames (%llu s)\n", w,
+		    sa.haptic_frames, sa.haptic_frames / AUDIO_RATE);
+	}
+}
+
+void
+sweet_audio_set_volume(uint32_t below_eighths_db, bool muted)
+{
+	sa.volume.below = below_eighths_db;
+	sa.volume.muted = muted ? 1u : 0u;
+	__asm__ volatile ("dmb ish" ::: "memory");
+	if (sa.volume_set++ < 16) {
+		printf("SWEET AUDIO: speaker volume %u.%u dB under the loudest%s\n", sa.volume.below / 8,
+		    sa.volume.below % 8 * 125 / 100, sa.volume.muted ? ", muted" : "");
+	}
+}
+
+int
+sweet_audio_set_call_route(int route)
+{
+	return sweet_voice_route_from_ios(route);
+}
+
 #endif /* ARM64_BOARD_CONFIG_SWEET */

@@ -34,6 +34,7 @@
 #include <sys/systm.h>
 #include <sys/uio.h>
 #include <sys/vnode.h>
+#include "sweet_audio_abi.h"
 
 #define SAY(...)                printf("SWEET VOICE DEV: " __VA_ARGS__)
 
@@ -405,4 +406,134 @@ sweet_voicedev_init(void)
 	    "redwood-voice");
 	SAY("/dev/redwood-voice %s (major %d; used only with kern.sweet_voice_proxy 2)\n", n ? "ready" : "FAILED", vd_major);
 }
+
+/* ---- KMV-09: kernel-internal bridge for SweetAudio2.cpp (Baseband Voice) ---- */
+int
+sweet_voicedev_kernel_open(void)
+{
+	if (!OSCompareAndSwap(0, 1, &opened)) {
+		return EBUSY;
+	}
+	reader_call = call_count;
+	if (call_up) {
+		__atomic_store_n(&dl_tail, dl_head, __ATOMIC_RELEASE);
+	}
+	SAY("opened by IOAudio2Device%s\n", call_up ? " (during a mode-2 call)" : "");
+	return 0;
+}
+
+void
+sweet_voicedev_kernel_close(void)
+{
+	SAY("closed by IOAudio2Device%s\n", call_up ? " during a mode-2 call: silence both ways from now" : "");
+	OSMemoryBarrier();
+	opened = 0;
+	thread_wakeup(&dl_chan);
+}
+
+uint32_t
+sweet_voicedev_kernel_dl_read(int16_t *out, uint32_t max_samples)
+{
+	if (out == NULL || !opened) {
+		return 0;
+	}
+	uint32_t fs = frame_samples();
+	uint32_t most = fs * (WAIT_MS / 10);
+	uint32_t want = (max_samples / fs) * fs;
+	if (want == 0) {
+		return 0;
+	}
+	uint32_t tail = dl_tail;
+	uint32_t head = __atomic_load_n(&dl_head, __ATOMIC_ACQUIRE);
+	if (reader_call != call_count) {
+		reader_call = call_count;
+		uint32_t start = dl_call_start;
+		if ((int32_t)(start - tail) > 0) {
+			tail = start;
+		}
+	}
+	uint32_t avail = head - tail;
+	if (avail > most) {
+		uint32_t keep = 2 * fs, skip = avail - keep;
+		__atomic_fetch_add(&cnt.dl_dropped, skip, __ATOMIC_RELAXED);
+		tail += skip;
+		avail = keep;
+	}
+	__atomic_store_n(&dl_tail, tail, __ATOMIC_RELEASE);
+	if (avail < fs) {
+		return 0;
+	}
+	uint32_t n = avail - (avail % fs);
+	if (n > want) {
+		n = want;
+	}
+	uint32_t idx = tail & (RING - 1);
+	uint32_t first = (RING - idx < n) ? (RING - idx) : n;
+	memcpy(out, &dl_ring[idx], (size_t)first * sizeof(int16_t));
+	if (n > first) {
+		memcpy(out + first, &dl_ring[0], (size_t)(n - first) * sizeof(int16_t));
+	}
+	__atomic_store_n(&dl_tail, tail + n, __ATOMIC_RELEASE);
+	return n;
+}
+
+uint32_t
+sweet_voicedev_kernel_ul_write(const int16_t *in, uint32_t samples)
+{
+	if (in == NULL || samples == 0 || !call_up) {
+		return samples;
+	}
+	ul_got_data = 1;
+	uint32_t most = frame_samples() * (WAIT_MS / 10);
+	uint32_t done = 0;
+	while (done < samples) {
+		uint32_t head = ul_head;
+		uint32_t tail = __atomic_load_n(&ul_tail, __ATOMIC_ACQUIRE);
+		uint32_t queued = head - tail;
+		uint32_t n = samples - done;
+		if (queued >= most) {
+			cnt.ul_dropped += n;
+			break;
+		}
+		if (n > most - queued) {
+			n = most - queued;
+		}
+		uint32_t idx = head & (RING - 1);
+		uint32_t first = (RING - idx < n) ? (RING - idx) : n;
+		memcpy(&ul_ring[idx], in + done, (size_t)first * sizeof(int16_t));
+		if (n > first) {
+			memcpy(&ul_ring[0], in + done + first, (size_t)(n - first) * sizeof(int16_t));
+		}
+		__atomic_store_n(&ul_head, head + n, __ATOMIC_RELEASE);
+		done += n;
+	}
+	return done;
+}
+
+int
+sweet_voicedev_kernel_set_rate(uint32_t rate)
+{
+	if (rate != 8000 && rate != 16000) {
+		return EINVAL;
+	}
+	rate_wanted = rate;
+	SAY("rate %u Hz for the next mode-2 call (IOAudio2)%s\n", rate, call_up ? " (the running call keeps its rate)" : "");
+	return 0;
+}
+
+void
+sweet_voicedev_kernel_state(struct sweet_voice_kstate *st)
+{
+	if (st == NULL) {
+		return;
+	}
+	st->call_up = call_up;
+	st->rate = call_up ? call_rate : (rate_wanted ? rate_wanted : 16000);
+	st->frame_samples = st->rate / 100;
+	st->mode = call_up ? call_mode : 0;
+	st->dl_queued = dl_head - dl_tail;
+	st->ul_queued = ul_head - ul_tail;
+	st->call_count = call_count;
+}
+
 #endif /* ARM64_BOARD_CONFIG_SWEET */
