@@ -2,8 +2,8 @@
 
 | | |
 |---|---|
-| State | paused |
-| Owner | unassigned |
+| State | doing |
+| Owner | TEL-06b/gemini |
 | Branch | `task/TEL-06b` (worktree `~/wt/TEL-06b`) |
 | Priority | tier 4 of 4 (2026-11-26 ranking) |
 | Category | Not implemented |
@@ -39,3 +39,4 @@ If research shows only path (b) and it needs ADSP topology we don't have, stop a
 ## Result log
 
 - 2026-11-30 00:00 migration: state paused: paused by the owner on 2026-11-30 until the cleanup is done. Done so far: patch 1480 (HFP SCO over HCI via 0x043d/0x043e Data_Path=0, behind kern.sweet_bt_sco) is in main. Next: fix the SCO recovery loop it triggers, then test 0x043d Data_Path=0; if the WCN3998 cannot sustain SCO over HCI, keep kern.sweet_bt_sco=0 and record why here
+- 2026-12-14 15:45 TEL-06b/gemini [rkmv09c (7A281597)]: Learnings read: audio L1-L4, tooling L1-L9 (no BT topic yet). Audited patch 1480 in sweet_bt.c: found recovery-loop root causes (unflushed stale H4 TX bytes across recovery in bt_tx_thread + missing SCO-over-HCI jam/HW_ERROR circuit breaker) and inspected crnv32.bin NVM tags (tag 44/80 PCM/SLIMBUS). Implementing BT-stack fixes in sweet_bt.c while keeping kern.sweet_bt_sco=0 default safe.
