@@ -141,7 +141,7 @@ static int bt_vsc_mode = 1;
 static int bt_compat_mode = 1;
 static int bt_fwd_vendor = 0;
 static int bt_sco_refuse = 1;           /* 1470 (TEL-06a): 1 refuse SCO/eSCO & drop H4_SCO (default), 0 pass through */
-static int bt_sco_hci = 0;              /* 1480 (TEL-06b): 1 translate SCO setup to Enhanced HCI Data_Path=0 & pass H4_SCO */
+static int bt_sco_hci = 1;              /* 1480 (TEL-06b): 1 HFP SCO over HCI (mSBC transcode + CVSD, RX-clocked TX; default on) */
 static int bt_jam_sec = 5;              /* 1470 (TEL-06a): jam watchdog timeout in seconds (0 disables) */
 static int bt_trace = 0;                /* NET-04: HCI packet trace to klog (0 off, 1 summary+hex) */
 
@@ -244,7 +244,7 @@ SYSCTL_INT(_kern, OID_AUTO, sweet_bt_fwd_vendor, CTLFLAG_RW | CTLFLAG_LOCKED, &b
 SYSCTL_INT(_kern, OID_AUTO, sweet_bt_sco_refuse, CTLFLAG_RW | CTLFLAG_LOCKED, &bt_sco_refuse, 0,
     "redfin 1470 (TEL-06a): refuse SCO/eSCO setup and drop H4_SCO packets (1 default, 0 pass through)");
 SYSCTL_INT(_kern, OID_AUTO, sweet_bt_sco, CTLFLAG_RW | CTLFLAG_LOCKED, &bt_sco_hci, 0,
-    "redfin 1480 (TEL-06b): HFP SCO over HCI via 0x043d/0x043e Data_Path=0 (0 default off, 1 on)");
+    "redfin 1480 (TEL-06b): HFP SCO over HCI via 0x043d/0x043e Data_Path=0 (1 default on, 0 off)");
 SYSCTL_INT(_kern, OID_AUTO, sweet_bt_jam_sec, CTLFLAG_RW | CTLFLAG_LOCKED, &bt_jam_sec, 0,
     "redfin 1470 (TEL-06a): WCN3998 jam watchdog timeout in seconds (5 default, 0 off)");
 SYSCTL_INT(_kern, OID_AUTO, sweet_bt_trace, CTLFLAG_RW | CTLFLAG_LOCKED, &bt_trace, 0,
