@@ -1335,6 +1335,7 @@ static void notified(void *context,uint64_t value) {
 @interface NBQueue : NBObject
 @property(nonatomic) NmbQueue *handle;
 @property(atomic,strong) dispatch_queue_t completionQueue;   // SPI: where command buffers' handlers run (nil: the runtime's thread)
+@property(atomic) NSUInteger gpuPriority,backgroundGPUPriority;
 @end
 @interface NBCommandBuffer : NBObject {
 @public
@@ -3029,9 +3030,13 @@ static void nilencInstall() {
 - (id<MTLCommandBuffer>)commandBufferWithUnretainedReferences {return [self commandBuffer];}
 - (void)setSubmissionQueue:(dispatch_queue_t)queue {(void)queue;}   // submission happens on the caller's thread here
 // setCompletionQueue: is the property's setter.
-// GPU priorities are not applied (one hardware queue): reported as not applied.
-- (BOOL)setGPUPriority:(NSUInteger)priority {(void)priority;return NO;}
-- (BOOL)setBackgroundGPUPriority:(NSUInteger)priority {(void)priority;return NO;}
+// GPU priorities are not scheduled separately (one hardware queue): remember and report them back (MTLCommandQueueSPI).
+- (NSUInteger)getGPUPriority {return _gpuPriority;}
+- (NSUInteger)getBackgroundGPUPriority {return _backgroundGPUPriority;}
+- (BOOL)setGPUPriority:(NSUInteger)priority {_gpuPriority=priority;return YES;}
+- (BOOL)setGPUPriority:(NSUInteger)priority offset:(unsigned short)offset {(void)offset;_gpuPriority=priority;return YES;}
+- (BOOL)setBackgroundGPUPriority:(NSUInteger)priority {_backgroundGPUPriority=priority;return YES;}
+- (BOOL)setBackgroundGPUPriority:(NSUInteger)priority offset:(unsigned short)offset {(void)offset;_backgroundGPUPriority=priority;return YES;}
 - (id<MTLCommandBuffer>)commandBufferWithDescriptor:(MTLCommandBufferDescriptor *)d {(void)d;return [self commandBuffer];}
 @end
 
