@@ -1046,15 +1046,15 @@ note = "AirFair moved aside (FairPlay off; KNOWN-GOOD rk3a notes)"
 
 [[bundle]]
 path = "/var/local/hmetal/lib/HakiosMetal.bundle"
-source = "builds/hmetal-mesa/task_GPU-40-7188cec479/bench/HakiosMetal.bundle"
+source = "builds/hmetal-mesa/task_GPU-41-1eeb842171/bench/HakiosMetal.bundle"
 target = "hmetal-mesa"
-ref = "task/GPU-40"
-sha = "7188cec479"
-note = "2026-12-14 (GPU-40): fix pre-existing GPU-16 (1358d841) re-entrant gIdLock self-deadlock in Texture::purgeDecodedCopies() (texture_codecs.cpp:911-919) where dropping a non-matching temporary shared_ptr<Texture> from gTextures.lock() under gIdLock invoked Texture::adopt()'s custom deleter which re-locked non-recursive gIdLock on the same thread (observed live in backboardd[689] SMP dump on rtr-0069 at t=1453.9s). Deferred non-matching shared_ptr destruction until after gIdLock unlocks (matching command.cpp:604), hardened Texture::adopt()/xrTarget()/xrLive() lock scopes, and added multithreaded regression test purge_decoded_copies_never_self_deadlocks_on_concurrent_texture_drop. Verified: 444/444 Mesa a620 + 18/18 transport + 222/222 e2e, installed on rtr-0069 (backboardd restarted, wake frames moving, 0 GPU faults/crashes). Previous bca78413aa (GPU-39 Part 2)."
+ref = "task/GPU-41"
+sha = "1eeb842171"
+note = "2026-12-14 (GPU-41): allow non-backboardd -[CAMetalLayer setPixelFormat:] callers to see supportsExtendedXR10Formats=YES and enable 550/551 per process (fixing PencilKit/Notes SIGABRT without changing backboardd 90 Hz UBWC scanout), add own-memory two-plane RGB10A8_2P_XR10(_sRGB) allocation in Texture::make/plan (fixing PencilKit 2436x1125 offscreen canvas refusal), and fix GPU pool background reclamation (hakios_metal_device_trim trims queues for that GPU, CommandQueue::trim(true) drops all idle command stream BOs instead of keeping 8, and UIApplicationDidEnterBackgroundNotification always purges+trims before suspension). Verified: 446/446 Mesa a620 + 18/18 transport + 222/222 e2e, Notes PencilKit drawing visually verified (0 crashes, 0 refusals, 0 env hacks), Apple Maps background trim 51.79 MiB (was 13.47 MiB). Previous 7188cec479 (GPU-40)."
 restart = "backboardd"
 CFBundleIdentifier = "org.redfin.hakios-metal-bench"
 CFBundleVersion = "1"
-files = { HakiosMetal = "0c6841149cb33bda532396154b5fdc06f5d30cffddbd59cb4aa967e8d805b540", "Info.plist" = "4e5e31dbeee1dddbe8cee3b74cbe495dd24ffeb0849aeca21fc9b0405417aebe", "_CodeSignature/CodeResources" = "c1cd51e0d90c1f0ab865aa0a4f152df641df269ea93bbfda6a803af9f883b92f" }
+files = { HakiosMetal = "1b894bf2409fcea6fc3afad500f58b4438891345188d4f58953029fa95b1a5a5", "Info.plist" = "4e5e31dbeee1dddbe8cee3b74cbe495dd24ffeb0849aeca21fc9b0405417aebe", "_CodeSignature/CodeResources" = "c1cd51e0d90c1f0ab865aa0a4f152df641df269ea93bbfda6a803af9f883b92f" }
 [[bundle]]
 path = "/var/local/hmetal/lib/SweetMetal2.bundle"
 source = "builds/metal2/task_PWR-14-af0c8bebb1/SweetMetal2.bundle"

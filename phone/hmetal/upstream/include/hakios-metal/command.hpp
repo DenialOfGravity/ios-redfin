@@ -51,6 +51,8 @@ void poolStats(uint64_t out[kPoolKinds + 2]);
 // every queue's idle memory let go (CommandQueue::trim); FORCE: what is idle at all, not only what has been for HM_POOL_IDLE_S.
 // Returns the bytes freed. Called by newBuffer when the kernel refuses an allocation, and past HM_POOL_SOFT_MB.
 uint64_t trimAllQueues(bool force);
+// (GPU-41) Trim only the queues belonging to GPU (used by hakios_metal_device_trim).
+uint64_t trimQueuesForGpu(const Gpu& gpu, bool force);
 // (GPU-12) Pool OOM purge hook: called by newBuffer() after trimAllQueues(true) when the kernel
 // still refuses an allocation, so C API devices can purge MTLPurgeableStateVolatile resources.
 using PoolPurgeHook = uint64_t (*)(Gpu&);

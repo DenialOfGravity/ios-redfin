@@ -297,3 +297,29 @@ TEST(rt_cache_is_given_back_when_an_allocation_is_refused) {
 
 // HM_POOL_KEEP_MB is read once, from the environment; with it 0 (the tests' environment) an idle trim keeps nothing
 TEST(pool_keep_is_off_by_default) { CHECK_EQ(poolKeepBytes(), 0ull); }
+
+// (GPU-41) hakios_metal_device_trim must trim command queues' idle piece buffers AND all idle command stream BOs
+TEST(device_trim_releases_queue_pieces_and_command_streams) {
+    hakios_metal_device* d = hakios_metal_open_fake();
+    hakios_metal_heap_set(d, 0, 0);
+    hakios_metal_queue* q = hakios_metal_queue_new(d);
+    hakios_metal_texture* target = rt(d, 64, 64);
+    for (int i = 0; i < 4; i++) {
+        hakios_metal_cb* cb = hakios_metal_cb_new(q);
+        CHECK(cb != nullptr);
+        hakios_metal_render_pass p = clearOf(target, 0.25, 0.5, 0.75, 1.0);
+        CHECK_EQ(hakios_metal_cb_clear(cb, &p), 0);
+        hakios_metal_cb_commit(cb, nullptr, nullptr);
+        hakios_metal_cb_wait(cb);
+        CHECK(hakios_metal_cb_status(cb) == HAKIOS_METAL_COMPLETED);
+        hakios_metal_cb_free(cb);
+    }
+    const uint64_t before = hakios_metal_device_allocated_bytes(d);
+    const uint64_t trimmed = hakios_metal_device_trim(d);
+    const uint64_t after = hakios_metal_device_allocated_bytes(d);
+    CHECK(trimmed >= 64ull * 1024);   // at least one 64 KB command stream BO released (keepStreams == 0 on force)
+    CHECK(after < before);
+    hakios_metal_texture_free(target);
+    hakios_metal_queue_free(q);
+    hakios_metal_close(d);
+}

@@ -276,7 +276,7 @@ uint64_t hakios_metal_device_allocated_bytes(hakios_metal_device* d) { return d 
 
 uint64_t hakios_metal_device_trim(hakios_metal_device* d) {
     if (d == nullptr || d->gpu == nullptr) return 0;
-    return d->gpu->cacheDrop(0) + d->gpu->heapTrim(true);
+    return trimQueuesForGpu(*d->gpu, true) + d->gpu->cacheDrop(0) + d->gpu->heapTrim(true);
 }
 
 unsigned hakios_metal_buffer_set_purgeable(hakios_metal_buffer* b, unsigned state) {

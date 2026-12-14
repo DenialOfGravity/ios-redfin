@@ -451,8 +451,10 @@ hm_prewarm_start(id library, NSString *path)
  * draw its snapshots and wide-colour layers into BGR10_XR targets (refused here until HM_XR_RT) and ask for
  * MTLPixelFormatRGB10A8_2P_XR10 (550) textures, which no table here has: the rotation's and the app switcher's snapshots
  * then showed what their surfaces held before, an old landscape frame or black. HM_XR10=1: the device's own answer. */
-int
-hm_xr10_on(void)
+static int hm_xr10_layer_active = 0;
+
+static int
+hm_xr10_env_on(void)
 {
 	static int on = -1;
 
@@ -461,6 +463,58 @@ hm_xr10_on(void)
 		on = e != NULL && atoi(e) != 0;
 	}
 	return on;
+}
+
+int
+hm_xr10_on(void)
+{
+	if (hm_xr10_env_on()) return 1;
+	return __atomic_load_n(&hm_xr10_layer_active, __ATOMIC_ACQUIRE);
+}
+
+/* (GPU-41) QuartzCore has exactly two callers of -[MTLDevice supportsExtendedXR10Formats]:
+ * CA::OGL::MetalContext::create_surface (compositor deep surfaces, which must stay NO in backboardd/SpringBoard)
+ * and layer_private_check_pixel_format (called from -[CAMetalLayer setPixelFormat:], e.g. PencilKit requesting 550).
+ * Note: m2shim sets HM_XR10=0 by default in every process to keep CA compositor surfaces on BGRA8, so we check
+ * HM_XR10_LAYER=0 (not HM_XR10=0) as the opt-out here. Returning YES for -[CAMetalLayer setPixelFormat:] outside
+ * backboardd prevents NSInvalidArgumentException aborts in Notes/Markup/Freeform while keeping backboardd on 90 Hz UBWC. */
+BOOL
+hm_xr10_allow_cametallayer(void)
+{
+	static int layerOpt = -1;
+	if (layerOpt < 0) {
+		const char *e = getenv("HM_XR10_LAYER");
+		layerOpt = (e == NULL || e[0] == '\0' || atoi(e) != 0) ? 1 : 0;
+	}
+	if (!layerOpt) return NO;
+	const char *prog = getprogname();
+	if (prog != NULL && strcmp(prog, "backboardd") == 0) return NO;
+
+	Class cls = objc_getClass("CAMetalLayer");
+	IMP setFmt = cls != Nil ? class_getMethodImplementation(cls, @selector(setPixelFormat:)) : NULL;
+	const uintptr_t base = (uintptr_t)setFmt & 0x0000ffffffffffffULL;
+
+	void *frames[6];
+	int n = backtrace(frames, 6);
+	for (int i = 1; i < n; i++) {
+		const uintptr_t pc = (uintptr_t)frames[i] & 0x0000ffffffffffffULL;
+		BOOL match = (base != 0 && pc >= base && pc < base + 0x400);
+		if (!match) {
+			Dl_info info = { 0 };
+			if (dladdr(frames[i], &info) != 0 && info.dli_sname != NULL &&
+			    (strstr(info.dli_sname, "layer_private_check_pixel_format") != NULL ||
+			     strstr(info.dli_sname, "CAMetalLayer setPixelFormat:") != NULL)) {
+				match = YES;
+			}
+		}
+		if (match) {
+			__atomic_store_n(&hm_xr10_layer_active, 1, __ATOMIC_RELEASE);
+			HM_ONCE("HM_XR10: -[CAMetalLayer setPixelFormat:] asked supportsExtendedXR10Formats -> YES (enabling 550/551 for %s)\n",
+			        prog != NULL ? prog : "?");
+			return YES;
+		}
+	}
+	return NO;
 }
 
 MTLPixelFormat

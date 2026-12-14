@@ -617,18 +617,17 @@ hm_boot_arg_set(const char *what)
 			[[NSNotificationCenter defaultCenter] addObserverForName:@"UIApplicationDidEnterBackgroundNotification"
 			    object:nil queue:nil usingBlock:^(NSNotification *note) {
 				(void)note;
-				int availMb = 9999;
+				/* (GPU-41) Always purge volatile resources and trim queues/caches/heaps before iOS suspends
+				 * the app: once suspended, the 5s idle timer cannot wake to free pool memory for other apps. */
+				int availMb = -1;
 				size_t sz = sizeof(availMb);
-				if (sysctlbyname("kern.sweet_gpu_pool_avail_mb", &availMb, &sz, NULL, 0) == 0 && availMb < 384) {
-					unsigned purged = 0;
-					uint64_t trimmed = 0;
-					uint64_t freed = hakios_metal_device_purge(gpuForPressure, &purged, &trimmed);
-					if (freed != 0 || trimmed != 0) {
-						hm_print("HM_PURGE: background (pool %d MB free): purged %u resources (%.2f MiB), trimmed %.2f MiB\n",
-						    availMb, purged, (double)freed / (1024.0 * 1024.0), (double)trimmed / (1024.0 * 1024.0));
-					}
-				} else {
-					(void)hakios_metal_device_trim(gpuForPressure);
+				(void)sysctlbyname("kern.sweet_gpu_pool_avail_mb", &availMb, &sz, NULL, 0);
+				unsigned purged = 0;
+				uint64_t trimmed = 0;
+				uint64_t freed = hakios_metal_device_purge(gpuForPressure, &purged, &trimmed);
+				if (freed != 0 || trimmed != 0) {
+					hm_print("HM_PURGE: background (pool %d MB free): purged %u resources (%.2f MiB), trimmed %.2f MiB\n",
+					    availMb, purged, (double)freed / (1024.0 * 1024.0), (double)trimmed / (1024.0 * 1024.0));
 				}
 			}];
 		});
@@ -829,10 +828,10 @@ hm_print_callers(const char *what)
 /* (GPU-08) Non-uniform threadgroups */
 - (BOOL)supportsNonUniformThreadgroupSize { return hm_nonuniform_tg_on() ? YES : NO; }
 
-/* (redfin hmv4) HM_XR10 (see hm_xr10_on) */
+/* (redfin hmv4, GPU-41) HM_XR10 (see hm_xr10_on / hm_xr10_allow_cametallayer) */
 - (BOOL)supportsExtendedXR10Formats
 {
-	return hm_xr10_on() ? YES : NO;
+	return (hm_xr10_on() || hm_xr10_allow_cametallayer()) ? YES : NO;
 }
 
 - (uint64_t)registryID

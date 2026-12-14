@@ -1525,3 +1525,35 @@ TEST(purge_decoded_copies_never_self_deadlocks_on_concurrent_texture_drop) {
     churn2.join();
     CHECK(sweeps >= 200);
 }
+
+TEST(own_memory_rgb10a8_2p_xr10_allocates_two_planes) {
+    // GPU-41 regression: PencilKit creates non-IOSurface 2436x1125 RGB10A8_2P_XR10 (550) offscreen
+    // render targets; Texture::make must allocate plane 0 + 64B-pitched alpha plane 1 with 4-row padding
+    // so both xrTarget() companions and xr_encode/xr_decode fitsTp2d() succeed.
+    Rig r;
+    for (PixelFormat fmt : {PixelFormat::kRGB10A8_2P_XR10, PixelFormat::kRGB10A8_2P_XR10_sRGB}) {
+        TextureDesc d;
+        d.format = fmt;
+        d.width = 2436;
+        d.height = 1125;
+        d.usage = kTextureUsageRead | kTextureUsageRenderTarget;
+        std::string why;
+        auto tex = Texture::make(r.gpu, d, &why);
+        CHECK(tex != nullptr);
+        if (tex == nullptr) continue;
+        const Texture::SurfacePlane ap = tex->secondPlane();
+        CHECK(ap.offset != 0);
+        CHECK_EQ(ap.offset % 4096ull, 0ull);
+        CHECK_EQ(ap.rowBytes % 64u, 0u);
+        CHECK(ap.rowBytes >= d.width);
+        const uint64_t padH = (uint64_t(d.height) + 3ull) & ~uint64_t(3);
+        CHECK(ap.offset + padH * ap.rowBytes <= tex->buffer()->length());
+        auto comp = tex->xrTarget(r.gpu, false, &why);
+        CHECK(comp != nullptr);
+        if (comp != nullptr) {
+            CHECK(comp->tex != nullptr);
+            CHECK_EQ(comp->tex->width(), d.width);
+            CHECK_EQ(comp->tex->height(), d.height);
+        }
+    }
+}

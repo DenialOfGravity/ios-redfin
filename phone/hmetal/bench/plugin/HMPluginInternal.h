@@ -837,6 +837,8 @@ int
 hm_wb_sync(void);
 int
 hm_xr10_on(void);
+BOOL
+hm_xr10_allow_cametallayer(void);
 int
 hmt_env_int(const char *name, int fallback);
 int

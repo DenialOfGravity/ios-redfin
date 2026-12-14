@@ -470,7 +470,7 @@ bool Texture::plan(const TextureDesc& desc, const FormatInfo** infoOut, uint64_t
                     " (and with HM_XR_RT=1 as one level of 2D)");
         return false;
     }
-    if (info->twoPlane || info->xr >= 5) {
+    if (info->twoPlane) {
         refuse(why, std::string("a ") + info->name + " texture of its own memory: the format is served over a two-plane IOSurface alone");
         return false;
     }
@@ -558,6 +558,16 @@ bool Texture::plan(const TextureDesc& desc, const FormatInfo** infoOut, uint64_t
         const uint64_t cpp = uint64_t(info->bytesPerPixel) * desc.samples;
         pitch = (uint64_t(desc.width) * cpp + 64 * cpp - 1) / (64 * cpp) * (64 * cpp);
         bytes = ((uint64_t(desc.height) + 15) / 16 * 16 * pitch + 4095) / 4096 * 4096;
+    }
+    if (info->xr >= 5) {
+        // (GPU-41) Own-memory RGB10A8_2P_XR10(_sRGB) (e.g. PencilKit offscreen canvas): plane 0 (BGR10_XR)
+        // followed by 64-byte-pitched 8-bit alpha plane 1, each padded to 4-row TP alignment and 4096 bytes
+        // so both xr_encode and xr_decode's fitsTp2d() hold on arbitrary heights (e.g. 2436x1125).
+        const uint64_t padH = (uint64_t(desc.height) + 3ull) & ~uint64_t(3);
+        const uint64_t plane0Bytes = (padH * pitch + 4095) / 4096 * 4096;
+        const uint64_t alphaRow = (uint64_t(desc.width) + 63ull) & ~uint64_t(63);
+        const uint64_t alphaBytes = (padH * alphaRow + 4095) / 4096 * 4096;
+        bytes = plane0Bytes + alphaBytes;
     }
     *infoOut = info;
     *pitchOut = pitch;
@@ -736,7 +746,14 @@ std::shared_ptr<Texture> Texture::make(Gpu& gpu, const TextureDesc& desc, std::s
         pitchAlign = 0;
         while (pitchAlign < log2u(info->bytesPerPixel) && pitch % (64u << (pitchAlign + 1)) == 0) pitchAlign++;
     }
-    return adopt(new Texture(std::move(buffer), desc, info, pitch, 0, pitchAlign));
+    Texture* t = new Texture(std::move(buffer), desc, info, pitch, 0, pitchAlign);
+    if (info->xr >= 5) {
+        const uint64_t padH = (uint64_t(desc.height) + 3ull) & ~uint64_t(3);
+        const uint64_t plane0Bytes = (padH * pitch + 4095) / 4096 * 4096;
+        const uint32_t alphaRow = uint32_t((uint64_t(desc.width) + 63ull) & ~uint64_t(63));
+        t->chroma_ = SurfacePlane{plane0Bytes, alphaRow};
+    }
+    return adopt(t);
 }
 
 namespace {
