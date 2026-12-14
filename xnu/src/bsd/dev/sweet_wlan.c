@@ -3362,6 +3362,18 @@ ap_sta_find(const uint8_t mac[6])
 	return NULL;
 }
 
+static uint32_t
+ap_assoc_count(void)
+{
+	uint32_t n = 0;
+	for (uint32_t i = 0; i < MAX_AP_STAS; i++) {
+		if (ap_stas[i].used && ap_stas[i].associated) {
+			n++;
+		}
+	}
+	return n;
+}
+
 static void
 ap_sta_remove(struct ap_sta_entry *st, const char *why)
 {
@@ -3384,6 +3396,7 @@ ap_sta_remove(struct ap_sta_entry *st, const char *why)
 	if (was_assoc) {
 		uint8_t ev[16] = { 0 };
 		memcpy(ev, mac, 6);
+		ev[8] = (uint8_t)ap_assoc_count(); /* wifid reads staNum at +0x08 */
 		ap_queue_event(13 /* APPLE80211_M_STA_LEAVE */, ev, sizeof(ev));
 	}
 }
@@ -4038,6 +4051,7 @@ ap_post_sta_arrive(const struct ap_sta_entry *st)
 	 */
 	uint8_t ev[64] = { 0 };
 	memcpy(ev, st->mac, 6);
+	ev[8] = (uint8_t)ap_assoc_count(); /* wifid reads staNum at +0x08 -> NETRBClientSetHostCount */
 	const uint8_t *rsnxe = find_ie(st->ie, st->ie_len, 244);
 	if (rsnxe && (2U + rsnxe[1]) <= sizeof(ev) - 16U) {
 		memcpy(ev + 16, rsnxe, 2U + rsnxe[1]);
