@@ -474,6 +474,9 @@ give_network(const struct apple80211req *request, const struct redwood_sta_bss *
 
 /* ---- get ---------------------------------------------------------------------------------------------- */
 
+static int ap_get(struct apple80211req *request);
+static int ap_set(const struct apple80211req *request, char *said, size_t said_size);
+
 static int
 get(struct apple80211req *request)
 {
@@ -516,6 +519,9 @@ get(struct apple80211req *request)
 	case 15:                                /* the mode: a station (APPLE80211_M_STA) */
 		request->req_val = 1;
 		return 0;
+	case 26:                                /* AP_MODE */
+	case 42:                                /* STATION_LIST (wifid polls MIS clients on en0) */
+		return sweet_wlan_ap_enabled() ? ap_get(request) : EOPNOTSUPP;
 	case 27:
 	case 254: {                             /* the channels the radio may tune to */
 		struct apple80211_channels *answer;
@@ -815,6 +821,11 @@ set(const struct apple80211req *request, char *said, size_t said_size)
 	}
 	case 10:
 		return set_scan(request, said, said_size);
+	case 25:                                /* HOST_AP_MODE (TEL-08: wifid starts/stops MIS SoftAP on en0 -> ap1) */
+		if (!sweet_wlan_ap_enabled()) {
+			return EOPNOTSUPP;
+		}
+		return ap_set(request, said, said_size);
 	case 94: {                              /* TEL-08: VIRTUAL_IF_CREATE (SoftAP -> ap1) */
 		struct apple80211_virt_if_create v;
 		int error;
@@ -1198,7 +1209,7 @@ ap_get(struct apple80211req *request)
 		channel_fill(&answer.channel, freq, 0);
 		return give(request, &answer, sizeof(answer));
 	}
-	case 42: {                              /* STATION_LIST */
+	case 42: {                              /* STATION_LIST (2056 B = 8 + 128 * 16 B entries) */
 		if (request->req_len < 8 || request->req_data == USER_ADDR_NULL) {
 			return EINVAL;
 		}
@@ -1210,14 +1221,17 @@ ap_get(struct apple80211req *request)
 		}
 		uint32_t ver = 1;
 		memcpy(buf, &ver, 4);
-		/* Return 0-filled station records if caller expects standard apple80211_station_list */
-		uint32_t max_entries = (request->req_len - 8) / 6;
+		uint32_t max_entries = (request->req_len - 8) / 16;
 		if (count > max_entries) {
 			count = max_entries;
 		}
 		memcpy(buf + 4, &count, 4);
 		for (uint32_t i = 0; i < count; i++) {
-			memcpy(buf + 8 + i * 6, macs[i], 6);
+			uint8_t *ent = buf + 8 + i * 16;
+			int32_t rssi = -40;
+			memcpy(ent + 0, &ver, 4);
+			memcpy(ent + 4, macs[i], 6);
+			memcpy(ent + 12, &rssi, 4);
 		}
 		int err = copyout(buf, request->req_data, request->req_len);
 		kfree_data(buf, request->req_len);
