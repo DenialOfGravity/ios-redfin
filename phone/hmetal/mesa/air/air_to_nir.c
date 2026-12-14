@@ -7091,12 +7091,17 @@ interface_read:
       NIR_PASS(_, c.nir, nir_inline_functions);
       NIR_PASS(_, c.nir, nir_opt_deref);
       nir_remove_non_entrypoints(c.nir);
-      NIR_PASS(_, c.nir, nir_lower_variable_initializers, nir_var_function_temp);
-      NIR_PASS(_, c.nir, nir_split_var_copies);
-      NIR_PASS(_, c.nir, nir_lower_var_copies);
-      NIR_PASS(_, c.nir, nir_lower_vars_to_ssa);
-      NIR_PASS(_, c.nir, nir_opt_dce);
    }
+
+   /* GPU-39: promote function_temp variables to SSA unconditionally (not only
+    * when callees were inlined), so single-function Metal shaders do not hand
+    * raw alloca derefs to downstream NIR/ir3 passes.
+    */
+   NIR_PASS(_, c.nir, nir_lower_variable_initializers, nir_var_function_temp);
+   NIR_PASS(_, c.nir, nir_split_var_copies);
+   NIR_PASS(_, c.nir, nir_lower_var_copies);
+   NIR_PASS(_, c.nir, nir_lower_vars_to_ssa);
+   NIR_PASS(_, c.nir, nir_opt_dce);
 
    nir_index_ssa_defs(nir_shader_get_entrypoint(c.nir));
 

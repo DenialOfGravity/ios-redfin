@@ -1630,42 +1630,67 @@ bool compileVariant(Translation& t, PassOrder order, std::string* why, bool nonU
         ir3_optimize_loop(compiler, &t.shader->options.nir_options, nir);
     }
     compactUbos(t);
-    ir3_shader_variant* v = static_cast<ir3_shader_variant*>(rzalloc_size(t.shader, sizeof(ir3_shader_variant)));
+    if (nir->info.stage == MESA_SHADER_FRAGMENT && needsQuadHelpers(nir)) nir->info.fs.needs_quad_helper_invocations = true;
+
+    // (GPU-39) Compile variant once from the finalized NIR; if it spills to private memory with preamble on,
+    // retry ir3_compile_shader_nir directly on the same unmutated t.shader->nir (ir3_context_init clones it)
+    // using a stack-local compiler copy with has_preamble=false. Avoids re-translating AIR->NIR and avoids
+    // mutating the shared ir3_compiler instance.
+    auto makeVariant = [&](ir3_compiler* comp) -> ir3_shader_variant* {
+        ir3_shader_variant* v = static_cast<ir3_shader_variant*>(rzalloc_size(t.shader, sizeof(ir3_shader_variant)));
+        v->type = t.shader->type;   // the key stays zero: no ucp, msaa, sample shading or rasterflat (ir3_cmdline.c:336, 504)
+        v->compiler = comp;
+        v->const_state = static_cast<struct ir3_const_state*>(rzalloc_size(v, sizeof(struct ir3_const_state)));
+        // the driver UBOs unassigned, as alloc_variant leaves them (ir3_shader.c:347-350): ir3_get_driver_ubo takes the next
+        // free UBO index for one only when it reads -1 -- zeroed, the constant data's (a module constant table) asserted
+        v->const_state->consts_ubo.idx = -1;
+        v->const_state->driver_params_ubo.idx = -1;
+        v->const_state->primitive_map_ubo.idx = -1;
+        v->const_state->primitive_param_ubo.idx = -1;
+        // what ir3_shader.c's alloc_variant sets and a hand-built variant must too: the merged register file every gen-6
+        // driver compiles for (SP_xS_CTRL_REG0.MERGEDREGS says what the code was allocated for), the IBO counts the
+        // dispatch programs into SP_xS_CONFIG, the name, and for a fragment stage the four fs fields it copies from
+        // nir->info.fs (ir3_shader.c:322-326): early tests, dual-source colour, framebuffer fetch and its coherence
+        v->mergedregs = comp->gen >= 6;
+        v->num_ssbos = nir->info.num_ssbos;
+        v->num_ibos = nir->info.num_ssbos + nir->info.num_images;
+        v->name = ralloc_strdup(v, nir->info.name);
+        if (v->type == MESA_SHADER_FRAGMENT) {
+            v->fs.early_fragment_tests = nir->info.fs.early_fragment_tests;
+            v->fs.color_is_dual_source = nir->info.fs.color_is_dual_source;
+            v->fs.uses_fbfetch_output = nir->info.fs.uses_fbfetch_output;
+            v->fs.fbfetch_coherent = nir->info.fs.fbfetch_coherent;
+        }
+        // A fragment stage in waves of 128 where its registers fit twice (ir3_should_double_threadsize), as turnip lets one
+        // (tu_shader.cc's SINGLE_OR_DOUBLE): a variant built by hand has its options zeroed, and zero is IR3_SINGLE_ONLY,
+        // which held every fragment stage here to 64. A stage that works across its subgroup keeps 64, the size it was
+        // given before
+        if (v->type == MESA_SHADER_FRAGMENT && !usesSubgroup(nir)) {
+            v->shader_options.api_wavesize = v->shader_options.real_wavesize = IR3_SINGLE_OR_DOUBLE;
+        }
+        return v;
+    };
+
+    ir3_shader_variant* v = makeVariant(compiler);
     t.v = v;
-    v->type = t.shader->type;   // the key stays zero: no ucp, msaa, sample shading or rasterflat (ir3_cmdline.c:336, 504)
-    v->compiler = compiler;
-    v->const_state = static_cast<struct ir3_const_state*>(rzalloc_size(v, sizeof(struct ir3_const_state)));
-    // the driver UBOs unassigned, as alloc_variant leaves them (ir3_shader.c:347-350): ir3_get_driver_ubo takes the next
-    // free UBO index for one only when it reads -1 -- zeroed, the constant data's (a module constant table) asserted
-    v->const_state->consts_ubo.idx = -1;
-    v->const_state->driver_params_ubo.idx = -1;
-    v->const_state->primitive_map_ubo.idx = -1;
-    v->const_state->primitive_param_ubo.idx = -1;
-    // what ir3_shader.c's alloc_variant sets and a hand-built variant must too: the merged register file every gen-6
-    // driver compiles for (SP_xS_CTRL_REG0.MERGEDREGS says what the code was allocated for), the IBO counts the
-    // dispatch programs into SP_xS_CONFIG, the name, and for a fragment stage the four fs fields it copies from
-    // nir->info.fs (ir3_shader.c:322-326): early tests, dual-source colour, framebuffer fetch and its coherence
-    v->mergedregs = compiler->gen >= 6;
-    v->num_ssbos = nir->info.num_ssbos;
-    v->num_ibos = nir->info.num_ssbos + nir->info.num_images;
-    v->name = ralloc_strdup(v, nir->info.name);
-    if (v->type == MESA_SHADER_FRAGMENT) {
-        v->fs.early_fragment_tests = nir->info.fs.early_fragment_tests;
-        v->fs.color_is_dual_source = nir->info.fs.color_is_dual_source;
-        v->fs.uses_fbfetch_output = nir->info.fs.uses_fbfetch_output;
-        v->fs.fbfetch_coherent = nir->info.fs.fbfetch_coherent;
-    }
-    // A fragment stage in waves of 128 where its registers fit twice (ir3_should_double_threadsize), as turnip lets one
-    // (tu_shader.cc's SINGLE_OR_DOUBLE): a variant built by hand has its options zeroed, and zero is IR3_SINGLE_ONLY,
-    // which held every fragment stage here to 64. A stage that works across its subgroup keeps 64, the size it was
-    // given before
-    if (v->type == MESA_SHADER_FRAGMENT && !usesSubgroup(nir)) {
-        v->shader_options.api_wavesize = v->shader_options.real_wavesize = IR3_SINGLE_OR_DOUBLE;
-    }
     t.shader->variants = v;
     t.shader->variant_count = 1;
-    if (nir->info.stage == MESA_SHADER_FRAGMENT && needsQuadHelpers(nir)) nir->info.fs.needs_quad_helper_invocations = true;
     if (ir3_compile_shader_nir(compiler, t.shader, v) != 0) return refuse(why, std::string("ir3 refused ") + t.name());
+    if (v->pvtmem_size > 0 && compiler->has_preamble) {
+        ir3_compiler noPreamble = *compiler;
+        noPreamble.has_preamble = false;
+        ir3_shader_variant* v2 = makeVariant(&noPreamble);
+        if (ir3_compile_shader_nir(&noPreamble, t.shader, v2) == 0) {
+            const bool pickV2 = v2->pvtmem_size < v->pvtmem_size ||
+                                (v2->pvtmem_size == v->pvtmem_size && v2->info.max_reg < v->info.max_reg);
+            if (pickV2) {
+                v2->compiler = compiler;   // keep pointer valid after noPreamble goes out of scope
+                v = v2;
+                t.v = v;
+                t.shader->variants = v;
+            }
+        }
+    }
     clock.mark("ir3_compile_shader_nir", nullptr);
     {
         std::string name = t.name();
@@ -3122,18 +3147,7 @@ std::unique_ptr<CompiledStage> compileStageFresh(const void* bitcode, size_t siz
             tStats.misses++;
         }
     } count{began, cpu0};
-    std::unique_ptr<CompiledStage> with = compileStageOnce(bitcode, size, why, constants, iboBase, known, rotation, ycbcr);
-    std::unique_ptr<CompiledStage> chosen;
-    if (with == nullptr || with->stage.k.pvtmemSize == 0 || !theCompiler()->has_preamble) {
-        chosen = std::move(with);
-    } else {
-        theCompiler()->has_preamble = false;
-        std::string whyNot;
-        std::unique_ptr<CompiledStage> without = compileStageOnce(bitcode, size, &whyNot, constants, iboBase, known, rotation, ycbcr);
-        theCompiler()->has_preamble = true;
-        chosen = without != nullptr && preferWithoutPreamble(with->stage.k, without->stage.k) ? std::move(without) : std::move(with);
-    }
-    return chosen;
+    return compileStageOnce(bitcode, size, why, constants, iboBase, known, rotation, ycbcr);
 }
 }  // namespace
 
