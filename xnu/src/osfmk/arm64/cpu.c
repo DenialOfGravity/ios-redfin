@@ -890,6 +890,8 @@ extern bool sweet_gic_is_wlan_intid(uint32_t intid);
 extern bool sweet_keys_power_pressed_nosleep(void);
 extern void sweet_keys_mark_wake_pending(void);
 extern bool sweet_ipcc_pending_nosleep(void);
+extern void sweet_ipcc_syssleep_enter(void);
+extern void sweet_ipcc_syssleep_exit(void);
 extern bool sweet_wdt_pet_nosleep(void);
 extern int sweet_rpmh_sw_syssleep_flush(void);
 extern void sweet_pm_notify_syssleep_changed(void);
@@ -1252,6 +1254,9 @@ sweet_boot_cpu_sleep(void)
 	uint32_t wake_reason = SWEET_WAKE_NONE;
 	uint32_t wake_intid = 0;
 
+	/* PWR-14: mask ADSP (LPASS) on shared IPCC INTID 261 so only MPSS modem wakes AP sleep. */
+	sweet_ipcc_syssleep_enter();
+
 	/* Race checks right before entering sleep: pending modem IPCC or held power key. */
 	if ((wake_mask & SWEET_SYSSLEEP_WAKE_MODEM) && sweet_ipcc_pending_nosleep()) {
 		wake_reason = SWEET_WAKE_MODEM;
@@ -1469,6 +1474,7 @@ sweet_boot_cpu_sleep(void)
 	default:                syssleep_w_other++; break;
 	}
 
+	sweet_ipcc_syssleep_exit();
 	sweet_gic_syssleep_exit();
 	sweet_wdt_pet_nosleep();
 

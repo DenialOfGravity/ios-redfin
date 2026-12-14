@@ -1224,6 +1224,18 @@ static std::string quartzCoreCallers();
  NSError *error=nil;id<MTLFunction> function=[self newFunctionWithName:name constantValues:values error:&error];
  handler(function,error);
 }
+- (id<MTLFunction>)newFunctionWithName:(NSString *)name constantValues:(MTLFunctionConstantValues *)values pipelineLibrary:(id)pipelineLibrary error:(NSError **)error {
+ (void)pipelineLibrary;
+ if(values)return [self newFunctionWithName:name constantValues:values error:error];
+ id<MTLFunction> function=[self newFunctionWithName:name];
+ if(!function && error)*error=nbError([NSString stringWithFormat:@"function %@: %@",name,lastError()]);
+ else if(error)*error=nil;
+ return function;
+}
+- (void)newFunctionWithName:(NSString *)name constantValues:(MTLFunctionConstantValues *)values pipelineLibrary:(id)pipelineLibrary completionHandler:(void (^)(id<MTLFunction>,NSError *))handler {
+ NSError *error=nil;id<MTLFunction> function=[self newFunctionWithName:name constantValues:values pipelineLibrary:pipelineLibrary error:&error];
+ handler(function,error);
+}
 - (MTLLibraryType)type {return MTLLibraryTypeExecutable;}
 // The descriptor's name and constants; its specialized name only labels Metal's function and its options ask for compile-time work the
 // runtime does when the function is made.
@@ -1335,6 +1347,7 @@ static void notified(void *context,uint64_t value) {
 @interface NBQueue : NBObject
 @property(nonatomic) NmbQueue *handle;
 @property(atomic,strong) dispatch_queue_t completionQueue;   // SPI: where command buffers' handlers run (nil: the runtime's thread)
+@property(atomic) NSUInteger gpuPriority,backgroundGPUPriority;
 @end
 @interface NBCommandBuffer : NBObject {
 @public
@@ -1366,6 +1379,7 @@ static void notified(void *context,uint64_t value) {
 // Runtime handles retain GPU storage, but only the Objective-C owner retains
 // a no-copy deallocator, its memory owner and texture/heap ancestry.
 @property(nonatomic,strong) NSMutableSet *resourceOwners;
+@property(nonatomic,strong) NSMutableDictionary *userDictionaryStorage;
 @property(nonatomic,strong) dispatch_group_t handlers;
 @property(nonatomic,strong) dispatch_group_t schedulingHandlers;
 @property(nonatomic) BOOL schedulingDelivered;
@@ -2562,6 +2576,12 @@ static void noteDeviceLost(const char *why) {
 - (void)dealloc {nmb_command_buffer_release(_handle);}
 - (id<MTLCommandQueue>)commandQueue {return (id<MTLCommandQueue>)_queue;}
 - (BOOL)retainedReferences {return YES;}
+- (NSMutableDictionary *)userDictionary {
+ @synchronized(self) {
+  if(!_userDictionaryStorage)_userDictionaryStorage=[NSMutableDictionary dictionary];
+  return _userDictionaryStorage;
+ }
+}
 // Protected content is not supported (the runtime's AppleOnlyCall::SetProtectionOptions takes Metal's default only): any other option fails
 // the command buffer.
 - (uint64_t)protectionOptions {return 0;}
@@ -3022,9 +3042,13 @@ static void nilencInstall() {
 - (id<MTLCommandBuffer>)commandBufferWithUnretainedReferences {return [self commandBuffer];}
 - (void)setSubmissionQueue:(dispatch_queue_t)queue {(void)queue;}   // submission happens on the caller's thread here
 // setCompletionQueue: is the property's setter.
-// GPU priorities are not applied (one hardware queue): reported as not applied.
-- (BOOL)setGPUPriority:(NSUInteger)priority {(void)priority;return NO;}
-- (BOOL)setBackgroundGPUPriority:(NSUInteger)priority {(void)priority;return NO;}
+// GPU priorities are not scheduled separately (one hardware queue): remember and report them back (MTLCommandQueueSPI).
+- (NSUInteger)getGPUPriority {return _gpuPriority;}
+- (NSUInteger)getBackgroundGPUPriority {return _backgroundGPUPriority;}
+- (BOOL)setGPUPriority:(NSUInteger)priority {_gpuPriority=priority;return YES;}
+- (BOOL)setGPUPriority:(NSUInteger)priority offset:(unsigned short)offset {(void)offset;_gpuPriority=priority;return YES;}
+- (BOOL)setBackgroundGPUPriority:(NSUInteger)priority {_backgroundGPUPriority=priority;return YES;}
+- (BOOL)setBackgroundGPUPriority:(NSUInteger)priority offset:(unsigned short)offset {(void)offset;_backgroundGPUPriority=priority;return YES;}
 - (id<MTLCommandBuffer>)commandBufferWithDescriptor:(MTLCommandBufferDescriptor *)d {(void)d;return [self commandBuffer];}
 @end
 

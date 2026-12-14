@@ -356,7 +356,7 @@ shim_clean_exit(void)
 
 /* (ws-hm-fallback) the starts file's lines: "TIME PID KEY" a start on hakios-metal; "x PID" its clean exit; "i PID" it
  * was killed on purpose (sweetctl kill, below); "c TIME" every start before was cleared (pa fallback clear). */
-typedef struct { long t; int pid; char how; } shim_start;   /* how: 0 no clean exit seen, 'x', 'i', 'c', 'n' */
+typedef struct { long t; int pid; char how; } shim_start;   /* how: 0 no clean exit seen, 'x', 'i', 'c', 'n', 'k' */
 
 /* (ws-hm-fallback) an intentional restart: `sweetctl kill NAME` writes intent/NAME (NAME as p_comm: 16 characters at
  * most), one "TIME PID SIG" line for every process it signals, BEFORE it signals; a kill of backboardd (sweetctl
@@ -408,7 +408,8 @@ static const char *
 shim_how(char how)
 {
 	return how == 'x' ? "clean exit" : how == 'i' ? "killed on purpose" : how == 'c' ? "cleared" :
-	       how == 'n' ? "crashed, not counted (no Metal code on the crashing thread)" : "NO clean exit";
+	       how == 'n' ? "crashed, not counted (no Metal code on the crashing thread)" :
+	       how == 'k' ? "killed without crash report, not counted (SIGKILL/jetsam/sleep)" : "NO clean exit";
 }
 
 static void
@@ -643,12 +644,17 @@ shim_report_find(int pid, long since, shim_report *r, char *file, size_t n)
 }
 
 /* the filter: SEEN's unclean starts within the window whose crash report shows no Metal code are marked 'n' (and
- * "n PID" written to the starts file); returns how many. Runs only when this start would otherwise trip. */
+ * "n PID" written to the starts file). For non-backboardd processes, if NONE of the unclean exits produced a Metal
+ * crash report (all reportless SIGKILL/jetsam/sleep kills), they are marked 'k' and not counted so a syssleep or
+ * launchd/jetsam SIGKILL burst cannot falsely trip daemons like mediaserverd onto SweetMetal2; backboardd still
+ * counts reportless exits so GPU hangs recover. Returns how many exits were dropped. */
 static long
-shim_trip_filter(shim_start *seen, int count, long now)
+shim_trip_filter(shim_start *seen, int count, long now, bool bbd)
 {
 	bool done[64] = { false };
 	long dropped = 0;
+	int metal_reports = 0;
+	int last_missing = 0;
 
 	for (int waited = 0;; waited += 250) {
 		int missing = 0;
@@ -659,6 +665,7 @@ shim_trip_filter(shim_start *seen, int count, long now)
 			if (!shim_report_find(seen[i].pid, seen[i].t, &r, file, sizeof(file))) { missing++; continue; }
 			done[i] = true;
 			if (r.metal) {
+				metal_reports++;
 				shim_log("pid %d crash counted: Metal code in it, %s (%s)", seen[i].pid, r.metal_img, file);
 				continue;
 			}
@@ -677,11 +684,35 @@ shim_trip_filter(shim_start *seen, int count, long now)
 				shim_write(HM_FBLOG, fl);
 			}
 		}
+		last_missing = missing;
 		if (missing == 0 || waited >= TRIP_REPORT_WAIT_MS) {
-			if (missing) shim_log("%d unclean exit(s) without a crash report after %d ms: counted", missing, waited);
+			if (missing && (bbd || metal_reports > 0)) {
+				shim_log("%d unclean exit(s) without a crash report after %d ms: counted", missing, waited);
+			}
 			break;
 		}
 		usleep(250000);
+	}
+	if (!bbd && last_missing > 0 && metal_reports == 0) {
+		char line[900], now_s[40], fl[1000];
+		int marked = 0;
+		for (int i = 0; i < count; i++) {
+			if (done[i] || seen[i].how || now - seen[i].t >= TRIP_WINDOW) continue;
+			seen[i].how = 'k';
+			dropped++;
+			marked++;
+			snprintf(line, sizeof(line), "k %d\n", seen[i].pid);
+			shim_write(g_starts, line);
+		}
+		if (marked > 0) {
+			snprintf(line, sizeof(line), "%s %d unclean exit(s) without crash reports not counted (likely SIGKILL/jetsam/sleep)",
+				 g_name, marked);
+			shim_shout("%s", line);
+			shim_utc(now, now_s, sizeof(now_s));
+			snprintf(fl, sizeof(fl), "%s %ld %s | crash trip stays off (trip-any restores the old rule) | hm bundle %s\n",
+				 now_s, now, line, g_key);
+			shim_write(HM_FBLOG, fl);
+		}
 	}
 	return dropped;
 }
@@ -734,7 +765,8 @@ shim_tripped(bool bbd)
 			long t;
 			int pid;
 			char k[64];
-			if (sscanf(line, "x %d", &pid) == 1 || sscanf(line, "i %d", &pid) == 1 || sscanf(line, "n %d", &pid) == 1) {
+			if (sscanf(line, "x %d", &pid) == 1 || sscanf(line, "i %d", &pid) == 1 ||
+			    sscanf(line, "n %d", &pid) == 1 || sscanf(line, "k %d", &pid) == 1) {
 				for (int i = 0; i < count; i++) if (seen[i].pid == pid) seen[i].how = line[0];
 			} else if (sscanf(line, "c %ld", &t) == 1) {
 				for (int i = 0; i < count; i++) if (!seen[i].how && seen[i].t <= t) seen[i].how = 'c';
@@ -771,8 +803,8 @@ shim_tripped(bool bbd)
 	for (int i = 0; i < count; i++) {
 		if (!seen[i].how && now - seen[i].t < TRIP_WINDOW) unclean++;
 	}
-	/* (ws-hm-tripfilter) about to trip: crashes without Metal code are not counted (trip-any: every one is) */
-	if (unclean >= TRIP_STARTS - 1 && access(HM_TRIP_ANY, F_OK) != 0) unclean -= shim_trip_filter(seen, count, now);
+	/* (ws-hm-tripfilter) about to trip: crashes without Metal code (and non-backboardd reportless kills) are not counted */
+	if (unclean >= TRIP_STARTS - 1 && access(HM_TRIP_ANY, F_OK) != 0) unclean -= shim_trip_filter(seen, count, now, bbd);
 	reason[0] = '\0';
 	if (shim_listed_exact(HM_TRIP_TEST, g_name)) {
 		snprintf(reason, sizeof(reason), "test (trip-test lists %s; pa fallback clear %s)", g_name, g_name);
@@ -802,7 +834,7 @@ shim_tripped(bool bbd)
 		if (count > 48) {
 			for (int i = count - 16; i < count; i++) {
 				fprintf(f, "%ld %d %s\n", seen[i].t, seen[i].pid, g_key);
-				if (seen[i].how == 'x' || seen[i].how == 'i' || seen[i].how == 'n') fprintf(f, "%c %d\n", seen[i].how, seen[i].pid);
+				if (seen[i].how == 'x' || seen[i].how == 'i' || seen[i].how == 'n' || seen[i].how == 'k') fprintf(f, "%c %d\n", seen[i].how, seen[i].pid);
 			}
 		}
 		fprintf(f, "%ld %d %s\n", now, getpid(), g_key);

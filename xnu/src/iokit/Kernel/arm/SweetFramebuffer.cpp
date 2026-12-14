@@ -45,6 +45,7 @@ extern "C" {
 volatile int sweet_display_off;
 uint32_t sweet_pm_idle_flags = 0xff;
 void sweet_cpufreq_display_changed(void);
+void sweet_pm_notify_display_changed(bool off);
 /* 1310 (bsd/dev/sweet_wakeprof.c): kern.sweet_wake_opt 0x4 = the vsync timer stops after kern.sweet_vsync_idle_ms idle */
 extern uint32_t sweet_wake_opt, sweet_vsync_idle_ms;
 extern uint32_t sweet_vsync_idle_pauses, sweet_vsync_idle_resumes, sweet_vsync_idle_held;
@@ -9868,6 +9869,7 @@ AppleCLCD::fbCmd(const char *s, const char *end)
 			vidleKick();    /* 1310: off needs its fade ticks; on its redraw */
 			sweet_cpufreq_display_changed();
 			sweet_sensors_wake();
+			sweet_pm_notify_display_changed(off);
 			if (off) {
 				if (blanking && fPixels != 0) {
 					bzero((void *)fPixels, (size_t)fRowBytes * fHeight);
@@ -11762,6 +11764,7 @@ IOMobileFramebufferUserClient::externalMethod(uint32_t selector, IOExternalMetho
 			fFB->vidleKick();       /* 1310: off pauses vsync; on restarts ticks */
 			sweet_cpufreq_display_changed();
 			sweet_sensors_wake();
+			sweet_pm_notify_display_changed(off);
 			if (off) {
 				/* DSP-17: clear buffer 0 to pure black and point DMA0 at it while panel is blanked */
 				if (sweet_scan_live()) {

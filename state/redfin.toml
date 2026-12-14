@@ -1027,16 +1027,16 @@ files = { "Info.plist" = "8737f502b722742a6a37bce8c512220fabc18add88717f4eb8fae5
 
 [[bundle]]
 path = "/System/Library/Extensions/SweetMetal2.bundle"
-source = "builds/hmetal-mesa/task_GPU-40-7188cec479/bench/SweetMetal2-shim.bundle"
+source = "builds/hmetal-mesa/task_PWR-14-07c5ddf506/bench/SweetMetal2-shim.bundle"
 target = "hmetal-mesa"
-ref = "task/GPU-40"
-sha = "7188cec479"
-note = "2026-12-14 (GPU-40): rebuilt dispatcher from task/GPU-40 7188cec479. Previous bca78413aa (GPU-39 Part 2)."
+ref = "task/PWR-14"
+sha = "07c5ddf506"
+note = "2026-12-14 (PWR-14): rebuilt m2shim dispatcher (skip reportless SIGKILL false trips on non-backboardd daemons). Previous 7188cec479 (GPU-40)."
 restart = "backboardd"
 CFBundleIdentifier = "org.iosonpixel.SweetMetal2"
 CFBundleShortVersionString = "0.3-hm-int3"
 CFBundleVersion = "1"
-files = { "Info.plist" = "03dce88dc98d5e133f52951cb2dbd7b155ce477a882e843ea37495ac650c1d38", SweetMetal2 = "8f741d2a8ca2a4d0acb5222fd38d09fe6d2ccbab6f8e1b39093039e3fd7c523c", "_CodeSignature/CodeResources" = "1e20d18ef4251f507a5c7ef84aaad2426cbbc8c5ab0a9324cc6386ae6d838a20" }
+files = { "Info.plist" = "03dce88dc98d5e133f52951cb2dbd7b155ce477a882e843ea37495ac650c1d38", SweetMetal2 = "f4bf902a7126f75dceb64fa3bd25373c02f5c8b898275317e325f691c2a09029", "_CodeSignature/CodeResources" = "76038d20b0ca71464deeb31ec029fb936e6f53f0d97555ac4f43c2fac26b23a7" }
 
 [[bundle]]
 path = "/var/local/disabled/SyncBundles/AirFair.syncBundle"
@@ -1057,16 +1057,16 @@ CFBundleVersion = "1"
 files = { HakiosMetal = "0c6841149cb33bda532396154b5fdc06f5d30cffddbd59cb4aa967e8d805b540", "Info.plist" = "4e5e31dbeee1dddbe8cee3b74cbe495dd24ffeb0849aeca21fc9b0405417aebe", "_CodeSignature/CodeResources" = "c1cd51e0d90c1f0ab865aa0a4f152df641df269ea93bbfda6a803af9f883b92f" }
 [[bundle]]
 path = "/var/local/hmetal/lib/SweetMetal2.bundle"
-source = "builds/metal2/da1d8a3bf8542d5db1e29ae6c70b7816cd3fde87-da1d8a3bf8/SweetMetal2.bundle"
+source = "builds/metal2/task_PWR-14-af0c8bebb1/SweetMetal2.bundle"
 restart = "backboardd"
 CFBundleIdentifier = "org.iosonpixel.SweetMetal2"
 CFBundleShortVersionString = "0.1"
 CFBundleVersion = "1"
-files = { "Info.plist" = "82f7230b96029d524d5b34207b4519d485e2d79cd72e8502551b59783c7c5914", SweetMetal2 = "095ce048f6c0b90dcac54e781daa90eb4f1e3c99a698cb7474b2d0cd93e05c7c", "_CodeSignature/CodeResources" = "36cf4d56011e1d861de889da837b965b836af4e79711913841b83a6206fa9f07", "libvulkan_freedreno.dylib" = "f158ab2a86c78be63a8a7825fc60e10586f903028bb5eb8e2b2fdd56092d190b" }
-note = "every installed file matches the source build"
+files = { "Info.plist" = "82f7230b96029d524d5b34207b4519d485e2d79cd72e8502551b59783c7c5914", SweetMetal2 = "1a36f30fa8f2e7cbbface26968cc24bc07bb9f16d85310096858086304e372e4", "_CodeSignature/CodeResources" = "ac319c5cf5ee32ae3d97a816541b3d0e4b8e543748efaba3cfe162d06c656e70", "libvulkan_freedreno.dylib" = "bffd3c4163d9772d8b2f4d11307d23d3079cb27fad87374c9eb55e1b53272060" }
+note = "2026-12-14 (PWR-14): rebuilt SweetMetal2 (+NBCommandBuffer -userDictionary, +NBQueue GPUPriority SPI, +NBLibrary pipelineLibrary, mask Apple SPI MTLResourceOptions bits 16..23). Previous da1d8a3bf8."
 target = "metal2"
-ref = ""
-sha = "da1d8a3bf8"
+ref = "task/PWR-14"
+sha = "af0c8bebb1"
 
 [[bundle]]
 path = "/var/local/fpc/ta"

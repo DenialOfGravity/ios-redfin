@@ -2478,7 +2478,7 @@ struct sw_ev_frame {
 	uint16_t len;
 	uint8_t data[FW_FRAME_MAX];
 };
-#define SW_RX_RING 32
+#define SW_RX_RING 256
 static struct sw_ev_frame sw_rxq[SW_RX_RING];
 static uint32_t sw_rx_head, sw_rx_tail, sw_rx_cnt, sw_rx_drop;
 
