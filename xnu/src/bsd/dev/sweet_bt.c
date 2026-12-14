@@ -158,7 +158,7 @@ static struct {
 	bool last_has_sub;
 	uint64_t cmd_pending_ms, acl_stuck_ms;
 	uint32_t acl_inflight;
-	uint64_t host_bytes, host_pkts, ctrl_pkts, n_tx, n_rx, n_junk, n_hwerr;
+	uint64_t host_bytes, host_pkts, ctrl_pkts, n_tx, n_rx, n_junk, n_hwerr, diag_drop;
 	uint64_t ibs_dropped[3], n_wake_ack, n_wake_tx;
 	uint32_t fake_cnt, fixed_cnt, first_host_logged;
 	uint32_t sco_refused_cmd, sco_refused_req, sco_dropped_tx, sco_dropped_rx;
@@ -281,7 +281,7 @@ sysctl_bt_stats SYSCTL_HANDLER_ARGS
 	int n = snprintf(buf, sizeof(buf),
 	    "ready %d | baud %u os %u | soc %#x rom %#x patch %#x | bd %02x:%02x:%02x:%02x:%02x:%02x | "
 	    "host %lluB/%lluP ctrl %lluP fake %u fix %u | ibs fd=%llu fe=%llu fc=%llu ack=%llu wtx=%llu junk=%llu | "
-	    "sco hci=%d xl=%u tx=%llu rx=%llu h=%#x trip=%u err=%u ref=%u/%u drop=%u/%u | jam=%u rec=%u/%u acl=%u hwerr=%llu",
+	    "sco hci=%d xl=%u tx=%llu rx=%llu h=%#x trip=%u err=%u ref=%u/%u drop=%u/%u | jam=%u rec=%u/%u acl=%u hwerr=%llu diag=%llu",
 	    bt_ready_state, sweet_btuart_baud_k(), sweet_btuart_os_k(),
 	    bt.ver.soc_id, bt.ver.rom_ver, bt.ver.patch_ver,
 	    bt.bdaddr[0], bt.bdaddr[1], bt.bdaddr[2], bt.bdaddr[3], bt.bdaddr[4], bt.bdaddr[5],
@@ -294,7 +294,7 @@ sysctl_bt_stats SYSCTL_HANDLER_ARGS
 	    bt.sco_handle, bt.sco_trip_cnt, bt.sco_err_cnt,
 	    bt.sco_refused_cmd, bt.sco_refused_req, bt.sco_dropped_tx, bt.sco_dropped_rx,
 	    bt.jam_detected, bt.recover_cnt, bt.recover_fail, bt.acl_inflight,
-	    (unsigned long long)bt.n_hwerr);
+	    (unsigned long long)bt.n_hwerr, (unsigned long long)bt.diag_drop);
 	return SYSCTL_OUT(req, buf, (size_t)n + 1);
 }
 SYSCTL_PROC(_kern, OID_AUTO, sweet_bt_stats, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, NULL, 0, sysctl_bt_stats, "A",
@@ -1400,6 +1400,16 @@ bt_handle_host_pkt(const struct bt_h4 *cp)
 			bt_local_cc(op, 0x01);
 			return;
 		}
+		if (bt_vsc_mode >= 1 && op >= 0x2035u && op <= 0x204au) {
+			/*
+			 * NET-04: BT 5.0+ forbids mixing Extended/Periodic LE adv/scan commands (0x2035..0x204a)
+			 * with Legacy LE adv/scan commands (0x2006..0x200c). iOS 16 bluetoothd uses legacy
+			 * 0x200b/0x200c for LE scanning; forwarding 0x204a at init locks WCN3998 into
+			 * extended-only mode so 0x200b/0x200c fail with 0x0C (Command Disallowed).
+			 */
+			bt_local_cc(op, 0x01);
+			return;
+		}
 		if (vendor && !bt_fwd_vendor && (qca_reserved(op) || bt_vsc_mode >= 2)) {
 			bt_fake_cc(op, has_sub, sub);
 			return;
@@ -1433,6 +1443,12 @@ static void
 bt_handle_ctrl_pkt(uint8_t type, const uint8_t *data, uint16_t len)
 {
 	bt_trace_pkt("RX", type, data, len);
+	if (type == H4_ACL && len >= 2 && (le16(data) & 0x0fffu) == 0x0edcu) {
+		lck_mtx_lock(&bt_mtx);
+		bt.diag_drop++;
+		lck_mtx_unlock(&bt_mtx);
+		return;
+	}
 	if (type == H4_SCO) {
 		if (!bt_sco_hci && bt_sco_refuse) {
 			lck_mtx_lock(&bt_mtx);
@@ -1584,9 +1600,20 @@ bt_handle_ctrl_pkt(uint8_t type, const uint8_t *data, uint16_t len)
 		b[1 + 4] = (uint8_t)rewrite_cs_op;
 		b[1 + 5] = (uint8_t)(rewrite_cs_op >> 8);
 	}
-	if (bt_vsc_mode >= 1 && type == H4_EVT && len >= 25 && data[0] == EV_CMD_COMPLETE &&
-	    data[3] == 0x02 && data[4] == 0x10 && data[5] == 0x00) {
-		b[1 + 6 + 18] |= 0x08u;
+	if (bt_vsc_mode >= 1 && type == H4_EVT && data[0] == EV_CMD_COMPLETE && data[5] == 0x00) {
+		if (len >= 25 && data[3] == 0x02 && data[4] == 0x10) {
+			b[1 + 6 + 18] |= 0x08u;
+			if (len >= 46) {
+				/* Clear Extended/Periodic LE adv/scan commands (0x2035..0x204a) */
+				b[1 + 6 + 36] &= (uint8_t)~0xf0u;
+				b[1 + 6 + 37] = 0x00u;
+				b[1 + 6 + 38] = 0x00u;
+				b[1 + 6 + 39] &= (uint8_t)~0x03u;
+			}
+		} else if (len >= 14 && data[3] == 0x03 && data[4] == 0x20) {
+			/* Clear LE Extended Advertising (bit 12) and LE Periodic Advertising (bit 13) */
+			b[1 + 6 + 1] &= (uint8_t)~(0x10u | 0x20u);
+		}
 	}
 	sweet_btbridge_to_host(b, (unsigned)(len + 1u));
 }
