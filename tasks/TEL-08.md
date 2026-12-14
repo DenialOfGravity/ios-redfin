@@ -2,8 +2,8 @@
 
 | | |
 |---|---|
-| State | todo |
-| Owner | unassigned |
+| State | doing |
+| Owner | TEL-08/antigravity |
 | Branch | `task/TEL-08` (worktree `~/wt/TEL-08`) |
 | Priority | tier 3 of 4 (2026-11-26 ranking) |
 | Category | Not implemented |
@@ -37,3 +37,4 @@ Second device browses through the hotspot.
 If the Settings pane is hidden by carrier config: report, don't patch.
 
 ## Result log
+- 2026-12-14 18:52 TEL-08/antigravity [rbt07 (4BA9445C)]: started
