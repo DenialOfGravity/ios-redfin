@@ -320,6 +320,12 @@ public:
     uint64_t heapTrim(bool force);
     HeapStats heapStats();
     static uint64_t heapClass(uint64_t size);   // the size class SIZE is rounded up to
+    // (GPU-39) Persistent GPU-memory slab suballocator for immutable CP_SET_DRAW_STATE state blocks.
+    struct StateBlockSlice {
+        uint64_t gpuAddr = 0;
+        const Bo* bo = nullptr;
+    };
+    StateBlockSlice allocStateBlock(const uint32_t* words, uint32_t count);
     ~Gpu();
 
     // (upstream d7170b7fa) keeps Gpu alive until every CommandQueue over it has finished closing
@@ -370,6 +376,10 @@ private:
     void heapInsertFree(uint32_t id, uint64_t offset, uint64_t size);
     void heapEraseFree(uint32_t id, uint64_t offset, uint64_t size);
     uint64_t heapTrimLocked(bool force, std::vector<std::unique_ptr<Bo>>* close);
+    // (GPU-39) Immutable CP_SET_DRAW_STATE slabs (64 KB WC BOs, 16-byte aligned suballocations)
+    mutable std::mutex stateSlabLock_;
+    std::vector<std::unique_ptr<Bo>> stateSlabs_;
+    uint64_t stateSlabUsed_ = 0;
 };
 
 }  // namespace hakios::metal

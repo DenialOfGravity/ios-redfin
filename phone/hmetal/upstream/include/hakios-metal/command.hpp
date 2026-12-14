@@ -658,6 +658,7 @@ private:
         // tile's own register writes, and closePass puts them in the tiles.
         bool gmem = false;
         render::GmemPlan plan;
+        render::LrzState lrz{};   // (GPU-39) Adreno 620 LRZ state for GMEM depth passes
         pm4::Stream bodies;
         RegShadow bodyRegs;
         // what the draws touch: the render area (X0 Y0 X1 Y1, the union of render::drawArea's) and the attachments they

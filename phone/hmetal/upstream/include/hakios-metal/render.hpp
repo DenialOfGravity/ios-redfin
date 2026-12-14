@@ -254,9 +254,14 @@ struct ProgramMemo {
     std::atomic<const Stage*> fastDropFs{nullptr};
     std::atomic<uint64_t> padNoticed[3]{};
     // (redfin ui90) HM_STATE_BLOCK (default 1): pre-encoded VPC + FS inputs + FS outputs per (Program, key)
+    // (GPU-39) HM_DRAW_STATE: optional GPU-memory CP_SET_DRAW_STATE groups (group 0 VPC, group 1 FS inputs+outputs)
     struct StateBlock {
         uint64_t key;
         std::vector<uint32_t> words;
+        uint64_t vpcAddr = 0, fsAddr = 0;
+        uint32_t vpcCount = 0, fsCount = 0;
+        const Bo* vpcBo = nullptr;
+        const Bo* fsBo = nullptr;
     };
     std::deque<StateBlock> stateBlocks;
 };
@@ -622,9 +627,24 @@ bool gmemDrawOk(const Program& program, const RenderPass& pass, const Draw& draw
 // CLEAR: the attachments cleared in GMEM instead of loaded (gmemClearWords' packing in CLEAR_WORDS), which
 // encodeBegin was told to leave unfilled
 // VSC: with Options::gmemBinning, the visibility streams' memory (vscBytes'), the draws having been encoded USE_VISIBILITY
+// (GPU-39) Adreno 620 hardware LRZ state tracked across draws of a GMEM pass with depthLoad == kClear
+struct LrzState {
+    uint64_t base = 0;       // LRZ buffer GPU address (0 = LRZ disabled for this pass)
+    uint32_t pitch = 0;      // LRZ pitch in 8x8 pixel blocks (aligned to 32)
+    uint32_t height = 0;     // LRZ height in 8x8 pixel blocks (aligned to 32)
+    uint8_t dir = 0;         // 0=unknown, 1=LESS/LEQUAL, 2=GREATER/GEQUAL
+    bool valid = false;
+};
+bool lrzOn();
+bool drawStateOn();
+struct StateBlockUploader {
+    uint64_t (*upload)(void* context, const uint32_t* words, uint32_t count, const Bo** outBo);
+    void (*useBo)(void* context, const Bo* bo);
+    void* context;
+};
 void encodeGmem(pm4::Stream& stream, const RenderPass& pass, const GmemPlan& plan, const std::vector<std::pair<uint64_t, uint32_t>>& bodies,
                 uint64_t table, const Options& o, uint32_t load, uint32_t store, bool fetch, uint32_t clear = 0,
-                const uint32_t (*clearWords)[4] = nullptr, uint64_t vsc = 0);
+                const uint32_t (*clearWords)[4] = nullptr, uint64_t vsc = 0, const LrzState* lrz = nullptr);
 // the visibility streams' memory a binned GMEM pass needs: each pipe's draw stream and its size word, each pipe's
 // primitive stream
 constexpr uint32_t kVscDrawPitch = 0x4000, kVscPrimPitch = 0x20000;
@@ -713,7 +733,7 @@ bool encodeInPass(pm4::Stream& stream, const Program& program, const RenderPass&
                   const Bindings& vsBindings, const Bindings& fsBindings, uint64_t vsProgram, uint64_t fsProgram,
                   uint64_t table, uint8_t* tableCpu, std::string* why, const Options& options = Options{}, const GmemPlan* gmem = nullptr,
                   bool afterFetch = false, DrawCache* cache = nullptr, const TableTaker* taker = nullptr, GroupKeys* groups = nullptr,
-                  bool skipFbBarrier = false);
+                  bool skipFbBarrier = false, LrzState* lrz = nullptr, const StateBlockUploader* sbUp = nullptr);
 void encodeEnd(pm4::Stream& stream, const RenderPass& pass, uint64_t table, const Options& options = Options{});
 // (ws-hm-perf2) encodeEnd's tail without a pass: DEPTH flushes the depth CCU too. What the command buffer puts down
 // when a lazily ended pass's colour must reach memory (HM_PASS_FLUSH=lazy) before anything but another draw pass

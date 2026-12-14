@@ -650,7 +650,12 @@ public:
     const Texture* staging() const { return staging_.get(); }
     bool takeStale() const { return stale_.exchange(false); }   // true once a draw is to copy the rows in
     void markStale() const { stale_ = true; }
+    // (GPU-39) Lazy 8x8-block LRZ auxiliary buffer for 1x depth textures on Adreno 620
+    std::shared_ptr<Buffer> ensureLrz(Gpu& gpu, uint32_t* outPitch, uint32_t* outHeight) const;
 private:
+    mutable std::mutex lrzLock_;
+    mutable std::shared_ptr<Buffer> lrzBuf_;
+    mutable uint32_t lrzPitch_ = 0, lrzHeight_ = 0;
     mutable std::atomic<bool> sampledDescReady_{false};   // (GPU-34) cached sampledDescriptor()
     mutable a6xx::TexConst sampledDesc_{};
     uint64_t ubwcOffset_ = 0;

@@ -1889,4 +1889,27 @@ bool makeSampler(const SamplerDesc& d, Sampler* out, std::string* why) {
     return true;
 }
 
+std::shared_ptr<Buffer> Texture::ensureLrz(Gpu& gpu, uint32_t* outPitch, uint32_t* outHeight) const {
+    if (!info().depth || desc_.samples != 1 || desc_.width == 0 || desc_.height == 0) return nullptr;
+    std::lock_guard<std::mutex> g(lrzLock_);
+    if (lrzBuf_ == nullptr) {
+        // Exact Mesa fdl6_lrz_layout_init (freedreno_lrz_layout.h:58-64) for 1x MSAA on A620:
+        // pitch and height are in 8x8 pixel blocks, each aligned to 32; 2 bytes (uint16) per block.
+        const uint32_t bw = (desc_.width + 7u) / 8u;
+        const uint32_t bh = (desc_.height + 7u) / 8u;
+        const uint32_t pitch = (bw + 31u) & ~31u;
+        const uint32_t height = (bh + 31u) & ~31u;
+        const uint64_t bytes = (uint64_t(pitch) * uint64_t(height) * 2ull + 4095ull) & ~4095ull;
+        std::string why;
+        auto buf = Buffer::make(gpu, bytes, &why);
+        if (buf == nullptr) return nullptr;
+        lrzBuf_ = std::move(buf);
+        lrzPitch_ = pitch;
+        lrzHeight_ = height;
+    }
+    if (outPitch != nullptr) *outPitch = lrzPitch_;
+    if (outHeight != nullptr) *outHeight = lrzHeight_;
+    return lrzBuf_;
+}
+
 }  // namespace hakios::metal
