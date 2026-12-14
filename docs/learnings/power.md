@@ -42,3 +42,7 @@ Evidence: GPU-30 2026-12-12: final_smoke.sh nc attempts at ~00:02 (uptime ~790 s
 ### L10 · 2026-12-12 01:01 · GPU-30/claude · rgpu30a (FEDA2604) · observed
 To verify CPU thermal caps under load: background CPU load (8x dd if=/dev/zero) runs on the silver cores only (gold/prime busy 1-2 %), so it tests silver caps alone; load gold/prime with UI work (home-page swipes via pa run --class screen). Read the 5 s SWEET GOV lines (per-frequency residency, highest row used, 'capped N') for gold/prime and SWEET CPUFREQ 'silver I=MHz' for silver. Cosmetic: L4 logs 'gold 0 prime 0' (lowest row = 1 kHz / 1000), and the GPU cap is logged but applied only with boot-arg sweettcap bit 1 (off by default).
 Evidence: GPU-30 2026-12-12 rgpu30a: per-level max gold/prime 2208/2400 (L0), 2092/2188 (L1 cap 2100/2200), 1728/1766 (L2 1800), 1094/1094 (L3 1200), 652/806 (L4); silver 1363 (L3 cap 1500), 902 (L4 cap 1000); table in tasks/GPU-30.md
+
+### L11 · 2026-12-14 11:19 · PWR-14/antigravity · rtr-0071 (F5BFA842) · observed
+IOPMrootDomain must guard idle system sleep on sweet_display_off != 0 (and SweetFramebuffer must notify IOPMrootDomain on display on/off); otherwise unplug/wake leaves DesiredPowerState=2 stuck while display is ON and bounces AP sleep 4x/s. Also shared IPCC INTID 261 carries both MPSS (2) and LPASS/ADSP (3), so sweet_boot_cpu_sleep masks LPASS via IPCC_DISABLE on entry and re-enables/wakes ADSP on resume (PWR-14).
+Evidence: pwr-offchg-20261214-1032.log + rtr-0071 syssleep=3 test (ipcc wakes 505 -> 0, display-on sleeps 616 -> 0)
