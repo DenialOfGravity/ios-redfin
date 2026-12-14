@@ -22,7 +22,7 @@ The task file is the truth. Live view with activity and STALE flags: `pa tasks` 
 | [TEL-06b](TEL-06b.md) | Bluetooth HFP call audio | unassigned | tier 4 of 4 | 3/5 / 5/5 | heavy | Several calls with a BT headset. | TEL-06a |
 | [TEL-10](TEL-10.md) | VoLTE / Wi-Fi calling research | TEL-10/pi | tier 4 of 4 | 2/5 / 5/5 | none | no | nothing |
 
-## todo (13)
+## todo (12)
 
 | Task | Title | Owner | Priority | Value / complexity | Phone | Owner needed | Depends on |
 |---|---|---|---|---|---|---|---|
@@ -31,7 +31,6 @@ The task file is the truth. Live view with activity and STALE flags: `pa tasks` 
 | [RES-03](RES-03.md) | Owner hands-on validation for Wave 1 + Wave 2 (MED-08, PWR-09, GPU-26) | RES-03/mcp | tier 1 of 4 | 5/5 (closes human hands-on sign-off on merged MED-08, PWR-09, and GPU-26, and gates flipping `kern.sweet_syssleep` default-on) / 1/5 | medium (interactive eyeball + incoming call/SMS + brief post-reset GPU/sleep checks) | yes (physical Power+Vol-Down fastboot reset, incoming call + SMS while asleep, visual HDR10/SDR/thumbnail glance) | `MED-08` (merged `2c7ed2f5`), `PWR-09` (merged `475e8f68`), `GPU-26` (merged `ac54ca74`, `HakiosMetal.bundle` `main-ac54ca74c3` in `state/redfin.toml` `b487a228`) |
 | [TEL-05](TEL-05.md) | Proximity: on during calls, off otherwise | unassigned | tier 2 of 4 | 3/5 / 3/5 | heavy (calls) | One test call. | nothing |
 | [GPU-42](GPU-42.md) | Google Maps blank vector map tiles (labels and satellite render fine) | unassigned | tier 3 of 4 | 2/5 / 3/5 | light (capture `HM_TRACE` / shader dumps from Google Maps, deploy & visually verify vector tiles) | no | nothing |
-| [KMV-09](KMV-09.md) | Native kernel IOAudio2 driver and VideoToolbox encoder slot (retire RedwoodAudio audio/haptics and vtvenc injection) | KMV-09/pi | tier 3 of 4 | 3/5 (moves audio, haptics, and video encoder discovery to Apple-native kernel/plug-in boundaries inside mediaserverd) / 5/5 | none for Phase 1 (research & ABI spec); heavy for Phase 2 (audio/call/haptic/video-encode regression tests) | yes (Phase 2 audio/call/haptic listening check) | nothing (KMV-01 done; coordinates with KMV-06 / MED-06) |
 | [KMV-12](KMV-12.md) | Final userland-to-kernel remnants: QSEE GK credential/FPC flags, front/UW IFE+IPE offload, and AppleH10CamIn research | unassigned | tier 3 of 4 | 3/5 (closes the last untracked userland->kernel remnants after KMV-01..10: removes stop-gap FPC files, offloads front/UW sensors onto HW ISP, and scopes the final mediaserverd camera swizzle layer) / 4/5 (Part A 2/5, Part B 3/5, Part C research 3/5 / impl 5/5) | light for Part A (Touch ID enrol/match check); medium for Part B (front/UW camera photo+video checks); none for Part C Phase 1 (desk research) | yes for Part A (owner OK before retiring files/launchd job or migrating `/var/local/tz/gk/handle-7e000001` if Touch ID re-enrol is needed); optional visual check for Part B; Phase 1 Go/No-Go sign-off for Part C | nothing (`KMV-02`, `KMV-06`, `MED-04d`, `MED-05` all done; Part A coordinates with `SYS-07`; Part C coordinates with `KMV-09` and `KMV-11`) |
 | [NET-01](NET-01.md) | NFC: tag reading and long writes | unassigned | tier 3 of 4 | 2/5 / 2/5 | light | Owner taps an NFC tag (needs one). | nothing |
 | [NET-07](NET-07.md) | Bluetooth HID devices: keyboards, mice and game controllers through IOHIDResource | unassigned | tier 3 of 4 | 3/5 (Bluetooth keyboards, mice and game controllers usable in iOS) / 3/5 | light | Owner pairs a Bluetooth keyboard and, if available, a game controller. | NET-04 (helps: Bluetooth on the kernel bridge validated) |
@@ -40,7 +39,7 @@ The task file is the truth. Live view with activity and STALE flags: `pa tasks` 
 | [NET-06](NET-06.md) | Research & design: native Bluetooth host transport (Skywalk and stock BlueTool) | NET-06/pi | tier 4 of 4 | 2/5 (eliminates the last 2 Bluetooth userland plist overrides: custom bluetool stub and BT_HCI_TRANSPORT env var) / 4/5 | none for Phase 1 (desk research); light for Phase 2 if Go | no | NET-04 (validate current kernel BT bridge first) |
 | [GPU-29](GPU-29.md) | Independent analyses of the GPU-28 stutter data (read-only, no phone) | unassigned (several agents, each adds its own analysis below) | - | ?/5 / 3/5 | **none** | no | GPU-28 (the data) |
 
-## done (136)
+## done (137)
 
 | Task | Title | Owner | Priority | Value / complexity | Phone | Owner needed | Depends on |
 |---|---|---|---|---|---|---|---|
@@ -132,6 +131,7 @@ The task file is the truth. Live view with activity and STALE flags: `pa tasks` 
 | [KMV-02](KMV-02.md) | Move the fingerprint / QSEECOM path into the kernel | KMV-02/claude | tier 3 of 4 | 3/5 / 4/5 | heavy | Re-enrol a finger at the end if the template store has to move. | nothing |
 | [KMV-03](KMV-03.md) | fastrpcd audit (ADSP FastRPC) | KMV-03/mcp | tier 3 of 4 | 2/5 / 2/5 | light | no | nothing |
 | [KMV-06](KMV-06.md) | Camera sensor control and 3A timing in the kernel | KMV-06/pi | tier 3 of 4 | 3/5 / 4/5 | heavy | no | nothing |
+| [KMV-09](KMV-09.md) | Native kernel IOAudio2 driver and VideoToolbox encoder slot (retire RedwoodAudio audio/haptics and vtvenc injection) | KMV-09/pi | tier 3 of 4 | 3/5 (moves audio, haptics, and video encoder discovery to Apple-native kernel/plug-in boundaries inside mediaserverd) / 5/5 | none for Phase 1 (research & ABI spec); heavy for Phase 2 (audio/call/haptic/video-encode regression tests) | yes (Phase 2 audio/call/haptic listening check) | nothing (KMV-01 done; coordinates with KMV-06 / MED-06) |
 | [KMV-10](KMV-10.md) | Remove dead SweetFPS.dylib hooks (SweetCell/SweetCT/SweetPIN, SweetHUD boot-apply spawn) | KMV-10/antigravity | tier 3 of 4 | 2/5 (less code injected into SpringBoard, one useless process spawn per boot) / 1/5 | light (SweetFPS overlay + SpringBoard restart, cellular / SIM PIN / HUD check) | no | KMV-08 (merged: boot sysctls are kernel defaults) |
 | [MED-01](MED-01.md) | Camera: 4K30 recording runs at ~14 fps | unassigned | tier 3 of 4 | 2/5 / 3/5 | heavy | no | nothing |
 | [MED-02](MED-02.md) | Camera: Time-lapse crash loop | unassigned | tier 3 of 4 | 2/5 / 3/5 | light | no | nothing |

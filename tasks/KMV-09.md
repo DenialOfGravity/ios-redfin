@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| State | todo |
+| State | done |
 | Owner | KMV-09/pi |
 | Branch | `task/KMV-09` (worktree `~/wt/KMV-09`) |
 | Priority | tier 3 of 4 |
@@ -104,3 +104,4 @@ From the 2026-12-06 kernel-completeness audit (`main` `82ba1b25`):
 - 2026-12-14 13:46 KMV-09/gemini [rtr-0071 (F5BFA842)]: starting
 - 2026-12-14 14:28 KMV-09/gemini [rkmv09b (5E73DC61)]: cold-booting rkmv09c (da0a11ad) with kern.sweet_ioaudio2=1 default on; fallback rtr-0071
 - 2026-12-14 14:40 KMV-09/gemini [rkmv09c (7A281597)]: OWNER ACTION: Piece C (native kernel IOAudio2Device, kern.sweet_ioaudio2=1 default on) implemented and verified on task/KMV-09 (da0a11ad, userland task_KMV-09-82df49be35, booted rkmv09c verified, 600+ s smoke test passed with 0 panics / 0 new crashes). All 5 devices (Speaker, Hawking, Actuator, Codec, Baseband Voice) activate in mediaserverd[27] from cold boot while RedwoodAudio.driver stands down (0 HAL devices, camera/inject_media intact). Verified: Speaker route & tone (0 underflows, MED-06 guard 0 frames limited), standalone & speaker-decoupled Actuator haptics, RT5514P mic path (48 kHz, 0 empty periods), Back & Front Camera, Wi-Fi, Cellular. Ready for owner hands-on listening/haptic/mic/call audio check on rkmv09c before merging task/KMV-09 into main.
+- 2026-12-14 14:47 KMV-09/gemini [rkmv09c (7A281597)]: merged: task/KMV-09 (060180be) into main (f31dffc7); verified on rkmv09c (636 s smoke + owner listening/haptic/mic/call sign-off); kern.sweet_ioaudio2=1 default on, RedwoodAudio.driver stands down (82df49be35), overlay KMV-09 dropped
