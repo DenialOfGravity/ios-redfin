@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | State | doing |
-| Owner | local |
+| Owner | TEL-06b/gemini |
 | Branch | `task/TEL-06b` (worktree `~/wt/TEL-06b`) |
 | Priority | tier 4 of 4 (2026-11-26 ranking) |
 | Category | Not implemented |
@@ -42,3 +42,4 @@ If research shows only path (b) and it needs ADSP topology we don't have, stop a
 - 2026-12-14 15:45 TEL-06b/gemini [rkmv09c (7A281597)]: Learnings read: audio L1-L4, tooling L1-L9 (no BT topic yet). Audited patch 1480 in sweet_bt.c: found recovery-loop root causes (unflushed stale H4 TX bytes across recovery in bt_tx_thread + missing SCO-over-HCI jam/HW_ERROR circuit breaker) and inspected crnv32.bin NVM tags (tag 44/80 PCM/SLIMBUS). Implementing BT-stack fixes in sweet_bt.c while keeping kern.sweet_bt_sco=0 default safe.
 - 2026-12-14 16:10 TEL-06b/gemini [rbt01 (0F80C3FC)]: merged: task/TEL-06b (23cc203e) into main (478151d5) [BT-stack part]; verified on rbt01 (623 s smoke, panic 0, 0 new crashes). Fixed BT recovery H4 framing (recover_gen stale-TX drop + wait_host_reset guard until HCI_Reset), added SCO-over-HCI jam/HW_ERROR circuit breaker (auto-disarms kern.sweet_bt_sco -> TEL-06a 0x1a refusal to prevent recovery loops), added SCO handle tracking & EV_NUM_COMPLETED_PKTS isolation, and dropped btd-bridge.pid write. Forced WCN3998 recovery over Skywalk passed cleanly (rec=1/0, junk=0, h=0 trip=0 err=0). kern.sweet_bt_sco remains 0 (default safe); task stays paused pending owner live BT headset call test (and audio-side routing if needed).
 - 2026-12-14 17:23 local [rbt04 (91F49AC5)]: Learnings read: audio L1-L4, bluetooth L1-L2, cellular L3-L5. Verified iOS 16 BTAudioHALPlugin defaults HFPAudioDevice to 'shci' (SCO over HCI via BTAudioSkywalk <-> bluetoothd HFPSendThread <-> H4_SCO) and VirtualAudio bridges Baseband Voice (SweetAudio2) <-> BluetoothHFP. About to run a bounded 4s AVAudioSession PlayAndRecord+AllowBluetooth HFP eSCO probe with kern.sweet_bt_sco=1 (circuit breaker armed, reverting to 0 immediately after).
+- 2026-12-14 17:50 TEL-06b/gemini [rbt06 (87AE8BD9)]: rbt06 (d6c2129a) booted verified: added integer-only sweet_msbc.h (65.5-66.1 dB SNR vs libsbc), RX-clocked SCO TX pacing for mSBC+CVSD in sweet_bt.c, and fixed recovery abort_rx deadlock in sweet_geniuart.c (sweet_bt_recover=1 verified 1.0s clean recovery). Waiting on headset reconnect for live HFP probe.
