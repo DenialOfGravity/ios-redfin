@@ -2577,7 +2577,7 @@ static uint32_t sw_ap_rx_head, sw_ap_rx_tail, sw_ap_rx_cnt;
 struct sw_ap_ev {
 	uint32_t code;
 	uint32_t len;
-	uint8_t  data[32];
+	uint8_t  data[288];
 };
 static struct sw_ap_ev sw_ap_evq[SW_AP_EV_RING];
 static uint32_t sw_ap_ev_head, sw_ap_ev_tail, sw_ap_ev_cnt;
@@ -3755,6 +3755,8 @@ ap_send_assoc_resp(const struct ap_sta_entry *st, bool reassoc, uint16_t status)
 	(void)w_mgmt_tx_vid(AP_VDEV_ID, f, (uint32_t)(p - f));
 }
 
+static void ap_post_sta_arrive(const struct ap_sta_entry *st);
+
 static bool
 ap_mgmt_rx(const uint8_t *f, uint32_t len)
 {
@@ -3913,9 +3915,7 @@ ap_mgmt_rx(const uint8_t *f, uint32_t len)
 			WLOG("ap: %s ok %02x:%02x:%02x:%02x:%02x:%02x aid=%u ht=%d qos=%d ie=%u",
 			    reassoc ? "Reassoc" : "Assoc", sa[0], sa[1], sa[2], sa[3], sa[4], sa[5],
 			    st->aid, st->ht ? 1 : 0, st->qos ? 1 : 0, st->ie_len);
-			uint8_t ev[16] = { 0 };
-			memcpy(ev, st->mac, 6);
-			ap_queue_event(12 /* APPLE80211_M_STA_ARRIVE */, ev, sizeof(ev));
+			ap_post_sta_arrive(st);
 		} else {
 			st->assoc_pending = true;
 			st->assoc_deadline_ms = now_ms() + 150ULL;
@@ -4019,6 +4019,23 @@ ap_start_begin_locked(void)
 }
 
 static void
+ap_post_sta_arrive(const struct ap_sta_entry *st)
+{
+	/*
+	 * hostapd reads MAC at +0x00 and RSNXE (257 B, 0x101) at +0x10.
+	 * If +0x10 is non-zero, hostapd copies 257 B as the STA's AssocReq RSNXE
+	 * and rejects EAPOL M2 if it does not match. Zero-fill unless IE 244 is present.
+	 */
+	uint8_t ev[16 + 257] = { 0 };
+	memcpy(ev, st->mac, 6);
+	const uint8_t *rsnxe = find_ie(st->ie, st->ie_len, 244);
+	if (rsnxe && (2U + rsnxe[1]) <= 257U) {
+		memcpy(ev + 16, rsnxe, 2U + rsnxe[1]);
+	}
+	ap_queue_event(12 /* APPLE80211_M_STA_ARRIVE */, ev, sizeof(ev));
+}
+
+static void
 ap_complete_pending_assoc(struct ap_sta_entry *st)
 {
 	if (!st || !st->used || !st->assoc_pending || ap_state != AP_UP) {
@@ -4035,9 +4052,7 @@ ap_complete_pending_assoc(struct ap_sta_entry *st)
 	WLOG("ap: %s ok (deferred) %02x:%02x:%02x:%02x:%02x:%02x aid=%u ht=%d qos=%d ie=%u",
 	    st->assoc_reassoc ? "Reassoc" : "Assoc", st->mac[0], st->mac[1], st->mac[2],
 	    st->mac[3], st->mac[4], st->mac[5], st->aid, st->ht ? 1 : 0, st->qos ? 1 : 0, st->ie_len);
-	uint8_t ev[16] = { 0 };
-	memcpy(ev, st->mac, 6);
-	ap_queue_event(12 /* APPLE80211_M_STA_ARRIVE */, ev, sizeof(ev));
+	ap_post_sta_arrive(st);
 }
 
 static void
