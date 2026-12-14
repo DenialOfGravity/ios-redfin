@@ -2,8 +2,8 @@
 
 | | |
 |---|---|
-| State | todo |
-| Owner | unassigned |
+| State | doing |
+| Owner | NET-04/gemini |
 | Branch | `task/NET-04` (worktree `~/wt/NET-04`) |
 | Priority | tier 1 of 4 (2026-11-26 ranking) |
 | Category | Implemented, not finished/validated |
@@ -38,3 +38,4 @@ Calls with BT: no (TEL-06a).
 
 ## Result log
 - 2026-12-09 19:46 scan/claude [rtr-0014 (CD376B41)]: Upstream scan 2026-12-09: our kernel has no IOHIDResource, so a Bluetooth keyboard, mouse or game controller can pair but deliver no input (bluetoothd makes an IOHIDUserDevice through it). Filed NET-07 for that; if an LE keyboard is used for this validation, expect no keystrokes until NET-07.
+- 2026-12-14 15:45 NET-04/gemini [rkmv09c (7A281597)]: Learnings read: audio L1-L4, launchd L3-L4, tooling L1-L9 (no BT/HID topics yet). Baseline rkmv09c checks: kern.sweet_bt_ready=1, bd 39:98:00:00:5a:ad, bluetoothd SIGTERM respawn + reconnect ok, forced WCN3998 recovery (kern.sweet_bt_recover=1) ok in ~1.4 s (rec=1/0, junk=0), sleep/wake ok, 0 new CRASH lines. Next: LE discovery check + re-verify after NET-06/07/TEL-06b.
