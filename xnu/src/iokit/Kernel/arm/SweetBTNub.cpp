@@ -199,7 +199,13 @@ void
 SweetBTNubStart(void)
 {
 	uint32_t which = 0;
-	PE_parse_boot_argn("sweetbtnub", &which, sizeof(which));
+	bool has_arg = PE_parse_boot_argn("sweetbtnub", &which, sizeof(which));
+	if (!has_arg) {
+		uint32_t btbr = 0;
+		if (PE_parse_boot_argn("btbridge", &btbr, sizeof(btbr)) && btbr != 0) {
+			which = 1; /* NET-06: default "bluetooth" nub (transport-encoding=3) for native Skywalk transport */
+		}
+	}
 	IOService * platform = IOService::getPlatform();
 	if (!which || platform == NULL || sweet_btnubs[0] || sweet_btnubs[1]) {
 		return;

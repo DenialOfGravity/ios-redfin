@@ -31,6 +31,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/time.h>
+#include <sys/sysctl.h>
 #include <unistd.h>
 #include <xpc/xpc.h>
 
@@ -79,9 +80,13 @@ static int64_t result_to_give(void)
 	return v;
 }
 
-/* btd --bridge running (its pid file names a live process; it runs as root, so EPERM counts as alive) */
+/* NET-06: query kernel BT bridge readiness via kern.sweet_bt_ready first; fall back to btd-bridge.pid for userland btd */
 static int btd_ready(void)
 {
+	int kready = 0;
+	size_t sz = sizeof(kready);
+	if (sysctlbyname("kern.sweet_bt_ready", &kready, &sz, NULL, 0) == 0)
+		return kready == 1;
 	FILE *f = fopen(BTD_READY, "r");
 	int pid = 0;
 	if (!f)
