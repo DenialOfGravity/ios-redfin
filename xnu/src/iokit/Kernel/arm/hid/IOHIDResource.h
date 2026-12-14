@@ -173,13 +173,14 @@ public:
 	IOReturn enqueueReportRequest(uint32_t direction, uint32_t reportType, uint8_t reportID,
 	    const uint8_t *outData, size_t outLen, uint8_t *inBuf, size_t *inLen, uint32_t timeoutMs);
 
-private:
+public:
 	static IOReturn _createDevice(IOHIDResourceUserClient *target, void *ref, IOExternalMethodArguments *args);
 	static IOReturn _terminateDevice(IOHIDResourceUserClient *target, void *ref, IOExternalMethodArguments *args);
 	static IOReturn _handleReport(IOHIDResourceUserClient *target, void *ref, IOExternalMethodArguments *args);
 	static IOReturn _postReportResponse(IOHIDResourceUserClient *target, void *ref, IOExternalMethodArguments *args);
 	static IOReturn _noop(IOHIDResourceUserClient *target, void *ref, IOExternalMethodArguments *args);
 
+private:
 	void terminateOwnedDevice(void);
 
 	IOHIDResource      *_owner;
