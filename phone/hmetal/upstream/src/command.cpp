@@ -156,6 +156,15 @@ uint64_t runPoolPurgeHook(Gpu& gpu) {
     return fn != nullptr ? fn(gpu) : 0;
 }
 
+uint64_t trimQueuesForGpu(const Gpu& gpu, bool force) {
+    uint64_t freed = 0;
+    std::lock_guard<std::mutex> g(gQueuesLock);
+    for (CommandQueue* q : gQueues) {
+        if (&q->gpu() == &gpu) freed += q->trim(force);
+    }
+    return freed;
+}
+
 uint64_t trimAllQueues(bool force) {
     uint64_t freed = 0;
     std::vector<Gpu*> gpus;
@@ -429,13 +438,30 @@ uint64_t CommandQueue::trim(bool force) {
         }
     }
     if (std::unique_lock<std::mutex> g(lock_, std::try_to_lock); g.owns_lock()) {
-        // command BOs: 8 kept, the rest let go (each 64 KB or more; a burst of buffers in flight left many)
-        // ((ws-hm-pool) HM_POOL_KEEP_MB set: 32 kept on an idle trim, a burst's worth)
-        const size_t keepStreams = !force && poolKeepBytes() != 0 ? 32 : 8;
+        // (GPU-41) On forced trim (backgrounding, memory pressure, ENOMEM), drop ALL idle command stream BOs:
+        // heavy apps like Apple Maps grow individual stream BOs to multi-MB, so keeping 8 pinned 27-67 MB forever.
+        // On non-forced idle trim, keep up to keepStreams small streams within a byte budget.
+        const size_t keepStreams = force ? 0 : (poolKeepBytes() != 0 ? 32 : 8);
         while (idle_.size() > keepStreams) {
             freed += idle_.back()->size();
             dropBo.push_back(std::move(idle_.back()));
             idle_.pop_back();
+        }
+        if (!force && idle != 0 && now - lastPoolUseNs_.load() > idle) {
+            const uint64_t maxStreamBytes = poolKeepBytes() != 0 ? poolKeepBytes() : (2ull << 20);
+            uint64_t heldStreams = 0;
+            for (const auto& b : idle_) heldStreams += b->size();
+            for (auto it = idle_.begin(); it != idle_.end() && heldStreams > maxStreamBytes;) {
+                if ((*it)->size() > (256ull << 10)) {
+                    const uint64_t sz = (*it)->size();
+                    heldStreams -= sz;
+                    freed += sz;
+                    dropBo.push_back(std::move(*it));
+                    it = idle_.erase(it);
+                } else {
+                    ++it;
+                }
+            }
         }
         for (int l = 0; l < 2; l++) {
             // an outgrown private buffer is never given out again: a command buffer in flight holds its own (keepAlive)
