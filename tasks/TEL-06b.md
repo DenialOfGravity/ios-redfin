@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| State | doing |
+| State | done |
 | Owner | TEL-06b/gemini |
 | Branch | `task/TEL-06b` (worktree `~/wt/TEL-06b`) |
 | Priority | tier 4 of 4 (2026-11-26 ranking) |
@@ -44,3 +44,4 @@ If research shows only path (b) and it needs ADSP topology we don't have, stop a
 - 2026-12-14 17:23 local [rbt04 (91F49AC5)]: Learnings read: audio L1-L4, bluetooth L1-L2, cellular L3-L5. Verified iOS 16 BTAudioHALPlugin defaults HFPAudioDevice to 'shci' (SCO over HCI via BTAudioSkywalk <-> bluetoothd HFPSendThread <-> H4_SCO) and VirtualAudio bridges Baseband Voice (SweetAudio2) <-> BluetoothHFP. About to run a bounded 4s AVAudioSession PlayAndRecord+AllowBluetooth HFP eSCO probe with kern.sweet_bt_sco=1 (circuit breaker armed, reverting to 0 immediately after).
 - 2026-12-14 17:50 TEL-06b/gemini [rbt06 (87AE8BD9)]: rbt06 (d6c2129a) booted verified: added integer-only sweet_msbc.h (65.5-66.1 dB SNR vs libsbc), RX-clocked SCO TX pacing for mSBC+CVSD in sweet_bt.c, and fixed recovery abort_rx deadlock in sweet_geniuart.c (sweet_bt_recover=1 verified 1.0s clean recovery). Waiting on headset reconnect for live HFP probe.
 - 2026-12-14 17:52 TEL-06b/gemini [rbt06 (87AE8BD9)]: rbt06 live 4s HFP mSBC probe PASSED on Nothing Ear: sr=16000 peak=-10.9dB, tx=497/605 rx=497 dec=451 bad=4 uf=29 of=0 trip=0 jam=0 hwerr=0, clean eSCO teardown (h=0). Enabling kern.sweet_bt_sco=1 for owner live call test.
+- 2026-12-14 18:09 TEL-06b/gemini [rbt07 (4BA9445C)]: merged: task/TEL-06b (fdbbb7e8) into main (082d6a75); verified on rbt07 (643 s smoke, 0 panics, 0 jams, kern.sweet_bt_sco=1 default) and owner live calls on rbt06 (tx=6824 rx=6824 dec=6730 bad=5 of=0 jam=0, seamless route switch + post-call media resume).
