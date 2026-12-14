@@ -76,3 +76,4 @@ Three GPU/Metal userspace issues were confirmed in the 2026-12-14 triage logs (`
   4. **Tests & Regression**:
      - Host tests: `446/446` a620 unit tests, `18/18` transport tests, `222/222` e2e tests (`0` failures).
      - Combined P1 (`SYS-14`) + P2 (`GPU-41`) + P0 (`PWR-14`) check: `HM_UBWC_DISPLAY=1` restored, `backboardd` XR10 off, Wi-Fi `state 5` `tx 114448/114448 fail 0 rx 246397 rxdrop 0`, `panic 0`, `watchdog 0`, `0` new crashes since deploying `1eeb842171`.
+- 2026-12-14 13:07 local [rtr-0071 (F5BFA842)]: GPU-41 merged locally into main: Notes PencilKit XR10 drawing fixed & visually verified (0 crashes, 0 refusals, 0 env overrides), Apple Maps background GPU pool trim increased 13.47 -> 51.79 MiB, Google Maps blank vector tiles diagnosed (0 refusals, 38-resource SPIRV-Cross shader). 446+18+222 host tests pass.
