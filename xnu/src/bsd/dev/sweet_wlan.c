@@ -2395,6 +2395,7 @@ htt_start(void)
 #define CMD_STA_PS_MODE      0x9001U
 #define CMD_STA_PS_PARAM     0x9002U
 #define EV_VDEV_START_RESP   0x5001U
+#define EV_VDEV_STOPPED      0x5002U
 #define EV_PEER_STA_KICKOUT  0x6001U
 #define EV_ROAM              0xb001U
 #define TAG_VDEV_DELETE      0x57U
@@ -2561,6 +2562,8 @@ static uint16_t ap_mgmt_seq;
 static int ap_start_resp;
 static int32_t ap_start_status;
 static uint64_t ap_start_deadline;
+static bool ap_stop_pend, sta_stop_pend;
+static uint64_t ap_stop_deadline, sta_stop_deadline;
 static struct ap_sta_entry ap_stas[MAX_AP_STAS];
 static uint32_t ap_tx_pkts, ap_rx_pkts, ap_rx_drop;
 
@@ -3133,6 +3136,8 @@ w_teardown(void)
 			w_peer(CMD_PEER_DELETE, TAG_PEER_DELETE, 0);
 		}
 		w_vdev_simple(CMD_VDEV_STOP, TAG_VDEV_STOP);
+		sta_stop_pend = true;
+		sta_stop_deadline = now_ms() + 500ULL;
 	}
 	if (s_state == S_UP) {
 		w_queue_link(0);
@@ -3951,11 +3956,11 @@ ap_teardown_locked(void)
 		}
 		if (ap_state >= AP_START) {
 			(void)w_vdev_simple_vid(AP_VDEV_ID, CMD_VDEV_STOP, TAG_VDEV_STOP);
+			ap_stop_pend = true;
+			ap_stop_deadline = now_ms() + 500ULL;
 		}
-		(void)w_peer_vid(AP_VDEV_ID, ap_mac, CMD_PEER_DELETE, TAG_PEER_DELETE, 0);
-		(void)w_vdev_simple_vid(AP_VDEV_ID, CMD_VDEV_DELETE, TAG_VDEV_DELETE);
 	}
-	ap_vdev_created = false;
+	/* Keep vdev 1 + self-peer alive (like vdev 0) to avoid VDEV_DELETE/CREATE races */
 	ap_state = AP_IDLE;
 	ap_gtk_set = false;
 	ap_start_resp = 0;
@@ -3986,22 +3991,23 @@ ap_start_begin_locked(void)
 	if (ap_extra_ie_len) {
 		memcpy(ap_extra_ie, ap_req_cfg.ie, ap_extra_ie_len);
 	}
-	/* 1. VDEV_CREATE (vdev=1, type=AP, subtype=0, mac=ap_mac) */
-	uint8_t v[4 + 20] = { 0 }, *c = put_tlv(v, TAG_VDEV_CREATE_CMD, 20);
-	c = put32(c, AP_VDEV_ID);
-	c = put32(c, WMI_VDEV_TYPE_AP);
-	c = put32(c, 0);
-	memcpy(c, ap_mac, 6);
-	if (wmi_send(CMD_VDEV_CREATE, v, sizeof(v)) != 0) {
-		ap_req_result = EIO;
-		wakeup(&ap_req_wait_chan);
-		return;
+	/* 1. Create vdev 1 + self-peer once per WMI session (reused across toggles) */
+	if (!ap_vdev_created) {
+		uint8_t v[4 + 20] = { 0 }, *c = put_tlv(v, TAG_VDEV_CREATE_CMD, 20);
+		c = put32(c, AP_VDEV_ID);
+		c = put32(c, WMI_VDEV_TYPE_AP);
+		c = put32(c, 0);
+		memcpy(c, ap_mac, 6);
+		if (wmi_send(CMD_VDEV_CREATE, v, sizeof(v)) != 0) {
+			ap_req_result = EIO;
+			wakeup(&ap_req_wait_chan);
+			return;
+		}
+		ap_vdev_created = true;
+		uint32_t nss = (wmi_rf_chains >= 1 && wmi_rf_chains <= 3) ? wmi_rf_chains : 2;
+		(void)w_vdev_set_param_vid(AP_VDEV_ID, 0x22, nss);
+		(void)w_peer_vid(AP_VDEV_ID, ap_mac, CMD_PEER_CREATE, TAG_PEER_CREATE, 1);
 	}
-	ap_vdev_created = true;
-	uint32_t nss = (wmi_rf_chains >= 1 && wmi_rf_chains <= 3) ? wmi_rf_chains : 2;
-	(void)w_vdev_set_param_vid(AP_VDEV_ID, 0x22, nss);
-	/* 2. Self-peer for broadcast/multicast & GTK */
-	(void)w_peer_vid(AP_VDEV_ID, ap_mac, CMD_PEER_CREATE, TAG_PEER_CREATE, 1);
 	(void)w_vdev_wmm_vid(AP_VDEV_ID);
 	/* 3. VDEV_START */
 	ap_start_resp = 0;
@@ -4070,7 +4076,16 @@ ap_poll_locked(uint64_t now)
 		WLOG("ap: stopped");
 		return;
 	}
+	if (sta_stop_pend && now >= sta_stop_deadline) {
+		sta_stop_pend = false;
+	}
+	if (ap_stop_pend && now >= ap_stop_deadline) {
+		ap_stop_pend = false;
+	}
 	if (ap_req_start) {
+		if (sta_stop_pend || ap_stop_pend) {
+			return;
+		}
 		ap_req_start = false;
 		ap_start_begin_locked();
 		return;
@@ -4427,6 +4442,13 @@ sta_wmi_event(uint32_t id, const uint8_t *t, uint32_t len)
 			s_start_status = (int32_t)v[3];
 			s_start_resp = 1;
 		}
+	} else if (id == EV_VDEV_STOPPED && l >= 4) {
+		if (v[0] == AP_VDEV_ID) {
+			ap_stop_pend = false;
+			WLOG("ap: VDEV_STOPPED (vdev 1)");
+		} else if (v[0] == 0) {
+			sta_stop_pend = false;
+		}
 	} else if (id == EV_PEER_STA_KICKOUT && l >= 6) {
 		const uint8_t *kmac = t + 4;
 		struct ap_sta_entry *ast = (ap_state == AP_UP) ? ap_sta_find(kmac) : NULL;
@@ -4498,6 +4520,7 @@ wmi_rx(const uint8_t *d, uint32_t len)
 		scan_mgmt_rx(d + 4, len - 4);
 		break;
 	case EV_VDEV_START_RESP:
+	case EV_VDEV_STOPPED:
 	case EV_PEER_STA_KICKOUT:
 	case EV_ROAM:
 		sta_wmi_event(id, d + 4, len - 4);
@@ -4623,6 +4646,8 @@ wlfw_reset_state(void)
 	ap_state = AP_IDLE;
 	ap_vdev_created = false;
 	ap_gtk_set = false;
+	ap_stop_pend = false;
+	sta_stop_pend = false;
 	bzero(ap_stas, sizeof(ap_stas));
 	scan_start_ms = 0;
 	wmi_tx_wait_ms = 0;
@@ -4684,6 +4709,8 @@ wlfw_reset_state_soft(void)
 	ap_state = AP_IDLE;
 	ap_vdev_created = false;
 	ap_gtk_set = false;
+	ap_stop_pend = false;
+	sta_stop_pend = false;
 	bzero(ap_stas, sizeof(ap_stas));
 	lck_mtx_unlock(&sw_lock);
 }
@@ -5017,7 +5044,7 @@ sw_pick_sleep_ms(uint64_t now)
 		return irq_live ? 100U : 10U;
 	}
 	if (scanning || s_join_asked || (s_state >= S_START && s_state < S_UP) ||
-	    ap_req_start || ap_req_stop || ap_state == AP_START) {
+	    ap_req_start || ap_req_stop || ap_state == AP_START || ap_stop_pend || sta_stop_pend) {
 		return irq_live ? 100U : 2U;
 	}
 	if (now - sw_last_act_ms < (uint64_t)sw_hold_ms) {
