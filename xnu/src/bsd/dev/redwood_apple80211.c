@@ -938,6 +938,10 @@ void
 redwood_apple80211_ap_event(uint32_t code, const void *data, uint32_t length)
 {
 	post_if("ap1", code, data, length);
+	if (code == EVENT_STA_ARRIVE || code == EVENT_STA_LEAVE) {
+		/* wifid monitors STA_ARRIVE/STA_LEAVE on en0 to drive misd/netrb */
+		post_if(interface_name, code, data, length);
+	}
 }
 
 /*
@@ -1349,7 +1353,7 @@ ap_set(const struct apple80211req *request, char *said, size_t said_size)
 				cfg->freq = (uint16_t)freq;
 				cfg->auth_lower = am->auth_lower;
 				cfg->auth_upper = am->auth_upper;
-				cfg->hidden = (am->flags & 0x02) ? 1 : 0;
+				cfg->hidden = (am->flags & 0x200) ? 1 : 0; /* SOFTAP_HIDDEN_NETWORK */
 				cfg->ie_len = (uint16_t)(am->ie_len <= sizeof(cfg->ie) ? am->ie_len : sizeof(cfg->ie));
 				if (cfg->ie_len) {
 					memcpy(cfg->ie, am->ie, cfg->ie_len);

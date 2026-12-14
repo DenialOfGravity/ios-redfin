@@ -5249,12 +5249,13 @@ sweet_wlan_ap_install_key(const uint8_t peer_mac[6], bool group, uint16_t key_id
 	}
 	uint32_t wmi_cipher = 0; /* WMI_CIPHER_NONE */
 	if (key_len > 0) {
-		if (cipher == 4) {
+		if (cipher == 4 || cipher == 5) {
+			/* Apple80211 CIPHER_AES_CCM = 5 (hostapd WPA_ALG_CCMP), 4 = AES_OCB/legacy */
 			wmi_cipher = WMI_CIPHER_CCMP;
 		} else if (cipher == 3) {
 			wmi_cipher = WMI_CIPHER_TKIP;
-		} else if (cipher == 5) {
-			/* AES-CMAC IGTK: software/ignored cleanly */
+		} else if (cipher == 7 || cipher == 8) {
+			/* AES-CMAC / BIP IGTK: software/ignored cleanly */
 			return 0;
 		} else {
 			return EINVAL;
