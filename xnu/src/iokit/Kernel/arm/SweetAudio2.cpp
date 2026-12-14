@@ -413,6 +413,7 @@ public:
 	bool start(IOService *provider) APPLE_KEXT_OVERRIDE;
 	void stop(IOService *provider) APPLE_KEXT_OVERRIDE;
 	void free(void) APPLE_KEXT_OVERRIDE;
+	IOReturn setProperties(OSObject *properties) APPLE_KEXT_OVERRIDE;
 
 	/* Property builders */
 	OSDictionary *makeFormatDict(uint32_t rate, uint32_t channels, bool isRange);
@@ -839,9 +840,38 @@ IOAudio2Device::start(IOService *provider)
 	if (!IOService::start(provider)) {
 		return false;
 	}
+	OSNumber *hog = OSNumber::withNumber((unsigned long long)(uint32_t)(-1), 32);
+	if (hog) {
+		setProperty("exclusive access owner", hog);
+		hog->release();
+	}
 	rebuildProperties();
 	registerService();
 	return true;
+}
+
+IOReturn
+IOAudio2Device::setProperties(OSObject *properties)
+{
+	OSDictionary *dict = OSDynamicCast(OSDictionary, properties);
+	if (!dict) {
+		return kIOReturnBadArgument;
+	}
+	IOLockLock(fLock);
+	OSCollectionIterator *it = OSCollectionIterator::withCollection(dict);
+	if (it) {
+		OSSymbol *key;
+		while ((key = OSDynamicCast(OSSymbol, it->getNextObject())) != NULL) {
+			OSObject *val = dict->getObject(key);
+			if (val) {
+				setProperty(key, val);
+				SA2_DBG("%s: setProperties(%s)\n", fUID, key->getCStringNoCopy());
+			}
+		}
+		it->release();
+	}
+	IOLockUnlock(fLock);
+	return kIOReturnSuccess;
 }
 
 void
