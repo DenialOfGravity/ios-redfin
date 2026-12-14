@@ -21,7 +21,7 @@ The task file is the truth. Live view with activity and STALE flags: `pa tasks` 
 |---|---|---|---|---|---|---|---|
 | [TEL-10](TEL-10.md) | VoLTE / Wi-Fi calling research | TEL-10/pi | tier 4 of 4 | 2/5 / 5/5 | none | no | nothing |
 
-## todo (9)
+## todo (8)
 
 | Task | Title | Owner | Priority | Value / complexity | Phone | Owner needed | Depends on |
 |---|---|---|---|---|---|---|---|
@@ -33,9 +33,8 @@ The task file is the truth. Live view with activity and STALE flags: `pa tasks` 
 | [NET-01](NET-01.md) | NFC: tag reading and long writes | unassigned | tier 3 of 4 | 2/5 / 2/5 | light | Owner taps an NFC tag (needs one). | nothing |
 | [TEL-07](TEL-07.md) | MMS send and receive | unassigned | tier 3 of 4 | 3/5 / 3/5 | heavy | Owner sends an MMS to the port and receives one (SFR data cap: tiny images). | nothing |
 | [TEL-08](TEL-08.md) | Personal Hotspot | unassigned | tier 3 of 4 | 3/5 / 4/5 | heavy | Owner connects a second device to the hotspot. | NET-02 (helps) |
-| [GPU-29](GPU-29.md) | Independent analyses of the GPU-28 stutter data (read-only, no phone) | unassigned (several agents, each adds its own analysis below) | - | ?/5 / 3/5 | **none** | no | GPU-28 (the data) |
 
-## done (141)
+## done (142)
 
 | Task | Title | Owner | Priority | Value / complexity | Phone | Owner needed | Depends on |
 |---|---|---|---|---|---|---|---|
@@ -168,6 +167,7 @@ The task file is the truth. Live view with activity and STALE flags: `pa tasks` 
 | [GPU-13](GPU-13.md) | Fix Maps lazy memoryless MSAA stencil regression, eliminate HM_SPEC mask NIR-clone stalls, and add missing device capability queries | antigravity | P1 | 5/5 / 2/5 | heavy | no | GPU-08, GPU-12 |
 | [GPU-25](GPU-25.md) | HakiosMetal zero-copy SMMU page-mapping for newBufferWithBytesNoCopy | GPU-25/pi | Tier 3 | 4/5 / 3/5 | medium | no | GPU-24 (done) |
 | [GPU-28](GPU-28.md) | Stutter trace: manual session, full CPU+GPU sweettrace with HM_PERF | GPU-28/claude | - | ?/5 / ?/5 | none / light / heavy | no | nothing |
+| [GPU-29](GPU-29.md) | Independent analyses of the GPU-28 stutter data (read-only, no phone) | unassigned (several agents, each adds its own analysis below) | - | ?/5 / 3/5 | **none** | no | GPU-28 (the data) |
 | [GPU-31](GPU-31.md) | Render-server efficiency in sysmem: blur downsample cost, full-screen pass count, CPU/GPU overlap; GPU-28 tooling debt | GPU-31/antigravity | - | 4/5 / 4/5 | medium (replay-bench A/Bs, short HM_PERF traces, `hmbench`/`perfrun.sh`) | no | GPU-28 (merged: `replay-bench.py`, `touch-replay.py`, `frame-causes.py`, kernel `replay`), GPU-29 (analyses) |
 | [HK-03](HK-03.md) | Agent tooling: cut shell bypass and context use (redfin-mcp fixes, Claude ctx nudges) | HK-03/claude | - | 3/5 / 2/5 | none | restart of the running MCP server after merge | nothing |
 | [INT-01](INT-01.md) | One integration pass onto the rtel06b baseline, kernel as a git tree, camera 1257 as private overlay | HK-tools/claude | - | 5 / 5 | heavy at the end (boot + smoke test), owner call test | yes: the call test before main moves | nothing |

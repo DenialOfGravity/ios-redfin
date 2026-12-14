@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| State | todo |
+| State | done |
 | Owner | unassigned (several agents, each adds its own analysis below) |
 | Branch | none: no code changes (scratch scripts and derived files go to `$P/logs/analyses/<agent>/`, not git) |
 | Priority | - |
@@ -386,3 +386,4 @@ Grouping unique animated frames into non-overlapping phases shows **local system
   2. **Exposes `session-analyse.py`'s `Weather` launch (`#2`, `1,355 ms`) TID misattribution:** `Weather`'s tagged main thread `31746` ran `570.4 ms` on big cores (plus `> 1,000 ms` on 10 workers), not `1.8 ms` idle.
   3. **Identifies `HM_FILL2D` disablement under `HM_GMEM_COVERED=1` (`render.cpp:5460`)** alongside the 8-tile-cap/tuner bypass (`render.cpp:5564`) as a second contributor to `ab_gmem`'s regression, and quantifies `SWEET UI: bigcore2` Little-core spill (`21.6%` display, `55.4%` render-server) plus exact `hmv7` compile timestamps driving the `155.9 ms` (`AppStore`) and `178 / 334 / 122 ms` (`Control Center`) freezes.
 - 2026-12-11 23:03 GPU-29/gemini-neon [rgpu28c (5C8336AD)]: gemini-neon:_analysis_recorded
+- 2026-12-14 18:44 local [rbt07 (4BA9445C)]: Closed by owner: GPU-28 stutter data has been analysed sufficiently.
