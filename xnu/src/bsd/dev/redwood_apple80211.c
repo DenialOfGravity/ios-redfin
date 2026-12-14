@@ -74,9 +74,12 @@ type_name(int32_t type)
 		{ 30, "COUNTERMEASURES" }, { 32, "RATE_SET" }, { 42, "STATION_LIST" }, { 43, "DRIVER_VERSION" },
 		{ 44, "HARDWARE_VERSION" }, { 46, "RSN_IE" }, { 47, "BACKGROUND_SCAN" }, { 48, "AP_IE_LIST" }, { 49, "STATS" },
 		{ 50, "ASSOCIATION_STATUS" }, { 51, "COUNTRY_CODE" }, { 54, "RADIO_INFO" }, { 57, "MCS" }, { 66, "MCS_INDEX_SET" },
-		{ 79, "STA_STATS" }, { 80, "ROAM_THRESH" }, { 85, "IE" }, { 86, "SCAN_REQ_MULTIPLE" }, { 87, "BTCOEX_MODE" },
-		{ 90, "SCANCACHE_CLEAR" }, { 94, "VIRTUAL_IF_CREATE" }, { 95, "VIRTUAL_IF_DELETE" }, { 103, "CURRENT_NETWORK" },
-		{ 106, "RSSI_BOUNDS" }, { 107, "ROAM" }, { 207, "CHANNELS_INFO" }, { 254, "HW_SUPPORTED_CHANNELS" },
+		{ 73, "STA_IE_LIST" }, { 74, "STA_AUTHORIZE" }, { 75, "STA_DISASSOCIATE" }, { 76, "STA_DEAUTH" },
+		{ 77, "RSN_CONF" }, { 78, "KEY_SEQNUM" }, { 79, "STA_STATS" }, { 80, "ROAM_THRESH" }, { 85, "IE" },
+		{ 86, "SCAN_REQ_MULTIPLE" }, { 87, "BTCOEX_MODE" }, { 90, "SCANCACHE_CLEAR" },
+		{ 94, "VIRTUAL_IF_CREATE" }, { 95, "VIRTUAL_IF_DELETE" }, { 96, "VIRTUAL_IF_ROLE" },
+		{ 97, "VIRTUAL_IF_PARENT" }, { 103, "CURRENT_NETWORK" }, { 106, "RSSI_BOUNDS" }, { 107, "ROAM" },
+		{ 207, "CHANNELS_INFO" }, { 254, "HW_SUPPORTED_CHANNELS" },
 	};
 
 	for (unsigned i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
@@ -219,8 +222,90 @@ _Static_assert(sizeof(struct apple80211_scan_result) == 1164 && offsetof(struct 
     "a scan's result as iOS 16.5 has it");
 
 /* Apple80211's events (APPLE80211_M_...) */
-enum { EVENT_POWER_CHANGED = 1, EVENT_SSID_CHANGED = 2, EVENT_BSSID_CHANGED = 3, EVENT_LINK_CHANGED = 4, EVENT_ASSOC_DONE = 9,
-       EVENT_SCAN_DONE = 10, EVENT_RSSI_CHANGED = 39 };
+/* TEL-08: Apple80211 SoftAP / virtual interface / hostapd layouts (verified against iOS 16.7 IO80211 & hostapd) */
+struct apple80211_virt_if_create {
+	uint32_t version;
+	uint8_t  mac[6];
+	uint16_t pad;
+	uint32_t role;                  /* 7 = SoftAP */
+	char     ifname[16];            /* in/out: "ap1" */
+};
+
+struct apple80211_apmode_data {
+	uint32_t version;               /* +0x000 */
+	uint16_t flags;                 /* +0x004 */
+	uint16_t auth_lower;            /* +0x006 */
+	uint16_t auth_upper;            /* +0x008 */
+	uint16_t pad0;                  /* +0x00a */
+	struct apple80211_channel channel; /* +0x00c (12 bytes: ver, ch, flags) */
+	uint32_t ssid_len;              /* +0x018 */
+	uint8_t  ssid[32];              /* +0x01c */
+	uint32_t key_version;           /* +0x03c */
+	uint32_t key_len;               /* +0x040 */
+	uint32_t key_cipher;            /* +0x044 */
+	uint16_t key_flags;             /* +0x048 */
+	uint16_t key_index;             /* +0x04a */
+	uint8_t  key[64];               /* +0x04c */
+	uint8_t  pad1[0xd0 - 0x8c];     /* +0x08c..0x0cf */
+	uint32_t phy_mode;              /* +0x0d0 */
+	uint8_t  pad2[0x1d8 - 0xd4];    /* +0x0d4..0x1d7 */
+	uint32_t ie_len;                /* +0x1d8 */
+	uint8_t  ie[1024];              /* +0x1dc..0x5db */
+};
+
+struct apple80211_cipher_key {
+	uint32_t version;               /* +0x00 */
+	uint32_t key_len;               /* +0x04 */
+	uint32_t key_cipher_type;       /* +0x08: 1=WEP40, 2=WEP104, 3=TKIP, 4=AES_CCM, 5=AES_CMAC */
+	uint16_t key_flags;             /* +0x0c */
+	uint16_t key_index;             /* +0x0e */
+	uint8_t  key[64];               /* +0x10 */
+	uint32_t key_rsc_len;           /* +0x50 */
+	uint8_t  key_rsc[8];            /* +0x54 */
+	uint8_t  key_ea[6];             /* +0x5c */
+	uint8_t  pad[0x94 - 0x62];      /* +0x62..0x93 */
+};
+
+struct apple80211_sta_ie_list {
+	uint32_t version;               /* +0x00 */
+	uint8_t  mac[6];                /* +0x04 */
+	uint16_t pad;                   /* +0x0a */
+	uint32_t ie_len;                /* +0x0c */
+	uint8_t  ie[1024];              /* +0x10 */
+};
+
+struct apple80211_sta_authorize {
+	uint32_t version;               /* +0x00 */
+	uint32_t authorize;             /* +0x04 */
+	uint8_t  mac[6];                /* +0x08 */
+	uint8_t  pad[6];                /* +0x0e */
+};
+
+struct apple80211_sta_kick {
+	uint32_t version;               /* +0x00 */
+	uint32_t reason;                /* +0x04 */
+	uint8_t  mac[6];                /* +0x08 */
+	uint16_t pad;                   /* +0x0e */
+};
+
+_Static_assert(sizeof(struct apple80211_virt_if_create) == 0x20 &&
+    offsetof(struct apple80211_virt_if_create, role) == 0x0c &&
+    offsetof(struct apple80211_virt_if_create, ifname) == 0x10, "virt_if_create layout");
+_Static_assert(sizeof(struct apple80211_apmode_data) == 0x5dc &&
+    offsetof(struct apple80211_apmode_data, ssid_len) == 0x18 &&
+    offsetof(struct apple80211_apmode_data, phy_mode) == 0xd0 &&
+    offsetof(struct apple80211_apmode_data, ie_len) == 0x1d8, "apmode_data layout");
+_Static_assert(sizeof(struct apple80211_cipher_key) == 0x94 &&
+    offsetof(struct apple80211_cipher_key, key_ea) == 0x5c &&
+    offsetof(struct apple80211_cipher_key, key_rsc) == 0x54, "cipher_key layout");
+_Static_assert(sizeof(struct apple80211_sta_ie_list) == 0x410 &&
+    offsetof(struct apple80211_sta_ie_list, ie) == 0x10, "sta_ie_list layout");
+_Static_assert(sizeof(struct apple80211_sta_authorize) == 0x14, "sta_authorize layout");
+_Static_assert(sizeof(struct apple80211_sta_kick) == 0x10, "sta_kick layout");
+
+enum { EVENT_POWER_CHANGED = 1, EVENT_SSID_CHANGED = 2, EVENT_BSSID_CHANGED = 3, EVENT_LINK_CHANGED = 4, EVENT_MODE_CHANGED = 8,
+       EVENT_ASSOC_DONE = 9, EVENT_SCAN_DONE = 10, EVENT_STA_ARRIVE = 12, EVENT_STA_LEAVE = 13, EVENT_HOST_AP_STARTED = 30,
+       EVENT_RSSI_CHANGED = 39, EVENT_RESET_INTERFACE = 49 };
 
 static const char interface_name[16] = "en0";   /* (bsd/dev/redwood_net.c makes one interface, and that is its name) */
 
@@ -390,6 +475,9 @@ give_network(const struct apple80211req *request, const struct redwood_sta_bss *
 
 /* ---- get ---------------------------------------------------------------------------------------------- */
 
+static int ap_get(struct apple80211req *request);
+static int ap_set(const struct apple80211req *request, char *said, size_t said_size);
+
 static int
 get(struct apple80211req *request)
 {
@@ -417,6 +505,9 @@ get(struct apple80211req *request)
 		for (unsigned i = 0; i < sizeof(has); i++) {
 			bits[has[i] / 8] |= (uint8_t)(1u << (has[i] % 8));
 		}
+		if (sweet_wlan_ap_enabled()) {
+			bits[7 / 8] |= (uint8_t)(1u << (7 % 8)); /* APPLE80211_CAP_HOSTAP */
+		}
 		return give(request, bits, sizeof(bits));
 	}
 	case 19: {                              /* the radio's power: one radio. Until the driver is up it counts as on: it */
@@ -426,9 +517,15 @@ get(struct apple80211req *request)
 
 		return give(request, &answer, sizeof(answer));
 	}
-	case 15:                                /* the mode: a station (APPLE80211_M_STA) */
-		request->req_val = 1;
+	case 15: {                              /* the mode: STA (1) or HOSTAP (8) while SoftAP is running */
+		struct sweet_ap_state aps;
+		sweet_wlan_ap_get_state(&aps);
+		request->req_val = aps.running ? 8 : 1;
 		return 0;
+	}
+	case 26:                                /* AP_MODE */
+	case 42:                                /* STATION_LIST (wifid polls MIS clients on en0) */
+		return sweet_wlan_ap_enabled() ? ap_get(request) : EOPNOTSUPP;
 	case 27:
 	case 254: {                             /* the channels the radio may tune to */
 		struct apple80211_channels *answer;
@@ -728,6 +825,46 @@ set(const struct apple80211req *request, char *said, size_t said_size)
 	}
 	case 10:
 		return set_scan(request, said, said_size);
+	case 24:                                /* IBSS_MODE / legacy AP_MODE */
+	case 25:                                /* HOST_AP_MODE (TEL-08: wifid starts/stops MIS SoftAP on en0 -> ap1) */
+		if (!sweet_wlan_ap_enabled()) {
+			return EOPNOTSUPP;
+		}
+		return ap_set(request, said, said_size);
+	case 94: {                              /* TEL-08: VIRTUAL_IF_CREATE (SoftAP -> ap1) */
+		struct apple80211_virt_if_create v;
+		int error;
+
+		if (!sweet_wlan_ap_enabled()) {
+			return EOPNOTSUPP;
+		}
+		if (request->req_len < sizeof(v) || request->req_data == USER_ADDR_NULL) {
+			return EINVAL;
+		}
+		if ((error = copyin(request->req_data, &v, sizeof(v))) != 0) {
+			return error;
+		}
+		snprintf(said, said_size, " (virt create role=%u name=%.15s)", v.role, v.ifname);
+		if (v.role != 7) {
+			return EOPNOTSUPP;
+		}
+		if (v.ifname[0] == '\0') {
+			strlcpy(v.ifname, "ap1", sizeof(v.ifname));
+		}
+		error = sweet_wlan_ap_create(v.ifname, v.mac);
+		if (error == 0) {
+			strlcpy(v.ifname, "ap1", sizeof(v.ifname));
+			error = copyout(&v, request->req_data, sizeof(v));
+		}
+		return error;
+	}
+	case 95: {                              /* TEL-08: VIRTUAL_IF_DELETE */
+		if (!sweet_wlan_ap_enabled()) {
+			return EOPNOTSUPP;
+		}
+		snprintf(said, said_size, " (virt delete)");
+		return sweet_wlan_ap_delete();
+	}
 	case 383: {                             /* 0188: not built; its first 64 bytes once a run, to learn what it is */
 		static bool shown;
 		uint8_t head[64];
@@ -780,20 +917,40 @@ set(const struct apple80211req *request, char *said, size_t said_size)
 /* ---- events -------------------------------------------------------------------------------------------- */
 
 static void
-post(uint32_t code, const void *data, uint32_t length)
+post_if(const char *ifname, uint32_t code, const void *data, uint32_t length)
 {
 	struct kev_msg message = { .vendor_code = KEV_VENDOR_APPLE, .kev_class = KEV_IEEE80211_CLASS, .kev_subclass = 1,
 		                   .event_code = code };
-	char name[16];
+	char name[16] = { 0 };
 
-	memcpy(name, interface_name, sizeof(name));
+	strlcpy(name, ifname, sizeof(name));
 	message.dv[0].data_length = sizeof(name);
 	message.dv[0].data_ptr = name;
 	if (length != 0) {
 		message.dv[1].data_length = length;
 		message.dv[1].data_ptr = __DECONST(void *, data);
 	}
-	kev_post_msg(&message);
+	int kerr = kev_post_msg(&message);
+	if (kerr != 0) {
+		printf("apple80211[%s]: kev_post_msg code=%u len=%u failed err=%d\n",
+		    ifname, code, length, kerr);
+	}
+}
+
+static void
+post(uint32_t code, const void *data, uint32_t length)
+{
+	post_if(interface_name, code, data, length);
+}
+
+void
+redwood_apple80211_ap_event(uint32_t code, const void *data, uint32_t length)
+{
+	post_if("ap1", code, data, length);
+	if (code == EVENT_STA_ARRIVE || code == EVENT_STA_LEAVE) {
+		/* wifid monitors STA_ARRIVE/STA_LEAVE on en0 to drive misd/netrb */
+		post_if(interface_name, code, data, length);
+	}
 }
 
 /*
@@ -993,6 +1150,311 @@ redwood_apple80211_ioctl(u_long command, void *data)
 		if (error != 0 && error != EOPNOTSUPP) {
 			printf("error %d\n", error);
 		}
+	}
+	return error;
+}
+
+/* ---- TEL-08: Apple80211 SoftAP (ap1) ioctl handler --------------------------------------------------- */
+
+static int
+ap_get(struct apple80211req *request)
+{
+	struct sweet_ap_state st;
+	sweet_wlan_ap_get_state(&st);
+
+	switch (request->req_type) {
+	case 43:
+	case 44:
+	case 12:
+	case 19:
+	case 27:
+	case 254:
+	case 207:
+	case 51:
+	case 106:
+		return get(request);
+	case 15:                                /* OP_MODE: APPLE80211_M_HOSTAP = 8 */
+		request->req_val = 8;
+		return 0;
+	case 26:                                /* AP_MODE: 2 = HOSTAP when running, 0 = off */
+		request->req_val = st.running ? 2 : 0;
+		return 0;
+	case 13:                                /* STATE: 4 = RUN when running, 0 = INIT */
+		request->req_val = st.running ? 4 : 0;
+		return 0;
+	case 14: {                              /* PHY_MODE */
+		struct {
+			uint32_t version, supported, active;
+		} answer = { .version = 1, .supported = 0x1e, .active = (st.freq >= 5000 ? 0x10 : 0x0e) };
+		return give(request, &answer, sizeof(answer));
+	}
+	case 9:                                 /* BSSID */
+		return give(request, st.mac, 6);
+	case 1:                                 /* SSID */
+		if (!st.running || st.ssid_len == 0) {
+			return ENXIO;
+		}
+		if (request->req_data == USER_ADDR_NULL) {
+			request->req_len = st.ssid_len;
+			return 0;
+		}
+		{
+			uint32_t n = request->req_len < st.ssid_len ? request->req_len : st.ssid_len;
+			int err = copyout(st.ssid, request->req_data, n);
+			if (err == 0) {
+				request->req_len = st.ssid_len;
+			}
+			return err;
+		}
+	case 2: {                               /* AUTH_TYPE */
+		struct {
+			uint32_t version, lower, upper, extended;
+		} answer = { .version = 1, .lower = st.auth_lower ? st.auth_lower : 1,
+			     .upper = st.auth_upper ? st.auth_upper : 8 };
+		return give(request, &answer, sizeof(answer));
+	}
+	case 4: {                               /* CHANNEL */
+		struct {
+			uint32_t version;
+			struct apple80211_channel channel;
+		} answer = { .version = 1 };
+		uint32_t freq = st.freq ? st.freq : 2437;
+		channel_fill(&answer.channel, freq, 0);
+		return give(request, &answer, sizeof(answer));
+	}
+	case 42: {                              /* STATION_LIST (2056 B = 8 + 128 * 16 B entries) */
+		if (request->req_len < 8 || request->req_data == USER_ADDR_NULL) {
+			return EINVAL;
+		}
+		uint8_t macs[8][6];
+		uint32_t count = sweet_wlan_ap_get_stations(macs, 8);
+		uint8_t *buf = kalloc_data(request->req_len, Z_WAITOK | Z_ZERO);
+		if (buf == NULL) {
+			return ENOMEM;
+		}
+		uint32_t ver = 1;
+		memcpy(buf, &ver, 4);
+		uint32_t max_entries = (request->req_len - 8) / 16;
+		if (count > max_entries) {
+			count = max_entries;
+		}
+		memcpy(buf + 4, &count, 4);
+		for (uint32_t i = 0; i < count; i++) {
+			uint8_t *ent = buf + 8 + i * 16;
+			int32_t rssi = -40;
+			memcpy(ent + 0, &ver, 4);
+			memcpy(ent + 4, macs[i], 6);
+			memcpy(ent + 12, &rssi, 4);
+		}
+		int err = copyout(buf, request->req_data, request->req_len);
+		kfree_data(buf, request->req_len);
+		return err;
+	}
+	case 73: {                              /* 0x49: STA_IE_LIST (hostapd reads joining client's RSN IE) */
+		struct apple80211_sta_ie_list *info;
+		int err;
+		if (request->req_len < 16 || request->req_data == USER_ADDR_NULL) {
+			return EINVAL;
+		}
+		info = kalloc_data(sizeof(*info), Z_WAITOK | Z_ZERO);
+		if (info == NULL) {
+			return ENOMEM;
+		}
+		if ((err = copyin(request->req_data, info, 16)) == 0) {
+			uint32_t ielen = sizeof(info->ie);
+			err = sweet_wlan_ap_get_sta_ie(info->mac, info->ie, &ielen);
+			if (err == 0) {
+				info->version = 1;
+				info->ie_len = ielen;
+				uint32_t outlen = request->req_len < sizeof(*info) ? request->req_len : (uint32_t)sizeof(*info);
+				err = copyout(info, request->req_data, outlen);
+			}
+		}
+		kfree_data(info, sizeof(*info));
+		return err;
+	}
+	case 78: {                              /* 0x4e: KEY_SEQNUM (hostapd reads GTK RSC at +0x54) */
+		struct apple80211_cipher_key key = { .version = 1 };
+		if (request->req_len < sizeof(key) || request->req_data == USER_ADDR_NULL) {
+			return EINVAL;
+		}
+		(void)copyin(request->req_data, &key, sizeof(key));
+		key.version = 1;
+		key.key_rsc_len = 8;
+		bzero(key.key_rsc, sizeof(key.key_rsc));
+		return copyout(&key, request->req_data, sizeof(key));
+	}
+	case 96:                                /* VIRTUAL_IF_ROLE */
+		request->req_val = 7;
+		if (request->req_len >= 8 && request->req_data != USER_ADDR_NULL) {
+			uint32_t out[2] = { 1, 7 };
+			return copyout(out, request->req_data, sizeof(out));
+		}
+		return 0;
+	case 97: {                              /* VIRTUAL_IF_PARENT */
+		char parent[16] = "en0";
+		return give(request, parent, sizeof(parent));
+	}
+	default:
+		return EOPNOTSUPP;
+	}
+}
+
+static int
+ap_set(const struct apple80211req *request, char *said, size_t said_size)
+{
+	switch (request->req_type) {
+	case 1:                                 /* SSID (hostapd confirms SSID) */
+		snprintf(said, said_size, " (ap ssid len=%u)", request->req_len);
+		return 0;
+	case 3: {                               /* CIPHER_KEY (hostapd installs GTK or PTK) */
+		struct apple80211_cipher_key ck;
+		int err;
+		if (request->req_len < sizeof(ck) || request->req_data == USER_ADDR_NULL) {
+			return EINVAL;
+		}
+		if ((err = copyin(request->req_data, &ck, sizeof(ck))) != 0) {
+			return err;
+		}
+		bool all_zero = (ck.key_ea[0] | ck.key_ea[1] | ck.key_ea[2] | ck.key_ea[3] | ck.key_ea[4] | ck.key_ea[5]) == 0;
+		bool all_ff = (ck.key_ea[0] & ck.key_ea[1] & ck.key_ea[2] & ck.key_ea[3] & ck.key_ea[4] & ck.key_ea[5]) == 0xff;
+		bool group = all_zero || all_ff;
+		snprintf(said, said_size, " (key %s idx=%u cipher=%u len=%u)", group ? "GTK" : "PTK",
+		    ck.key_index, ck.key_cipher_type, ck.key_len);
+		err = sweet_wlan_ap_install_key(ck.key_ea, group, ck.key_index, ck.key_cipher_type, ck.key, ck.key_len);
+		memset_s(&ck, sizeof(ck), 0, sizeof(ck));
+		return err;
+	}
+	case 19:                                /* POWER */
+	case 51:                                /* COUNTRY_CODE */
+	case 77:                                /* 0x4d: RSN_CONF (hostapd) */
+		return 0;
+	case 24:                                /* IBSS_MODE / AP_MODE (WiFiVirtualInterface on ap1) */
+	case 25: {                              /* HOST_AP_MODE: val=1 start, val=2/0 stop */
+		if (request->req_val == 2 || request->req_val == 0 || request->req_len == 0) {
+			snprintf(said, said_size, " (stop SoftAP)");
+			int err = sweet_wlan_ap_stop();
+			struct apple80211_link_changed link = { .down = 1, .involuntary = 0, .reason = 0 };
+			redwood_ap_net_link_state(false);
+			/* Notify hostapd to terminate cleanly so next start re-reads hostapd.conf and installs GTK */
+			redwood_apple80211_ap_event(EVENT_RESET_INTERFACE, NULL, 0);
+			redwood_apple80211_ap_event(EVENT_LINK_CHANGED, &link, sizeof(link));
+			/* Notify wifid on en0 that OP_MODE left HOSTAP (clears hostApStarted and stops MIS) */
+			post(EVENT_MODE_CHANGED, NULL, 0);
+			return err;
+		}
+		if (request->req_len < sizeof(struct apple80211_apmode_data) || request->req_data == USER_ADDR_NULL) {
+			return EINVAL;
+		}
+		struct apple80211_apmode_data *am = kalloc_data(sizeof(*am), Z_WAITOK | Z_ZERO);
+		struct sweet_ap_start_cfg *cfg = kalloc_data(sizeof(*cfg), Z_WAITOK | Z_ZERO);
+		int err = 0;
+		if (am == NULL || cfg == NULL) {
+			err = ENOMEM;
+		} else if ((err = copyin(request->req_data, am, sizeof(*am))) == 0) {
+			if (am->ssid_len == 0 || am->ssid_len > 32) {
+				err = EINVAL;
+			} else {
+				uint32_t ch = am->channel.channel ? am->channel.channel : 6;
+				uint32_t freq = channel_frequency(&am->channel);
+				if (freq == 0) {
+					freq = ch == 14 ? 2484 : ch < 14 ? 2407 + 5 * ch : 5000 + 5 * ch;
+				}
+				cfg->ssid_len = (uint8_t)am->ssid_len;
+				memcpy(cfg->ssid, am->ssid, cfg->ssid_len);
+				cfg->channel = (uint16_t)ch;
+				cfg->freq = (uint16_t)freq;
+				cfg->auth_lower = am->auth_lower;
+				cfg->auth_upper = am->auth_upper;
+				cfg->hidden = (am->flags & 0x200) ? 1 : 0; /* SOFTAP_HIDDEN_NETWORK */
+				cfg->ie_len = (uint16_t)(am->ie_len <= sizeof(cfg->ie) ? am->ie_len : sizeof(cfg->ie));
+				if (cfg->ie_len) {
+					memcpy(cfg->ie, am->ie, cfg->ie_len);
+				}
+				snprintf(said, said_size, " (start SoftAP ch=%u freq=%u auth=%#x/%#x ssid_len=%u ie=%u flags=%#x)",
+				    ch, freq, am->auth_lower, am->auth_upper, cfg->ssid_len, cfg->ie_len, am->flags);
+				err = sweet_wlan_ap_start(cfg);
+				if (err == 0) {
+					struct apple80211_link_changed link = { .down = 0, .involuntary = 0, .reason = 0 };
+					redwood_ap_net_link_state(true);
+					redwood_apple80211_ap_event(EVENT_SSID_CHANGED, NULL, 0);
+					redwood_apple80211_ap_event(EVENT_BSSID_CHANGED, NULL, 0);
+					redwood_apple80211_ap_event(EVENT_LINK_CHANGED, &link, sizeof(link));
+					/* wifid waits on en0 for HOST_AP_STARTED (30) after ioctl 25 (or MODE_CHANGED (8) after ioctl 24)
+					 * before calling NETRBClientStartService (misd -> bridge100 + bootpd + NAT). */
+					post(request->req_type == 24 ? EVENT_MODE_CHANGED : EVENT_HOST_AP_STARTED, NULL, 0);
+				}
+			}
+		}
+		if (am != NULL) {
+			memset_s(am, sizeof(*am), 0, sizeof(*am));
+			kfree_data(am, sizeof(*am));
+		}
+		if (cfg != NULL) {
+			kfree_data(cfg, sizeof(*cfg));
+		}
+		return err;
+	}
+	case 48:                                /* AP_IE_LIST */
+	case 85: {                              /* IE */
+		if (request->req_len > 0 && request->req_len <= 512 && request->req_data != USER_ADDR_NULL) {
+			uint8_t buf[512];
+			if (copyin(request->req_data, buf, request->req_len) == 0) {
+				(void)sweet_wlan_ap_set_ies(buf, (uint16_t)request->req_len);
+			}
+		}
+		return 0;
+	}
+	case 74: {                              /* 0x4a: STA_AUTHORIZE */
+		struct apple80211_sta_authorize sa;
+		int err;
+		if (request->req_len < sizeof(sa) || request->req_data == USER_ADDR_NULL) {
+			return EINVAL;
+		}
+		if ((err = copyin(request->req_data, &sa, sizeof(sa))) != 0) {
+			return err;
+		}
+		snprintf(said, said_size, " (sta auth=%u %02x:%02x:%02x:%02x:%02x:%02x)",
+		    sa.authorize, sa.mac[0], sa.mac[1], sa.mac[2], sa.mac[3], sa.mac[4], sa.mac[5]);
+		return sweet_wlan_ap_sta_authorize(sa.mac, sa.authorize != 0);
+	}
+	case 75:                                /* 0x4b: STA_DISASSOCIATE */
+	case 76: {                              /* 0x4c: STA_DEAUTH */
+		struct apple80211_sta_kick sk;
+		int err;
+		if (request->req_len < sizeof(sk) || request->req_data == USER_ADDR_NULL) {
+			return EINVAL;
+		}
+		if ((err = copyin(request->req_data, &sk, sizeof(sk))) != 0) {
+			return err;
+		}
+		snprintf(said, said_size, " (sta %s reason=%u)", request->req_type == 76 ? "deauth" : "disassoc", sk.reason);
+		return sweet_wlan_ap_sta_kick(sk.mac, (uint16_t)sk.reason, request->req_type == 76);
+	}
+	default:
+		return EOPNOTSUPP;
+	}
+}
+
+errno_t
+redwood_apple80211_ap_ioctl(u_long command, void *data)
+{
+	struct apple80211req *request = data;
+	char who[32] = "?", what[200] = "";
+	bool is_set = command == SIOCSA80211;
+	int error;
+
+	if (command != SIOCSA80211 && command != SIOCGA80211) {
+		return EOPNOTSUPP;
+	}
+	proc_selfname(who, sizeof(who));
+	error = is_set ? ap_set(request, what, sizeof(what)) : ap_get(request);
+	printf("apple80211[ap1]: %s %s %d (%s), val %d, %u B%s: %s",
+	    who, is_set ? "sets" : "gets", request->req_type, type_name(request->req_type),
+	    request->req_val, request->req_len, what,
+	    error == 0 ? "ok\n" : error == EOPNOTSUPP ? "REFUSED\n" : "");
+	if (error != 0 && error != EOPNOTSUPP) {
+		printf("err %d\n", error);
 	}
 	return error;
 }
