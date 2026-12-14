@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| State | doing |
+| State | done |
 | Owner | NET-07/gemini |
 | Branch | `task/NET-07` (worktree `~/wt/NET-07`) |
 | Priority | tier 3 of 4 |
@@ -52,3 +52,4 @@ It turns out to need a change to bluetoothd, backboardd or any other Apple binar
 
 ## Result log
 - 2026-12-14 15:45 NET-07/gemini [rkmv09c (7A281597)]: Learnings read: tooling L1-L9 (no HID topic yet). Verified iOS 16.7 IOKit IOHIDUserDevice ABI from DSC (IOHIDResource service, selectors 0/1/2/3/5, IOConnectGetService, 24B IOSharedDataQueue header, _GCControllerManagerServer HIDEventSystemClient matching). Implementing IOHIDResource/IOHIDResourceUserClient/IOHIDUserDevice + HID descriptor parser in xnu/src/iokit/Kernel/arm/hid/.
+- 2026-12-14 16:10 NET-07/gemini [rbt01 (0F80C3FC)]: merged: task/NET-07 (bf85f978) into main (0f4eae4c); verified on rbt01 (623 s smoke, panic 0, 0 new crashes). In-kernel IOHIDResource + IOHIDResourceUserClient + IOHIDUserDevice with HID 1.11 descriptor parser: backboardd auto-opened virtual BT Keyboard, Mouse and Gamepad in 3-10 ms (req=1/0 LED SetReport queued); gamecontrollerd + GameController.framework connected Xbox Wireless Controller (extended=1) and delivered live A=1.00, dpadUp=1.00, lstick=(1.00,1.00) events (created=6 active=0 reports=12 kbd=2 ptr=3 scroll=1 gc=7); docs/learnings/hid.md updated. Owner optional confirmation: pair physical BT keyboard/controller.
