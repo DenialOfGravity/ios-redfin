@@ -3442,6 +3442,9 @@ ap_tx_ether_locked(const uint8_t *e, uint32_t len)
 	if (is_eapol) {
 		WLOG("ap: tx EAPOL to %02x:%02x:%02x:%02x:%02x:%02x len=%u tid=%u rc=%d",
 		    e[0], e[1], e[2], e[3], e[4], e[5], len, tid, r);
+	} else if (ap_tx_pkts <= 16) {
+		WLOG("ap: tx data #%u etype=%04x to %02x:%02x:%02x:%02x:%02x:%02x len=%u tid=%u rc=%d",
+		    ap_tx_pkts, etype, e[0], e[1], e[2], e[3], e[4], e[5], len, tid, r);
 	}
 	return r;
 }
@@ -4194,6 +4197,11 @@ sta_rx_native(const uint8_t *f, uint32_t len)
 		memcpy(e + 14, llc + 8, plen);
 		sw_last_act_ms = now_ms();
 		ap_rx_pkts++;
+		if (etype != 0x888e && ap_rx_pkts <= 24) {
+			WLOG("ap: rx data #%u etype=%04x from %02x:%02x:%02x:%02x:%02x:%02x to %02x:%02x:%02x:%02x:%02x:%02x len=%u",
+			    ap_rx_pkts, etype, ap_sa[0], ap_sa[1], ap_sa[2], ap_sa[3], ap_sa[4], ap_sa[5],
+			    ap_da[0], ap_da[1], ap_da[2], ap_da[3], ap_da[4], ap_da[5], 14 + plen);
+		}
 		/* Intra-BSS unicast to another associated STA */
 		if (!(ap_da[0] & 1) && memcmp(ap_da, ap_mac, 6) != 0) {
 			struct ap_sta_entry *dst = ap_sta_find(ap_da);

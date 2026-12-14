@@ -303,8 +303,9 @@ _Static_assert(sizeof(struct apple80211_sta_ie_list) == 0x410 &&
 _Static_assert(sizeof(struct apple80211_sta_authorize) == 0x14, "sta_authorize layout");
 _Static_assert(sizeof(struct apple80211_sta_kick) == 0x10, "sta_kick layout");
 
-enum { EVENT_POWER_CHANGED = 1, EVENT_SSID_CHANGED = 2, EVENT_BSSID_CHANGED = 3, EVENT_LINK_CHANGED = 4, EVENT_ASSOC_DONE = 9,
-       EVENT_SCAN_DONE = 10, EVENT_STA_ARRIVE = 12, EVENT_STA_LEAVE = 13, EVENT_RSSI_CHANGED = 39, EVENT_RESET_INTERFACE = 49 };
+enum { EVENT_POWER_CHANGED = 1, EVENT_SSID_CHANGED = 2, EVENT_BSSID_CHANGED = 3, EVENT_LINK_CHANGED = 4, EVENT_MODE_CHANGED = 8,
+       EVENT_ASSOC_DONE = 9, EVENT_SCAN_DONE = 10, EVENT_STA_ARRIVE = 12, EVENT_STA_LEAVE = 13, EVENT_HOST_AP_STARTED = 30,
+       EVENT_RSSI_CHANGED = 39, EVENT_RESET_INTERFACE = 49 };
 
 static const char interface_name[16] = "en0";   /* (bsd/dev/redwood_net.c makes one interface, and that is its name) */
 
@@ -516,9 +517,12 @@ get(struct apple80211req *request)
 
 		return give(request, &answer, sizeof(answer));
 	}
-	case 15:                                /* the mode: a station (APPLE80211_M_STA) */
-		request->req_val = 1;
+	case 15: {                              /* the mode: STA (1) or HOSTAP (8) while SoftAP is running */
+		struct sweet_ap_state aps;
+		sweet_wlan_ap_get_state(&aps);
+		request->req_val = aps.running ? 8 : 1;
 		return 0;
+	}
 	case 26:                                /* AP_MODE */
 	case 42:                                /* STATION_LIST (wifid polls MIS clients on en0) */
 		return sweet_wlan_ap_enabled() ? ap_get(request) : EOPNOTSUPP;
@@ -821,6 +825,7 @@ set(const struct apple80211req *request, char *said, size_t said_size)
 	}
 	case 10:
 		return set_scan(request, said, said_size);
+	case 24:                                /* IBSS_MODE / legacy AP_MODE */
 	case 25:                                /* HOST_AP_MODE (TEL-08: wifid starts/stops MIS SoftAP on en0 -> ap1) */
 		if (!sweet_wlan_ap_enabled()) {
 			return EOPNOTSUPP;
@@ -1334,6 +1339,8 @@ ap_set(const struct apple80211req *request, char *said, size_t said_size)
 			/* Notify hostapd to terminate cleanly so next start re-reads hostapd.conf and installs GTK */
 			redwood_apple80211_ap_event(EVENT_RESET_INTERFACE, NULL, 0);
 			redwood_apple80211_ap_event(EVENT_LINK_CHANGED, &link, sizeof(link));
+			/* Notify wifid on en0 that OP_MODE left HOSTAP (clears hostApStarted and stops MIS) */
+			post(EVENT_MODE_CHANGED, NULL, 0);
 			return err;
 		}
 		if (request->req_len < sizeof(struct apple80211_apmode_data) || request->req_data == USER_ADDR_NULL) {
@@ -1373,6 +1380,9 @@ ap_set(const struct apple80211req *request, char *said, size_t said_size)
 					redwood_apple80211_ap_event(EVENT_SSID_CHANGED, NULL, 0);
 					redwood_apple80211_ap_event(EVENT_BSSID_CHANGED, NULL, 0);
 					redwood_apple80211_ap_event(EVENT_LINK_CHANGED, &link, sizeof(link));
+					/* wifid waits on en0 for HOST_AP_STARTED (30) after ioctl 25 (or MODE_CHANGED (8) after ioctl 24)
+					 * before calling NETRBClientStartService (misd -> bridge100 + bootpd + NAT). */
+					post(request->req_type == 24 ? EVENT_MODE_CHANGED : EVENT_HOST_AP_STARTED, NULL, 0);
 				}
 			}
 		}
