@@ -3,11 +3,10 @@
 Generated from the task files by `pa tasks` tooling (track.py index) on every state change: do not edit it.
 The task file is the truth. Live view with activity and STALE flags: `pa tasks` (`--all` for done ones).
 
-## doing (2)
+## doing (1)
 
 | Task | Title | Owner | Priority | Value / complexity | Phone | Owner needed | Depends on |
 |---|---|---|---|---|---|---|---|
-| [PWR-14](PWR-14.md) | Fix syssleep wake-storm, mediaserverd sleep kills, and SweetMetal2 fallback crash-loop | PWR-14/antigravity | tier 1 of 4 | 5/5 / 3/5 | heavy (kernel + userland build, syssleep + camera/audio/haptics tests, 10-min smoke) | no | nothing |
 | [SYS-07](SYS-07.md) | Research & design: Hardware-backed AppleKeyStore (SEP replacement) via QSEE / Titan M | SYS-07/gemini | tier 4 of 4 | 3/5 (real hardware-sealed Keychain / Data Protection keys instead of stub keystore) / 5/5 | none for Phase 1 (research & security design); heavy for Phase 2 (QSEE/Titan M integration + boot/lock tests) | yes (sign-off on any key-wrapping / data-protection migration before touching persisted keychain data) | KMV-02 (kernel QSEECOM path makes QSEE Keymaster/Gatekeeper access much cleaner; helpful, not required for Phase 1) |
 
 ## blocked (1)
@@ -42,7 +41,7 @@ The task file is the truth. Live view with activity and STALE flags: `pa tasks` 
 | [NET-06](NET-06.md) | Research & design: native Bluetooth host transport (Skywalk and stock BlueTool) | NET-06/pi | tier 4 of 4 | 2/5 (eliminates the last 2 Bluetooth userland plist overrides: custom bluetool stub and BT_HCI_TRANSPORT env var) / 4/5 | none for Phase 1 (desk research); light for Phase 2 if Go | no | NET-04 (validate current kernel BT bridge first) |
 | [GPU-29](GPU-29.md) | Independent analyses of the GPU-28 stutter data (read-only, no phone) | unassigned (several agents, each adds its own analysis below) | - | ?/5 / 3/5 | **none** | no | GPU-28 (the data) |
 
-## done (133)
+## done (134)
 
 | Task | Title | Owner | Priority | Value / complexity | Phone | Owner needed | Depends on |
 |---|---|---|---|---|---|---|---|
@@ -68,6 +67,7 @@ The task file is the truth. Live view with activity and STALE flags: `pa tasks` 
 | [PWR-01](PWR-01.md) | Promote the idle wakeup gates | unassigned | tier 1 of 4 | 3/5 / 1/5 | light | no | nothing |
 | [PWR-11](PWR-11.md) | AP system sleep: relative alarm from sleep entry, no PSCI bounce on pending non-wake SPIs | PWR-11/claude | tier 1 | 4/5 / 2/5 | light | no | nothing |
 | [PWR-13](PWR-13.md) | System sleep keeps the APSS watchdog armed, so a hang resets into fastboot instead of staying hung | PWR-13/claude | tier 1 of 4 | 4/5 / 1/5 | light (one boot, smoke test, a few syssleep cycles) | no | nothing |
+| [PWR-14](PWR-14.md) | Fix syssleep wake-storm, mediaserverd sleep kills, and SweetMetal2 fallback crash-loop | PWR-14/antigravity | tier 1 of 4 | 5/5 / 3/5 | heavy (kernel + userland build, syssleep + camera/audio/haptics tests, 10-min smoke) | no | nothing |
 | [RES-02](RES-02.md) | Owner hands-on eyeball validation for DSP-07 + GPU-18 (Maps, Photos, NV12, Night Shift, Safari >360p policy) | unassigned | tier 1 of 4 | 4/5 (closes human visual sign-off on merged DSP-07 + GPU-18 changes and decides Safari >360p policy) / 1/5 | light (interactive eyeball only, ~2–3 minutes; no builds or reboots) | yes (owner hands-on visual check on the phone + policy call on Safari YouTube >360p) | DSP-07 (merged `e3fb5cec`, `rtr-0007` / `3B9F4BAA`), GPU-18 (merged `5b3c2dee`, `task_GPU-18-7492924496`) |
 | [SEN-03](SEN-03.md) | Night Shift: validate the hardware matrix path | unassigned | tier 1 of 4 | 3/5 / 2/5 | light | Owner eyeballs the colour change. | nothing |
 | [SYS-01](SYS-01.md) | Crash record that survives a reset | unassigned | tier 1 of 4 | 4/5 / 3/5 | light | no | nothing |

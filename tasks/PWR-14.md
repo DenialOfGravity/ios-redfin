@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| State | doing |
+| State | done |
 | Owner | PWR-14/antigravity |
 | Branch | `task/PWR-14` (worktree `~/wt/PWR-14`) |
 | Priority | tier 1 of 4 (P0) |
@@ -70,3 +70,4 @@ During a ~35-minute off-charger test on `rtr-0070` (`DSP-17@a4bd31b6`) with `ker
 ## Result log
 - 2026-12-14 10:49 local [rtr-0070 (8AB472D3)]: started (antigravity): read learnings power, fallback, audio, wifi, metal, tooling; inspecting syssleep IPCC/audio/WLAN wake-storm, mediaserverd sleep kills, and SweetMetal2/m2shim
 - 2026-12-14 11:07 PWR-14/antigravity [rtr-0071 (F5BFA842)]: testing kern.sweet_syssleep=3 + idle=5 + rpmh_sw=3 on rtr-0071 (display-on guard, ADSP IPCC 261 isolation, WLAN rxdrop, WDT armed); will revert temp overrides right after
+- 2026-12-14 11:28 PWR-14/antigravity [rtr-0071 (F5BFA842)]: merged: task/PWR-14 (2bd30ea9) into main (5e8f1ffd), not pushed. rtr-0071 verified (kern.uuid F5BFA842-0D8F-3C24-96F5-7763BF37BAE7): display-on guard keeps sleeps=0 while display is ON and clears DesiredPowerState=2 on wake; IPCC_DISABLE isolates ADSP (LPASS) on INTID 261 (wakes ipcc=0 across 25.4 s AOSS sleep, last_ms=6124, wdt_off=0); SW_RX_RING 32->256 (rxdrop=0 over 13,664 RX frames); m2shim_test 0 failures (non-backboardd reportless SIGKILLs marked 'k', not tripped); SweetMetal2 +NBCommandBuffer -userDictionary, +NBQueue GPUPriority SPI, +NBLibrary pipelineLibrary, MTLResourceOptions bits 16..23 masked (mediaserverd clears all 3 blockers and builds pipelines; note CMCapture still hits a separate SIGSEGV after c0 540 refusal on SweetMetal2, unreached in normal operation now that m2shim keeps mediaserverd on HakiosMetal). Clean reboot onto rtr-0071 passed 10-min smoke (uptime 621 s, Wi-Fi state 5 rxdrop 0, cellular dp stage 2, frames moving, 0 panics, 0 new CRASH, metal all on hm).
