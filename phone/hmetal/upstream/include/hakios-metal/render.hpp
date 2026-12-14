@@ -47,6 +47,7 @@
 
 namespace hakios::metal {
 
+class Bo;
 class Texture;
 struct FormatInfo;
 
