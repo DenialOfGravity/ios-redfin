@@ -98,12 +98,15 @@ sleep_us(uint32_t us)
 #define IPCC_SEND_ID            0x0c
 #define IPCC_RECEIVED           0x10
 #define IPCC_ENABLE             0x14
+#define IPCC_DISABLE            0x18
 #define IPCC_CLEAR              0x1c
 #define IPCC_NOBODY             0xffffffffu
 #define IPCC_CLIENT_MPSS        2u
 #define IPCC_CLIENT_LPASS       3u
 #define IPCC_INTID              (32u + 229u)
 #define DB_MODEM_GLINK          ((2u << 16) | 0u)       /* client MPSS 2, signal GLINK_QMP 0 (wland ipcc.h) */
+#define DB_LPASS_GLINK          ((IPCC_CLIENT_LPASS << 16) | 0u)
+#define DB_LPASS_SMP2P          ((IPCC_CLIENT_LPASS << 16) | 2u)
 extern bool sweet_spi_attach(uint32_t intid, bool edge, void (*fn)(void *arg), void *arg);
 extern void sweet_spi_mask(uint32_t intid, bool masked);
 extern volatile int sweet_display_off;
@@ -124,6 +127,8 @@ static volatile uint32_t ipcc_init_once, sbb_woken;
 static int sbb_wait_chan;
 static bool ipcc_irq_on;
 static volatile bool ipcc_irq_armed;    /* 1310: the IPCC SPI is unmasked (an IPCC signal will wake us) */
+static volatile bool ipcc_mpss_pending; /* PWR-14: MPSS doorbell seen on IPCC IRQ, not yet drained */
+static bool ipcc_syssleep_lpass_masked; /* PWR-14: LPASS IPCC signals disabled while AP is asleep */
 extern uint32_t sweet_wake_opt;         /* 1310 (bsd/dev/sweet_wakeprof.c) */
 bool sweet_ipcc_irq_live(void);
 static void (* volatile ipcc_adsp_wake)(void);
@@ -232,6 +237,7 @@ sweet_ipcc_irq(__unused void *arg)
 	uint32_t cli = who >> 16;
 	void (*fn)(void) = ipcc_adsp_wake;
 	if (who != IPCC_NOBODY && cli == IPCC_CLIENT_MPSS) {
+		ipcc_mpss_pending = true;
 		sbb_wake();
 	} else if (who != IPCC_NOBODY && cli == IPCC_CLIENT_LPASS) {
 		if (fn) {
@@ -240,6 +246,9 @@ sweet_ipcc_irq(__unused void *arg)
 			sbb_wake();
 		}
 	} else {
+		if (who != IPCC_NOBODY) {
+			ipcc_mpss_pending = true;
+		}
 		sbb_wake();
 		if (fn) {
 			fn();
@@ -301,6 +310,9 @@ sweet_ipcc_drain(void)
 			break;
 		}
 	}
+	if (!unknown) {
+		ipcc_mpss_pending = false;
+	}
 	if (ipcc_irq_on && !unknown && (sweet_pm_idle_flags & 8)) {
 		ipcc_irq_armed = true;
 		sweet_spi_mask(IPCC_INTID, false);
@@ -328,12 +340,92 @@ sweet_ipcc_irq_live(void)
 	return ipcc_irq_on && (sweet_pm_idle_flags & 8) && ipcc_irq_armed;
 }
 
-/* PWR-09: true if an IPCC IRQ fired right before sleep and has not been drained yet. */
+/*
+ * PWR-14: isolate ADSP (IPCC_CLIENT_LPASS) from MPSS (IPCC_CLIENT_MPSS) on shared INTID 261 during
+ * AP system sleep. Called on CPU0 with DAIF masked and CPUs 1..7 offline: disable LPASS IPCC
+ * signals so ADSP chatter cannot bounce AOSS sleep, drain any already-latched LPASS doorbells, and
+ * re-arm INTID 261 if only LPASS had masked it so genuine modem calls/SMS still wake AP sleep.
+ */
+void sweet_ipcc_syssleep_enter(void);
+void
+sweet_ipcc_syssleep_enter(void)
+{
+	if (!ipcc_va) {
+		return;
+	}
+	if (ipcc_adsp_wake != NULL) {
+		ipcc_wr(IPCC_DISABLE, DB_LPASS_GLINK);
+		ipcc_wr(IPCC_DISABLE, DB_LPASS_SMP2P);
+		__asm__ volatile ("dsb sy" ::: "memory");
+		ipcc_syssleep_lpass_masked = true;
+	}
+	for (unsigned i = 0; i < 32; i++) {
+		uint32_t who = ipcc_rd(IPCC_RECEIVED);
+		if (who == IPCC_NOBODY) {
+			break;
+		}
+		uint32_t cli = who >> 16, sig = who & 0xffff;
+		if (cli == IPCC_CLIENT_LPASS) {
+			ipcc_wr(IPCC_CLEAR, who);
+			if (sig == 0) {
+				ipcc_adsp_glink++;
+				ipcc_tot_adsp_glink++;
+			} else if (sig == 2) {
+				ipcc_adsp_smp2p++;
+				ipcc_tot_adsp_smp2p++;
+			}
+		} else if (cli == IPCC_CLIENT_MPSS) {
+			ipcc_mpss_pending = true;
+			break;
+		} else {
+			break;
+		}
+	}
+	__asm__ volatile ("dsb sy" ::: "memory");
+	if (ipcc_irq_on && !ipcc_irq_armed && !ipcc_mpss_pending && (sweet_pm_idle_flags & 8)) {
+		ipcc_irq_armed = true;
+		sweet_spi_mask(IPCC_INTID, false);
+	}
+}
+
+void sweet_ipcc_syssleep_exit(void);
+void
+sweet_ipcc_syssleep_exit(void)
+{
+	if (ipcc_va && ipcc_syssleep_lpass_masked) {
+		ipcc_wr(IPCC_ENABLE, DB_LPASS_GLINK);
+		ipcc_wr(IPCC_ENABLE, DB_LPASS_SMP2P);
+		__asm__ volatile ("dsb sy" ::: "memory");
+		ipcc_syssleep_lpass_masked = false;
+	}
+}
+
+void sweet_ipcc_syssleep_post_wake(void);
+void
+sweet_ipcc_syssleep_post_wake(void)
+{
+	sweet_ipcc_drain();
+	void (*fn)(void) = ipcc_adsp_wake;
+	if (fn) {
+		fn();
+	}
+}
+
+/* PWR-09 / PWR-14: true only if a modem (MPSS) IPCC doorbell is pending right before sleep. */
 bool sweet_ipcc_pending_nosleep(void);
 bool
 sweet_ipcc_pending_nosleep(void)
 {
-	return ipcc_irq_on && !ipcc_irq_armed;
+	if (ipcc_mpss_pending) {
+		return true;
+	}
+	if (ipcc_va) {
+		uint32_t who = ipcc_rd(IPCC_RECEIVED);
+		if (who != IPCC_NOBODY && (who >> 16) == IPCC_CLIENT_MPSS) {
+			return true;
+		}
+	}
+	return false;
 }
 
 void

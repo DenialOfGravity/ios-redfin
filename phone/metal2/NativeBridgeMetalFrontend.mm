@@ -1366,6 +1366,7 @@ static void notified(void *context,uint64_t value) {
 // Runtime handles retain GPU storage, but only the Objective-C owner retains
 // a no-copy deallocator, its memory owner and texture/heap ancestry.
 @property(nonatomic,strong) NSMutableSet *resourceOwners;
+@property(nonatomic,strong) NSMutableDictionary *userDictionaryStorage;
 @property(nonatomic,strong) dispatch_group_t handlers;
 @property(nonatomic,strong) dispatch_group_t schedulingHandlers;
 @property(nonatomic) BOOL schedulingDelivered;
@@ -2562,6 +2563,12 @@ static void noteDeviceLost(const char *why) {
 - (void)dealloc {nmb_command_buffer_release(_handle);}
 - (id<MTLCommandQueue>)commandQueue {return (id<MTLCommandQueue>)_queue;}
 - (BOOL)retainedReferences {return YES;}
+- (NSMutableDictionary *)userDictionary {
+ @synchronized(self) {
+  if(!_userDictionaryStorage)_userDictionaryStorage=[NSMutableDictionary dictionary];
+  return _userDictionaryStorage;
+ }
+}
 // Protected content is not supported (the runtime's AppleOnlyCall::SetProtectionOptions takes Metal's default only): any other option fails
 // the command buffer.
 - (uint64_t)protectionOptions {return 0;}

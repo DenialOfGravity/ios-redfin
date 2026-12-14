@@ -223,8 +223,11 @@ enum {
 
 extern "C" {
 #if defined(SWEET)
+extern volatile int sweet_display_off;
 int sweet_syssleep_mode_get(void);
 bool sweet_keys_consume_rd_wake(void);
+void sweet_ipcc_syssleep_post_wake(void);
+static volatile uint64_t sweet_syssleep_demand_dl;
 #endif
 IOReturn OSKextSystemSleepOrWake( UInt32 );
 }
@@ -2946,6 +2949,8 @@ IOPMrootDomain::powerChangeDone( unsigned long previousPowerState )
 		// The CPU(s) are off at this point,
 		// Code will resume execution here upon wake.
 #if defined(SWEET)
+		sweet_syssleep_demand_dl = 0;
+		sweet_ipcc_syssleep_post_wake();
 		if (sweet_keys_consume_rd_wake()) {
 			reportUserInput();
 		}
@@ -7417,6 +7422,20 @@ IOPMrootDomain::checkSystemSleepAllowed( IOOptionBits options,
 		// Conditions above pegs the system at full wake.
 		// Conditions below prevent system sleep but does not prevent
 		// dark wake, and must be called from gated context.
+
+#if defined(SWEET)
+		/*
+		 * PWR-14: never enter idle AP system sleep while the display is ON. Explicit
+		 * demand sleep via kern.sweet_syssleep_now=1 sets sweet_syssleep_demand_dl.
+		 */
+		if (!sweet_display_off) {
+			uint64_t ddl = sweet_syssleep_demand_dl;
+			if (ddl == 0 || mach_absolute_time() >= ddl) {
+				err = kPMChildPreventSystemSleep;
+				break;
+			}
+		}
+#endif
 
 #if !CONFIG_SLEEP
 		err = kPMConfigPreventSystemSleep;    // 3. config does not support sleep
@@ -12756,6 +12775,26 @@ sweet_pm_notify_syssleep_changed(void)
 	}
 }
 
+/*
+ * PWR-14: SweetFramebuffer notifies IOPMrootDomain on display power transitions so turning
+ * the screen ON exits DesiredPowerState=2 cleanly and turning it OFF allows idle sleep.
+ */
+extern "C" void sweet_pm_notify_display_changed(bool off);
+extern "C" void
+sweet_pm_notify_display_changed(bool off)
+{
+	IOPMrootDomain *rd = IOService::getPMRootDomain();
+	if (rd == NULL) {
+		return;
+	}
+	if (!off) {
+		rd->requestUserActive(rd, "SweetFramebuffer display on");
+	}
+	if (sweet_syssleep_mode_get() != 0) {
+		rd->receivePowerNotification(kIOPMAllowSleep);
+	}
+}
+
 extern "C" int sweet_pm_request_sleep(void);
 extern "C" int
 sweet_pm_request_sleep(void)
@@ -12767,7 +12806,13 @@ sweet_pm_request_sleep(void)
 	if (rd == NULL) {
 		return ENXIO;
 	}
+	uint64_t grace = 0;
+	nanoseconds_to_absolutetime(60ULL * NSEC_PER_SEC, &grace);
+	sweet_syssleep_demand_dl = mach_absolute_time() + grace;
 	IOReturn ret = rd->sleepSystem();
+	if (ret != kIOReturnSuccess) {
+		sweet_syssleep_demand_dl = 0;
+	}
 	IOLog("SWEET SYSSLEEP: demand sleepSystem() -> 0x%x\n", ret);
 	return (ret == kIOReturnSuccess) ? 0 : EBUSY;
 }

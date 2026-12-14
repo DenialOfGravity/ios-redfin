@@ -103,7 +103,11 @@ fn e<E: std::fmt::Debug>(what: &'static str) -> impl FnOnce(E) -> String {
 }
 
 fn options(value: u64) -> Result<ResourceOptions, String> {
-    ResourceOptions::from_raw(value).map_err(e("resource options"))
+    // Apple private frameworks (e.g. AppleCVAPhoto in mediaserverd) pass private SPI option
+    // bits in bits 16..23 (such as 0x80000 = bit 19) alongside standard cache/storage/hazard
+    // modes. Strip bits 16..23 while preserving public bits (0..15) and PRIVATE_BIT (bit 24).
+    const APPLE_SPI_OPTION_BITS: u64 = 0x00ff_0000;
+    ResourceOptions::from_raw(value & !APPLE_SPI_OPTION_BITS).map_err(e("resource options"))
 }
 
 #[unsafe(no_mangle)]

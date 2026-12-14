@@ -253,6 +253,8 @@ main(void)
 	CHECK(!wants("backboardd", &why) && strcmp(why, "hm-off") == 0);
 	snprintf(p, sizeof(p), "%s/hm-off", t_root); unlink(p);
 
+	/* generic crash-trip mechanics (before ws-hm-tripfilter): run with trip-any */
+	put("trip-any", "");
 	/* crash trip: clean exits are not counted */
 	CHECK(wants("Notes", &why));
 	shim_clean_exit();
@@ -368,6 +370,7 @@ main(void)
 		snprintf(p, sizeof(p), "%s/trip-test", t_root); unlink(p);
 	}
 
+	snprintf(p, sizeof(p), "%s/trip-any", t_root); unlink(p);
 	/* (ws-hm-tripfilter) only crashes with Metal code count: SYNTHETIC .ips fixtures (no real report's content) */
 	{
 		long now = (long)time(NULL);
@@ -434,13 +437,24 @@ main(void)
 		IPS("crash/Fakeleb-2026-11-20-000002.ips", 602, ft_metal, "");
 		STARTS("Fakeleb", 601, 602);
 		CHECK(!wants("Fakeleb", &why) && strcmp(why, "crash trip") == 0);
-		/* no report at all, a report for another pid, a report older than the start: counted */
+		/* PWR-14: non-backboardd with NO crash reports (report for another pid / older than start): NOT tripped (SIGKILL/jetsam/sleep) */
 		IPS("crash/Fakenone-2026-11-20-000001.ips", 799, ft_plain, "");
 		IPS("crash/Fakenone-2026-11-20-000002.ips", 702, ft_plain, "");
 		snprintf(q, sizeof(q), "%s/crash/Fakenone-2026-11-20-000002.ips", t_root);
 		{ struct utimbuf u = { now - 40, now - 40 }; utime(q, &u); }   /* before 702's start (now - 30) */
 		STARTS("Fakenone", 701, 702);
-		CHECK(!wants("Fakenone", &why) && strcmp(why, "crash trip") == 0);
+		CHECK(wants("Fakenone", &why));
+		/* non-backboardd with 1 Metal crash + 1 reportless exit: still trips */
+		IPS("crash/Fakemix-2026-11-20-000001.ips", 711, ft_metal, "");
+		STARTS("Fakemix", 711, 712);
+		CHECK(!wants("Fakemix", &why) && strcmp(why, "crash trip") == 0);
+		/* backboardd with NO crash reports: still trips (GPU hang protection) */
+		snprintf(p, sizeof(p), "%s/ca/bbd-hm.starts", t_root);
+		{ FILE *f = fopen(p, "w"); fprintf(f, "%ld 721 %s\n%ld 722 %s\n", now - 30, g_key, now - 10, g_key); fclose(f); }
+		CHECK(!wants("backboardd", &why) && strcmp(why, "crash trip") == 0);
+		snprintf(p, sizeof(p), "%s/ca/bbd-hm.tripped", t_root); unlink(p);
+		snprintf(p, sizeof(p), "%s/ca/bbd-hm.starts", t_root); unlink(p);
+		put("m2-fallback", "");
 		/* one Metal-free crash and one without a report: the second alone does not trip */
 		IPS("crash/Fakehalf-2026-11-20-000001.ips", 801, ft_plain, "");
 		STARTS("Fakehalf", 801, 802);
