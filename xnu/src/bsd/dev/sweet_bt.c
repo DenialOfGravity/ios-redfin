@@ -142,11 +142,13 @@ static int bt_fwd_vendor = 0;
 static int bt_sco_refuse = 1;           /* 1470 (TEL-06a): 1 refuse SCO/eSCO & drop H4_SCO (default), 0 pass through */
 static int bt_sco_hci = 0;              /* 1480 (TEL-06b): 1 translate SCO setup to Enhanced HCI Data_Path=0 & pass H4_SCO */
 static int bt_jam_sec = 5;              /* 1470 (TEL-06a): jam watchdog timeout in seconds (0 disables) */
+static int bt_trace = 0;                /* NET-04: HCI packet trace to klog (0 off, 1 summary+hex) */
 
 static struct {
 	bool ibs_on, peer_asleep, bridge_active;
-	bool recovering, internal_reject_pending;
-	int wake_chan, wd_chan, rec_chan;
+	bool recovering, internal_reject_pending, le_rand_addr_set, internal_rand_pending;
+	uint8_t internal_rand_st;
+	int wake_chan, wd_chan, rec_chan, rand_chan;
 	struct bt_h4 rx, tx;
 	uint8_t rbuf[512];
 	size_t rpos, rlen;
@@ -157,7 +159,7 @@ static struct {
 	bool last_has_sub;
 	uint64_t cmd_pending_ms, acl_stuck_ms;
 	uint32_t acl_inflight;
-	uint64_t host_bytes, host_pkts, ctrl_pkts, n_tx, n_rx, n_junk, n_hwerr;
+	uint64_t host_bytes, host_pkts, ctrl_pkts, n_tx, n_rx, n_junk, n_hwerr, diag_drop;
 	uint64_t ibs_dropped[3], n_wake_ack, n_wake_tx;
 	uint32_t fake_cnt, fixed_cnt, first_host_logged;
 	uint32_t sco_refused_cmd, sco_refused_req, sco_dropped_tx, sco_dropped_rx;
@@ -234,6 +236,24 @@ SYSCTL_INT(_kern, OID_AUTO, sweet_bt_sco, CTLFLAG_RW | CTLFLAG_LOCKED, &bt_sco_h
     "redfin 1480 (TEL-06b): HFP SCO over HCI via 0x043d/0x043e Data_Path=0 (0 default off, 1 on)");
 SYSCTL_INT(_kern, OID_AUTO, sweet_bt_jam_sec, CTLFLAG_RW | CTLFLAG_LOCKED, &bt_jam_sec, 0,
     "redfin 1470 (TEL-06a): WCN3998 jam watchdog timeout in seconds (5 default, 0 off)");
+SYSCTL_INT(_kern, OID_AUTO, sweet_bt_trace, CTLFLAG_RW | CTLFLAG_LOCKED, &bt_trace, 0,
+    "NET-04: HCI packet trace to klog (0 off, 1 on)");
+
+static void
+bt_trace_pkt(const char *tag, uint8_t type, const uint8_t *data, unsigned len)
+{
+	if (!bt_trace) {
+		return;
+	}
+	char hex[64];
+	unsigned show = len > 16u ? 16u : len;
+	int ho = 0;
+	for (unsigned i = 0; i < show && ho + 3 < (int)sizeof(hex); i++) {
+		ho += snprintf(hex + ho, sizeof(hex) - (size_t)ho, "%s%02x", i ? " " : "", data[i]);
+	}
+	hex[ho] = '\0';
+	BT_SAY("TRACE %s t=%02x len=%u: %s%s\n", tag, type, len, hex, len > show ? " ..." : "");
+}
 
 static int
 sysctl_bt_recover SYSCTL_HANDLER_ARGS
@@ -262,7 +282,7 @@ sysctl_bt_stats SYSCTL_HANDLER_ARGS
 	int n = snprintf(buf, sizeof(buf),
 	    "ready %d | baud %u os %u | soc %#x rom %#x patch %#x | bd %02x:%02x:%02x:%02x:%02x:%02x | "
 	    "host %lluB/%lluP ctrl %lluP fake %u fix %u | ibs fd=%llu fe=%llu fc=%llu ack=%llu wtx=%llu junk=%llu | "
-	    "sco hci=%d xl=%u tx=%llu rx=%llu h=%#x trip=%u err=%u ref=%u/%u drop=%u/%u | jam=%u rec=%u/%u acl=%u hwerr=%llu",
+	    "sco hci=%d xl=%u tx=%llu rx=%llu h=%#x trip=%u err=%u ref=%u/%u drop=%u/%u | jam=%u rec=%u/%u acl=%u hwerr=%llu diag=%llu",
 	    bt_ready_state, sweet_btuart_baud_k(), sweet_btuart_os_k(),
 	    bt.ver.soc_id, bt.ver.rom_ver, bt.ver.patch_ver,
 	    bt.bdaddr[0], bt.bdaddr[1], bt.bdaddr[2], bt.bdaddr[3], bt.bdaddr[4], bt.bdaddr[5],
@@ -275,7 +295,7 @@ sysctl_bt_stats SYSCTL_HANDLER_ARGS
 	    bt.sco_handle, bt.sco_trip_cnt, bt.sco_err_cnt,
 	    bt.sco_refused_cmd, bt.sco_refused_req, bt.sco_dropped_tx, bt.sco_dropped_rx,
 	    bt.jam_detected, bt.recover_cnt, bt.recover_fail, bt.acl_inflight,
-	    (unsigned long long)bt.n_hwerr);
+	    (unsigned long long)bt.n_hwerr, (unsigned long long)bt.diag_drop);
 	return SYSCTL_OUT(req, buf, (size_t)n + 1);
 }
 SYSCTL_PROC(_kern, OID_AUTO, sweet_bt_stats, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, NULL, 0, sysctl_bt_stats, "A",
@@ -1244,6 +1264,54 @@ bt_hci_send_bridge(uint8_t type, const uint8_t *data, unsigned len)
 	(void)bt_uart_tx(pkt, len + 1u);
 }
 
+/*
+ * NET-04: Program WCN3998's LE Random Address via HCI_LE_Set_Random_Address (0x2005)
+ * synchronously before returning to bluetoothd, swallowing the internal CC so host
+ * command/event sequencing stays 1:1. Without 0x2005, WCN3998 rejects LE_Set_Scan_Enable
+ * (0x200c) with 0x12 (Invalid HCI Command Parameters) whenever Own_Address_Type is Random (1/3).
+ */
+static void
+bt_sync_set_le_rand_addr(const uint8_t addr[6])
+{
+	uint8_t cmd[9];
+	cmd[0] = 0x05u;
+	cmd[1] = 0x20u;
+	cmd[2] = 0x06u;
+	memcpy(cmd + 3, addr, 6);
+
+	lck_mtx_lock(&bt_mtx);
+	bt.internal_rand_pending = true;
+	bt.internal_rand_st = 0xffu;
+	lck_mtx_unlock(&bt_mtx);
+
+	bt_hci_send_bridge(H4_CMD, cmd, sizeof(cmd));
+
+	lck_mtx_lock(&bt_mtx);
+	uint64_t end = bt_now_ms() + 300u;
+	while (bt.internal_rand_pending && !bt.recovering) {
+		uint64_t now = bt_now_ms();
+		if (now >= end) {
+			bt.internal_rand_pending = false;
+			break;
+		}
+		uint64_t dl;
+		clock_interval_to_deadline((uint32_t)(end - now), NSEC_PER_MSEC, &dl);
+		(void)assert_wait_deadline(&bt.rand_chan, THREAD_UNINT, dl);
+		lck_mtx_unlock(&bt_mtx);
+		(void)thread_block(THREAD_CONTINUE_NULL);
+		lck_mtx_lock(&bt_mtx);
+	}
+	uint8_t st = bt.internal_rand_st;
+	if (st == 0x00u) {
+		bt.le_rand_addr_set = true;
+	}
+	lck_mtx_unlock(&bt_mtx);
+	if (bt_trace || st != 0x00u) {
+		BT_SAY("internal LE_Set_Random_Address %02x:%02x:%02x:%02x:%02x:%02x -> status %#02x\n",
+		    addr[5], addr[4], addr[3], addr[2], addr[1], addr[0], st);
+	}
+}
+
 static void
 bt_handle_host_pkt(const struct bt_h4 *cp)
 {
@@ -1269,6 +1337,7 @@ bt_handle_host_pkt(const struct bt_h4 *cp)
 			return;
 		}
 	}
+	bt_trace_pkt("TX", cp->type, cp->data, cp->got);
 	if (cp->type == H4_CMD) {
 		uint16_t op = le16(cp->data);
 		bool vendor = (op >> 10) == 0x3fu;
@@ -1377,6 +1446,25 @@ bt_handle_host_pkt(const struct bt_h4 *cp)
 			return;
 		}
 		if (bt_vsc_mode >= 1 && op == 0xfd48u) {
+			if (cp->got >= 10 && cp->data[3] == 0x01u) {
+				/*
+				 * Apple bluetoothd sends its LE Random Address via Broadcom VSC 0xFD48 sub=0x01
+				 * instead of standard 0x2005. Forward the address to WCN3998 via 0x2005 before
+				 * returning 0x01 for 0xFD48 so bluetoothd avoids bcm_vsc asserts while WCN3998
+				 * has a valid random address for LE_Set_Scan_Enable (0x200c).
+				 */
+				bt_sync_set_le_rand_addr(cp->data + 4);
+			}
+			bt_local_cc(op, 0x01);
+			return;
+		}
+		if (bt_vsc_mode >= 1 && op >= 0x2035u && op <= 0x204au) {
+			/*
+			 * NET-04: BT 5.0+ forbids mixing Extended/Periodic LE adv/scan commands (0x2035..0x204a)
+			 * with Legacy LE adv/scan commands (0x2006..0x200c). iOS 16 bluetoothd uses legacy
+			 * 0x200b/0x200c for LE scanning; forwarding 0x204a at init locks WCN3998 into
+			 * extended-only mode so 0x200b/0x200c fail with 0x0C (Command Disallowed).
+			 */
 			bt_local_cc(op, 0x01);
 			return;
 		}
@@ -1390,11 +1478,33 @@ bt_handle_host_pkt(const struct bt_h4 *cp)
 		if (op == OP_HCI_RESET) {
 			bt.acl_inflight = 0;
 			bt.acl_stuck_ms = 0;
+			bt.le_rand_addr_set = false;
+			bt.internal_rand_pending = false;
+		} else if (op == 0x2005u) {
+			bt.le_rand_addr_set = true;
 		}
 		if (bt_jam_sec > 0) {
 			wakeup(&bt.wd_chan);
 		}
+		bool need_rand = false;
+		if (bt_vsc_mode >= 1 && !bt.le_rand_addr_set) {
+			if ((op == 0x200bu || op == 0x2006u) && cp->got >= 9 &&
+			    (cp->data[8] == 0x01u || cp->data[8] == 0x03u)) {
+				need_rand = true;
+			} else if (op == 0x200du && cp->got >= 16 &&
+			    (cp->data[15] == 0x01u || cp->data[15] == 0x03u)) {
+				need_rand = true;
+			}
+		}
 		lck_mtx_unlock(&bt_mtx);
+		if (need_rand) {
+			uint8_t sra[6];
+			for (int i = 0; i < 6; i++) {
+				sra[i] = bt.bdaddr[5 - i];
+			}
+			sra[5] |= 0xc0u; /* Valid Bluetooth Static Random Address (MSBs 11) */
+			bt_sync_set_le_rand_addr(sra);
+		}
 	} else if (cp->type == H4_ACL) {
 		lck_mtx_lock(&bt_mtx);
 		if (bt.acl_inflight == 0) {
@@ -1412,6 +1522,13 @@ bt_handle_host_pkt(const struct bt_h4 *cp)
 static void
 bt_handle_ctrl_pkt(uint8_t type, const uint8_t *data, uint16_t len)
 {
+	bt_trace_pkt("RX", type, data, len);
+	if (type == H4_ACL && len >= 2 && (le16(data) & 0x0fffu) == 0x0edcu) {
+		lck_mtx_lock(&bt_mtx);
+		bt.diag_drop++;
+		lck_mtx_unlock(&bt_mtx);
+		return;
+	}
 	if (type == H4_SCO) {
 		if (!bt_sco_hci && bt_sco_refuse) {
 			lck_mtx_lock(&bt_mtx);
@@ -1439,7 +1556,12 @@ bt_handle_ctrl_pkt(uint8_t type, const uint8_t *data, uint16_t len)
 		uint8_t ev = data[0];
 		if (ev == EV_CMD_COMPLETE && len >= 5) {
 			uint16_t cop = le16(data + 3);
-			if (bt.cmd_pending_op == cop || bt.cmd_pending_op != 0) {
+			if (cop == 0x2005u && bt.internal_rand_pending) {
+				bt.internal_rand_st = (len >= 6) ? data[5] : 0xffu;
+				bt.internal_rand_pending = false;
+				swallow = true;
+				wakeup(&bt.rand_chan);
+			} else if (bt.cmd_pending_op == cop || bt.cmd_pending_op != 0) {
 				bt.cmd_pending_op = 0;
 				bt.cmd_pending_ms = 0;
 			}
@@ -1447,6 +1569,9 @@ bt_handle_ctrl_pkt(uint8_t type, const uint8_t *data, uint16_t len)
 			uint16_t cop = le16(data + 4);
 			if (cop == OP_REJECT_SYNC_CONN && bt.internal_reject_pending) {
 				bt.internal_reject_pending = false;
+		bt.le_rand_addr_set = false;
+		bt.internal_rand_pending = false;
+		wakeup(&bt.rand_chan);
 				swallow = true;
 			} else {
 				if (bt.sco_xlate_sent != 0 && cop == bt.sco_xlate_sent) {
@@ -1548,6 +1673,9 @@ bt_handle_ctrl_pkt(uint8_t type, const uint8_t *data, uint16_t len)
 				e[6] = 0;
 				n = 1u + cp;
 			}
+			if (bt_trace) {
+				BT_SAY("TRACE FIX op=%#04x st=%#02x -> 0\n", op, st);
+			}
 			bt.fixed_cnt++;
 			sweet_btbridge_to_host(e, n);
 			return;
@@ -1560,9 +1688,20 @@ bt_handle_ctrl_pkt(uint8_t type, const uint8_t *data, uint16_t len)
 		b[1 + 4] = (uint8_t)rewrite_cs_op;
 		b[1 + 5] = (uint8_t)(rewrite_cs_op >> 8);
 	}
-	if (bt_vsc_mode >= 1 && type == H4_EVT && len >= 25 && data[0] == EV_CMD_COMPLETE &&
-	    data[3] == 0x02 && data[4] == 0x10 && data[5] == 0x00) {
-		b[1 + 6 + 18] |= 0x08u;
+	if (bt_vsc_mode >= 1 && type == H4_EVT && data[0] == EV_CMD_COMPLETE && data[5] == 0x00) {
+		if (len >= 25 && data[3] == 0x02 && data[4] == 0x10) {
+			b[1 + 6 + 18] |= 0x08u;
+			if (len >= 46) {
+				/* Clear Extended/Periodic LE adv/scan commands (0x2035..0x204a) */
+				b[1 + 6 + 36] &= (uint8_t)~0xf0u;
+				b[1 + 6 + 37] = 0x00u;
+				b[1 + 6 + 38] = 0x00u;
+				b[1 + 6 + 39] &= (uint8_t)~0x03u;
+			}
+		} else if (len >= 14 && data[3] == 0x03 && data[4] == 0x20) {
+			/* Clear LE Extended Advertising (bit 12) and LE Periodic Advertising (bit 13) */
+			b[1 + 6 + 1] &= (uint8_t)~(0x10u | 0x20u);
+		}
 	}
 	sweet_btbridge_to_host(b, (unsigned)(len + 1u));
 }
