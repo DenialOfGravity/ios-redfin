@@ -2,8 +2,8 @@
 
 | | |
 |---|---|
-| State | todo |
-| Owner | unassigned |
+| State | doing |
+| Owner | local |
 | Branch | `task/PWR-14` (worktree `~/wt/PWR-14`) |
 | Priority | tier 1 of 4 (P0) |
 | Value / complexity | 5/5 / 3/5 |
@@ -68,3 +68,4 @@ During a ~35-minute off-charger test on `rtr-0070` (`DSP-17@a4bd31b6`) with `ker
 - A WDT bark/bite or panic during syssleep testing, or if `mediaserverd` sleep kills turn out to require a deeper iOS userspace/mach-clock architectural change.
 
 ## Result log
+- 2026-12-14 10:49 local [rtr-0070 (8AB472D3)]: started (antigravity): read learnings power, fallback, audio, wifi, metal, tooling; inspecting syssleep IPCC/audio/WLAN wake-storm, mediaserverd sleep kills, and SweetMetal2/m2shim
