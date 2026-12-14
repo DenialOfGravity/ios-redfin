@@ -49,3 +49,7 @@ Evidence: GPU-37 0ddcb22b4b mosaic + Home/CC visual checks
 ### L12 · 2026-12-13 23:37 · GPU-37/rorya · rtr-0065 (A42A18BD) · observed
 HM_UBWC_FASTZERO=1 avoids 10.9-14.2ms cold UBWC RT CPU memset stalls by zeroing only the ~16-32KB UBWC flag buffer on CPU and deferring pixel zeroing to GPU CP_BLIT solid-zero on non-Clear first use (skipped on full sysmem LoadAction::kClear).
 Evidence: GPU-37 0ddcb22b4b mosaic 8/8 UBWC exact, fpsbench open gpu p50 8.8->5.4ms
+
+### L13 · 2026-12-14 01:22 · GPU-38/rorya · rtr-0068 (D6BCD92C) · observed
+GPU-38 factorisation: HakiosMetalCA.orig.m is now committed verbatim and plugin.py is replaced by 6 warning-clean (-Wall -Werror) ObjC modules under phone/hmetal/bench/plugin/. When splitting C++ sources under phone/hmetal/upstream/src/, keep all 3 build manifests in sync (upstream/Makefile, redfin/tests/Makefile with src/ prefix, and phone/hmetal/build.sh including the CB hash). In XNU, sweetmtl=1 (v1 SweetMetal) and Pixel 4/4a A6_GPU_ID branches are retired while sweetmtl=2 (SweetMetal2/Turnip fallback) and sweetmtl=3 (HakiosMetal) remain intact; sweet_gpu.c is split with sweet_gpu_perf.c and sweet_fb_sysctl.c registered in xnu/src/bsd/conf/files.
+Evidence: GPU-38 verified: hmetal-mesa 44fe8e60cd (442+18+228 tests), rtr-0068 verified 11+ min smoke, mosaic 16/16 + 8/8 UBWC exact, HM_UBWC_DISPLAY=0 shots clean, fpsbench parity (pages 84.4%, settings 98.5%, cc 84.8%)
