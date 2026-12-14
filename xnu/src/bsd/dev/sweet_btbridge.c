@@ -735,8 +735,7 @@ br_sk_pre_connect(__unused kern_nexus_provider_t nxprov, __unused proc_t p, kern
 	errno_t err = kern_nexus_get_pbufpool(nexus, &tpp, &rpp);
 	if (err != 0 || tpp == NULL || rpp == NULL) {
 		br_sk.errs++;
-		printf("SWEET BTBR: skywalk pre_connect pbufpool err %d
-", err);
+		printf("SWEET BTBR: skywalk pre_connect pbufpool err %d\n", err);
 		return err ? err : ENOMEM;
 	}
 	lck_mtx_lock(&br_sk_ring_mtx);
@@ -755,8 +754,7 @@ br_sk_connected(__unused kern_nexus_provider_t nxprov, __unused kern_nexus_t nex
 	br_sk.ch_conns++;
 	uint32_t cn = br_sk.ch_conns;
 	lck_mtx_unlock(&br_sk_ring_mtx);
-	printf("SWEET BTBR: skywalk channel #%u connected (buf %u, rx %u, tx %u)
-",
+	printf("SWEET BTBR: skywalk channel #%u connected (buf %u, rx %u, tx %u)\n",
 	    cn, br_sk.bufsz, br_sk.rx_slots, br_sk.tx_slots);
 	br_sk_notify_rx();
 	return 0;
@@ -780,8 +778,7 @@ br_sk_disconnected(__unused kern_nexus_provider_t nxprov, __unused kern_nexus_t 
 	br_sk.txring = NULL;
 	br_sk.rxring = NULL;
 	lck_mtx_unlock(&br_sk_ring_mtx);
-	printf("SWEET BTBR: skywalk channel disconnected (tx %lluB/%lluS, rx %lluB/%lluS)
-",
+	printf("SWEET BTBR: skywalk channel disconnected (tx %lluB/%lluS, rx %lluB/%lluS)\n",
 	    (unsigned long long)br_sk.tx_bytes, (unsigned long long)br_sk.tx_slots_cnt,
 	    (unsigned long long)br_sk.rx_bytes, (unsigned long long)br_sk.rx_slots_cnt);
 }
@@ -865,8 +862,7 @@ br_sk_sync_tx(__unused kern_nexus_provider_t nxprov, __unused kern_nexus_t nexus
 				for (unsigned i = 0; i < dlen && i < 32; i++) {
 					printf(" %02x", p[i]);
 				}
-				printf("
-");
+				printf("\n");
 			}
 			uint32_t rem = dlen;
 			while (rem > 0) {
@@ -978,8 +974,7 @@ br_sk_sync_rx(__unused kern_nexus_provider_t nxprov, __unused kern_nexus_t nexus
 			break;
 		}
 		if (br_sk.rx_bytes == 0) {
-			printf("SWEET BTBR: skywalk first %u bytes from btd to client
-", moved);
+			printf("SWEET BTBR: skywalk first %u bytes from btd to client\n", moved);
 		}
 		stats.kcrsi_slots_transferred++;
 		stats.kcrsi_bytes_transferred += moved;
@@ -1045,15 +1040,13 @@ br_sk_setup_locked(uint32_t req_bufsz, uint32_t req_rx, uint32_t req_tx)
 		err = kern_nexus_register_domain_provider(NEXUS_TYPE_KERNEL_PIPE,
 		    (const uint8_t *)"sweet_bt_kpipe", &dom_init, sizeof(dom_init), &br_sk.dom_prov_uuid);
 		if (err != 0) {
-			printf("SWEET BTBR: skywalk register_domain_provider -> %d
-", err);
+			printf("SWEET BTBR: skywalk register_domain_provider -> %d\n", err);
 			br_sk.errs++;
 			return err;
 		}
 		err = kern_nexus_controller_create(&br_sk.ncd);
 		if (err != 0) {
-			printf("SWEET BTBR: skywalk controller_create -> %d
-", err);
+			printf("SWEET BTBR: skywalk controller_create -> %d\n", err);
 			br_sk.errs++;
 			return err;
 		}
@@ -1100,8 +1093,7 @@ br_sk_setup_locked(uint32_t req_bufsz, uint32_t req_rx, uint32_t req_tx)
 	    (const uint8_t *)"com.apple.nexus.sweet_bt", &prov_init, sizeof(prov_init), nxa, &br_sk.prov_uuid);
 	kern_nexus_attr_destroy(nxa);
 	if (err != 0) {
-		printf("SWEET BTBR: skywalk register_provider -> %d
-", err);
+		printf("SWEET BTBR: skywalk register_provider -> %d\n", err);
 		br_sk.errs++;
 		return err;
 	}
@@ -1115,8 +1107,7 @@ br_sk_setup_locked(uint32_t req_bufsz, uint32_t req_rx, uint32_t req_tx)
 	err = kern_nexus_controller_alloc_provider_instance(br_sk.ncd, br_sk.prov_uuid,
 	    &br_sk, NULL, &br_sk.nx_uuid, &nx_init);
 	if (err != 0) {
-		printf("SWEET BTBR: skywalk alloc_provider_instance -> %d
-", err);
+		printf("SWEET BTBR: skywalk alloc_provider_instance -> %d\n", err);
 		(void)kern_nexus_controller_deregister_provider(br_sk.ncd, br_sk.prov_uuid);
 		uuid_clear(br_sk.prov_uuid);
 		br_sk.errs++;
@@ -1127,8 +1118,7 @@ br_sk_setup_locked(uint32_t req_bufsz, uint32_t req_rx, uint32_t req_tx)
 	br_sk.tx_slots = tx_slots;
 	uuid_string_t ustr;
 	uuid_unparse_upper(br_sk.nx_uuid, ustr);
-	printf("SWEET BTBR: skywalk nexus %s ready (buf %u, rx %u, tx %u)
-", ustr, bufsz, rx_slots, tx_slots);
+	printf("SWEET BTBR: skywalk nexus %s ready (buf %u, rx %u, tx %u)\n", ustr, bufsz, rx_slots, tx_slots);
 	return 0;
 }
 
@@ -1151,8 +1141,7 @@ br_sk_ctl_connect(__unused kern_ctl_ref ref, struct sockaddr_ctl *sac, void **un
 	br_sk.ctl_conns++;
 	lck_mtx_unlock(&br_sk_ctl_mtx);
 	*unitinfo = NULL;
-	printf("SWEET BTBR: skywalk control connected by %s (unit %u)
-", who, sac->sc_unit);
+	printf("SWEET BTBR: skywalk control connected by %s (unit %u)\n", who, sac->sc_unit);
 	return 0;
 }
 
@@ -1164,8 +1153,7 @@ br_sk_ctl_disconnect(__unused kern_ctl_ref ref, u_int32_t unit, __unused void *u
 		br_sk.ctl_unit = 0;
 	}
 	lck_mtx_unlock(&br_sk_ctl_mtx);
-	printf("SWEET BTBR: skywalk control unit %u closed (ch %s)
-", unit, br_sk.ch_open ? "open" : "closed");
+	printf("SWEET BTBR: skywalk control unit %u closed (ch %s)\n", unit, br_sk.ch_open ? "open" : "closed");
 	return 0;
 }
 
@@ -1193,8 +1181,7 @@ br_sk_ctl_setopt(__unused kern_ctl_ref ref, __unused u_int32_t unit, __unused vo
 		return 0;
 	}
 	if (br_sk.opts_said++ < 16) {
-		printf("SWEET BTBR: skywalk setopt %#x (%zu bytes)
-", uopt, len);
+		printf("SWEET BTBR: skywalk setopt %#x (%zu bytes)\n", uopt, len);
 	}
 	return 0;
 }
@@ -1227,8 +1214,7 @@ br_sk_ctl_getopt(__unused kern_ctl_ref ref, __unused u_int32_t unit, __unused vo
 		return 0;
 	}
 	if (br_sk.opts_said++ < 16) {
-		printf("SWEET BTBR: skywalk getopt %#x (%zu bytes)
-", uopt, len ? *len : 0);
+		printf("SWEET BTBR: skywalk getopt %#x (%zu bytes)\n", uopt, len ? *len : 0);
 	}
 	if (data != NULL && len != NULL) {
 		bzero(data, *len);
@@ -1244,8 +1230,7 @@ br_sk_ctl_init(void)
 		bt_skywalk_on = (sk != 0);
 	}
 	if (!bt_skywalk_on) {
-		printf("SWEET BTBR: skywalk control com.apple.uart.sk.bluetooth disabled (sweetbtsk=0)
-");
+		printf("SWEET BTBR: skywalk control com.apple.uart.sk.bluetooth disabled (sweetbtsk=0)\n");
 		return;
 	}
 	struct kern_ctl_reg reg;
@@ -1259,8 +1244,7 @@ br_sk_ctl_init(void)
 	reg.ctl_setopt = br_sk_ctl_setopt;
 	reg.ctl_getopt = br_sk_ctl_getopt;
 	errno_t e = ctl_register(&reg, &br_sk.ctl_ref);
-	printf("SWEET BTBR: kernel control com.apple.uart.sk.bluetooth -> %d (id %u)
-", e, reg.ctl_id);
+	printf("SWEET BTBR: kernel control com.apple.uart.sk.bluetooth -> %d (id %u)\n", e, reg.ctl_id);
 }
 #else
 static void br_sk_ctl_init(void) {}
