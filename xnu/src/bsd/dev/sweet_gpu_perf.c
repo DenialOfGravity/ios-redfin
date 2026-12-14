@@ -341,7 +341,7 @@ gpuhang_dump_locked(const char *why)
 	uint64_t ib2 = (uint64_t)a6_rd(A6_GREG(0x92c)) << 32 | a6_rd(A6_GREG(0x92b));
 	uint32_t ib1rem = a6_rd(A6_GREG(0x92a)), ib2rem = a6_rd(A6_GREG(0x92d));
 	printf("SWEET GPU HANG: %s: recovery #%llu fence %u done %u | rb rptr %x wptr %x (sw %x) | ib1 %llx rem %x | "
-	    "ib2 %llx rem %x\n", why, recoveries, sweet_gpu_dev.fence, a6_fence_read(&sweet_gpu_dev), rptr, hwwptr, sweet_gpu_dev.wptr, ib1, ib1rem, ib2,
+	    "ib2 %llx rem %x\n", why, sweet_gpu_recoveries(), sweet_gpu_dev.fence, a6_fence_read(&sweet_gpu_dev), rptr, hwwptr, sweet_gpu_dev.wptr, ib1, ib1rem, ib2,
 	    ib2rem);
 	printf("SWEET GPU HANG: rbbm status %08x %08x %08x %08x int0 %08x | cp status1 %08x int %08x hw_fault %08x "
 	    "protect %08x\n", a6_rd(A6_GREG(0x210)), a6_rd(A6_GREG(0x211)), a6_rd(A6_GREG(0x212)), a6_rd(A6_GREG(0x213)),

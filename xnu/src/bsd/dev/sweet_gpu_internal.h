@@ -24,6 +24,7 @@ bool sweet_gpu_in_pool(uint64_t pa, size_t len);
 void sweet_gpu_ensure_awake_locked(void);
 void gpuperf_program_locked(const char *why);
 void gpuhang_dump_locked(const char *why);
+uint64_t sweet_gpu_recoveries(void);
 
 /* Shared FB/present/pace sysctl globals defined in sweet_fb_sysctl.c */
 extern int sweet_fb_early_retire;

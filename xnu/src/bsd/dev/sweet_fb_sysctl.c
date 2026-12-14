@@ -454,12 +454,12 @@ SYSCTL_INT(_kern, OID_AUTO, sweet_scangate_flag, CTLFLAG_RW | CTLFLAG_LOCKED, &s
     "SWEET SCANOUT: gate only display-writing submits of processes that flag them (1104, default 1)");
 
 /* 1325: present-path GPU ring gate (0 off, 1..3 max display submits in flight when !sweet_scan_geom_active()) */
-static int sweet_present_gate = 1;
+int sweet_present_gate = 1;
 SYSCTL_INT(_kern, OID_AUTO, sweet_present_gate, CTLFLAG_RW | CTLFLAG_LOCKED, &sweet_present_gate, 0,
     "SWEET GPU: max backboardd display submits in flight on 2D present path (1325, default 1)");
 
 /* 1326: per-app GPU ring backlog gate: 0 off, 1 depth-1, 2 depth-2, 3 adaptive (1 if backboardd busy, else 2) */
-static int sweet_app_gpu_gate = 3;
+int sweet_app_gpu_gate = 3;
 SYSCTL_INT(_kern, OID_AUTO, sweet_app_gpu_gate, CTLFLAG_RW | CTLFLAG_LOCKED, &sweet_app_gpu_gate, 0,
     "SWEET GPU: non-backboardd app submit gate (1326: 0 off, 1 depth-1, 2 depth-2, 3 adaptive)");
 
