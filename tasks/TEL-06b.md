@@ -2,8 +2,8 @@
 
 | | |
 |---|---|
-| State | paused |
-| Owner | TEL-06b/gemini |
+| State | doing |
+| Owner | local |
 | Branch | `task/TEL-06b` (worktree `~/wt/TEL-06b`) |
 | Priority | tier 4 of 4 (2026-11-26 ranking) |
 | Category | Not implemented |
@@ -41,3 +41,4 @@ If research shows only path (b) and it needs ADSP topology we don't have, stop a
 - 2026-11-30 00:00 migration: state paused: paused by the owner on 2026-11-30 until the cleanup is done. Done so far: patch 1480 (HFP SCO over HCI via 0x043d/0x043e Data_Path=0, behind kern.sweet_bt_sco) is in main. Next: fix the SCO recovery loop it triggers, then test 0x043d Data_Path=0; if the WCN3998 cannot sustain SCO over HCI, keep kern.sweet_bt_sco=0 and record why here
 - 2026-12-14 15:45 TEL-06b/gemini [rkmv09c (7A281597)]: Learnings read: audio L1-L4, tooling L1-L9 (no BT topic yet). Audited patch 1480 in sweet_bt.c: found recovery-loop root causes (unflushed stale H4 TX bytes across recovery in bt_tx_thread + missing SCO-over-HCI jam/HW_ERROR circuit breaker) and inspected crnv32.bin NVM tags (tag 44/80 PCM/SLIMBUS). Implementing BT-stack fixes in sweet_bt.c while keeping kern.sweet_bt_sco=0 default safe.
 - 2026-12-14 16:10 TEL-06b/gemini [rbt01 (0F80C3FC)]: merged: task/TEL-06b (23cc203e) into main (478151d5) [BT-stack part]; verified on rbt01 (623 s smoke, panic 0, 0 new crashes). Fixed BT recovery H4 framing (recover_gen stale-TX drop + wait_host_reset guard until HCI_Reset), added SCO-over-HCI jam/HW_ERROR circuit breaker (auto-disarms kern.sweet_bt_sco -> TEL-06a 0x1a refusal to prevent recovery loops), added SCO handle tracking & EV_NUM_COMPLETED_PKTS isolation, and dropped btd-bridge.pid write. Forced WCN3998 recovery over Skywalk passed cleanly (rec=1/0, junk=0, h=0 trip=0 err=0). kern.sweet_bt_sco remains 0 (default safe); task stays paused pending owner live BT headset call test (and audio-side routing if needed).
+- 2026-12-14 17:23 local [rbt04 (91F49AC5)]: Learnings read: audio L1-L4, bluetooth L1-L2, cellular L3-L5. Verified iOS 16 BTAudioHALPlugin defaults HFPAudioDevice to 'shci' (SCO over HCI via BTAudioSkywalk <-> bluetoothd HFPSendThread <-> H4_SCO) and VirtualAudio bridges Baseband Voice (SweetAudio2) <-> BluetoothHFP. About to run a bounded 4s AVAudioSession PlayAndRecord+AllowBluetooth HFP eSCO probe with kern.sweet_bt_sco=1 (circuit breaker armed, reverting to 0 immediately after).
