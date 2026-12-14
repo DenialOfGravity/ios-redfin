@@ -142,6 +142,7 @@ static int bt_fwd_vendor = 0;
 static int bt_sco_refuse = 1;           /* 1470 (TEL-06a): 1 refuse SCO/eSCO & drop H4_SCO (default), 0 pass through */
 static int bt_sco_hci = 0;              /* 1480 (TEL-06b): 1 translate SCO setup to Enhanced HCI Data_Path=0 & pass H4_SCO */
 static int bt_jam_sec = 5;              /* 1470 (TEL-06a): jam watchdog timeout in seconds (0 disables) */
+static int bt_trace = 0;                /* NET-04: HCI packet trace to klog (0 off, 1 summary+hex) */
 
 static struct {
 	bool ibs_on, peer_asleep, bridge_active;
@@ -234,6 +235,24 @@ SYSCTL_INT(_kern, OID_AUTO, sweet_bt_sco, CTLFLAG_RW | CTLFLAG_LOCKED, &bt_sco_h
     "redfin 1480 (TEL-06b): HFP SCO over HCI via 0x043d/0x043e Data_Path=0 (0 default off, 1 on)");
 SYSCTL_INT(_kern, OID_AUTO, sweet_bt_jam_sec, CTLFLAG_RW | CTLFLAG_LOCKED, &bt_jam_sec, 0,
     "redfin 1470 (TEL-06a): WCN3998 jam watchdog timeout in seconds (5 default, 0 off)");
+SYSCTL_INT(_kern, OID_AUTO, sweet_bt_trace, CTLFLAG_RW | CTLFLAG_LOCKED, &bt_trace, 0,
+    "NET-04: HCI packet trace to klog (0 off, 1 on)");
+
+static void
+bt_trace_pkt(const char *tag, uint8_t type, const uint8_t *data, unsigned len)
+{
+	if (!bt_trace) {
+		return;
+	}
+	char hex[64];
+	unsigned show = len > 16u ? 16u : len;
+	int ho = 0;
+	for (unsigned i = 0; i < show && ho + 3 < (int)sizeof(hex); i++) {
+		ho += snprintf(hex + ho, sizeof(hex) - (size_t)ho, "%s%02x", i ? " " : "", data[i]);
+	}
+	hex[ho] = '\0';
+	BT_SAY("TRACE %s t=%02x len=%u: %s%s\n", tag, type, len, hex, len > show ? " ..." : "");
+}
 
 static int
 sysctl_bt_recover SYSCTL_HANDLER_ARGS
@@ -1269,6 +1288,7 @@ bt_handle_host_pkt(const struct bt_h4 *cp)
 			return;
 		}
 	}
+	bt_trace_pkt("TX", cp->type, cp->data, cp->got);
 	if (cp->type == H4_CMD) {
 		uint16_t op = le16(cp->data);
 		bool vendor = (op >> 10) == 0x3fu;
@@ -1412,6 +1432,7 @@ bt_handle_host_pkt(const struct bt_h4 *cp)
 static void
 bt_handle_ctrl_pkt(uint8_t type, const uint8_t *data, uint16_t len)
 {
+	bt_trace_pkt("RX", type, data, len);
 	if (type == H4_SCO) {
 		if (!bt_sco_hci && bt_sco_refuse) {
 			lck_mtx_lock(&bt_mtx);
@@ -1547,6 +1568,9 @@ bt_handle_ctrl_pkt(uint8_t type, const uint8_t *data, uint16_t len)
 				memcpy(e + 1, data, cp);
 				e[6] = 0;
 				n = 1u + cp;
+			}
+			if (bt_trace) {
+				BT_SAY("TRACE FIX op=%#04x st=%#02x -> 0\n", op, st);
 			}
 			bt.fixed_cnt++;
 			sweet_btbridge_to_host(e, n);
