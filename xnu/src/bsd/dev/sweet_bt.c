@@ -146,8 +146,9 @@ static int bt_trace = 0;                /* NET-04: HCI packet trace to klog (0 o
 
 static struct {
 	bool ibs_on, peer_asleep, bridge_active;
-	bool recovering, internal_reject_pending;
-	int wake_chan, wd_chan, rec_chan;
+	bool recovering, internal_reject_pending, le_rand_addr_set, internal_rand_pending;
+	uint8_t internal_rand_st;
+	int wake_chan, wd_chan, rec_chan, rand_chan;
 	struct bt_h4 rx, tx;
 	uint8_t rbuf[512];
 	size_t rpos, rlen;
@@ -1263,6 +1264,54 @@ bt_hci_send_bridge(uint8_t type, const uint8_t *data, unsigned len)
 	(void)bt_uart_tx(pkt, len + 1u);
 }
 
+/*
+ * NET-04: Program WCN3998's LE Random Address via HCI_LE_Set_Random_Address (0x2005)
+ * synchronously before returning to bluetoothd, swallowing the internal CC so host
+ * command/event sequencing stays 1:1. Without 0x2005, WCN3998 rejects LE_Set_Scan_Enable
+ * (0x200c) with 0x12 (Invalid HCI Command Parameters) whenever Own_Address_Type is Random (1/3).
+ */
+static void
+bt_sync_set_le_rand_addr(const uint8_t addr[6])
+{
+	uint8_t cmd[9];
+	cmd[0] = 0x05u;
+	cmd[1] = 0x20u;
+	cmd[2] = 0x06u;
+	memcpy(cmd + 3, addr, 6);
+
+	lck_mtx_lock(&bt_mtx);
+	bt.internal_rand_pending = true;
+	bt.internal_rand_st = 0xffu;
+	lck_mtx_unlock(&bt_mtx);
+
+	bt_hci_send_bridge(H4_CMD, cmd, sizeof(cmd));
+
+	lck_mtx_lock(&bt_mtx);
+	uint64_t end = bt_now_ms() + 300u;
+	while (bt.internal_rand_pending && !bt.recovering) {
+		uint64_t now = bt_now_ms();
+		if (now >= end) {
+			bt.internal_rand_pending = false;
+			break;
+		}
+		uint64_t dl;
+		clock_interval_to_deadline((uint32_t)(end - now), NSEC_PER_MSEC, &dl);
+		(void)assert_wait_deadline(&bt.rand_chan, THREAD_UNINT, dl);
+		lck_mtx_unlock(&bt_mtx);
+		(void)thread_block(THREAD_CONTINUE_NULL);
+		lck_mtx_lock(&bt_mtx);
+	}
+	uint8_t st = bt.internal_rand_st;
+	if (st == 0x00u) {
+		bt.le_rand_addr_set = true;
+	}
+	lck_mtx_unlock(&bt_mtx);
+	if (bt_trace || st != 0x00u) {
+		BT_SAY("internal LE_Set_Random_Address %02x:%02x:%02x:%02x:%02x:%02x -> status %#02x\n",
+		    addr[5], addr[4], addr[3], addr[2], addr[1], addr[0], st);
+	}
+}
+
 static void
 bt_handle_host_pkt(const struct bt_h4 *cp)
 {
@@ -1397,6 +1446,15 @@ bt_handle_host_pkt(const struct bt_h4 *cp)
 			return;
 		}
 		if (bt_vsc_mode >= 1 && op == 0xfd48u) {
+			if (cp->got >= 10 && cp->data[3] == 0x01u) {
+				/*
+				 * Apple bluetoothd sends its LE Random Address via Broadcom VSC 0xFD48 sub=0x01
+				 * instead of standard 0x2005. Forward the address to WCN3998 via 0x2005 before
+				 * returning 0x01 for 0xFD48 so bluetoothd avoids bcm_vsc asserts while WCN3998
+				 * has a valid random address for LE_Set_Scan_Enable (0x200c).
+				 */
+				bt_sync_set_le_rand_addr(cp->data + 4);
+			}
 			bt_local_cc(op, 0x01);
 			return;
 		}
@@ -1420,11 +1478,33 @@ bt_handle_host_pkt(const struct bt_h4 *cp)
 		if (op == OP_HCI_RESET) {
 			bt.acl_inflight = 0;
 			bt.acl_stuck_ms = 0;
+			bt.le_rand_addr_set = false;
+			bt.internal_rand_pending = false;
+		} else if (op == 0x2005u) {
+			bt.le_rand_addr_set = true;
 		}
 		if (bt_jam_sec > 0) {
 			wakeup(&bt.wd_chan);
 		}
+		bool need_rand = false;
+		if (bt_vsc_mode >= 1 && !bt.le_rand_addr_set) {
+			if ((op == 0x200bu || op == 0x2006u) && cp->got >= 9 &&
+			    (cp->data[8] == 0x01u || cp->data[8] == 0x03u)) {
+				need_rand = true;
+			} else if (op == 0x200du && cp->got >= 16 &&
+			    (cp->data[15] == 0x01u || cp->data[15] == 0x03u)) {
+				need_rand = true;
+			}
+		}
 		lck_mtx_unlock(&bt_mtx);
+		if (need_rand) {
+			uint8_t sra[6];
+			for (int i = 0; i < 6; i++) {
+				sra[i] = bt.bdaddr[5 - i];
+			}
+			sra[5] |= 0xc0u; /* Valid Bluetooth Static Random Address (MSBs 11) */
+			bt_sync_set_le_rand_addr(sra);
+		}
 	} else if (cp->type == H4_ACL) {
 		lck_mtx_lock(&bt_mtx);
 		if (bt.acl_inflight == 0) {
@@ -1476,7 +1556,12 @@ bt_handle_ctrl_pkt(uint8_t type, const uint8_t *data, uint16_t len)
 		uint8_t ev = data[0];
 		if (ev == EV_CMD_COMPLETE && len >= 5) {
 			uint16_t cop = le16(data + 3);
-			if (bt.cmd_pending_op == cop || bt.cmd_pending_op != 0) {
+			if (cop == 0x2005u && bt.internal_rand_pending) {
+				bt.internal_rand_st = (len >= 6) ? data[5] : 0xffu;
+				bt.internal_rand_pending = false;
+				swallow = true;
+				wakeup(&bt.rand_chan);
+			} else if (bt.cmd_pending_op == cop || bt.cmd_pending_op != 0) {
 				bt.cmd_pending_op = 0;
 				bt.cmd_pending_ms = 0;
 			}
@@ -1484,6 +1569,9 @@ bt_handle_ctrl_pkt(uint8_t type, const uint8_t *data, uint16_t len)
 			uint16_t cop = le16(data + 4);
 			if (cop == OP_REJECT_SYNC_CONN && bt.internal_reject_pending) {
 				bt.internal_reject_pending = false;
+		bt.le_rand_addr_set = false;
+		bt.internal_rand_pending = false;
+		wakeup(&bt.rand_chan);
 				swallow = true;
 			} else {
 				if (bt.sco_xlate_sent != 0 && cop == bt.sco_xlate_sent) {
