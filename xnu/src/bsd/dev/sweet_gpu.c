@@ -1685,6 +1685,27 @@ sweet_gpu_scanout_front(void)
 	lck_mtx_unlock(&sweet_gpu_lock);
 }
 
+/* DSP-17: reset panel buffer selection to buffer 0 while blanked (before sweet_scan_leave restores DMA0). */
+void sweet_gpu_panel_reset_front(void);
+void
+sweet_gpu_panel_reset_front(void)
+{
+	lck_mtx_lock(&sweet_gpu_lock);
+	back_fence = 0;
+	back_buf = -1;
+	prev_buf = 0;
+	scan_buf = 0;
+	flip_abs = 0;
+	lck_mtx_unlock(&sweet_gpu_lock);
+}
+
+uint64_t sweet_gpu_flip_count(void);
+uint64_t
+sweet_gpu_flip_count(void)
+{
+	return __atomic_load_n(&stat_flips, __ATOMIC_RELAXED);
+}
+
 /*
  * 0946 (sweetfbx & 8): frames the CPU copies to the panel, past the GPU's ring. Which panel buffer to draw into
  * (physical address): with sweetfbflip=1 the one not on screen, once the last flip has latched (1: busy, try
