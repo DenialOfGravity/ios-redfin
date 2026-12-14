@@ -1252,9 +1252,9 @@ void depthClearStream(pm4::Stream& stream, const Texture& depth, double clearDep
     c.value[0] = fui(float(clearDepth));
     fillStream(stream, depth, c, TILE6_3, level, slice);
     eventTimestamp(stream, PC_CCU_FLUSH_COLOR_TS, table + kTableDepthClearFlushAt, kDepthClearFlushValue, false);
-    waitForWord(stream, table + kTableDepthClearFlushAt, kDepthClearFlushValue);
+    if (!barrierLightOn()) waitForWord(stream, table + kTableDepthClearFlushAt, kDepthClearFlushValue);
     eventTimestamp(stream, PC_CCU_FLUSH_DEPTH_TS, table + kTableDepthClearDepthFlushAt, kDepthClearDepthFlushValue, false);
-    waitForWord(stream, table + kTableDepthClearDepthFlushAt, kDepthClearDepthFlushValue);
+    if (!barrierLightOn()) waitForWord(stream, table + kTableDepthClearDepthFlushAt, kDepthClearDepthFlushValue);
     event(stream, PC_CCU_INVALIDATE_DEPTH);
     stream.waitForIdle();
 }
@@ -1276,9 +1276,9 @@ void stencilClearStream(pm4::Stream& stream, const Texture& t, uint32_t value, u
     regs(stream, REG_A6XX_RB_2D_DST_FLAGS, {0, 0, 0});
     command1(stream, CP_BLIT, cpBlit0(BLIT_OP_SCALE));
     eventTimestamp(stream, PC_CCU_FLUSH_COLOR_TS, table + kTableStencilClearFlushAt, kStencilClearFlushValue, false);
-    waitForWord(stream, table + kTableStencilClearFlushAt, kStencilClearFlushValue);
+    if (!barrierLightOn()) waitForWord(stream, table + kTableStencilClearFlushAt, kStencilClearFlushValue);
     eventTimestamp(stream, PC_CCU_FLUSH_DEPTH_TS, table + kTableStencilClearDepthFlushAt, kStencilClearDepthFlushValue, false);
-    waitForWord(stream, table + kTableStencilClearDepthFlushAt, kStencilClearDepthFlushValue);
+    if (!barrierLightOn()) waitForWord(stream, table + kTableStencilClearDepthFlushAt, kStencilClearDepthFlushValue);
     event(stream, PC_CCU_INVALIDATE_DEPTH);
     stream.waitForIdle();
 }
@@ -1500,8 +1500,8 @@ void passStart(pm4::Stream& stream, uint32_t W, uint32_t H, uint64_t table, cons
         reg(stream, REG_A6XX_RB_CCU_CNTL, rbCcuCntlSysmem(chip()) | (o.ccuConcurrentResolve ? A6XX_RB_CCU_CNTL_CONCURRENT_RESOLVE : 0u));
     }
     // fd6's LRZ_FLUSH at the start of a sysmem pass (fd6_gmem.cc:2001); turnip has none here. Under lrzOff with the LRZ
-    // registers below, since it is the LRZ it flushes
-    if (o.lrzOff) {
+    // registers below, since it is the LRZ it flushes (GPU-39: skip under HM_BARRIER_LIGHT when LRZ is off)
+    if (o.lrzOff && !barrierLightOn()) {
         event(stream, LRZ_FLUSH);
     }
     // 3. pass begin (tu6_sysmem_render_begin, tu_cmd_buffer.cc:2093-2142; fd6_emit_sysmem_prep, fd6_gmem.cc:2020-2056):
@@ -1542,6 +1542,10 @@ void passTail(pm4::Stream& stream, uint64_t table, const Options& o, bool depth 
     // hakios.adreno.c:3496-3516, so the wait is cheap insurance); LRZ_FLUSH as both witnesses end a pass (tu_lrz.cc:465,
     // fd6_gmem.cc:2114); RB_DONE_TS only under tailRbDone (in neither witness's render end); CACHE_FLUSH_TS writing 2 and
     // CP_WAIT_MEM_GTE for it, compute's measured tail
+    if (drawStateOn()) {
+        uint32_t w[3] = {setDrawState0(0, CP_SET_DRAW_STATE__0_DISABLE_ALL_GROUPS, 0), 0, 0};
+        stream.packet(CP_SET_DRAW_STATE, w, 3);
+    }
     stream.waitForIdle();
     {
         const uint64_t ts = table + kTableTimestampsAt;
@@ -1555,7 +1559,7 @@ void passTail(pm4::Stream& stream, uint64_t table, const Options& o, bool depth 
             eventTimestamp(stream, PC_CCU_FLUSH_DEPTH_TS, table + kTableDepthFlushAt, kDepthFlushValue, false);
             waitForWord(stream, table + kTableDepthFlushAt, kDepthFlushValue);
         }
-        if (o.tailLrzFlush) {
+        if (o.tailLrzFlush && !barrierLightOn()) {
             event(stream, LRZ_FLUSH);
         }
         if (o.tailRbDone) {
@@ -1589,6 +1593,30 @@ bool sysmemFetchFlush(bool sysmemFetch, const RenderPass& pass) {
     }
     return false;
 }
+bool lrzOn() {
+    static const bool on = [] {
+        const char* e = getenv("HM_LRZ");
+#ifdef __APPLE__
+        return e == nullptr || e[0] == 0 ? true : atoi(e) != 0;
+#else
+        return e != nullptr && atoi(e) != 0;
+#endif
+    }();
+    return on;
+}
+
+bool drawStateOn() {
+    static const bool on = [] {
+        const char* e = getenv("HM_DRAW_STATE");
+#ifdef __APPLE__
+        return e == nullptr || e[0] == 0 ? true : atoi(e) != 0;
+#else
+        return e != nullptr && atoi(e) != 0;
+#endif
+    }();
+    return on;
+}
+
 namespace {
 
 // (redfin ui90) HM_STATE_BLOCK (default 1; 0: rebuild VPC/FS state per draw)
@@ -1613,7 +1641,8 @@ void replayStateBlock(pm4::Stream& dst, const std::vector<uint32_t>& w) {
 bool encodeDraw(pm4::Stream& stream, const Program& program, const RenderPass& pass, const Draw& draw, const Bindings& vsBindings,
                 const Bindings& fsBindings, uint64_t vsProgram, uint64_t fsProgram, uint64_t table, uint8_t* tableCpu, std::string* why,
                 const Options& o, bool whole, const GmemPlan* gmem = nullptr, bool afterFetch = false, DrawCache* cache = nullptr,
-                const TableTaker* taker = nullptr, GroupKeys* groups = nullptr, bool skipFbBarrier = false) {
+                const TableTaker* taker = nullptr, GroupKeys* groups = nullptr, bool skipFbBarrier = false,
+                LrzState* lrz = nullptr, const StateBlockUploader* sbUp = nullptr) {
     const Stage& vs = program.vs;
     // A [[color(n)]] the pass has no attachment n for is written nowhere: Metal leaves that pipeline slot's format Invalid
     // and discards the output (CoreAnimation's fixed_frag_lph_cpf writes three into passes of one). The stage is drawn
@@ -2222,9 +2251,51 @@ bool encodeDraw(pm4::Stream& stream, const Program& program, const RenderPass& p
         for (uint32_t i = 0; i < numRt; i++) flagMrts |= mrts[i].flagPitch != 0 ? 1u << i : 0u;
         reg(stream, REG_A6XX_RB_RENDER_CNTL, o.renderCntlZero ? 0u : rbRenderCntlSysmem() | A6XX_RB_RENDER_CNTL_FLAG_MRTS(flagMrts));
     }
-    // 8. LRZ off (tu_lrz.cc:936-944 via a zero state; r3d :1622-1623; fd6 build_lrz with no zsbuf, fd6_emit.cc:262-270)
-    // and fd6's zeroed LRZ buffer registers (emit_lrz, fd6_gmem.cc:250-260): BASE (2), PITCH, FAST_CLEAR_BUFFER_BASE (2)
-    if (o.lrzOff) {
+    // 8. LRZ (GPU-39: hardware LRZ for A620 GMEM depth+clear passes matching Turnip tu_lrz.cc:760-932;
+    // otherwise off as before with zeroed LRZ buffer registers)
+    if (lrz != nullptr && lrz->base != 0) {
+        bool tempDisable = false;
+        const bool fsDisables = fs.depthRegid != kRegidNone || (fs.k.numSsbos != 0 && (program.ssboWrites & 2)) ||
+                                fs.k.numIbos != 0;
+        const bool stencilWrites = stencilOn && (st.front.writeMask != 0 || st.back.writeMask != 0);
+        uint8_t drawDir = 0;
+        if (!depthOn || !lrz->valid || fsDisables) {
+            tempDisable = true;
+            if (fsDisables && draw.depth.write) lrz->valid = false;
+        } else {
+            switch (draw.depth.compare) {
+            case 1: case 3: drawDir = 1; break;   // Less, LessEqual
+            case 4: case 6: drawDir = 2; break;   // Greater, GreaterEqual
+            case 0: case 2: tempDisable = true; break;   // Never, Equal
+            case 5: case 7:   // NotEqual, Always
+                if (draw.depth.write) lrz->valid = false;
+                else tempDisable = true;
+                break;
+            default: tempDisable = true; break;
+            }
+            if (lrz->dir != 0 && drawDir != 0 && lrz->dir != drawDir) {
+                if (draw.depth.write) lrz->valid = false;
+                else tempDisable = true;
+            }
+            if (lrz->valid && draw.depth.write && drawDir != 0) lrz->dir = drawDir;
+            if (stencilWrites) {
+                if (draw.depth.write) lrz->valid = false;
+                else tempDisable = true;
+            }
+            if (blendMask != 0 && draw.depth.write) lrz->valid = false;
+        }
+        if (lrz->valid && !tempDisable && drawDir != 0) {
+            const bool lrzWrite = draw.depth.write && !fs.hasKill && blendMask == 0 && !stencilOn;
+            const uint32_t cntl = A6XX_GRAS_LRZ_CNTL_ENABLE | A6XX_GRAS_LRZ_CNTL_Z_TEST_ENABLE |
+                                  (lrzWrite ? A6XX_GRAS_LRZ_CNTL_LRZ_WRITE : 0u) |
+                                  (drawDir == 2 ? A6XX_GRAS_LRZ_CNTL_GREATER : 0u);
+            reg(stream, REG_A6XX_GRAS_LRZ_CNTL, cntl);
+            reg(stream, REG_A6XX_RB_LRZ_CNTL, A6XX_RB_LRZ_CNTL_ENABLE);
+        } else {
+            reg(stream, REG_A6XX_GRAS_LRZ_CNTL, 0);
+            reg(stream, REG_A6XX_RB_LRZ_CNTL, 0);
+        }
+    } else if (o.lrzOff) {
         reg(stream, REG_A6XX_GRAS_LRZ_CNTL, 0);
         reg(stream, REG_A6XX_RB_LRZ_CNTL, 0);
         regs(stream, REG_A6XX_GRAS_LRZ_BUFFER_BASE, {0, 0, 0, 0, 0});
@@ -2474,117 +2545,137 @@ bool encodeDraw(pm4::Stream& stream, const Program& program, const RenderPass& p
                                (uint64_t(fsThreads) << 16) | (uint64_t(fragDepthSb ? 1 : 0) << 24) |
                                (uint64_t(dual ? 1 : 0) << 25) | (uint64_t(o.vpc ? 1 : 0) << 26) |
                                (uint64_t(o.fsInputs ? 1 : 0) << 27) | (uint64_t(o.fsOutputs ? 1 : 0) << 28);
-        const std::vector<uint32_t>* cached = nullptr;
+        const bool useDrawState = sbUp != nullptr && drawStateOn();
+        ProgramMemo::StateBlock* cachedSb = nullptr;
         {
             std::lock_guard<std::mutex> g(memo->m);
-            for (const ProgramMemo::StateBlock& b : memo->stateBlocks) {
+            for (ProgramMemo::StateBlock& b : memo->stateBlocks) {
                 if (b.key == sbKey) {
-                    cached = &b.words;
+                    cachedSb = &b;
                     break;
                 }
             }
         }
-        if (cached == nullptr) {
-            pm4::Stream sbStream;
+        if (cachedSb == nullptr) {
+            pm4::Stream vpcStream, fsStream;
     if (o.vpc) {
         for (uint32_t i = 0; i < (link.cnt + 1) / 2; i++) {
             const Linkage::Var& a = link.var[2 * i];
             const bool hasB = 2 * i + 1 < link.cnt;
             const Linkage::Var& b = link.var[hasB ? 2 * i + 1 : 2 * i];
-            reg(sbStream, regSpVsOutReg(i), spVsOutReg(a.regid, a.compmask, hasB ? b.regid : 0u, hasB ? b.compmask : 0u));
+            reg(vpcStream, regSpVsOutReg(i), spVsOutReg(a.regid, a.compmask, hasB ? b.regid : 0u, hasB ? b.compmask : 0u));
         }
         for (uint32_t i = 0; i < (link.cnt + 3) / 4; i++) {
             uint32_t loc[4] = {0, 0, 0, 0};
             for (uint32_t j = 0; j < 4 && 4 * i + j < link.cnt; j++) loc[j] = link.var[4 * i + j].loc;
-            reg(sbStream, regSpVsVpcDstReg(i), spVsVpcDstReg(loc[0], loc[1], loc[2], loc[3]));
+            reg(vpcStream, regSpVsVpcDstReg(i), spVsVpcDstReg(loc[0], loc[1], loc[2], loc[3]));
         }
-        reg(sbStream, REG_A6XX_VPC_VS_PACK, vpcVsPack(link.maxLoc, link.positionLoc, link.psizeLoc));
-        reg(sbStream, REG_A6XX_VPC_VS_CLIP_CNTL, vpcVsClipCntl(0));
-        reg(sbStream, REG_A6XX_VPC_VS_CLIP_CNTL_V2, vpcVsClipCntl(0));
-        reg(sbStream, REG_A6XX_GRAS_VS_CL_CNTL, grasVsClCntl(0, 0));
-        reg(sbStream, REG_A6XX_PC_VS_OUT_CNTL, pcVsOutCntl(link.maxLoc, link.psizeLoc != kLocNone));
-        reg(sbStream, REG_A6XX_SP_VS_PRIMITIVE_CNTL, spVsPrimitiveCntl(link.cnt));
-        reg(sbStream, REG_A6XX_VPC_VS_LAYER_CNTL, vpcVsLayerCntl());
-        reg(sbStream, REG_A6XX_VPC_VS_LAYER_CNTL_V2, vpcVsLayerCntl());
-        reg(sbStream, REG_A6XX_GRAS_VS_LAYER_CNTL, 0);
-        sbStream.registers(regVpcVaryingInterpMode(0), link.interpMode, kVpcVaryingRegs);
-        sbStream.registers(regVpcVaryingPsReplMode(0), link.psReplMode, kVpcVaryingRegs);
-        reg(sbStream, REG_A6XX_PC_PS_CNTL, 0);
-        reg(sbStream, REG_A6XX_VPC_SO_CNTL, 0);
-        reg(sbStream, REG_A6XX_VPC_SO_STREAM_CNTL, 0);
-        reg(sbStream, REG_A6XX_PC_SO_STREAM_CNTL, 0);
+        reg(vpcStream, REG_A6XX_VPC_VS_PACK, vpcVsPack(link.maxLoc, link.positionLoc, link.psizeLoc));
+        reg(vpcStream, REG_A6XX_VPC_VS_CLIP_CNTL, vpcVsClipCntl(0));
+        reg(vpcStream, REG_A6XX_VPC_VS_CLIP_CNTL_V2, vpcVsClipCntl(0));
+        reg(vpcStream, REG_A6XX_GRAS_VS_CL_CNTL, grasVsClCntl(0, 0));
+        reg(vpcStream, REG_A6XX_PC_VS_OUT_CNTL, pcVsOutCntl(link.maxLoc, link.psizeLoc != kLocNone));
+        reg(vpcStream, REG_A6XX_SP_VS_PRIMITIVE_CNTL, spVsPrimitiveCntl(link.cnt));
+        reg(vpcStream, REG_A6XX_VPC_VS_LAYER_CNTL, vpcVsLayerCntl());
+        reg(vpcStream, REG_A6XX_VPC_VS_LAYER_CNTL_V2, vpcVsLayerCntl());
+        reg(vpcStream, REG_A6XX_GRAS_VS_LAYER_CNTL, 0);
+        vpcStream.registers(regVpcVaryingInterpMode(0), link.interpMode, kVpcVaryingRegs);
+        vpcStream.registers(regVpcVaryingPsReplMode(0), link.psReplMode, kVpcVaryingRegs);
+        reg(vpcStream, REG_A6XX_PC_PS_CNTL, 0);
+        reg(vpcStream, REG_A6XX_VPC_SO_CNTL, 0);
+        reg(vpcStream, REG_A6XX_VPC_SO_STREAM_CNTL, 0);
+        reg(vpcStream, REG_A6XX_PC_SO_STREAM_CNTL, 0);
     }
-    // 13. the FS's inputs (tu6_emit_fs_inputs, tu_shader.cc:1627-1812; fd6 emit_fs_inputs, fd6_program.cc:921-1112):
-    // SP_FS_PREFETCH_CNTL with no prefetch commands and IJ_WRITE_DISABLE when no perspective pixel barycentric is read;
-    // the five HLSQ_CONTROL registers (PRIMALLOCTHRESHOLD 7 for this chip; the regids, kRegidNone where unread; the ij
-    // registers in ir3_bary order into the register fields' order); HLSQ_FS_CNTL_0; GRAS_CNTL and RB_RENDER_CONTROL0
-    // with the same IJ bits and COORD_MASK (IJ_LINEAR_PIXEL also when the FS reads its face or its coordinate: need_size,
-    // :1747-1756), RB_RENDER_CONTROL0's UNK10 with varyings, RB_RENDER_CONTROL1 from the face/sample regids; the
-    // sample registers 0; VPC_VAR_DISABLE[0..3] = ~varmask; VPC_CNTL_0 with NUMNONPOSVAR = total_in
     const bool needSize = validReg(fs.faceRegid) || fs.fragcoordCompmask != 0;
     const uint32_t ijbits = ijBits(ij, needSize, false);
     if (o.fsInputs) {
         {
-            // with the prefetch commands after it in the same pkt4 (fd6 emit_fs_inputs, fd6_program.cc:947-971; A6XX keeps the
-            // slots in the command, no SP_FS_BINDLESS_PREFETCH_CMD)
             uint32_t w[1 + kMaxSamplerPrefetch];
             w[0] = spFsPrefetchCntl(fs.numSamplerPrefetch, !validReg(ij[IJ_PERSP_PIXEL]), fs.prefetchEndOfQuad != 0);
             for (uint32_t i = 0; i < fs.numSamplerPrefetch; i++) {
                 const SamplerPrefetch& pf = fs.prefetch[i];
                 w[1 + i] = spFsPrefetchCmd(pf.src, pf.sampId, pf.texId, pf.dst, pf.wrmask, pf.half != 0, pf.cmd);
             }
-            sbStream.registers(REG_A6XX_SP_FS_PREFETCH_CNTL, w, 1 + fs.numSamplerPrefetch);
+            fsStream.registers(REG_A6XX_SP_FS_PREFETCH_CNTL, w, 1 + fs.numSamplerPrefetch);
         }
-        regs(sbStream, REG_A6XX_HLSQ_CONTROL_1_REG,
+        regs(fsStream, REG_A6XX_HLSQ_CONTROL_1_REG,
              {hlsqControl1Reg(), hlsqControl2Reg(fs.faceRegid, fs.sampleIdRegid, fs.sampleMaskInRegid, ij[IJ_PERSP_CENTER_RHW]),
               hlsqControl3Reg(ij[IJ_PERSP_PIXEL], ij[IJ_LINEAR_PIXEL], ij[IJ_PERSP_CENTROID], ij[IJ_LINEAR_CENTROID]),
               hlsqControl4Reg(ij[IJ_PERSP_SAMPLE], ij[IJ_LINEAR_SAMPLE], fs.fragCoordRegid, validReg(fs.fragCoordRegid) ? fs.fragCoordRegid + 2 : kRegidNone),
               hlsqControl5Reg()});
-        reg(sbStream, REG_A6XX_HLSQ_FS_CNTL_0, hlsqFsCntl0(fsThreads, fs.totalIn != 0));
-        reg(sbStream, REG_A6XX_GRAS_CNTL, grasCntl(ijbits, fs.fragcoordCompmask));
-        regs(sbStream, REG_A6XX_RB_RENDER_CONTROL0,
+        reg(fsStream, REG_A6XX_HLSQ_FS_CNTL_0, hlsqFsCntl0(fsThreads, fs.totalIn != 0));
+        reg(fsStream, REG_A6XX_GRAS_CNTL, grasCntl(ijbits, fs.fragcoordCompmask));
+        regs(fsStream, REG_A6XX_RB_RENDER_CONTROL0,
              {rbRenderControl0(ijbits, fs.fragcoordCompmask, fs.totalIn != 0),
               rbRenderControl1(validReg(fs.faceRegid), validReg(fs.sampleIdRegid), validReg(fs.sampleMaskInRegid), validReg(ij[IJ_PERSP_CENTER_RHW]))});
-        reg(sbStream, REG_A6XX_RB_SAMPLE_CNTL, 0);
-        reg(sbStream, REG_A6XX_GRAS_LRZ_PS_INPUT_CNTL, 0);
-        reg(sbStream, REG_A6XX_GRAS_SAMPLE_CNTL, 0);
+        reg(fsStream, REG_A6XX_RB_SAMPLE_CNTL, 0);
+        reg(fsStream, REG_A6XX_GRAS_LRZ_PS_INPUT_CNTL, 0);
+        reg(fsStream, REG_A6XX_GRAS_SAMPLE_CNTL, 0);
         uint32_t disable[kVpcVarDisableRegs];
         for (uint32_t i = 0; i < kVpcVarDisableRegs; i++) disable[i] = vpcVarDisable(link.varmask[i]);
-        sbStream.registers(regVpcVarDisable(0), disable, kVpcVarDisableRegs);
-        reg(sbStream, REG_A6XX_VPC_CNTL_0, vpcCntl0(fs.totalIn, kLocNone, fs.totalIn != 0, kLocNone));
+        fsStream.registers(regVpcVarDisable(0), disable, kVpcVarDisableRegs);
+        reg(fsStream, REG_A6XX_VPC_CNTL_0, vpcCntl0(fs.totalIn, kLocNone, fs.totalIn != 0, kLocNone));
     }
-    // 14. the FS's outputs (tu6_emit_fs_outputs, tu_shader.cc:1816-1898; fd6 emit_fs_outputs :1114-1184 and
-    // build_prog_fb_rast, fd6_emit.cc:302-350): SP_FS_OUTPUT_CNTL0 with no depth/sample-mask/stencil register, MRT 1 in
-    // both CNTL1 copies, SP_FS_OUTPUT_REG[0] the colour register, RENDER_COMPONENTS 0xf for the one target in both
-    // copies, RB_FS_OUTPUT_CNTL0 0 (nothing but colour is written)
-    // (with MRT n and SP_FS_OUTPUT_REG[0 .. n-1] for an FS that writes n targets: the registers run on from CNTL1)
     if (o.fsOutputs) {
-        // (the components of a slot drawn as unwritten -- no attachment for it in this pass -- taken out of the link's)
         uint32_t components = link.mrtComponents;
         for (uint32_t i = 0; i < kMaxColorOutputs; i++) {
             if (fs.colorRegid[i] == kRegidNone) components &= ~(0xfu << (4 * i));
         }
-        // (a depth written by the stage, into a pass with a depth attachment: its register, and FRAG_WRITES_Z, as
-        // tu6_emit_fs_outputs sets them for a stage writing FRAG_RESULT_DEPTH)
         const bool fragDepth = fs.depthRegid != kRegidNone && pass.depth != nullptr;
         uint32_t out[3 + kMaxColorOutputs] = {components, spFsOutputCntl0(fragDepth ? fs.depthRegid : kRegidNone, kRegidNone, kRegidNone, dual),
-                                              A6XX_SP_FS_OUTPUT_CNTL1_MRT(numRt)};   // (ws-hm-int13: was a vector)
+                                              A6XX_SP_FS_OUTPUT_CNTL1_MRT(numRt)};
         uint32_t nOut = 3;
         for (uint32_t i = 0; i < numOut && i < kMaxColorOutputs; i++) out[nOut++] = spFsOutputReg(fs.colorRegid[i], fs.colorHalf[i] != 0);
-        sbStream.registers(REG_A6XX_SP_FS_RENDER_COMPONENTS, out, nOut);
-        regs(sbStream, REG_A6XX_RB_FS_OUTPUT_CNTL0, {(fragDepth ? A6XX_RB_FS_OUTPUT_CNTL0_FRAG_WRITES_Z : 0u) | (dual ? A6XX_RB_FS_OUTPUT_CNTL0_DUAL_COLOR_IN_ENABLE : 0u),
+        fsStream.registers(REG_A6XX_SP_FS_RENDER_COMPONENTS, out, nOut);
+        regs(fsStream, REG_A6XX_RB_FS_OUTPUT_CNTL0, {(fragDepth ? A6XX_RB_FS_OUTPUT_CNTL0_FRAG_WRITES_Z : 0u) | (dual ? A6XX_RB_FS_OUTPUT_CNTL0_DUAL_COLOR_IN_ENABLE : 0u),
                                                    A6XX_RB_FS_OUTPUT_CNTL1_MRT(numRt), components});
     }
-            std::lock_guard<std::mutex> g(memo->m);
-            for (const ProgramMemo::StateBlock& b : memo->stateBlocks) {
-                if (b.key == sbKey) { cached = &b.words; break; }
+            std::vector<uint32_t> combined;
+            combined.reserve(vpcStream.words().size() + fsStream.words().size());
+            combined.insert(combined.end(), vpcStream.words().begin(), vpcStream.words().end());
+            combined.insert(combined.end(), fsStream.words().begin(), fsStream.words().end());
+            ProgramMemo::StateBlock sb{};
+            sb.key = sbKey;
+            sb.words = std::move(combined);
+            if (useDrawState) {
+                if (!vpcStream.words().empty()) {
+                    sb.vpcCount = uint32_t(vpcStream.words().size());
+                    sb.vpcAddr = sbUp->upload(sbUp->context, vpcStream.words().data(), sb.vpcCount, &sb.vpcBo);
+                }
+                if (!fsStream.words().empty()) {
+                    sb.fsCount = uint32_t(fsStream.words().size());
+                    sb.fsAddr = sbUp->upload(sbUp->context, fsStream.words().data(), sb.fsCount, &sb.fsBo);
+                }
             }
-            if (cached == nullptr) {
-                memo->stateBlocks.push_back(ProgramMemo::StateBlock{sbKey, sbStream.words()});
-                cached = &memo->stateBlocks.back().words;
+            std::lock_guard<std::mutex> g(memo->m);
+            for (ProgramMemo::StateBlock& b : memo->stateBlocks) {
+                if (b.key == sbKey) { cachedSb = &b; break; }
+            }
+            if (cachedSb == nullptr) {
+                memo->stateBlocks.push_back(std::move(sb));
+                cachedSb = &memo->stateBlocks.back();
             }
         }
-        replayStateBlock(stream, *cached);
+        if (useDrawState && (cachedSb->vpcAddr != 0 || cachedSb->fsAddr != 0)) {
+            uint32_t w[6];
+            uint32_t nw = 0;
+            if (cachedSb->vpcAddr != 0) {
+                sbUp->useBo(sbUp->context, cachedSb->vpcBo);
+                w[nw++] = setDrawState0(cachedSb->vpcCount, CP_SET_DRAW_STATE__0_BINNING | CP_SET_DRAW_STATE__0_GMEM | CP_SET_DRAW_STATE__0_SYSMEM, 0);
+                w[nw++] = uint32_t(cachedSb->vpcAddr);
+                w[nw++] = uint32_t(cachedSb->vpcAddr >> 32);
+            }
+            if (cachedSb->fsAddr != 0) {
+                sbUp->useBo(sbUp->context, cachedSb->fsBo);
+                // Group 1 (FS inputs + outputs): GMEM | SYSMEM only -> A620 CP skips it during RM6_BIN_VISIBILITY!
+                w[nw++] = setDrawState0(cachedSb->fsCount, CP_SET_DRAW_STATE__0_GMEM | CP_SET_DRAW_STATE__0_SYSMEM, 1);
+                w[nw++] = uint32_t(cachedSb->fsAddr);
+                w[nw++] = uint32_t(cachedSb->fsAddr >> 32);
+            }
+            stream.packet(CP_SET_DRAW_STATE, w, nw);
+        } else {
+            replayStateBlock(stream, cachedSb->words);
+        }
     } else {
     if (o.vpc) {
         for (uint32_t i = 0; i < (link.cnt + 1) / 2; i++) {
@@ -2939,9 +3030,9 @@ bool encode(pm4::Stream& stream, const Program& program, const RenderPass& pass,
 bool encodeInPass(pm4::Stream& stream, const Program& program, const RenderPass& pass, const Draw& draw, const Bindings& vsBindings,
                   const Bindings& fsBindings, uint64_t vsProgram, uint64_t fsProgram, uint64_t table, uint8_t* tableCpu, std::string* why,
                   const Options& o, const GmemPlan* gmem, bool afterFetch, DrawCache* cache, const TableTaker* taker, GroupKeys* groups,
-                  bool skipFbBarrier) {
+                  bool skipFbBarrier, LrzState* lrz, const StateBlockUploader* sbUp) {
     return encodeDraw(stream, program, pass, draw, vsBindings, fsBindings, vsProgram, fsProgram, table, tableCpu, why, o, false, gmem, afterFetch, cache,
-                      taker, gmem == nullptr ? groups : nullptr, skipFbBarrier);
+                      taker, gmem == nullptr ? groups : nullptr, skipFbBarrier, lrz, sbUp);
 }
 
 bool encodeBegin(pm4::Stream& stream, const RenderPass& pass, uint64_t table, uint8_t* tableCpu, std::string* why, const Options& o, uint32_t skipClears, uint32_t forceZero) {
@@ -3018,7 +3109,14 @@ uint32_t divUp(uint32_t v, uint32_t d) { return (v + d - 1) / d; }
 
 
 static bool gmemDepthOn() {
-    static const bool on = [] { const char* e = getenv("HM_GMEM_DEPTH"); return e != nullptr && atoi(e) != 0; }();
+    static const bool on = [] {
+        const char* e = getenv("HM_GMEM_DEPTH");
+#ifdef __APPLE__
+        return e == nullptr || e[0] == 0 ? true : atoi(e) != 0;
+#else
+        return e != nullptr && atoi(e) != 0;
+#endif
+    }();
     return on;
 }
 
@@ -3069,6 +3167,20 @@ bool gmemPlan(const RenderPass& pass, GmemPlan* plan, std::string* why, uint32_t
         if (d.samples() != 1 || pass.depthLevel != 0 || pass.depthSlice != 0 || d.width() != W || d.height() != H ||
             (d.format() != PixelFormat::kDepth32Float && d.format() != PixelFormat::kDepth32FloatStencil8 && d.format() != PixelFormat::kDepth16Unorm)) {
             return refuse(why, "depth attachment shape/format unsupported in GMEM");
+        }
+        // (GPU-39) Verify depth/stencil buffer holds 16x4 event-blit granules when loaded or stored to DRAM
+        const bool depthIo = !d.memoryless() && (pass.depthLoad == LoadAction::kLoad || pass.depthStore == StoreAction::kStore);
+        if (depthIo) {
+            const TextureLevel dL = d.level(0);
+            const uint64_t dStart = d.levelAddress(0) - d.buffer()->gpuAddress();
+            if (dL.pitch % 64 != 0 || dStart + uint64_t(alignUp(H, chip().gmemAlignH)) * dL.pitch > d.buffer()->length()) {
+                return refuse(why, "depth attachment without room for GMEM event-blit granules");
+            }
+        }
+        if (pass.stencil != nullptr && !d.memoryless() && (pass.stencilLoad == LoadAction::kLoad || pass.stencilStore == StoreAction::kStore)) {
+            if (d.stencilPitch() % 64 != 0 || d.stencilOffset() + uint64_t(alignUp(H, chip().gmemAlignH)) * d.stencilPitch() > d.buffer()->length()) {
+                return refuse(why, "stencil plane without room for GMEM event-blit granules");
+            }
         }
         depthBpp = d.format() == PixelFormat::kDepth16Unorm ? 2u : 4u;
         bytes += depthBpp;
@@ -3302,8 +3414,34 @@ bool gmemDrawOk(const Program& program, const RenderPass& pass, const Draw& draw
 
 void encodeGmem(pm4::Stream& stream, const RenderPass& pass, const GmemPlan& plan, const std::vector<std::pair<uint64_t, uint32_t>>& bodies,
                 uint64_t table, const Options& o, uint32_t load, uint32_t store, bool fetch, uint32_t clear,
-                const uint32_t (*clearWords)[4], uint64_t vsc) {
+                const uint32_t (*clearWords)[4], uint64_t vsc, const LrzState* lrz) {
     const auto [W, H] = windowOf(pass);
+    const bool hasLrz = lrz != nullptr && lrz->base != 0;
+    auto emitLrzBuf = [&]() {
+        if (!hasLrz) return;
+        const uint32_t layerBytes = lrz->pitch * lrz->height * 2u;
+        regs(stream, REG_A6XX_GRAS_LRZ_BUFFER_BASE,
+             {uint32_t(lrz->base), uint32_t(lrz->base >> 32),
+              A6XX_GRAS_LRZ_BUFFER_PITCH_PITCH(lrz->pitch) | A6XX_GRAS_LRZ_BUFFER_PITCH_ARRAY_PITCH(layerBytes),
+              0, 0});
+    };
+    if (hasLrz) {
+        // (GPU-39) Turnip tu6_clear_lrz for A620 gen1: 2D CP_BLIT clear of LRZ buffer as Z16_UNORM (R2D_FLOAT32)
+        const uint32_t blit = rb2dBlitCntlClear(FMT6_16_UNORM, R2D_FLOAT32);
+        reg(stream, REG_A6XX_RB_2D_UNKNOWN_8C01, 0);
+        reg(stream, REG_A6XX_RB_2D_BLIT_CNTL, blit);
+        reg(stream, REG_A6XX_GRAS_2D_BLIT_CNTL, blit);
+        reg(stream, REG_A6XX_SP_2D_DST_FORMAT, sp2dDstFormat(FMT6_16_UNORM, false, false, false));
+        regs(stream, REG_A6XX_GRAS_2D_DST_TL, {regXY(0, 0), regXY(lrz->pitch - 1, lrz->height - 1)});
+        regs(stream, REG_A6XX_RB_2D_SRC_SOLID_C0, {fui(float(pass.clearDepth)), 0, 0, 0});
+        regs(stream, REG_A6XX_RB_2D_DST_INFO,
+             {rb2dDstInfo(FMT6_16_UNORM, TILE6_LINEAR, WZYX, false), uint32_t(lrz->base), uint32_t(lrz->base >> 32),
+              A6XX_RB_2D_DST_PITCH(lrz->pitch * 2u)});
+        regs(stream, REG_A6XX_RB_2D_DST_FLAGS, {0, 0, 0});
+        command1(stream, CP_BLIT, cpBlit0(BLIT_OP_SCALE));
+        eventTimestamp(stream, PC_CCU_FLUSH_COLOR_TS, table + kTableClearFlushAt, kClearFlushValue, false);
+        event(stream, CACHE_INVALIDATE);
+    }
     // the colour cache out of the tiles' way (it is not pipelined: after a WFI, as the sysmem value is written)
     stream.waitForIdle();
     reg(stream, REG_A6XX_RB_CCU_CNTL, rbCcuCntlGmem(chip()));
@@ -3406,9 +3544,11 @@ void encodeGmem(pm4::Stream& stream, const RenderPass& pass, const GmemPlan& pla
         event(stream, UNK_2C);
         reg(stream, REG_A6XX_RB_WINDOW_OFFSET, regXY(0, 0));
         reg(stream, REG_A6XX_SP_TP_WINDOW_OFFSET, regXY(0, 0));
+        emitLrzBuf();
         if (o.gmemBinningStage != 1) {
             for (const auto& [at, words] : bodies) stream.indirect(at, words);
         }
+        if (hasLrz) event(stream, LRZ_FLUSH);
         event(stream, UNK_2D);
         // the VSC wrote through the UCHE and the command processor reads the streams uncached: flushed and waited for
         stream.waitForIdle();
@@ -3534,6 +3674,7 @@ void encodeGmem(pm4::Stream& stream, const RenderPass& pass, const GmemPlan& pla
                 stream.waitForIdle();
                 event(stream, CACHE_INVALIDATE);
             }
+            emitLrzBuf();
             for (const auto& [at, words] : bodies) stream.indirect(at, words);   // (an IB2: the draws' words once in memory, not once a tile in the stream)
             crumb(0x300 + ty * plan.cols + tx);
             // The command processor queues each tile's streams and lets one go only at this marker (tu6_render_tile's,
@@ -3551,6 +3692,16 @@ void encodeGmem(pm4::Stream& stream, const RenderPass& pass, const GmemPlan& pla
             command1(stream, CP_SET_MARKER, setMarker0(RM6_BIN_RENDER_END));
             crumb(0x400 + ty * plan.cols + tx);
         }
+    }
+    if (hasLrz) {
+        event(stream, LRZ_FLUSH);
+        reg(stream, REG_A6XX_GRAS_LRZ_CNTL, 0);
+        reg(stream, REG_A6XX_RB_LRZ_CNTL, 0);
+        regs(stream, REG_A6XX_GRAS_LRZ_BUFFER_BASE, {0, 0, 0, 0, 0});
+    }
+    if (drawStateOn()) {
+        uint32_t w[3] = {setDrawState0(0, CP_SET_DRAW_STATE__0_DISABLE_ALL_GROUPS, 0), 0, 0};
+        stream.packet(CP_SET_DRAW_STATE, w, 3);
     }
     // the stores out of the blit cache (tu6_tile_render_end's FD_CCU_CLEAN_BLIT_CACHE: PC_CCU_RESOLVE_TS on A6XX), waited
     // for as the tail waits for its flushes; then the CCU back where every other pass here expects it

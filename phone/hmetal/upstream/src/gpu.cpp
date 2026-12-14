@@ -674,4 +674,24 @@ int Gpu::cpuAccess(uint32_t handle, uint32_t surface) {
 
 void Bo::cpuAccess() const { gpu_.cpuAccess(handle_, 0); }
 
+Gpu::StateBlockSlice Gpu::allocStateBlock(const uint32_t* words, uint32_t count) {
+    if (words == nullptr || count == 0) return {};
+    const uint64_t bytes = (uint64_t(count) * 4ull + 15ull) & ~15ull;
+    constexpr uint64_t kSlabSize = 64ull * 1024ull;
+    if (bytes > kSlabSize) return {};
+    std::lock_guard<std::mutex> g(stateSlabLock_);
+    if (stateSlabs_.empty() || stateSlabUsed_ + bytes > stateSlabs_.back()->size()) {
+        int err = 0;
+        auto bo = newBo(kSlabSize, kBoWriteCombined | kBoGpuReadOnly, &err);
+        if (bo == nullptr || bo->cpu() == nullptr) return {};
+        stateSlabs_.push_back(std::move(bo));
+        stateSlabUsed_ = 0;
+    }
+    Bo* slab = stateSlabs_.back().get();
+    const uint64_t off = stateSlabUsed_;
+    std::memcpy(static_cast<uint8_t*>(slab->cpu()) + off, words, size_t(count) * 4);
+    stateSlabUsed_ += bytes;
+    return StateBlockSlice{slab->gpuAddress() + off, slab};
+}
+
 }  // namespace hakios::metal

@@ -83,6 +83,8 @@ static bool dedupKeeps(uint32_t opcode) {
     case CP_EVENT_WRITE: case CP_SET_MODE: case CP_SET_VISIBILITY_OVERRIDE: case CP_SET_MARKER: case CP_REG_TO_MEM:
     case pm4::kMemcpy: case pm4::kWaitMemWrites: case pm4::kWaitForMe:
         return true;
+    case CP_SET_DRAW_STATE:
+        return render::drawStateOn();
     default:
         return false;
     }
@@ -1754,7 +1756,8 @@ bool CommandBuffer::draw(const Program& program, const RenderPass& passGiven, co
             std::string unused;
             if ((attached & ~likely) != 0 && render::gmemPlan(pass, &narrow, &unused, likely, skip)) plan = narrow;
         }
-        const bool memlessLift = memless != 0 && (render::memlessMode() >= 2 || (memless & ~plan.skip) != 0);
+        const bool memlessDepth = pass.depth != nullptr && pass.depth->memoryless() && pass.depth->samples() == 1;
+        const bool memlessLift = (memless != 0 && (render::memlessMode() >= 2 || (memless & ~plan.skip) != 0)) || memlessDepth;
         if (gmem && gmemMaxTiles_ != 0 && plan.tiles() > gmemMaxTiles_ && !memlessLift) {
             // (redfin hmv3, HM_GMEM=N,T) too many bins: each loads and stores its share and replays the draws
             gmem = false;
@@ -2123,13 +2126,49 @@ bool CommandBuffer::draw(const Program& program, const RenderPass& passGiven, co
             if (!skipFbBarrier) didFbBarrier = true;
         }
     }
+    // (GPU-39) Adreno 620 hardware LRZ for GMEM depth+clear passes and CP_SET_DRAW_STATE static block uploader
+    render::LrzState newLrz{};
+    render::LrzState* lrzPtr = nullptr;
+    if (gmem && !dual) {
+        if (joins) {
+            if (open_->lrz.base != 0) lrzPtr = &open_->lrz;
+        } else if (pass.depth != nullptr && pass.depth->samples() == 1 && pass.depthLoad == LoadAction::kClear && render::lrzOn()) {
+            uint32_t lp = 0, lh = 0;
+            std::shared_ptr<Buffer> lrzBuf = pass.depth->ensureLrz(queue_.gpu(), &lp, &lh);
+            if (lrzBuf != nullptr) {
+                use(*lrzBuf, true);
+                keepOnce(lrzBuf);
+                newLrz.base = lrzBuf->gpuAddress();
+                newLrz.pitch = lp;
+                newLrz.height = lh;
+                newLrz.dir = 0;
+                newLrz.valid = true;
+                lrzPtr = &newLrz;
+            }
+        }
+    }
+    render::StateBlockUploader sbUp{};
+    const render::StateBlockUploader* sbUpPtr = nullptr;
+    if (render::drawStateOn()) {
+        sbUp.context = this;
+        sbUp.upload = [](void* ctx, const uint32_t* words, uint32_t count, const Bo** outBo) -> uint64_t {
+            CommandBuffer* self = static_cast<CommandBuffer*>(ctx);
+            Gpu::StateBlockSlice sl = self->queue_.gpu().allocStateBlock(words, count);
+            if (outBo != nullptr) *outBo = sl.bo;
+            return sl.gpuAddr;
+        };
+        sbUp.useBo = [](void* ctx, const Bo* bo) {
+            if (bo != nullptr) static_cast<CommandBuffer*>(ctx)->useBo(*bo, false);
+        };
+        sbUpPtr = &sbUp;
+    }
     bool encoded = false;
     {
         prof::Scope tEncode(prof::kDeferEncode);
         encoded = render::encodeInPass(direct ? stream_ : body, program, pass, d, *vsb, *fsb, vsProgram, fsProgram, compact ? 0 : table.gpuAddress(),
                                        compact ? nullptr : table.contents(), &why, encodeOptions, gmem ? &plan : nullptr,
                                        joins && (open_->lastFetched || render::fetchOrderMode() == 2), cache, compact ? &taker : nullptr, groups,
-                                       skipFbBarrier);
+                                       skipFbBarrier, lrzPtr, sbUpPtr);
     }
     if (direct) stream_.setFilter(nullptr);
     if (!encoded) {
@@ -2211,6 +2250,7 @@ bool CommandBuffer::draw(const Program& program, const RenderPass& passGiven, co
         const size_t headEnd = stream_.size();
         open_->dual = dual;
         open_->gmem = gmem;
+        open_->lrz = newLrz;
         open_->cullLevel = cullLevelEnv();   // (ws-hm-cull) HM_CULL, for the whole pass
         open_->cullOk = open_->cullLevel != 0 && !gmem && !dual && cullPassOk(pass);
         open_->dceOk = mlDceMask != 0;
@@ -3992,7 +4032,7 @@ void CommandBuffer::closePass(bool lazy) {
         for (const auto& [first, words] : pm4::ibRuns(w)) bodies.emplace_back(ib.gpuAddress() + 4ull * first, words);
         pm4::Stream tiles;
         render::encodeGmem(tiles, open_->pass, plan, bodies, open_->table, open_->options, load, store, open_->read != 0,
-                           open_->clears, open_->clearWords, vsc);
+                           open_->clears, open_->clearWords, vsc, open_->lrz.base != 0 ? &open_->lrz : nullptr);
         appendStream(stream_, tiles);
         counts_.gmemPasses++;
         {   // (ws-hm-int6)
@@ -4100,6 +4140,7 @@ void CommandBuffer::retirePass() {
         p->staticKey.clear();
         p->gmem = false;
         p->plan = render::GmemPlan{};
+        p->lrz = render::LrzState{};
         p->bodies.clear();
         p->bodyRegs.unmark();
         p->bodyRegs.clear();

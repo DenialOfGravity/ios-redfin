@@ -1027,16 +1027,16 @@ files = { "Info.plist" = "8737f502b722742a6a37bce8c512220fabc18add88717f4eb8fae5
 
 [[bundle]]
 path = "/System/Library/Extensions/SweetMetal2.bundle"
-source = "builds/hmetal-mesa/task_GPU-38-44fe8e60cd/bench/SweetMetal2-shim.bundle"
+source = "builds/hmetal-mesa/task_GPU-39-bca78413aa/bench/SweetMetal2-shim.bundle"
 target = "hmetal-mesa"
-ref = "task/GPU-38"
-sha = "44fe8e60cd"
-note = "2026-12-14 (GPU-38): rebuilt dispatcher from task/GPU-38 44fe8e60cd. Previous 0ddcb22b4b."
+ref = "task/GPU-39"
+sha = "bca78413aa"
+note = "2026-12-14 (GPU-39 Part 2): rebuilt dispatcher from task/GPU-39 bca78413aa. Previous 44fe8e60cd (GPU-38)."
 restart = "backboardd"
 CFBundleIdentifier = "org.iosonpixel.SweetMetal2"
 CFBundleShortVersionString = "0.3-hm-int3"
 CFBundleVersion = "1"
-files = { "Info.plist" = "03dce88dc98d5e133f52951cb2dbd7b155ce477a882e843ea37495ac650c1d38", SweetMetal2 = "15f958ee3550dc9786b5ce5247e4e6b5d2cc2ab6f7cf4a098565e1c128907ce1", "_CodeSignature/CodeResources" = "3fae2b67f7310bec3ed249936ffbf15bb18a17d16b3ea9d93128a42e3c77b979" }
+files = { "Info.plist" = "03dce88dc98d5e133f52951cb2dbd7b155ce477a882e843ea37495ac650c1d38", SweetMetal2 = "11b5810e61aca07eee3245852c18042116c4aac67d1ebfcc6c74eb488f05a52d", "_CodeSignature/CodeResources" = "9e995ad1fe3174e047bacf3721cd9e648e91ebfd1352a8d9bd5e04e123a7a87" }
 
 [[bundle]]
 path = "/var/local/disabled/SyncBundles/AirFair.syncBundle"
@@ -1046,15 +1046,15 @@ note = "AirFair moved aside (FairPlay off; KNOWN-GOOD rk3a notes)"
 
 [[bundle]]
 path = "/var/local/hmetal/lib/HakiosMetal.bundle"
-source = "builds/hmetal-mesa/task_GPU-38-44fe8e60cd/bench/HakiosMetal.bundle"
+source = "builds/hmetal-mesa/task_GPU-39-bca78413aa/bench/HakiosMetal.bundle"
 target = "hmetal-mesa"
-ref = "task/GPU-38"
-sha = "44fe8e60cd"
-note = "2026-12-14 (GPU-38): GPU stack factorisation, HakiosMetalCA.orig.m commit, and deep dead-code retirement. Userspace: committed upstream HakiosMetalCA.orig.m verbatim; replaced 7,469L plugin.py string patcher with 6 compiler-checked -Wall -Werror ObjC modules under phone/hmetal/bench/plugin/ (dropping -w, pruning dead HM_DD + hm_clamp8); pruned rejected GPU experiments (-1,075 LOC: HM_PASS_HOIST, HM_GMEM_COVERED/UBWC/ATEND/FBREAD, HM_FILL2D, HM_PREFIX_DUMP, HM_DUAL=upstream, HM_COMPILE_SPLIT/PRIO); archived 8 diagnostic-only Turnip patches into phone/turnip/patches/diag-archive/ (8 functional fallback patches preserved); factorised monoliths a6xx.hpp (4 headers), render.cpp (+render_encode.cpp), texture.cpp (+texture_codecs.cpp), c_api.cpp (+c_api_resources.cpp), compiler.cpp (+compiler_cache.cpp). Kernel (rtr-0068): retired dead v1 SweetMetal (sweetmtl=1) from SweetAccelerator.cpp/sweet_gpu.c (preserving sweetmtl=2 Turnip fallback & sweetmtl=3 HakiosMetal), pruned dead A618/A640 A6_GPU_ID branches (-749 LOC), split sweet_gpu.c into sweet_gpu_perf.c + sweet_fb_sysctl.c + sweet_gpu_internal.h. Verified: 442/442 Mesa a620 + 18/18 transport + 228/228 e2e, mosaic 16/16 + 8/8 UBWC exact vs GPU-36 golden, HM_UBWC_DISPLAY=0 Home/CC shots clean, fpsbench parity (pages 84.4%, settings 98.5% 1 hitch 0 stalls, cc 84.8% 18 hitches 11 stalls, close 0 hitches), 11+ min verified smoke on rtr-0068 0 GPU faults. Previous 0ddcb22b4b (GPU-37)."
+ref = "task/GPU-39"
+sha = "bca78413aa"
+note = "2026-12-14 (GPU-39 Part 2): P3 compiler, 3D/pipeline, and kernel HW/power architecture. Compiler (hmesa af04011597): unconditional air_to_nir SSA promotion for single-function shaders; single-translate preamble spill retry via local ir3_compiler copy (eliminating double translation and thread-unsafe global mutation, extending to compute). 3D/Pipeline: Adreno 620 hardware LRZ (HM_LRZ=1 default on __APPLE__) for GMEM depth+clear passes via CP_BLIT clear and per-draw tu_lrz state machine; HM_GMEM_DEPTH=1 default on __APPLE__ with 16x4 granule/64B-pitch/BO-bounds validation; CP_SET_DRAW_STATE pre-baked state blocks (HM_DRAW_STATE=1 default on __APPLE__: Group 0 VPC BINNING|GMEM|SYSMEM, Group 1 FS_IN_OUT GMEM|SYSMEM); barrierLight skips redundant depth/stencil waitForWord DRAM polls and 2 wasted LRZ_FLUSH events. Kernel (rtr-0069): upstream a620_hwcg hardware clock gating (49 RBBM_CLOCK_* regs + GMU AO CGC + SPTPRAC wrap) and a650_protect CP_PROTECT (39 ranges, CP_PROTECT_CNTL=0xb), both on by default with sweetgpuhwcg/sweetgpuprotect boot-args and kern.sweet_gpu_hwcg/kern.sweet_gpu_protect sysctls (GMU IFPC deferred pending OOB GPU_SET bracketing; kern.sweet_rpmh_sw=2 sleep/wake verified clean). Verified: 59/59 gen-fixtures, 443/443 Mesa a620 + 18/18 transport + 222/222 e2e, mosaic 16/16 default + 16/16 HM_GMEM=2 + 8/8 UBWC exact vs GPU-36 golden, HM_UBWC_DISPLAY=0 Home/CC shots clean, warm fpsbench (bbd 29.5%, open 92.5% 1 hitch, close 98.6% 0 hitches, settings 98.9% 1 hitch gpu p95 1.9ms vs 4.7ms, close2 99.3% 0 hitches, pages 82.4% gpu p95 9.8ms, cc 82.5% gpu p95 15.5ms, 0 ring lost), 16+ min verified smoke on rtr-0069 0 GPU/CP_PROTECT faults. Previous 44fe8e60cd (GPU-38)."
 restart = "backboardd"
 CFBundleIdentifier = "org.redfin.hakios-metal-bench"
 CFBundleVersion = "1"
-files = { HakiosMetal = "31da9a42e462cc885fe3b9d5045ad9a0999cb1ba739a552e61369d6fde9ee0d3", "Info.plist" = "4e5e31dbeee1dddbe8cee3b74cbe495dd24ffeb0849aeca21fc9b0405417aebe", "_CodeSignature/CodeResources" = "c1cd51e0d90c1f0ab865aa0a4f152df641df269ea93bbfda6a803af9f883b92f" }
+files = { HakiosMetal = "bfa1a84b950274b6104a4c0ea1c238f2394afcd88c5450846c1018f5974b4899", "Info.plist" = "4e5e31dbeee1dddbe8cee3b74cbe495dd24ffeb0849aeca21fc9b0405417aebe", "_CodeSignature/CodeResources" = "c1cd51e0d90c1f0ab865aa0a4f152df641df269ea93bbfda6a803af9f883b92f" }
 [[bundle]]
 path = "/var/local/hmetal/lib/SweetMetal2.bundle"
 source = "builds/metal2/da1d8a3bf8542d5db1e29ae6c70b7816cd3fde87-da1d8a3bf8/SweetMetal2.bundle"

@@ -26,6 +26,8 @@ int a6_submit_rbts;
 /* 0999: the GPU interrupt for fence waits (sweet_gpu.c: boot-arg sweetgpuirq, p gpuirq); 0: none, as before */
 uint32_t a6_irq_mask;
 int a6_submit_irq;
+int a6_hwcg = 1;	/* GPU-39: Adreno 620 hardware clock gating (kern.sweet_gpu_hwcg) */
+int a6_cp_protect = 1;	/* GPU-39: Adreno 650-family CP_PROTECT (kern.sweet_gpu_protect) */
 unsigned a6_submit_max = A6_SUBMIT_MAX;	/* 1038 */
 
 #define rd32		a6_rd
@@ -1551,9 +1553,88 @@ int a6_recover(struct a6_gpu *g)
 	return rc;
 }
 
+/* GPU-39: Adreno 620 hardware clock gating (upstream Linux drivers/gpu/drm/msm/adreno/a6xx_catalog.c a620_hwcg + a6xx_gpu.c a6xx_set_hwcg) */
+#define GMU_GX_SPTPRAC_CLK_CTL	0x1a880u	/* 0x1a800 + REG_A6XX_GPU_GMU_GX_SPTPRAC_CLOCK_CONTROL (0x80) */
+#define GMU_AO_CGC_MODE_CNTL	0x23b09u	/* 0x1a800 + REG_A6XX_GPU_GMU_AO_GMU_CGC_MODE_CNTL (0x9309) */
+#define GMU_AO_CGC_DELAY_CNTL	0x23b0au	/* 0x1a800 + REG_A6XX_GPU_GMU_AO_GMU_CGC_DELAY_CNTL (0x930a) */
+#define GMU_AO_CGC_HYST_CNTL	0x23b0bu	/* 0x1a800 + REG_A6XX_GPU_GMU_AO_GMU_CGC_HYST_CNTL (0x930b) */
+#define RBBM_CLOCK_CNTL_REG	0x00aeu
+#define A620_CLOCK_CNTL_ON	0x8aa8aa82u
+
+static const uint32_t a620_hwcg_regs[][2] = {
+	{ 0x00b0, 0x02222222u }, { 0x00b4, 0x02222220u }, { 0x00b8, 0x00000080u }, { 0x00bc, 0x0000f3cfu },
+	{ 0x00c0, 0x02222222u }, { 0x00c4, 0x22222222u }, { 0x00c8, 0x22222222u }, { 0x00cc, 0x00022222u },
+	{ 0x00d0, 0x11111111u }, { 0x00d4, 0x11111111u }, { 0x00d8, 0x11111111u }, { 0x00dc, 0x00011111u },
+	{ 0x00e0, 0x77777777u }, { 0x00e4, 0x77777777u }, { 0x00e8, 0x77777777u }, { 0x00ec, 0x00077777u },
+	{ 0x00f0, 0x22222222u }, { 0x00f4, 0x01002222u }, { 0x00f8, 0x00002220u }, { 0x0100, 0x00040f00u },
+	{ 0x0104, 0x25222022u }, { 0x0105, 0x00005555u }, { 0x0106, 0x00000011u }, { 0x0107, 0x00445044u },
+	{ 0x0108, 0x04222222u }, { 0x0111, 0x00002222u }, { 0x0114, 0x00222222u }, { 0x0117, 0x00000002u },
+	{ 0x011b, 0x00002222u }, { 0x0109, 0x00004000u }, { 0x0112, 0x00002222u }, { 0x0115, 0x00000200u },
+	{ 0x011c, 0x00000000u }, { 0x010a, 0x00000000u }, { 0x0113, 0x00000000u }, { 0x0116, 0x04104004u },
+	{ 0x011d, 0x00000000u }, { 0x0120, 0x00000222u }, { 0x0121, 0x00000111u }, { 0x0122, 0x00000777u },
+	{ 0x010b, 0x22222222u }, { 0x0110, 0x00000004u }, { 0x010f, 0x00000002u }, { 0x0533, 0x00000182u },
+	{ 0x0044, 0x00000000u }, { 0x0042, 0x00000000u }, { 0x0118, 0x00000222u }, { 0x0119, 0x00000111u },
+	{ 0x011a, 0x00000555u },
+};
+
+void a6_set_hwcg(bool on)
+{
+	wr32(GMU_REG(GMU_AO_CGC_MODE_CNTL), on ? 0x00020200u : 0u);
+	wr32(GMU_REG(GMU_AO_CGC_DELAY_CNTL), on ? 0x00010111u : 0u);
+	wr32(GMU_REG(GMU_AO_CGC_HYST_CNTL), on ? 0x00005555u : 0u);
+
+	uint32_t cur = rd32(GREG(RBBM_CLOCK_CNTL_REG));
+	if ((!on && !cur) || (on && cur == A620_CLOCK_CNTL_ON))
+		return;
+
+	/* Disable SP clock before programming HWCG registers, then re-enable (Linux a6xx_set_hwcg). */
+	wr32(GMU_REG(GMU_GX_SPTPRAC_CLK_CTL), rd32(GMU_REG(GMU_GX_SPTPRAC_CLK_CTL)) & ~1u);
+	for (unsigned i = 0; i < sizeof(a620_hwcg_regs) / sizeof(a620_hwcg_regs[0]); i++)
+		wr32(GREG(a620_hwcg_regs[i][0]), on ? a620_hwcg_regs[i][1] : 0u);
+	wr32(GMU_REG(GMU_GX_SPTPRAC_CLK_CTL), rd32(GMU_REG(GMU_GX_SPTPRAC_CLK_CTL)) | 1u);
+	wr32(GREG(RBBM_CLOCK_CNTL_REG), on ? A620_CLOCK_CNTL_ON : 0u);
+}
+
+/* GPU-39: Adreno 620/650 CP_PROTECT (upstream Linux a6xx_catalog.c a650_protect_regs, 48 slots) */
+#define A6_PROT_RDONLY(r, l)	((((uint32_t)(l) & 0x3fffu) << 18) | ((uint32_t)(r) & 0x3ffffu))
+#define A6_PROT_NORDWR(r, l)	((1u << 31) | A6_PROT_RDONLY((r), (l)))
+#define CP_PROTECT_CNTL_REG	0x084fu
+#define CP_PROTECT_BASE_REG	0x0850u
+#define CP_PROTECT_COUNT_MAX	48u
+
+static const uint32_t a650_protect_regs[] = {
+	A6_PROT_RDONLY(0x00000, 0x04ff), A6_PROT_RDONLY(0x00501, 0x0005), A6_PROT_RDONLY(0x0050b, 0x02f4),
+	A6_PROT_NORDWR(0x0050e, 0x0000), A6_PROT_NORDWR(0x00510, 0x0000), A6_PROT_NORDWR(0x00534, 0x0000),
+	A6_PROT_NORDWR(0x00800, 0x0082), A6_PROT_NORDWR(0x008a0, 0x0008), A6_PROT_NORDWR(0x008ab, 0x0024),
+	A6_PROT_RDONLY(0x008de, 0x00ae), A6_PROT_NORDWR(0x00900, 0x004d), A6_PROT_NORDWR(0x0098d, 0x0272),
+	A6_PROT_NORDWR(0x00e00, 0x0001), A6_PROT_NORDWR(0x00e03, 0x000c), A6_PROT_NORDWR(0x03c00, 0x00c3),
+	A6_PROT_RDONLY(0x03cc4, 0x1fff), A6_PROT_NORDWR(0x08630, 0x01cf), A6_PROT_NORDWR(0x08e00, 0x0000),
+	A6_PROT_NORDWR(0x08e08, 0x0000), A6_PROT_NORDWR(0x08e50, 0x001f), A6_PROT_NORDWR(0x08e80, 0x027f),
+	A6_PROT_NORDWR(0x09624, 0x01db), A6_PROT_NORDWR(0x09e60, 0x0011), A6_PROT_NORDWR(0x09e78, 0x0187),
+	A6_PROT_NORDWR(0x0a630, 0x01cf), A6_PROT_NORDWR(0x0ae02, 0x0000), A6_PROT_NORDWR(0x0ae50, 0x032f),
+	A6_PROT_NORDWR(0x0b604, 0x0000), A6_PROT_NORDWR(0x0b608, 0x0007), A6_PROT_NORDWR(0x0be02, 0x0001),
+	A6_PROT_NORDWR(0x0be20, 0x17df), A6_PROT_NORDWR(0x0f000, 0x0bff), A6_PROT_RDONLY(0x0fc00, 0x1fff),
+	A6_PROT_NORDWR(0x18400, 0x1fff), A6_PROT_NORDWR(0x1a800, 0x1fff), A6_PROT_NORDWR(0x1f400, 0x0443),
+	A6_PROT_RDONLY(0x1f844, 0x007b), A6_PROT_NORDWR(0x1f887, 0x001b), A6_PROT_NORDWR(0x1f8c0, 0x0000),
+};
+
+void a6_set_cp_protect(bool on)
+{
+	if (!on) {
+		wr32(GREG(CP_PROTECT_CNTL_REG), 0);
+		return;
+	}
+	/* ACCESS_PROT_EN (1) | ACCESS_FAULT_ON_VIOL_EN (2) | LAST_SPAN_INF_RANGE (8) = 0xb */
+	wr32(GREG(CP_PROTECT_CNTL_REG), 0x0000000bu);
+	const unsigned n = (unsigned)(sizeof(a650_protect_regs) / sizeof(a650_protect_regs[0]));
+	for (unsigned i = 0; i + 1 < n; i++)
+		wr32(GREG(CP_PROTECT_BASE_REG + i), a650_protect_regs[i]);
+	wr32(GREG(CP_PROTECT_BASE_REG + CP_PROTECT_COUNT_MAX - 1), a650_protect_regs[n - 1]);
+}
+
 static int gpu_cp_init(struct a6_gpu *g, bool resume)
 {
-	/* a6xx hw_init for the A640 (a6xx_gpu.c), minus clock gating, CP protection and interrupts */
+	/* a6xx hw_init for the A620 (a6xx_gpu.c): 64-bit addressing, HWCG, UCHE/ROQ/UBWC, CP_PROTECT, SQE & zap */
 	wr32(GREG(0x3c45), 0);			/* GBIF_HALT */
 	(void)rd32(GREG(0x3c45));
 	wr32(GREG(0x16), 0);			/* RBBM_GBIF_HALT */
@@ -1589,6 +1670,19 @@ static int gpu_cp_init(struct a6_gpu *g, bool resume)
 	};
 	for (unsigned i = 0; i < sizeof(init) / sizeof(init[0]); i++)
 		wr32(GREG(init[i][0]), init[i][1]);
+#ifdef KERNEL
+	{
+		int ba = 0;
+		if (PE_parse_boot_argn("sweetgpuhwcg", &ba, sizeof(ba)))
+			a6_hwcg = ba != 0 ? 1 : 0;
+		if (PE_parse_boot_argn("sweetgpuprotect", &ba, sizeof(ba)))
+			a6_cp_protect = ba != 0 ? 1 : 0;
+	}
+#endif
+	if (a6_hwcg)
+		a6_set_hwcg(true);
+	if (a6_cp_protect)
+		a6_set_cp_protect(true);
 	if (a6_irq_mask)
 		a6_irq_enable(a6_irq_mask);	/* 0999: a soft reset cleared it */
 

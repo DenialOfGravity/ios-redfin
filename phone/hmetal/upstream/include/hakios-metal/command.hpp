@@ -475,18 +475,21 @@ private:
                      const uint32_t* immediates, const compute::Options& options);
     // the end of it, however it ends: the status, the handlers (which see that status), and only then the waiters
     void finish(Status s, bool recycle = true);
-    void use(const Buffer& b, bool write) {
-        if (write) b.bumpWriteGen();
-        const Bo* bo = &b.bo();
+    void useBo(const Bo& bo, bool write) {
+        const Bo* p = &bo;
         const uint8_t bit = write ? 2u : 1u;
-        const size_t slot = (uintptr_t(bo) * 11400714819323198485ull) >> (64 - 8);
-        if (useSeen_[slot].bo == bo) {
+        const size_t slot = (uintptr_t(p) * 11400714819323198485ull) >> (64 - 8);
+        if (useSeen_[slot].bo == p) {
             if ((useSeen_[slot].flags & bit) != 0) return;
             useSeen_[slot].flags |= bit;
         } else {
-            useSeen_[slot] = UseSeen{bo, bit};
+            useSeen_[slot] = UseSeen{p, bit};
         }
-        uses_.push_back(BoUse{bo, write});
+        uses_.push_back(BoUse{p, write});
+    }
+    void use(const Buffer& b, bool write) {
+        if (write) b.bumpWriteGen();
+        useBo(b.bo(), write);
     }
 public:
     // What each register written in a pass holds, for appendDeduped: a draw writes some 500 of them and almost all
@@ -658,6 +661,7 @@ private:
         // tile's own register writes, and closePass puts them in the tiles.
         bool gmem = false;
         render::GmemPlan plan;
+        render::LrzState lrz{};   // (GPU-39) Adreno 620 LRZ state for GMEM depth passes
         pm4::Stream bodies;
         RegShadow bodyRegs;
         // what the draws touch: the render area (X0 Y0 X1 Y1, the union of render::drawArea's) and the attachments they
