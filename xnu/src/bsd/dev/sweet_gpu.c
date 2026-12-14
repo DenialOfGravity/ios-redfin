@@ -1106,12 +1106,12 @@ sysctl_sweet_gpu_hwcg SYSCTL_HANDLER_ARGS
 		return err;
 	}
 	int on = val != 0 ? 1 : 0;
-	lck_mtx_lock(sweet_gpu_lock);
+	lck_mtx_lock(&sweet_gpu_lock);
 	a6_hwcg = on;
 	if (gpu_ready && !gpu_slumbering && a6_gx_up()) {
 		a6_set_hwcg(on != 0);
 	}
-	lck_mtx_unlock(sweet_gpu_lock);
+	lck_mtx_unlock(&sweet_gpu_lock);
 	printf("SWEET GPU: hwcg %s\n", on ? "on" : "off");
 	return 0;
 }
@@ -1128,12 +1128,12 @@ sysctl_sweet_gpu_protect SYSCTL_HANDLER_ARGS
 		return err;
 	}
 	int on = val != 0 ? 1 : 0;
-	lck_mtx_lock(sweet_gpu_lock);
+	lck_mtx_lock(&sweet_gpu_lock);
 	a6_cp_protect = on;
 	if (gpu_ready && !gpu_slumbering && a6_gx_up()) {
 		a6_set_cp_protect(on != 0);
 	}
-	lck_mtx_unlock(sweet_gpu_lock);
+	lck_mtx_unlock(&sweet_gpu_lock);
 	printf("SWEET GPU: cp_protect %s\n", on ? "on" : "off");
 	return 0;
 }

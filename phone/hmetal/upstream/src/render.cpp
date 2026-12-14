@@ -2158,7 +2158,7 @@ bool CommandBuffer::draw(const Program& program, const RenderPass& passGiven, co
             return sl.gpuAddr;
         };
         sbUp.useBo = [](void* ctx, const Bo* bo) {
-            if (bo != nullptr) static_cast<CommandBuffer*>(ctx)->use(*bo, false);
+            if (bo != nullptr) static_cast<CommandBuffer*>(ctx)->useBo(*bo, false);
         };
         sbUpPtr = &sbUp;
     }

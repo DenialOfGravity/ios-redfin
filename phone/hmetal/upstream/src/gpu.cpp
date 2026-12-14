@@ -681,8 +681,8 @@ Gpu::StateBlockSlice Gpu::allocStateBlock(const uint32_t* words, uint32_t count)
     if (bytes > kSlabSize) return {};
     std::lock_guard<std::mutex> g(stateSlabLock_);
     if (stateSlabs_.empty() || stateSlabUsed_ + bytes > stateSlabs_.back()->size()) {
-        std::string why;
-        auto bo = newBo(kSlabSize, kBoWriteCombined | kBoGpuReadOnly, &why);
+        int err = 0;
+        auto bo = newBo(kSlabSize, kBoWriteCombined | kBoGpuReadOnly, &err);
         if (bo == nullptr || bo->cpu() == nullptr) return {};
         stateSlabs_.push_back(std::move(bo));
         stateSlabUsed_ = 0;

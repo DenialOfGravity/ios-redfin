@@ -1901,7 +1901,7 @@ std::shared_ptr<Buffer> Texture::ensureLrz(Gpu& gpu, uint32_t* outPitch, uint32_
         const uint32_t height = (bh + 31u) & ~31u;
         const uint64_t bytes = (uint64_t(pitch) * uint64_t(height) * 2ull + 4095ull) & ~4095ull;
         std::string why;
-        auto buf = Buffer::make(gpu, bytes, &why);
+        auto buf = newBuffer(gpu, bytes, &why, kPoolTexture, false);
         if (buf == nullptr) return nullptr;
         lrzBuf_ = std::move(buf);
         lrzPitch_ = pitch;
