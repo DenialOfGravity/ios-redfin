@@ -925,7 +925,11 @@ post_if(const char *ifname, uint32_t code, const void *data, uint32_t length)
 		message.dv[1].data_length = length;
 		message.dv[1].data_ptr = __DECONST(void *, data);
 	}
-	kev_post_msg(&message);
+	int kerr = kev_post_msg(&message);
+	if (kerr != 0) {
+		printf("apple80211[%s]: kev_post_msg code=%u len=%u failed err=%d\n",
+		    ifname, code, length, kerr);
+	}
 }
 
 static void

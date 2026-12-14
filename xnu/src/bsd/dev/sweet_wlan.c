@@ -2577,7 +2577,7 @@ static uint32_t sw_ap_rx_head, sw_ap_rx_tail, sw_ap_rx_cnt;
 struct sw_ap_ev {
 	uint32_t code;
 	uint32_t len;
-	uint8_t  data[288];
+	uint8_t  data[96];
 };
 static struct sw_ap_ev sw_ap_evq[SW_AP_EV_RING];
 static uint32_t sw_ap_ev_head, sw_ap_ev_tail, sw_ap_ev_cnt;
@@ -4026,10 +4026,14 @@ ap_post_sta_arrive(const struct ap_sta_entry *st)
 	 * If +0x10 is non-zero, hostapd copies 257 B as the STA's AssocReq RSNXE
 	 * and rejects EAPOL M2 if it does not match. Zero-fill unless IE 244 is present.
 	 */
-	uint8_t ev[16 + 257] = { 0 };
+	/*
+	 * Must stay <= MLEN (~216 B minus KEV_MSG_HEADER_SIZE + ifname = ~170 B max).
+	 * 64 B gives MAC at +0x00 and 48 B at +0x10 (zero-filled unless IE 244 RSNXE is present).
+	 */
+	uint8_t ev[64] = { 0 };
 	memcpy(ev, st->mac, 6);
 	const uint8_t *rsnxe = find_ie(st->ie, st->ie_len, 244);
-	if (rsnxe && (2U + rsnxe[1]) <= 257U) {
+	if (rsnxe && (2U + rsnxe[1]) <= sizeof(ev) - 16U) {
 		memcpy(ev + 16, rsnxe, 2U + rsnxe[1]);
 	}
 	ap_queue_event(12 /* APPLE80211_M_STA_ARRIVE */, ev, sizeof(ev));
