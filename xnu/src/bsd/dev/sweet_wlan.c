@@ -2529,6 +2529,7 @@ struct ap_sta_entry {
 	bool     associated;
 	bool     assoc_pending;
 	bool     assoc_reassoc;
+	bool     arrive_pending;
 	bool     authorized;
 	bool     has_ptk;
 	bool     ht;
@@ -2545,6 +2546,7 @@ struct ap_sta_entry {
 	uint8_t  ht_cap_ie[28];
 	uint64_t last_seen_ms;
 	uint64_t assoc_deadline_ms;
+	uint64_t arrive_at_ms;
 };
 
 static int sw_ap_cfg = 1;               /* kern.sweet_wlan_ap (0=off, 1=on) */
@@ -3382,6 +3384,7 @@ ap_sta_remove(struct ap_sta_entry *st, const char *why)
 	}
 	uint8_t mac[6];
 	bool was_assoc = st->associated;
+	bool was_arrive_pending = st->arrive_pending;
 	bool had_peer = st->peer_created;
 	uint16_t aid = st->aid;
 	memcpy(mac, st->mac, 6);
@@ -3393,7 +3396,7 @@ ap_sta_remove(struct ap_sta_entry *st, const char *why)
 		(void)w_peer_vid(AP_VDEV_ID, mac, CMD_PEER_DELETE, TAG_PEER_DELETE, 0);
 	}
 	bzero(st, sizeof(*st));
-	if (was_assoc) {
+	if (was_assoc && !was_arrive_pending) {
 		uint8_t ev[16] = { 0 };
 		memcpy(ev, mac, 6);
 		ev[8] = (uint8_t)ap_assoc_count(); /* wifid reads staNum at +0x08 */
@@ -3442,9 +3445,6 @@ ap_tx_ether_locked(const uint8_t *e, uint32_t len)
 	if (is_eapol) {
 		WLOG("ap: tx EAPOL to %02x:%02x:%02x:%02x:%02x:%02x len=%u tid=%u rc=%d",
 		    e[0], e[1], e[2], e[3], e[4], e[5], len, tid, r);
-	} else if (ap_tx_pkts <= 16) {
-		WLOG("ap: tx data #%u etype=%04x to %02x:%02x:%02x:%02x:%02x:%02x len=%u tid=%u rc=%d",
-		    ap_tx_pkts, etype, e[0], e[1], e[2], e[3], e[4], e[5], len, tid, r);
 	}
 	return r;
 }
@@ -3936,7 +3936,9 @@ ap_mgmt_rx(const uint8_t *f, uint32_t len)
 			WLOG("ap: %s ok %02x:%02x:%02x:%02x:%02x:%02x aid=%u ht=%d qos=%d ie=%u",
 			    reassoc ? "Reassoc" : "Assoc", sa[0], sa[1], sa[2], sa[3], sa[4], sa[5],
 			    st->aid, st->ht ? 1 : 0, st->qos ? 1 : 0, st->ie_len);
-			ap_post_sta_arrive(st);
+			/* Defer STA_ARRIVE 25 ms so WMI AssocResp goes over the air before hostapd sends HTT EAPOL M1 */
+			st->arrive_pending = true;
+			st->arrive_at_ms = now_ms() + 25ULL;
 		} else {
 			st->assoc_pending = true;
 			st->assoc_deadline_ms = now_ms() + 150ULL;
@@ -4079,7 +4081,8 @@ ap_complete_pending_assoc(struct ap_sta_entry *st)
 	WLOG("ap: %s ok (deferred) %02x:%02x:%02x:%02x:%02x:%02x aid=%u ht=%d qos=%d ie=%u",
 	    st->assoc_reassoc ? "Reassoc" : "Assoc", st->mac[0], st->mac[1], st->mac[2],
 	    st->mac[3], st->mac[4], st->mac[5], st->aid, st->ht ? 1 : 0, st->qos ? 1 : 0, st->ie_len);
-	ap_post_sta_arrive(st);
+	st->arrive_pending = true;
+	st->arrive_at_ms = now_ms() + 25ULL;
 }
 
 static void
@@ -4121,6 +4124,9 @@ ap_poll_locked(uint64_t now)
 				WLOG("ap: PEER_MAP timeout for %02x:%02x:%02x:%02x:%02x:%02x, proceeding",
 				    st->mac[0], st->mac[1], st->mac[2], st->mac[3], st->mac[4], st->mac[5]);
 				ap_complete_pending_assoc(st);
+			} else if (st->arrive_pending && now >= st->arrive_at_ms) {
+				st->arrive_pending = false;
+				ap_post_sta_arrive(st);
 			} else if (!st->associated && !st->assoc_pending && now > st->last_seen_ms + 5000ULL) {
 				ap_sta_remove(st, "auth timeout");
 			}
@@ -4197,11 +4203,6 @@ sta_rx_native(const uint8_t *f, uint32_t len)
 		memcpy(e + 14, llc + 8, plen);
 		sw_last_act_ms = now_ms();
 		ap_rx_pkts++;
-		if (etype != 0x888e && ap_rx_pkts <= 24) {
-			WLOG("ap: rx data #%u etype=%04x from %02x:%02x:%02x:%02x:%02x:%02x to %02x:%02x:%02x:%02x:%02x:%02x len=%u",
-			    ap_rx_pkts, etype, ap_sa[0], ap_sa[1], ap_sa[2], ap_sa[3], ap_sa[4], ap_sa[5],
-			    ap_da[0], ap_da[1], ap_da[2], ap_da[3], ap_da[4], ap_da[5], 14 + plen);
-		}
 		/* Intra-BSS unicast to another associated STA */
 		if (!(ap_da[0] & 1) && memcmp(ap_da, ap_mac, 6) != 0) {
 			struct ap_sta_entry *dst = ap_sta_find(ap_da);
@@ -5065,6 +5066,13 @@ sw_pick_sleep_ms(uint64_t now)
 	if (!wlfw_done || !ce_up || !htc_ready || !wmi_ready || htt_state != 2 || !scan_started) {
 		return irq_live ? 100U : 10U;
 	}
+	if (ap_state == AP_UP) {
+		for (uint32_t i = 0; i < MAX_AP_STAS; i++) {
+			if (ap_stas[i].used && (ap_stas[i].assoc_pending || ap_stas[i].arrive_pending)) {
+				return 10U;
+			}
+		}
+	}
 	if (scanning || s_join_asked || (s_state >= S_START && s_state < S_UP) ||
 	    ap_req_start || ap_req_stop || ap_state == AP_START || ap_stop_pend || sta_stop_pend) {
 		return irq_live ? 100U : 2U;
@@ -5493,7 +5501,7 @@ sweet_wlan_ap_install_key(const uint8_t peer_mac[6], bool group, uint16_t key_id
 		struct ap_sta_entry *st = ap_sta_find(peer_mac);
 		if (!st) {
 			lck_mtx_unlock(&sw_lock);
-			return ENOENT;
+			return key_len == 0 ? 0 : ENOENT;
 		}
 		rc = w_install_key_vid(AP_VDEV_ID, st->mac, 0, key_idx, wmi_cipher, key, key_len) == 0 ? 0 : EIO;
 		if (rc == 0) {
@@ -5518,7 +5526,7 @@ sweet_wlan_ap_sta_authorize(const uint8_t mac[6], bool authorize)
 	struct ap_sta_entry *st = (ap_state == AP_UP) ? ap_sta_find(mac) : NULL;
 	if (!st) {
 		lck_mtx_unlock(&sw_lock);
-		return ENOENT;
+		return authorize ? ENOENT : 0;
 	}
 	st->authorized = authorize;
 	int rc = w_peer_param_vid(AP_VDEV_ID, st->mac, PEER_PARAM_AUTHORIZE, authorize ? 1U : 0U) == 0 ? 0 : EIO;
