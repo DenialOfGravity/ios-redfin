@@ -27,6 +27,7 @@
 #include <kern/sched_prim.h>
 #include <kern/thread.h>
 #include <libkern/libkern.h>
+#include "sweet_msbc.h"
 #include <mach/mach_time.h>
 #include <pexpert/pexpert.h>
 
@@ -163,9 +164,19 @@ static struct {
 	uint64_t ibs_dropped[3], n_wake_ack, n_wake_tx;
 	uint32_t fake_cnt, fixed_cnt, first_host_logged;
 	uint32_t sco_refused_cmd, sco_refused_req, sco_dropped_tx, sco_dropped_rx;
-	uint16_t sco_xlate_orig, sco_xlate_sent, sco_handle;
+	uint16_t sco_xlate_orig, sco_xlate_sent, sco_handle, sco_rx_len, sco_tx_len;
+	bool sco_is_msbc;
 	uint64_t sco_tx_pkts, sco_rx_pkts, sco_last_ms;
+	uint64_t sco_tx_host_pkts, sco_tx_underflow, sco_tx_overflow, sco_rx_decoded, sco_rx_bad_crc;
 	uint32_t sco_xlate_cnt, sco_trip_cnt, sco_err_cnt;
+	struct sweet_msbc_enc msbc_enc;
+	struct sweet_msbc_dec msbc_dec;
+	uint8_t sco_rx_acc[128];
+	unsigned sco_rx_acc_len;
+#define SCO_TX_RING     4096u
+#define SCO_TX_MAX_BUF  2400u
+	uint8_t sco_tx_pcm[SCO_TX_RING];
+	unsigned sco_tx_head, sco_tx_tail;
 	uint32_t jam_detected, recover_req, recover_cnt, recover_fail, recover_gen;
 	bool wait_host_reset;
 	uint64_t recover_done_ms;
@@ -282,7 +293,7 @@ sysctl_bt_stats SYSCTL_HANDLER_ARGS
 	int n = snprintf(buf, sizeof(buf),
 	    "ready %d | baud %u os %u | soc %#x rom %#x patch %#x | bd %02x:%02x:%02x:%02x:%02x:%02x | "
 	    "host %lluB/%lluP ctrl %lluP fake %u fix %u | ibs fd=%llu fe=%llu fc=%llu ack=%llu wtx=%llu junk=%llu | "
-	    "sco hci=%d xl=%u tx=%llu rx=%llu h=%#x trip=%u err=%u ref=%u/%u drop=%u/%u | jam=%u rec=%u/%u acl=%u hwerr=%llu diag=%llu",
+	    "sco hci=%d xl=%u tx=%llu/%llu rx=%llu dec=%llu bad=%llu uf=%llu of=%llu h=%#x trip=%u err=%u ref=%u/%u drop=%u/%u | jam=%u rec=%u/%u acl=%u hwerr=%llu diag=%llu",
 	    bt_ready_state, sweet_btuart_baud_k(), sweet_btuart_os_k(),
 	    bt.ver.soc_id, bt.ver.rom_ver, bt.ver.patch_ver,
 	    bt.bdaddr[0], bt.bdaddr[1], bt.bdaddr[2], bt.bdaddr[3], bt.bdaddr[4], bt.bdaddr[5],
@@ -291,7 +302,9 @@ sysctl_bt_stats SYSCTL_HANDLER_ARGS
 	    (unsigned long long)bt.ibs_dropped[0], (unsigned long long)bt.ibs_dropped[1],
 	    (unsigned long long)bt.ibs_dropped[2], (unsigned long long)bt.n_wake_ack,
 	    (unsigned long long)bt.n_wake_tx, (unsigned long long)bt.n_junk,
-	    bt_sco_hci, bt.sco_xlate_cnt, (unsigned long long)bt.sco_tx_pkts, (unsigned long long)bt.sco_rx_pkts,
+	    bt_sco_hci, bt.sco_xlate_cnt, (unsigned long long)bt.sco_tx_pkts, (unsigned long long)bt.sco_tx_host_pkts,
+	    (unsigned long long)bt.sco_rx_pkts, (unsigned long long)bt.sco_rx_decoded, (unsigned long long)bt.sco_rx_bad_crc,
+	    (unsigned long long)bt.sco_tx_underflow, (unsigned long long)bt.sco_tx_overflow,
 	    bt.sco_handle, bt.sco_trip_cnt, bt.sco_err_cnt,
 	    bt.sco_refused_cmd, bt.sco_refused_req, bt.sco_dropped_tx, bt.sco_dropped_rx,
 	    bt.jam_detected, bt.recover_cnt, bt.recover_fail, bt.acl_inflight,
@@ -1312,19 +1325,234 @@ bt_sync_set_le_rand_addr(const uint8_t addr[6])
 	}
 }
 
+
+/* 1480 (TEL-06b): TX PCM ring helpers (caller holds bt_mtx) */
+static void
+bt_sco_tx_push_locked(const uint8_t *pcm, unsigned len)
+{
+	len &= ~1u; /* keep 16-bit PCM sample alignment */
+	if (len == 0 || bt.sco_handle == 0) {
+		return;
+	}
+	if (len > SCO_TX_MAX_BUF) {
+		pcm += (len - SCO_TX_MAX_BUF);
+		len = SCO_TX_MAX_BUF;
+	}
+	unsigned used = bt.sco_tx_head - bt.sco_tx_tail;
+	if (used + len > SCO_TX_MAX_BUF) {
+		unsigned drop = ((used + len - SCO_TX_MAX_BUF) + 1u) & ~1u;
+		if (drop > used) {
+			drop = used;
+		}
+		bt.sco_tx_tail += drop;
+		bt.sco_tx_overflow++;
+	}
+	for (unsigned i = 0; i < len; i++) {
+		bt.sco_tx_pcm[(bt.sco_tx_head++) & (SCO_TX_RING - 1u)] = pcm[i];
+	}
+}
+
+static bool
+bt_sco_tx_pop_locked(uint8_t *dst, unsigned need)
+{
+	unsigned avail = bt.sco_tx_head - bt.sco_tx_tail;
+	unsigned take = avail < need ? avail : need;
+	for (unsigned i = 0; i < take; i++) {
+		dst[i] = bt.sco_tx_pcm[(bt.sco_tx_tail++) & (SCO_TX_RING - 1u)];
+	}
+	if (take < need) {
+		memset(dst + take, 0, need - take);
+		bt.sco_tx_underflow++;
+		return false;
+	}
+	return true;
+}
+
+/*
+ * Transmit one H4_SCO packet to WCN3998 from bt_rx_loop (clocked 1:1 by incoming H4_SCO RX).
+ * Never sleeps on bt.wake_chan because bt_rx_loop just received a packet so WCN3998 is awake.
+ */
+static void
+bt_sco_send_from_rx(const uint8_t *sco_data, unsigned len)
+{
+	if (len > H4_MAX) {
+		return;
+	}
+	uint8_t pkt[1 + H4_MAX];
+	pkt[0] = H4_SCO;
+	memcpy(pkt + 1, sco_data, len);
+	lck_mtx_lock(&bt_mtx);
+	bt.peer_asleep = false;
+	bt.n_tx++;
+	uint64_t n = ++bt.sco_tx_pkts;
+	lck_mtx_unlock(&bt_mtx);
+	if (n <= 4) {
+		BT_SAY("SCO TX #%llu handle %#04x len %u (RX-clocked)\n", (unsigned long long)n,
+		    len >= 2 ? (unsigned)(le16(sco_data) & 0x0fffu) : 0u, len);
+	}
+	(void)bt_uart_tx(pkt, len + 1u);
+}
+
+static void
+bt_sco_handle_rx_msbc(const uint8_t *data, unsigned len)
+{
+	if (len < 3) {
+		return;
+	}
+	uint16_t hdr = le16(data);
+	uint16_t handle = hdr & 0x0fffu;
+	uint8_t psf = (uint8_t)((hdr >> 12) & 0x03u);
+	unsigned plen = data[2];
+	if (3u + plen > len) {
+		plen = len - 3u;
+	}
+
+	/* 1. Decode incoming 60B H2+mSBC -> 240B 16 kHz Linear PCM for bluetoothd */
+	bool sent_rx = false;
+	if (psf == 0 && plen > 0) {
+		if (bt.sco_rx_acc_len + plen > sizeof(bt.sco_rx_acc)) {
+			bt.sco_rx_acc_len = 0;
+		}
+		memcpy(bt.sco_rx_acc + bt.sco_rx_acc_len, data + 3, plen);
+		bt.sco_rx_acc_len += plen;
+
+		while (bt.sco_rx_acc_len >= MSBC_H2_LEN) {
+			unsigned off = 0;
+			bool found = false;
+			for (unsigned i = 0; i + MSBC_H2_LEN <= bt.sco_rx_acc_len; i++) {
+				uint8_t b1 = bt.sco_rx_acc[i + 1];
+				if (bt.sco_rx_acc[i] == 0x01u &&
+				    (b1 == 0x08u || b1 == 0x38u || b1 == 0xc8u || b1 == 0xf8u) &&
+				    bt.sco_rx_acc[i + 2] == MSBC_SYNCWORD) {
+					off = i;
+					found = true;
+					break;
+				}
+			}
+			if (!found) {
+				/* Keep tail bytes in case H2 header straddles the next packet */
+				if (bt.sco_rx_acc_len > 2u) {
+					memmove(bt.sco_rx_acc, bt.sco_rx_acc + bt.sco_rx_acc_len - 2u, 2u);
+					bt.sco_rx_acc_len = 2u;
+				}
+				break;
+			}
+			int16_t pcm[MSBC_SAMPLES];
+			bool ok = sweet_msbc_decode_frame(&bt.msbc_dec, bt.sco_rx_acc + off + 2u, pcm);
+			unsigned consume = off + MSBC_H2_LEN;
+			if (consume < bt.sco_rx_acc_len) {
+				memmove(bt.sco_rx_acc, bt.sco_rx_acc + consume, bt.sco_rx_acc_len - consume);
+			}
+			bt.sco_rx_acc_len -= consume;
+
+			uint8_t host_pkt[1 + 3 + MSBC_SAMPLES * 2u];
+			host_pkt[0] = H4_SCO;
+			if (ok) {
+				host_pkt[1] = (uint8_t)(handle & 0xffu);
+				host_pkt[2] = (uint8_t)((handle >> 8) & 0x0fu);
+				host_pkt[3] = (uint8_t)(MSBC_SAMPLES * 2u);
+				memcpy(host_pkt + 4, pcm, MSBC_SAMPLES * 2u);
+				lck_mtx_lock(&bt_mtx);
+				bt.sco_rx_decoded++;
+				lck_mtx_unlock(&bt_mtx);
+			} else {
+				uint16_t eh = handle | (2u << 12); /* Packet_Status_Flag = lost/erroneous */
+				host_pkt[1] = (uint8_t)(eh & 0xffu);
+				host_pkt[2] = (uint8_t)(eh >> 8);
+				host_pkt[3] = (uint8_t)(MSBC_SAMPLES * 2u);
+				memset(host_pkt + 4, 0, MSBC_SAMPLES * 2u);
+				lck_mtx_lock(&bt_mtx);
+				bt.sco_rx_bad_crc++;
+				lck_mtx_unlock(&bt_mtx);
+			}
+			sweet_btbridge_to_host(host_pkt, sizeof(host_pkt));
+			sent_rx = true;
+		}
+	} else {
+		bt.sco_rx_acc_len = 0;
+		lck_mtx_lock(&bt_mtx);
+		bt.sco_rx_bad_crc++;
+		lck_mtx_unlock(&bt_mtx);
+	}
+	if (!sent_rx && psf != 0) {
+		uint8_t host_pkt[1 + 3 + MSBC_SAMPLES * 2u];
+		uint16_t eh = handle | (2u << 12);
+		host_pkt[0] = H4_SCO;
+		host_pkt[1] = (uint8_t)(eh & 0xffu);
+		host_pkt[2] = (uint8_t)(eh >> 8);
+		host_pkt[3] = (uint8_t)(MSBC_SAMPLES * 2u);
+		memset(host_pkt + 4, 0, MSBC_SAMPLES * 2u);
+		sweet_btbridge_to_host(host_pkt, sizeof(host_pkt));
+	}
+
+	/* 2. RX-clocked TX: pop 240B PCM -> encode 60B H2+mSBC -> send exact 63B H4_SCO to WCN3998 */
+	int16_t tx_pcm[MSBC_SAMPLES];
+	lck_mtx_lock(&bt_mtx);
+	bool active = (bt.sco_handle != 0 && bt.sco_handle == handle);
+	if (active) {
+		(void)bt_sco_tx_pop_locked((uint8_t *)tx_pcm, sizeof(tx_pcm));
+	}
+	lck_mtx_unlock(&bt_mtx);
+	if (active) {
+		uint8_t tx_sco[3 + MSBC_H2_LEN];
+		tx_sco[0] = (uint8_t)(handle & 0xffu);
+		tx_sco[1] = (uint8_t)((handle >> 8) & 0x0fu);
+		tx_sco[2] = (uint8_t)MSBC_H2_LEN;
+		sweet_msbc_encode_h2(&bt.msbc_enc, tx_pcm, tx_sco + 3);
+		bt_sco_send_from_rx(tx_sco, sizeof(tx_sco));
+	}
+}
+
+static void
+bt_sco_handle_rx_cvsd(const uint8_t *data, unsigned len)
+{
+	if (len < 3) {
+		return;
+	}
+	uint16_t handle = le16(data) & 0x0fffu;
+	unsigned plen = data[2];
+	if (3u + plen > len) {
+		plen = len - 3u;
+	}
+	/* 1. Forward controller's Linear PCM RX packet straight to bluetoothd */
+	uint8_t host_pkt[1 + H4_MAX];
+	host_pkt[0] = H4_SCO;
+	memcpy(host_pkt + 1, data, len);
+	sweet_btbridge_to_host(host_pkt, len + 1u);
+
+	/* 2. RX-clocked TX: pop plen bytes of 8 kHz Linear PCM -> send to WCN3998 */
+	unsigned chunk = (plen >= 2u && plen <= 240u) ? (plen & ~1u) : 120u;
+	uint8_t tx_sco[3 + 240];
+	lck_mtx_lock(&bt_mtx);
+	bool active = (bt.sco_handle != 0 && bt.sco_handle == handle);
+	if (active) {
+		(void)bt_sco_tx_pop_locked(tx_sco + 3, chunk);
+	}
+	lck_mtx_unlock(&bt_mtx);
+	if (active) {
+		tx_sco[0] = (uint8_t)(handle & 0xffu);
+		tx_sco[1] = (uint8_t)((handle >> 8) & 0x0fu);
+		tx_sco[2] = (uint8_t)chunk;
+		bt_sco_send_from_rx(tx_sco, 3u + chunk);
+	}
+}
+
 static void
 bt_handle_host_pkt(const struct bt_h4 *cp)
 {
 	if (cp->type == H4_SCO) {
 		if (bt_sco_hci) {
+			unsigned plen = cp->got > 3 ? (unsigned)(cp->got - 3u) : 0u;
 			lck_mtx_lock(&bt_mtx);
-			uint64_t n = ++bt.sco_tx_pkts;
+			uint64_t n = ++bt.sco_tx_host_pkts;
+			if (plen > 0) {
+				bt_sco_tx_push_locked(cp->data + 3, plen);
+			}
 			lck_mtx_unlock(&bt_mtx);
 			if (n <= 4) {
-				BT_SAY("SCO TX #%llu handle %#04x len %u\n", (unsigned long long)n,
-				    cp->got >= 2 ? (unsigned)(le16(cp->data) & 0x0fffu) : 0u, cp->got);
+				BT_SAY("SCO host TX #%llu handle %#04x pcm %uB (queued)\n", (unsigned long long)n,
+				    cp->got >= 2 ? (unsigned)(le16(cp->data) & 0x0fffu) : 0u, plen);
 			}
-			bt_hci_send_bridge(cp->type, cp->data, cp->got);
 			return;
 		}
 		if (bt_sco_refuse) {
@@ -1537,11 +1765,27 @@ bt_handle_ctrl_pkt(uint8_t type, const uint8_t *data, uint16_t len)
 			return;
 		}
 		lck_mtx_lock(&bt_mtx);
+		bt.n_rx++;
+		bt.ctrl_pkts++;
 		uint64_t n = ++bt.sco_rx_pkts;
+		bool is_msbc = bt.sco_is_msbc;
 		lck_mtx_unlock(&bt_mtx);
 		if (n <= 4) {
-			BT_SAY("SCO RX #%llu handle %#04x len %u\n", (unsigned long long)n,
-			    len >= 2 ? (unsigned)(le16(data) & 0x0fffu) : 0u, len);
+			unsigned p = len > 3 ? (len - 3u) : 0u;
+			BT_SAY("SCO RX #%llu handle %#04x len %u psf %u msbc %d [%02x %02x %02x %02x %02x %02x]\n",
+			    (unsigned long long)n,
+			    len >= 2 ? (unsigned)(le16(data) & 0x0fffu) : 0u, len,
+			    len >= 2 ? (unsigned)((le16(data) >> 12) & 0x03u) : 0u, (int)is_msbc,
+			    p > 0 ? data[3] : 0u, p > 1 ? data[4] : 0u, p > 2 ? data[5] : 0u,
+			    p > 3 ? data[6] : 0u, p > 4 ? data[7] : 0u, p > 5 ? data[8] : 0u);
+		}
+		if (bt_sco_hci) {
+			if (is_msbc) {
+				bt_sco_handle_rx_msbc(data, len);
+			} else {
+				bt_sco_handle_rx_cvsd(data, len);
+			}
+			return;
 		}
 	}
 	bool swallow = false;
@@ -1604,6 +1848,14 @@ bt_handle_ctrl_pkt(uint8_t type, const uint8_t *data, uint16_t len)
 		} else if (ev == EV_SYNC_CONN_COMPLETE && len >= 5) {
 			if (data[2] == 0x00u) {
 				bt.sco_handle = le16(data + 3) & 0x0fffu;
+				bt.sco_rx_len = (len >= 16) ? le16(data + 14) : 60u;
+				bt.sco_tx_len = (len >= 18) ? le16(data + 16) : 60u;
+				bt.sco_is_msbc = (len >= 19 && data[18] == 0x03u);
+				bt.sco_tx_head = 0;
+				bt.sco_tx_tail = 0;
+				bt.sco_rx_acc_len = 0;
+				sweet_msbc_enc_init(&bt.msbc_enc);
+				sweet_msbc_dec_init(&bt.msbc_dec);
 			} else {
 				bt.sco_err_cnt++;
 			}
@@ -1611,6 +1863,10 @@ bt_handle_ctrl_pkt(uint8_t type, const uint8_t *data, uint16_t len)
 			uint16_t dh = len >= 5 ? (le16(data + 3) & 0x0fffu) : 0u;
 			if (bt.sco_handle != 0 && dh == bt.sco_handle) {
 				bt.sco_handle = 0;
+				bt.sco_is_msbc = false;
+				bt.sco_tx_head = 0;
+				bt.sco_tx_tail = 0;
+				bt.sco_rx_acc_len = 0;
 			} else {
 				bt.acl_inflight = 0;
 				bt.acl_stuck_ms = 0;
@@ -1811,7 +2067,11 @@ bt_rx_loop(void)
 	uint8_t buf[512];
 	BT_SAY("RX bridge loop started (IRQ-driven, 0-poll idle)\n");
 	for (;;) {
-		while (bt.rpos < bt.rlen) {
+		if (bt.recovering) {
+			BT_SAY("UART RX loop exit (recovering)\n");
+			break;
+		}
+		while (bt.rpos < bt.rlen && !bt.recovering) {
 			uint8_t c = bt.rbuf[bt.rpos++];
 			int r = bt_h4_feed(&bt.rx, &c);
 			if (r == 1) {
@@ -1907,6 +2167,10 @@ bt_main_thread(__unused void *param, __unused wait_result_t wr)
 		bt.sco_xlate_orig = 0;
 		bt.sco_xlate_sent = 0;
 		bt.sco_handle = 0;
+		bt.sco_is_msbc = false;
+		bt.sco_tx_head = 0;
+		bt.sco_tx_tail = 0;
+		bt.sco_rx_acc_len = 0;
 		lck_mtx_unlock(&bt_mtx);
 		bt_sleep_ms(50);
 		if (bt_bringup() == 0) {

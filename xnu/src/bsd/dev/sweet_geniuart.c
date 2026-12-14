@@ -595,6 +595,10 @@ gu_take_mode(uint8_t *buf, unsigned cap, unsigned *n, unsigned ms, bool nonblock
 	}
 	for (;;) {
 		boolean_t st = gu_lock();
+		if (gu.abort_rx) {
+			gu_unlock(st);
+			return ESHUTDOWN;
+		}
 		(void)gu_drain_locked();        /* also the interrupt's job; here so a lost one costs only latency */
 		unsigned avail = gu.ring_head - gu.ring_tail, k = avail < cap ? avail : cap;
 		for (unsigned i = 0; i < k; i++) {
@@ -604,14 +608,10 @@ gu_take_mode(uint8_t *buf, unsigned cap, unsigned *n, unsigned ms, bool nonblock
 			SE_WR(S_IRQ_EN, SE_RD(S_IRQ_EN) | S_RX_EN);
 			gu.rx_masked = false;
 		}
-		bool ab = gu.abort_rx;
 		gu_unlock(st);
 		if (k) {
 			*n = k;
 			return 0;
-		}
-		if (ab) {
-			return ESHUTDOWN;
 		}
 		if (nonblock || (ms && mach_absolute_time() >= end)) {
 			return EAGAIN;
@@ -974,6 +974,7 @@ sweet_btuart_close_k(void)
 	if (gu.open) {
 		if (gu.hw_ok) {
 			gu_irq_on(false);
+			gu_stop_rx();
 		}
 		gu.open = false;
 	}
