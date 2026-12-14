@@ -55,11 +55,6 @@ void proc_selfname(char *buf, int size);
 int proc_selfpid(void);
 bool sweet_gpu_ready(void);
 void sweet_swaptrace(char ev, uint32_t arg);    /* 0987 */
-int sweet_gpu_map_user(uint64_t *iova_out, const uint64_t *pages, uint32_t npages, uint32_t page_size);
-void sweet_gpu_unmap_user(uint64_t iova, uint64_t len);
-int sweet_gpu_submit_user(uint64_t ib_iova, uint32_t dwords, uint32_t timeout_ms, uint32_t *fence_out);
-uint32_t sweet_gpu_submit_user_async(uint64_t ib_iova, uint32_t dwords);
-int sweet_gpu_wait_fence(uint32_t fence, uint32_t timeout_ms);
 void flush_dcache64(addr64_t addr, unsigned count, int phys);
 int sweet_gpu_window_alloc(uint64_t *base, uint64_t *size);
 void sweet_gpu_window_free(uint64_t base);
@@ -156,8 +151,11 @@ SweetAccelerator::start(IOService *provider)
 	 * HakiosMetalDevice). kern.sweet_mtl changes the published names at run time (processes that create their Metal
 	 * device afterwards). Default unchanged (boot-arg).
 	 */
-	uint32_t which = 1;
+	uint32_t which = 2;
 	PE_parse_boot_argn("sweetmtl", &which, sizeof(which));
+	if (which < 2 || which > 3) {
+		which = 2;
+	}
 	setProperty("model", "Adreno 620");	/* redfin (0904) */
 	setProperty(kIOUserClientClassKey, "SweetAcceleratorUserClient");
 	sweet_mtl_service = this;
@@ -171,13 +169,13 @@ SweetAccelerator::start(IOService *provider)
 static const char *
 sweet_mtl_plugin_name(uint32_t which)
 {
-	return which == 3 ? "HakiosMetal" : which == 2 ? "SweetMetal2" : "SweetMetal";
+	return which == 3 ? "HakiosMetal" : "SweetMetal2";
 }
 
 static const char *
 sweet_mtl_class_name(uint32_t which)
 {
-	return which == 3 ? "HakiosMetalDevice" : which == 2 ? "SweetMTL2Device" : "SweetMTLDevice";
+	return which == 3 ? "HakiosMetalDevice" : "SweetMTL2Device";
 }
 
 /* kern.sweet_mtl (bsd/dev/sweet_gpu.c): -1 = read only; 1..3 = publish those names. The current value, or -1 on a bad one. */
@@ -187,7 +185,7 @@ sweet_mtl_publish(int which)
 	if (which < 0) {
 		return (int)sweet_mtl_which;
 	}
-	if (which < 1 || which > 3 || sweet_mtl_service == NULL) {
+	if (which < 2 || which > 3 || sweet_mtl_service == NULL) {
 		return -1;
 	}
 	sweet_mtl_which = (uint32_t)which;
@@ -200,17 +198,11 @@ sweet_mtl_publish(int which)
 
 /* ---- user client ---- */
 
-#define SWEET_MTL_MAX_BUFFERS   4096
-
 class SweetAcceleratorUserClient : public IOUserClient {
 	OSDeclareDefaultStructors(SweetAcceleratorUserClient);
 
 	task_t   fTask;
 	IOLock  *fLock;
-	OSArray *fMem;          /* index + 1 = handle; IOMemoryDescriptor, or kOSBooleanFalse once freed */
-	OSArray *fMaps;         /* same index: the kernel IOMemoryMap, for cache maintenance */
-	uint64_t *fVA;          /* same index: GPU VA and length (0 once freed) */
-	uint64_t *fLen;
 	uint32_t fLastFence;    /* of this client's last submit: waited for before its memory is unmapped */
 
 	/* v2 */
@@ -235,7 +227,6 @@ class SweetAcceleratorUserClient : public IOUserClient {
 	friend uint64_t sweet_mtl_reuse_drain_all(void);
 	friend uint32_t sweet_mtl_evict_surface(uint32_t surf_id, uint64_t surf_pa);
 
-	int addMemory(IOMemoryDescriptor *md, uint64_t *handle, uint64_t *va);
 	IOReturn v2Method(uint32_t method, const void *in, uint32_t inSize, void *out, uint32_t *outSize);
 	SweetV2BO *v2Find(uint64_t handle);
 	IOReturn v2NewSlot(IOMemoryDescriptor *md, uint64_t bytes, bool imported, uint64_t *handle);
@@ -417,30 +408,22 @@ SweetAcceleratorUserClient::initWithTask(task_t owningTask, void *securityID, UI
 	if (fLock == NULL) {
 		return false;
 	}
-	if (type == SWEET_V2_OPEN_TYPE || type == SWEET_V2_OPEN_DIRECT) {
-		/* GPU-36: skip 64 KB v1 fVA/fLen + OSArray allocations on v2 clients */
-		fBOCap = 256;
-		fBO = IONewZero(SweetV2BO, fBOCap);
-		fPageBuf = IONew(uint64_t, SWEET_V2_PAGEBUF);
-		if (fBO == NULL || fPageBuf == NULL || sweet_gpu_window_alloc(&fWinBase, &fWinSize)) {
-			IOLog("SWEET MTL: v2 client: no GPU window\n");
-			return false;
-		}
-		fEpoch = sweet_gpu_recoveries();
-		proc_selfname(fName, sizeof(fName));
-		fSystem = !strcmp(fName, "backboardd") || !strcmp(fName, "SpringBoard");
-		fPid = proc_selfpid();
-		fV2 = true;
-		sweet_mtl_registry_add(this);   /* 1097 */
-	} else {
-		fMem = OSArray::withCapacity(64);
-		fMaps = OSArray::withCapacity(64);
-		fVA = IONew(uint64_t, SWEET_MTL_MAX_BUFFERS);
-		fLen = IONew(uint64_t, SWEET_MTL_MAX_BUFFERS);
-		if (fMem == NULL || fMaps == NULL || fVA == NULL || fLen == NULL) {
-			return false;
-		}
+	if (type != SWEET_V2_OPEN_TYPE && type != SWEET_V2_OPEN_DIRECT) {
+		return false;
 	}
+	fBOCap = 256;
+	fBO = IONewZero(SweetV2BO, fBOCap);
+	fPageBuf = IONew(uint64_t, SWEET_V2_PAGEBUF);
+	if (fBO == NULL || fPageBuf == NULL || sweet_gpu_window_alloc(&fWinBase, &fWinSize)) {
+		IOLog("SWEET MTL: v2 client: no GPU window\n");
+		return false;
+	}
+	fEpoch = sweet_gpu_recoveries();
+	proc_selfname(fName, sizeof(fName));
+	fSystem = !strcmp(fName, "backboardd") || !strcmp(fName, "SpringBoard");
+	fPid = proc_selfpid();
+	fV2 = true;
+	sweet_mtl_registry_add(this);   /* 1097 */
 	return true;
 }
 
@@ -502,7 +485,7 @@ SweetAcceleratorUserClient::free(void)
 	 * memory under the GPU would fault, or hand the VAs and pages to someone else while the GPU still
 	 * writes them: wait for its last fence first.
 	 */
-	if (fLastFence != 0 && (fV2 ? sweet_gpu_wait_fence_ns(fLastFence, 2000000000ULL) : sweet_gpu_wait_fence(fLastFence, 2000))) {
+	if (fLastFence != 0 && sweet_gpu_wait_fence_ns(fLastFence, 2000000000ULL)) {
 		IOLog("SWEET MTL: client freed with fence %u still pending\n", fLastFence);
 	}
 	sweet_surface_gpu_kick();       /* 1258: its jobs have landed (or were reset): their surface holds go now */
@@ -526,26 +509,6 @@ SweetAcceleratorUserClient::free(void)
 		sweet_gpu_window_free(fWinBase);
 		fWinSize = 0;
 	}
-	/* SYS-02: drop kernel IOMemoryMap mappings before md->complete() unwires pages */
-	OSSafeReleaseNULL(fMaps);
-	if (fMem != NULL) {
-		for (unsigned i = 0; i < fMem->getCount(); i++) {
-			IOMemoryDescriptor *md = OSDynamicCast(IOMemoryDescriptor, fMem->getObject(i));
-			if (md != NULL) {
-				sweet_gpu_unmap_user(fVA[i], fLen[i]);
-				md->complete();
-			}
-		}
-	}
-	if (fVA != NULL) {
-		IODelete(fVA, uint64_t, SWEET_MTL_MAX_BUFFERS);
-		fVA = NULL;
-	}
-	if (fLen != NULL) {
-		IODelete(fLen, uint64_t, SWEET_MTL_MAX_BUFFERS);
-		fLen = NULL;
-	}
-	OSSafeReleaseNULL(fMem);
 	if (fLock != NULL) {
 		IOLockFree(fLock);
 		fLock = NULL;
@@ -553,74 +516,12 @@ SweetAcceleratorUserClient::free(void)
 	IOUserClient::free();
 }
 
-/* Wire md, clean it, map its pages into the GPU, keep it. */
-int
-SweetAcceleratorUserClient::addMemory(IOMemoryDescriptor *md, uint64_t *handle, uint64_t *va)
-{
-	static uint64_t pages[8192];
-	uint64_t len = md->getLength();
-	if (len == 0 || len > sizeof(pages) / sizeof(pages[0]) * PAGE_SIZE || md->prepare() != kIOReturnSuccess) {
-		return -1;
-	}
-	IOLockLock(fLock);
-	uint32_t n = 0, slot = 0;
-	while (slot < fMem->getCount() && fMem->getObject(slot) != kOSBooleanFalse) {
-		slot++;         /* a freed handle, else a new one */
-	}
-	bool ok = slot < SWEET_MTL_MAX_BUFFERS;
-	for (uint64_t off = 0; ok && off < len; off += PAGE_SIZE) {
-		IOByteCount seg = 0;
-		addr64_t pa = md->getPhysicalSegment(off, &seg, kIOMemoryMapperNone);
-		ok = pa != 0 && (pa & PAGE_MASK) == 0;
-		pages[n++] = pa;
-	}
-	/* Clean the CPU's view to memory through a kernel mapping (the GPU does not snoop). */
-	IOMemoryMap *km = ok ? md->map() : NULL;
-	if (km != NULL) {
-		flush_dcache64((addr64_t)km->getVirtualAddress(), (unsigned)len, FALSE);
-	}
-	if (!ok || km == NULL || sweet_gpu_map_user(va, pages, n, PAGE_SIZE)) {
-		IOLockUnlock(fLock);
-		OSSafeReleaseNULL(km);
-		md->complete();
-		return -1;
-	}
-	if (slot < fMem->getCount()) {
-		fMaps->replaceObject(slot, km);
-		fMem->replaceObject(slot, md);
-	} else {
-		fMaps->setObject(km);
-		fMem->setObject(md);
-	}
-	km->release();
-	fVA[slot] = *va;
-	fLen[slot] = len;
-	*handle = slot + 1;
-	IOLockUnlock(fLock);
-	return 0;
-}
-
 IOReturn
 SweetAcceleratorUserClient::clientMemoryForType(UInt32 type, IOOptionBits *options, IOMemoryDescriptor **memory)
 {
-	if (fV2) {
-		/* token = slot + 1; write-combined, as the buffer was made (imports keep the client's own mapping) */
-		IOLockLock(fLock);
-		IOMemoryDescriptor *md = type >= 1 && type <= fBOCap && !fBO[type - 1].imported ? fBO[type - 1].md : NULL;
-		if (md != NULL) {
-			md->retain();
-		}
-		IOLockUnlock(fLock);
-		if (md == NULL) {
-			return kIOReturnBadArgument;
-		}
-		*options = (*options & ~kIOMapCacheMask) | kIOMapWriteCombineCache;
-		*memory = md;
-		return kIOReturnSuccess;
-	}
+	/* token = slot + 1; write-combined, as the buffer was made (imports keep the client's own mapping) */
 	IOLockLock(fLock);
-	IOMemoryDescriptor *md = type >= 1 && type <= fMem->getCount() ?
-	    OSDynamicCast(IOMemoryDescriptor, fMem->getObject(type - 1)) : NULL;
+	IOMemoryDescriptor *md = type >= 1 && type <= fBOCap && !fBO[type - 1].imported ? fBO[type - 1].md : NULL;
 	if (md != NULL) {
 		md->retain();
 	}
@@ -628,14 +529,7 @@ SweetAcceleratorUserClient::clientMemoryForType(UInt32 type, IOOptionBits *optio
 	if (md == NULL) {
 		return kIOReturnBadArgument;
 	}
-	/*
-	 * Default (cacheable) mapping. A write-combined one panicked
-	 * "phystokv_range: illegal PA 0xf87e8000" for page 0x1f87e8000: the cache
-	 * mode change cleans pages by a 32-bit-truncated physical address. The
-	 * GPU does not snoop, so userland cleans what it wrote (sys_dcache_flush)
-	 * before a submit and invalidates what it reads after.
-	 */
-	*options = (*options & ~kIOMapCacheMask) | kIOMapDefaultCache;
+	*options = (*options & ~kIOMapCacheMask) | kIOMapWriteCombineCache;
 	*memory = md;
 	return kIOReturnSuccess;
 }
@@ -644,145 +538,29 @@ IOReturn
 SweetAcceleratorUserClient::externalMethod(uint32_t selector, IOExternalMethodArguments *args,
     __unused IOExternalMethodDispatch *dispatch, __unused OSObject *target, __unused void *reference)
 {
-	const uint64_t *in = args->scalarInput;
-	uint64_t *out = args->scalarOutput;
-	uint32_t nin = args->scalarInputCount;
-
-	if (fV2) {
-		/* struct methods: tunnelled {'NTNL', method, payload} through any selector, or selector = method */
-		const uint32_t *w = (const uint32_t *)args->structureInput;
-		uint32_t isz = args->structureInput != NULL ? args->structureInputSize : 0;
-		void *o = args->structureOutputDescriptor == NULL ? args->structureOutput : NULL;
-		uint32_t osz = o != NULL ? args->structureOutputSize : 0;
-		IOReturn r;
-		uint32_t m = isz >= 8 && w[0] == SWEET_V2_TUNNEL ? w[1] : selector;      /* 0994 */
-		SWEET_TRACE_START(SWT_ACCEL_SEL, m, fPid, 0, 0);
-		if (isz >= 8 && w[0] == SWEET_V2_TUNNEL) {
-			r = w[1] == 0xffffffffu ? kIOReturnSuccess : v2Method(w[1], w + 2, isz - 8, o, &osz);
-		} else {
-			r = v2Method(selector, isz ? args->structureInput : NULL, isz, o, &osz);
-		}
-		SWEET_TRACE_END(SWT_ACCEL_SEL, m, r, fLastFence, 0);
-		/* 0928: every refused v2 call, the first 40 of each client (Turnip loses its device over most of them) */
-		if (r != kIOReturnSuccess && fV2Errors++ < 40) {
-			IOLog("SWEET MTL: v2 %s: method %u refused: 0x%x (#%u)\n", fName,
-			    isz >= 8 && w[0] == SWEET_V2_TUNNEL ? w[1] : selector, r, fV2Errors);
-		}
-		if (o != NULL) {
-			args->structureOutputSize = r == kIOReturnSuccess ? osz : 0;
-		}
-		return r;
+	/* struct methods: tunnelled {'NTNL', method, payload} through any selector, or selector = method */
+	const uint32_t *w = (const uint32_t *)args->structureInput;
+	uint32_t isz = args->structureInput != NULL ? args->structureInputSize : 0;
+	void *o = args->structureOutputDescriptor == NULL ? args->structureOutput : NULL;
+	uint32_t osz = o != NULL ? args->structureOutputSize : 0;
+	IOReturn r;
+	uint32_t m = isz >= 8 && w[0] == SWEET_V2_TUNNEL ? w[1] : selector;      /* 0994 */
+	SWEET_TRACE_START(SWT_ACCEL_SEL, m, fPid, 0, 0);
+	if (isz >= 8 && w[0] == SWEET_V2_TUNNEL) {
+		r = w[1] == 0xffffffffu ? kIOReturnSuccess : v2Method(w[1], w + 2, isz - 8, o, &osz);
+	} else {
+		r = v2Method(selector, isz ? args->structureInput : NULL, isz, o, &osz);
 	}
-
-	switch (selector) {
-	case 0:
-		if (args->scalarOutputCount < 3) {
-			return kIOReturnBadArgument;
-		}
-		out[0] = 620;		/* redfin (0904): bsd/dev/sweet_a6xx.h A6_GPU_ID / A6_CHIP_ID */
-		out[1] = 0x06020000;
-		out[2] = sweet_gpu_ready();
-		return kIOReturnSuccess;
-	case 1: {
-		if (nin < 1 || args->scalarOutputCount < 3 || in[0] == 0 || in[0] > (1ULL << 30)) {
-			return kIOReturnBadArgument;
-		}
-		uint64_t size = round_page_64(in[0]);
-		IOBufferMemoryDescriptor *bmd = IOBufferMemoryDescriptor::inTaskWithOptions(kernel_task,
-		    kIODirectionInOut | kIOMemoryKernelUserShared, size, PAGE_SIZE);
-		if (bmd == NULL) {
-			return kIOReturnNoMemory;
-		}
-		bzero(bmd->getBytesNoCopy(), size);
-		uint64_t handle = 0, va = 0;
-		int rc = addMemory(bmd, &handle, &va);
-		bmd->release();
-		if (rc) {
-			return kIOReturnNoResources;
-		}
-		out[0] = handle;
-		out[1] = va;
-		out[2] = size;
-		return kIOReturnSuccess;
+	SWEET_TRACE_END(SWT_ACCEL_SEL, m, r, fLastFence, 0);
+	/* 0928: every refused v2 call, the first 40 of each client (Turnip loses its device over most of them) */
+	if (r != kIOReturnSuccess && fV2Errors++ < 40) {
+		IOLog("SWEET MTL: v2 %s: method %u refused: 0x%x (#%u)\n", fName,
+		    isz >= 8 && w[0] == SWEET_V2_TUNNEL ? w[1] : selector, r, fV2Errors);
 	}
-	case 2: {
-		if (nin < 1) {
-			return kIOReturnBadArgument;
-		}
-		IOLockLock(fLock);
-		IOMemoryDescriptor *md = in[0] >= 1 && in[0] <= fMem->getCount() ?
-		    OSDynamicCast(IOMemoryDescriptor, fMem->getObject((unsigned)in[0] - 1)) : NULL;
-		if (md != NULL) {
-			sweet_gpu_unmap_user(fVA[in[0] - 1], fLen[in[0] - 1]);
-			fMaps->replaceObject((unsigned)in[0] - 1, kOSBooleanFalse);
-			md->complete();
-			fMem->replaceObject((unsigned)in[0] - 1, kOSBooleanFalse);
-		}
-		IOLockUnlock(fLock);
-		return md != NULL ? kIOReturnSuccess : kIOReturnBadArgument;
+	if (o != NULL) {
+		args->structureOutputSize = r == kIOReturnSuccess ? osz : 0;
 	}
-	case 3: {
-		if (nin < 1 || args->scalarOutputCount < 3) {
-			return kIOReturnBadArgument;
-		}
-		SweetSurface *s = sweet_surface_copy((uint32_t)in[0]);
-		if (s == NULL || s->memory == NULL) {
-			OSSafeReleaseNULL(s);
-			return kIOReturnNotFound;
-		}
-		uint64_t handle = 0, va = 0;
-		int rc = addMemory(s->memory, &handle, &va);
-		out[2] = s->memory->getLength();
-		s->release();
-		if (rc) {
-			return kIOReturnNoResources;
-		}
-		out[0] = handle;
-		out[1] = va;
-		return kIOReturnSuccess;
-	}
-	case 4: {
-		if (nin < 3 || args->scalarOutputCount < 1) {
-			return kIOReturnBadArgument;
-		}
-		uint32_t fence = 0;
-		int rc = sweet_gpu_submit_user(in[0], (uint32_t)in[1], (uint32_t)in[2], &fence);
-		out[0] = fence;
-		return rc ? kIOReturnTimeout : kIOReturnSuccess;
-	}
-	case 5: {
-		if (nin < 3) {
-			return kIOReturnBadArgument;
-		}
-		IOLockLock(fLock);
-		IOMemoryMap *km = in[0] >= 1 && in[0] <= fMaps->getCount() ?
-		    OSDynamicCast(IOMemoryMap, fMaps->getObject((unsigned)in[0] - 1)) : NULL;
-		IOReturn ret = kIOReturnBadArgument;
-		if (km != NULL && in[1] < km->getLength() && in[2] <= km->getLength() - in[1]) {
-			flush_dcache64((addr64_t)(km->getVirtualAddress() + in[1]), (unsigned)in[2], FALSE);
-			ret = kIOReturnSuccess;
-		}
-		IOLockUnlock(fLock);
-		return ret;
-	}
-	case 6: {
-		if (nin < 2 || args->scalarOutputCount < 1) {
-			return kIOReturnBadArgument;
-		}
-		out[0] = sweet_gpu_submit_user_async(in[0], (uint32_t)in[1]);
-		if (out[0]) {
-			fLastFence = (uint32_t)out[0];
-		}
-		return out[0] ? kIOReturnSuccess : kIOReturnNotReady;
-	}
-	case 7:
-		if (nin < 2) {
-			return kIOReturnBadArgument;
-		}
-		return sweet_gpu_wait_fence((uint32_t)in[0], (uint32_t)in[1]) ? kIOReturnTimeout : kIOReturnSuccess;
-	default:
-		return kIOReturnUnsupported;
-	}
+	return r;
 }
 
 /* ---- v2: the NativeAdreno ABI (SweetGPUABI.h) ---- */

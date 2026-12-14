@@ -33,6 +33,7 @@
 #include <sys/sysctl.h>
 #include <kern/kalloc.h>
 #include "sweet_a6xx.h"
+#include "sweet_gpu_internal.h"
 #include "sweet_stall.h"    /* 1311 */
 #include "../../iokit/Kernel/arm/SweetDisplayMask.h"
 #include "../../iokit/Kernel/arm/SweetTrace.h"  /* 0994 */
@@ -68,32 +69,29 @@ int sweet_gpu_present(int slot, uintptr_t kva, uint32_t offset, uint32_t w, uint
 	uint32_t fb_pitch, uint32_t corner_radius, uint32_t *out_dx, uint32_t *out_dy,
 	uint32_t *out_dw, uint32_t *out_dh);
 void sweet_gpu_panel_stride(uint32_t stride);
-int sweet_gpu_map_user(uint64_t *iova_out, const uint64_t *pages, uint32_t npages, uint32_t page_size);
-int sweet_gpu_submit_user(uint64_t ib_iova, uint32_t dwords, uint32_t timeout_ms, uint32_t *fence_out);
 
 /* Panel mapping for touch (SweetHID.cpp): zero extents = CPU crop, otherwise the GPU's fitted rectangle. */
 int sweet_display_fit_x, sweet_display_fit_y, sweet_display_fit_w, sweet_display_fit_h;
 
-static struct a6_gpu gpu;
+struct a6_gpu sweet_gpu_dev;
+#define gpu sweet_gpu_dev
 static vm_offset_t pool_kva;
 static bool pool_is_wc, pt_is_wc;
 /* More GPU page tables than the pool's arena (~250 tables = 500 MB mapped): 2048 more (4 GB) */
 #define PT_EXTRA_SIZE   0x800000ULL
 static vm_offset_t pt_kva;
 static uint64_t pt_pa;
-static volatile bool gpu_ready;
+volatile bool sweet_gpu_is_ready;
+#define gpu_ready sweet_gpu_is_ready
 static volatile bool gpu_slumbering;
 static int gpu_slumber_cfg = 1;        /* KMV-08: kern.sweet_gpu_slumber default 1 */
 static uint32_t gpu_slumber_cnt, gpu_wake_cnt, gpu_slumber_err, gpu_last_wake_ms;
 static int dcvs_chan;
 static uint32_t back_fence;
 static int tlbva_cpre;
-static void gpu_ensure_awake_locked(void);
 static int gpu_irq_chan;                /* 0999: fence waiters asleep until the GPU interrupt */
 static LCK_GRP_DECLARE(sweet_gpu_grp, "sweet_gpu");
-static LCK_MTX_DECLARE(sweet_gpu_lock, &sweet_gpu_grp);
-static void gpuperf_program_locked(const char *why);     /* 1160: below */
-static void gpuhang_dump_locked(const char *why);       /* 1161: below */
+LCK_MTX_DECLARE(sweet_gpu_lock, &sweet_gpu_grp);
 
 /* ---- environment for sweet_a6xx.c ---- */
 
@@ -123,8 +121,8 @@ gpu_io(uint64_t pa)
 	panic("sweet_gpu: out of device windows at 0x%llx", pa);
 }
 
-static bool
-in_pool(uint64_t pa, size_t len)
+bool
+sweet_gpu_in_pool(uint64_t pa, size_t len)
 {
 	return (pool_kva && pa >= gpu.pool_pa && pa + len <= gpu.pool_pa + A6_POOL_SIZE) ||
 	       (pt_kva && pa >= pt_pa && pa + len <= pt_pa + PT_EXTRA_SIZE);
@@ -147,7 +145,7 @@ uint32_t
 a6_rd(uint64_t pa)
 {
 	uint32_t v;
-	if (in_pool(pa, 4)) {
+	if (sweet_gpu_in_pool(pa, 4)) {
 		(void)a6_read(pa, &v, 4);
 		return v;
 	}
@@ -162,7 +160,7 @@ a6_rd(uint64_t pa)
 void
 a6_wr(uint64_t pa, uint32_t v)
 {
-	if (in_pool(pa, 4)) {
+	if (sweet_gpu_in_pool(pa, 4)) {
 		(void)a6_write(pa, &v, 4);
 		return;
 	}
@@ -188,7 +186,7 @@ addr_is_wc(uint64_t pa)
 int
 a6_write(uint64_t pa, const void *buf, size_t len)
 {
-	if (in_pool(pa, len)) {
+	if (sweet_gpu_in_pool(pa, len)) {
 		memcpy((void *)pool_addr(pa), buf, len);
 		if (addr_is_wc(pa)) {
 			__asm__ volatile ("dsb sy" ::: "memory");
@@ -212,7 +210,7 @@ a6_write(uint64_t pa, const void *buf, size_t len)
 int
 a6_read(uint64_t pa, void *buf, size_t len)
 {
-	if (in_pool(pa, len)) {
+	if (sweet_gpu_in_pool(pa, len)) {
 		if (addr_is_wc(pa)) {
 			__asm__ volatile ("dsb sy" ::: "memory");
 		} else {
@@ -386,11 +384,7 @@ extern void sweet_surface_gpu_kick(void);       /* 1258: SweetSurface.cpp: the G
  * 1040: on by default on redfin (validated on r64u with p gpuirq 1: backboardd wakeups ~5000/s -> ~200/s, 23k IRQs,
  * 113 late, no fallback, no fps loss); boot-arg sweetgpuirq=0 keeps the old polling, p gpuirq 0|1 switches live.
  */
-#if A6_GPU_ID == 620
 static uint32_t gpu_irq_want = 1, gpu_irq_intid = 332, gpu_irq_slice_us = 5000;
-#else
-static uint32_t gpu_irq_want, gpu_irq_intid = 332, gpu_irq_slice_us = 5000;
-#endif
 static volatile bool gpu_irq_on;                /* the waiters sleep until the interrupt (else delay(20)) */
 static bool gpu_irq_attached;
 static uint64_t gpu_irq_slice_abs;
@@ -572,11 +566,7 @@ sweet_gpu_init(void)
 		flush_dcache64((addr64_t)va, (unsigned)A6_POOL_SIZE, FALSE);
 	}
 	a6_init_state(&gpu, pool_pa_init);
-#if A6_GPU_ID == 620
 	uint32_t lvl = 3;	/* redfin: sweetgpufreq=1 (275), 2 (400), 3 (500), 4 (625) */
-#else
-	uint32_t lvl = 4;	/* boot-arg sweetgpufreq=1 (180) .. 5 (565); A618 also 6 (650), 7 (800), 8 (825) */
-#endif
 	PE_parse_boot_argn("sweetgpufreq", &lvl, sizeof(lvl));
 	{
 		extern int a6_submit_wfi;
@@ -631,11 +621,7 @@ int sweet_gpu_level_cap(unsigned max_lvl);
 static uint32_t gpu_boot_lvl;           /* 1036: sweetgpufreq's level (the fixed level with kern.sweet_gpu_dcvs 0) */
 static uint32_t gpu_tcap;               /* 1036: the thermal cap last asked for (0 = none) */
 static int gpu_off_level = 1;           /* GPU-10 (zizhan 17ccd80): screen-off min GPU OPP level (1 = 275 MHz LOW_SVS; 0 = display-on policy) */
-#if A6_GPU_ID == 618
-static int dcvs_on;                     /* 1036: kern.sweet_gpu_dcvs (no runtime perf vote on the A618) */
-#else
 static int dcvs_on = 1;                 /* 1036: kern.sweet_gpu_dcvs (KMV-08: default 1, started by dcvs_boot_start) */
-#endif
 static void dcvs_fixed_locked(void);
 static uint32_t
 gpu_fixed_target_locked(void)
@@ -780,7 +766,7 @@ dcvs_thread(void *arg __unused, wait_result_t wr __unused)
 		lck_mtx_lock(&sweet_gpu_lock);
 		if (gpu_slumbering) {
 			if (!sweet_display_off || !gpu_slumber_cfg) {
-				gpu_ensure_awake_locked();
+				sweet_gpu_ensure_awake_locked();
 				counter_on = false;
 				last_abs = 0;
 				idle_ms = 0;
@@ -1003,11 +989,6 @@ sysctl_sweet_gpu_dcvs SYSCTL_HANDLER_ARGS
 	if (value < 0 || value > 7) {
 		return EINVAL;
 	}
-#if A6_GPU_ID == 618
-	if (value & 1) {
-		return ENOTSUP;         /* no runtime perf vote on the A618's legacy GMU */
-	}
-#endif
 	if ((value & 1) && !dcvs_thread_up) {
 		thread_t th;
 		if (kernel_thread_start(dcvs_thread, NULL, &th) != KERN_SUCCESS) {
@@ -1105,11 +1086,7 @@ sysctl_sweet_gpu_mhz SYSCTL_HANDLER_ARGS
 #pragma unused(oidp, arg1, arg2)
 	uint32_t lvl = gpu.perf_level;
 	if (lvl == 0) {
-#if A6_GPU_ID == 620
 		lvl = 3;
-#else
-		lvl = 4;
-#endif
 		PE_parse_boot_argn("sweetgpufreq", &lvl, sizeof(lvl));
 	}
 	int mhz = (int)(a6_level_khz(lvl) / 1000);
@@ -1234,8 +1211,8 @@ sweet_gpu_stats_flush(void)
 	lck_mtx_unlock(&sweet_gpu_lock);
 }
 
-static void
-gpu_ensure_awake_locked(void)
+void
+sweet_gpu_ensure_awake_locked(void)
 {
 	if (!gpu_slumbering) {
 		return;
@@ -1264,7 +1241,7 @@ gpu_ensure_awake_locked(void)
 static void
 gpu_note_submit_locked(void)
 {
-	gpu_ensure_awake_locked();
+	sweet_gpu_ensure_awake_locked();
 	uint32_t done = a6_fence_read(&gpu);
 	if (done == gpu.fence) {
 		progress_fence = done;
@@ -1759,81 +1736,6 @@ sweet_gpu_mdp_own(int on)
 
 /* ---- surfaces ---- */
 
-/*
- * redfin 1258: kern.sweet_surfkeep 0|1 (default 0 = as before; boot-arg sweetsurfkeep=1): surfaces from a recorded key
- * set (<= 9 keys, explicit IOSurfaceBytesPerRow) keep their row, no 0159/0940 rounding (iokit/Kernel/arm/SweetSurface.cpp,
- * sweet_surface_layout). Takes effect for surfaces created after the change.
- */
-extern uint32_t sweet_surfkeep;
-extern uint32_t sweet_surface_keep_row(void);
-static int
-sysctl_sweet_surfkeep SYSCTL_HANDLER_ARGS
-{
-#pragma unused(oidp, arg1, arg2)
-	int value = 0, changed = 0;
-	int error = sysctl_io_number(req, (int)sweet_surface_keep_row(), sizeof(value), &value, &changed);
-	if (error || !changed) {
-		return error;
-	}
-	if (value < 0 || value > 2) {      /* 1096: 2 = CA archive-decode surfaces only (default) */
-		return EINVAL;
-	}
-	sweet_surfkeep = (uint32_t)value;
-	printf("SWEET SURF: surfkeep %d (%s; new surfaces)\n", value, value == 2 ? "1096: archive-decode surfaces keep their row" :
-	    value == 1 ? "1258: recorded key sets keep their row" : "every row 64-aligned");
-	return 0;
-}
-SYSCTL_PROC(_kern, OID_AUTO, sweet_surfkeep, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED,
-    0, 0, sysctl_sweet_surfkeep, "I", "SWEET SURF: explicit rows kept: 0 none, 1 <= 9 keys (1258), 2 CA archive decode only (1096, default)");
-
-/* redfin 1096: kern.sweet_surfpad (iokit/Kernel/arm/SweetSurface.cpp sweet_surface_pad): allocations cover whole 4-row groups */
-extern uint32_t sweet_surfpad, sweet_surfpad_grew;
-extern uint32_t sweet_surface_pad(void);
-static int
-sysctl_sweet_surfpad SYSCTL_HANDLER_ARGS
-{
-#pragma unused(oidp, arg1, arg2)
-	int value = 0, changed = 0;
-	int error = sysctl_io_number(req, (int)sweet_surface_pad(), sizeof(value), &value, &changed);
-	if (error || !changed) {
-		return error;
-	}
-	if (value < 0 || value > 1) {
-		return EINVAL;
-	}
-	sweet_surfpad = (uint32_t)value;
-	printf("SWEET SURF: surfpad %d (1096: allocations padded to 4-row groups; new surfaces)\n", value);
-	return 0;
-}
-SYSCTL_PROC(_kern, OID_AUTO, sweet_surfpad, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED,
-    0, 0, sysctl_sweet_surfpad, "I", "SWEET SURF: pad allocations to whole 4-row groups for GMEM 16x4 blits (1096, default 1)");
-SYSCTL_UINT(_kern, OID_AUTO, sweet_surfpad_grew, CTLFLAG_RD | CTLFLAG_LOCKED, &sweet_surfpad_grew, 0,
-    "SWEET SURF: surfaces whose allocation grew by kern.sweet_surfpad (1096)");
-
-/* redfin 1096: kern.sweet_surfalign_limits: the alignment masks of IOSurfaceRootUserClient selector 13 */
-extern uint32_t sweet_surfalign_limits;
-extern uint32_t sweet_surface_limits_mask(void);
-static int
-sysctl_sweet_surfalign_limits SYSCTL_HANDLER_ARGS
-{
-#pragma unused(oidp, arg1, arg2)
-	int value = 0, changed = 0;
-	(void)sweet_surface_limits_mask();     /* reads the boot-arg once */
-	int error = sysctl_io_number(req, (int)sweet_surfalign_limits, sizeof(value), &value, &changed);
-	if (error || !changed) {
-		return error;
-	}
-	if (value < 0 || value > 65536 || (value > 1 && (value & (value - 1)) != 0)) {
-		return EINVAL;
-	}
-	sweet_surfalign_limits = (uint32_t)value;
-	printf("SWEET SURF: surfalign_limits %d: selector 13 answers row mask %u (1096; processes that start IOSurface now)\n",
-	    value, sweet_surface_limits_mask());
-	return 0;
-}
-SYSCTL_PROC(_kern, OID_AUTO, sweet_surfalign_limits, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED,
-    0, 0, sysctl_sweet_surfalign_limits, "I",
-    "SWEET SURF: IOSurface limits row alignment: 1 = 0159's (64, default), 0 = none, 2^n = that (1096)");
 
 static int present_wait_locked(uint32_t k, const char *why);
 
@@ -2459,382 +2361,6 @@ sweet_gpu_present_layers(const struct sweet_gpu_layer *ly, uint32_t nl, uint32_t
 	return present_submit_unlock(ib, n, t0, t1, 1);
 }
 
-/*
- * 1035: kern.sweet_fb_early_retire MASK (SweetFramebuffer.cpp, the 0944 swap queue + GPU present; default 0 = as
- * before). A swap counts as retired once its present blit is accepted onto the ring (present() queued it), not when
- * the blit's fence lands or the flip latches:
- *   1  swap-complete tick (type-5 notification, as sweetswapdone 1) at acceptance, without needing sweetswapdone;
- *      no tick at the fence; at least sweetpace_min after the last notification
- *   2  re-kick: a queued frame that was put off (flip not latched, IB slot busy) is tried again at each vsync tick
- *      and as soon as the previous blit's fence is seen, instead of 1 ms later
- *   4  SwapWait polls (scalar 1 bit 31, CA's can_update_) answer kIOReturnBusy while that swap still waits in the
- *      queue or is being presented, 0 once its blit is on the ring (100 ms cap); today they answer 0 at once
- */
-int sweet_fb_early_retire;
-static int
-sysctl_sweet_fb_early_retire SYSCTL_HANDLER_ARGS
-{
-#pragma unused(oidp, arg1, arg2)
-	int value = 0, changed = 0;
-	int error = sysctl_io_number(req, sweet_fb_early_retire, sizeof(value), &value, &changed);
-	if (error || !changed) {
-		return error;
-	}
-	if (value < 0 || value > 7) {
-		return EINVAL;
-	}
-	sweet_fb_early_retire = value;
-	printf("SWEET FB: early retire %d (1 tick at ring, 2 rekick, 4 honest SwapWait poll)\n", value);
-	return 0;
-}
-SYSCTL_PROC(_kern, OID_AUTO, sweet_fb_early_retire, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED,
-    0, 0, sysctl_sweet_fb_early_retire, "I", "SWEET FB: early swap retire mask (1 tick, 2 rekick, 4 SwapWait poll)");
-
-/*
- * 1126: sysctls over the swap-ring pokes (SweetFramebuffer.cpp), so SweetControl boot pins can hold them:
- *   kern.sweet_swapdone   MASK, as p swapdone N / boot-arg sweetswapdone (0987: 1 tick at swap done, 2 trace); default 0
- *   kern.sweet_pace       MODE, as p pace N / boot-arg sweetpace (0977/0984: &7 mode 0..3, 16 gate on queue); default 0
- *   kern.sweet_pace_min   US,   as p pace MODE MIN / boot-arg sweetpace_min (0983); default 8000. 0 is refused
- *                         (EINVAL): the poke reads MIN 0 as "keep"; the pace code clamps below 1000 us to 1000
- * A write goes through the poke handler (fbCmd), so the pace timer/owed tick are handled exactly as for the poke.
- * Unsigned decimal like the poke: negative values are refused.
- */
-extern uint32_t sweet_fb_knob_get(int k);
-extern void sweet_fb_knob_set(int k, uint32_t v);
-static int
-sysctl_sweet_fb_knob SYSCTL_HANDLER_ARGS
-{
-#pragma unused(oidp, arg1)
-	int k = arg2;
-	int value = (int)sweet_fb_knob_get(k), changed = 0;
-	int error = sysctl_io_number(req, value, sizeof(value), &value, &changed);
-	if (error || !changed) {
-		return error;
-	}
-	if (value < 0 || (k == 2 && value == 0)) {
-		return EINVAL;
-	}
-	sweet_fb_knob_set(k, (uint32_t)value);
-	return 0;
-}
-SYSCTL_PROC(_kern, OID_AUTO, sweet_swapdone, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED,
-    0, 0, sysctl_sweet_fb_knob, "I", "SWEET FB: swapdone mask (1 tick at swap done, 2 trace) = p swapdone");
-SYSCTL_PROC(_kern, OID_AUTO, sweet_pace, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED,
-    0, 1, sysctl_sweet_fb_knob, "I", "SWEET FB: pace mode = p pace N");
-SYSCTL_PROC(_kern, OID_AUTO, sweet_pace_min, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED,
-    0, 2, sysctl_sweet_fb_knob, "I", "SWEET FB: pace min interval in us (>0) = p pace MODE MIN");
-
-/*
- * 1042: kern.sweet_vsync_lock 0|1 (default 0 = as before): 0995's vsync options as a runtime switch (the cmdline is full):
- * 1 = sweetvsync 7 + sweetfb_refresh 1 (SweetFramebuffer.cpp sweet_vlock): ticks without slop on the panel's measured
- * period (INTF1 frame counter), IOMFBDisplayRefresh published from it. 0 = the values from before.
- */
-extern int sweet_fb_vsync_lock(int on);         /* iokit/Kernel/arm/SweetFramebuffer.cpp */
-static int sweet_vsync_lock = 1;
-int sweet_scan_adapt = 1;
-SYSCTL_INT(_kern, OID_AUTO, sweet_scan_adapt, CTLFLAG_RW | CTLFLAG_LOCKED, &sweet_scan_adapt, 0,
-    "SWEET SCANOUT: 1 (default) double buffer when on time, 3rd buffer after a miss");
-static int
-sysctl_sweet_vsync_lock SYSCTL_HANDLER_ARGS
-{
-#pragma unused(oidp, arg1, arg2)
-	int value = 0, changed = 0;
-	int error = sysctl_io_number(req, sweet_vsync_lock, sizeof(value), &value, &changed);
-	if (error || !changed) {
-		return error;
-	}
-	if (value < 0 || value > 1) {
-		return EINVAL;
-	}
-	error = sweet_fb_vsync_lock(value);
-	if (error == 0) {
-		sweet_vsync_lock = value;
-	}
-	return error;
-}
-SYSCTL_PROC(_kern, OID_AUTO, sweet_vsync_lock, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED,
-    0, 0, sysctl_sweet_vsync_lock, "I", "SWEET FB: vsync ticks + IOMFBDisplayRefresh on the measured panel period (0995 mask 7)");
-
-/*
- * redfin 1049: kern.sweet_vsyncphase US (0 = off, default; boot-arg sweetvsyncphase): vsync ticks US us before CA's
- * display-link grid (Yofuness 0274/0275, sunfish 5000), kern.sweet_vsyncphase_grid 0 auto | Hz (<= 1000) | ns: the grid
- * (iokit/Kernel/arm/SweetFramebuffer.cpp, vsyncPhaseNext). Live from the next tick.
- */
-extern uint32_t sweet_vsyncphase, sweet_vsyncphase_grid;
-static int
-sysctl_sweet_vsyncphase SYSCTL_HANDLER_ARGS
-{
-#pragma unused(arg2)
-	uint32_t *var = (uint32_t *)arg1;
-	int value = 0, changed = 0;
-	int error = sysctl_io_number(req, (int)*var, sizeof(value), &value, &changed);
-	if (error || !changed) {
-		return error;
-	}
-	if (value < 0 || value > 100000000) {
-		return EINVAL;
-	}
-	*var = (uint32_t)value;
-	printf("SWEET FB: %s %d (1049: vsync phase %u us, grid %u: 0 auto, <= 1000 Hz, else ns)\n", oidp->oid_name, value,
-	    sweet_vsyncphase, sweet_vsyncphase_grid);
-	return 0;
-}
-SYSCTL_PROC(_kern, OID_AUTO, sweet_vsyncphase, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED,
-    &sweet_vsyncphase, 0, sysctl_sweet_vsyncphase, "I", "SWEET FB: vsync ticks US before CA's display-link grid (0 off)");
-SYSCTL_PROC(_kern, OID_AUTO, sweet_vsyncphase_grid, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED,
-    &sweet_vsyncphase_grid, 0, sysctl_sweet_vsyncphase, "I", "SWEET FB: 1049 grid: 0 auto, <= 1000 Hz, else ns");
-/* PWR-12: iokit/Kernel/arm/SweetFramebuffer.cpp, the clock of the vsync notification's host time */
-extern uint32_t sweet_vsync_cont;
-SYSCTL_UINT(_kern, OID_AUTO, sweet_vsync_cont, CTLFLAG_RW | CTLFLAG_LOCKED, &sweet_vsync_cont, 0,
-    "PWR-12: 1 (default) vsync notification host time as mach_continuous_time (CA's display clock), 0 mach_absolute_time "
-    "(before PWR-12; stale frames after an AP system sleep); 2 also GetCurrentAbsoluteTime continuous");
-
-/* redfin 1060: read-only frame counter for the FPS overlay (iokit/Kernel/arm/SweetFramebuffer.cpp) */
-extern uint64_t sweet_fb_frames;
-extern uint32_t sweet_fb_hz;
-/*
- * 1099: the cold-boot brightness bug (SweetFramebuffer.cpp, SweetHID.cpp). kern.sweet_bl_trace bit 0 property
- * reads/writes of AppleARMBacklight + AppleCLCD, bit 1 IOMFB calls ("SWEET BLT:", rate-limited); kern.sweet_bl_fix
- * bit 0 IOMFBBrightnessLevel = factor (no DCS), bit 1 boot value 1.0, bit 2 ALS keep-alive until sensd.
- */
-extern uint32_t sweet_bl_trace, sweet_bl_fix;
-SYSCTL_UINT(_kern, OID_AUTO, sweet_bl_trace, CTLFLAG_RW | CTLFLAG_LOCKED, &sweet_bl_trace, 0,
-    "SWEET BLT: 1 backlight/AppleCLCD property reads+writes, 2 IOMFB user-client calls (1099)");
-/* 1101: kern.sweet_bl_fix is a handler: bit 8 (backlight-calibration-parameters) publishes/removes at once */
-extern void sweet_bl_fix_changed(void);
-static int
-sysctl_sweet_bl_fix SYSCTL_HANDLER_ARGS
-{
-#pragma unused(oidp, arg1, arg2)
-	int value = (int)sweet_bl_fix, changed = 0;
-	int error = sysctl_io_number(req, value, sizeof(value), &value, &changed);
-	if (error == 0 && changed) {
-		sweet_bl_fix = (uint32_t)value;
-		sweet_bl_fix_changed();
-	}
-	return error;
-}
-SYSCTL_PROC(_kern, OID_AUTO, sweet_bl_fix, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, 0, 0, sysctl_sweet_bl_fix, "I",
-    "1099: 1 IOMFBBrightnessLevel is a factor (no DCS), 2 boot IOMFBBrightnessLevel 1.0, 4 ALS keep-alive until sensd; "
-    "1100/1101: 8 backlight-calibration-parameters (live; restart backboardd)");
-extern uint32_t sweet_present_honest;      /* 1260 */
-SYSCTL_INT(_kern, OID_AUTO, sweet_present_honest, CTLFLAG_RW | CTLFLAG_LOCKED, &sweet_present_honest, 0,
-    "SWEET FB 1260: 1 = only presents that drew count as shown (5 s stats, kern.sweet_fb_frames); 0 = every present");
-extern uint32_t sweet_present_nolayer;     /* 1261 */
-SYSCTL_INT(_kern, OID_AUTO, sweet_present_nolayer, CTLFLAG_RW | CTLFLAG_LOCKED, &sweet_present_nolayer, 0,
-    "SWEET FB 1261: 1 = a swap's layer naming no surface is off (not a layer), bits above 3 ignored; 0 = raw mask");
-extern uint32_t sweet_present_layers;      /* 1262 */
-SYSCTL_INT(_kern, OID_AUTO, sweet_present_layers, CTLFLAG_RW | CTLFLAG_LOCKED, &sweet_present_layers, 0,
-    "SWEET FB 1262: bit 0 = a swap keeps the layers it does not set and its 2-4 live layers are composited by the GPU (0 = one layer only); 1263: bit 1 (2) premultiplied blend, bit 2 (4) third panel buffer");
-extern uint32_t sweet_mdp_layers;          /* DSP-01/02/05 */
-SYSCTL_UINT(_kern, OID_AUTO, sweet_mdp_layers, CTLFLAG_RW | CTLFLAG_LOCKED, &sweet_mdp_layers, 0,
-    "SWEET FB DSP-01/02/05: bit 0=2L, bit 1=1L, bit 2=trace, bit 3=DMA0-2 1:1 (VIG1 free), bit 4=3L (DMA2), bit 5=VIG0 NV12/scaled");
-/* 1186: display off blanks the panel (DCS 0x28 + 0x51 0), display on restores it (SweetFramebuffer.cpp) */
-extern uint32_t sweet_fb_sleep_blank;
-SYSCTL_UINT(_kern, OID_AUTO, sweet_fb_sleep_blank, CTLFLAG_RW | CTLFLAG_LOCKED, &sweet_fb_sleep_blank, 0,
-    "SWEET FB 1186/1624: bit 0 = DCS 0x28 + backlight 0, bit 1 = MDP autorefresh pause + DCS 0x10/0x11 Sleep In/Out");
-extern uint32_t sweet_wakefix;              /* 1264 (SweetFramebuffer.cpp) */
-SYSCTL_UINT(_kern, OID_AUTO, sweet_wakefix, CTLFLAG_RW | CTLFLAG_LOCKED, &sweet_wakefix, 0,
-    "SWEET FB 1264: bit 0 = p disp on while iOS's own display is off presses the power key (1.5 s later, unless iOS woke); "
-    "bit 1 = klog watch (panel on with iOS off, swaps without frames); 0 = as before");
-SYSCTL_QUAD(_kern, OID_AUTO, sweet_fb_frames, CTLFLAG_RD | CTLFLAG_LOCKED, &sweet_fb_frames,
-    "SWEET FB: frames that reached the panel (panel-buffer shown + direct-scanout latched)");
-SYSCTL_INT(_kern, OID_AUTO, sweet_fb_hz, CTLFLAG_RD | CTLFLAG_LOCKED, &sweet_fb_hz, 0, "SWEET FB: panel refresh, Hz");
-
-/*
- * 1258: kern.sweet_surf_inuse 0..15 (boot-arg sweetsurfinuse sets the start value; default 0 = 0983 exactly): non-zero
- * = every IOSurface publishes its use count at state page +0x18 (what IOSurfaceIsInUse reads): userland's use counts,
- * the display's holds and the GPU jobs that use it (until their fence lands). +2 a 5 s klog line "SWEET SURF INUSE:
- * 5s: ...", +4 no GPU holds, +8 IOSurfaceLock waits for the GPU. SweetSurface.cpp sweet_surface_inuse_set.
- */
-extern int sweet_surface_inuse_mode(void);
-extern int sweet_surface_inuse_set(int mode);
-static int
-sysctl_sweet_surf_inuse SYSCTL_HANDLER_ARGS
-{
-#pragma unused(oidp, arg1, arg2)
-	int value = 0, changed = 0;
-	int error = sysctl_io_number(req, sweet_surface_inuse_mode(), sizeof(value), &value, &changed);
-	if (error || !changed) {
-		return error;
-	}
-	return sweet_surface_inuse_set(value);
-}
-SYSCTL_PROC(_kern, OID_AUTO, sweet_surf_inuse, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED,
-    0, 0, sysctl_sweet_surf_inuse, "I", "SWEET SURF: IOSurface use counts (0 slots only, 1 all + GPU holds, +2 log, +4 no GPU, +8 lock waits)");
-
-/* ---- buffers and submissions for Metal (iokit/Kernel/arm/SweetAccelerator.cpp) ---- */
-
-#define USER_VA_BASE    0x200000000ULL  /* above the surface slots */
-#define USER_VA_END     0x1000000000ULL /* v1 clients; v2 windows above (sweet_gpu_window_alloc) */
-#define USER_VA_ALIGN   0x10000ULL
-
-static uint64_t user_va_next = USER_VA_BASE;
-
-/* Freed ranges, sorted by address and merged: reused first fit, so page tables are reused too. */
-#define USER_VA_FREE_MAX 1024
-static struct { uint64_t va, size; } user_va_free[USER_VA_FREE_MAX];
-static uint32_t user_va_nfree;
-
-static uint64_t
-user_va_alloc(uint64_t size)
-{
-	for (uint32_t i = 0; i < user_va_nfree; i++) {
-		if (user_va_free[i].size >= size) {
-			uint64_t va = user_va_free[i].va;
-			user_va_free[i].va += size;
-			user_va_free[i].size -= size;
-			if (user_va_free[i].size == 0) {
-				memmove(&user_va_free[i], &user_va_free[i + 1], (user_va_nfree - i - 1) * sizeof(user_va_free[0]));
-				user_va_nfree--;
-			}
-			return va;
-		}
-	}
-	if (user_va_next + size > USER_VA_END) {
-		return 0;
-	}
-	uint64_t va = user_va_next;
-	user_va_next += size;
-	return va;
-}
-
-static void
-user_va_release(uint64_t va, uint64_t size)
-{
-	uint32_t i = 0;
-	while (i < user_va_nfree && user_va_free[i].va < va) {
-		i++;
-	}
-	if (i > 0 && user_va_free[i - 1].va + user_va_free[i - 1].size == va) {
-		user_va_free[i - 1].size += size;
-		if (i < user_va_nfree && va + size == user_va_free[i].va) {
-			user_va_free[i - 1].size += user_va_free[i].size;
-			memmove(&user_va_free[i], &user_va_free[i + 1], (user_va_nfree - i - 1) * sizeof(user_va_free[0]));
-			user_va_nfree--;
-		}
-		return;
-	}
-	if (i < user_va_nfree && va + size == user_va_free[i].va) {
-		user_va_free[i].va = va;
-		user_va_free[i].size += size;
-		return;
-	}
-	if (user_va_nfree == USER_VA_FREE_MAX) {
-		return;         /* leaks the range */
-	}
-	memmove(&user_va_free[i + 1], &user_va_free[i], (user_va_nfree - i) * sizeof(user_va_free[0]));
-	user_va_free[i].va = va;
-	user_va_free[i].size = size;
-	user_va_nfree++;
-}
-
-/*
- * Map pages at a free GPU VA (64 KB granules; freed ranges are reused, and
- * with them the page tables, of which the arena has only ~250). The caller
- * cleans the CPU caches through a virtual mapping: physical cache operations
- * panic for RAM outside the physmap (kernel memory below 4 GB, "phystokv_range:
- * illegal PA").
- */
-int
-sweet_gpu_map_user(uint64_t *iova_out, const uint64_t *pages, uint32_t npages, uint32_t page_size)
-{
-	if (!gpu_ready || npages == 0) {
-		return -1;
-	}
-	uint64_t size = ((uint64_t)npages * page_size + USER_VA_ALIGN - 1) & ~(USER_VA_ALIGN - 1);
-	lck_mtx_lock(&sweet_gpu_lock);
-	uint64_t iova = user_va_alloc(size);
-	if (iova == 0) {
-		lck_mtx_unlock(&sweet_gpu_lock);
-		return -1;
-	}
-	int rc = a6_map_pages(&gpu, iova, pages, npages, page_size);
-	if (rc) {
-		a6_unmap(&gpu, iova, size);
-		user_va_release(iova, size);
-	}
-	tlb_after_map_locked(rc);       /* 1039 */
-	lck_mtx_unlock(&sweet_gpu_lock);
-	if (rc) {
-		return -1;
-	}
-	*iova_out = iova;
-	return 0;
-}
-
-/* Undo sweet_gpu_map_user. The caller makes sure no queued GPU work uses it (SweetAccelerator: the client's last fence). */
-void
-sweet_gpu_unmap_user(uint64_t iova, uint64_t len)
-{
-	uint64_t size = (len + USER_VA_ALIGN - 1) & ~(USER_VA_ALIGN - 1);
-	if (iova < USER_VA_BASE || size == 0) {
-		return;
-	}
-	lck_mtx_lock(&sweet_gpu_lock);
-	if (gpu_ready) {
-		a6_unmap(&gpu, iova, size);
-		tlb_after_unmap_locked(iova, size);     /* 1039 */
-	}
-	user_va_release(iova, size);
-	lck_mtx_unlock(&sweet_gpu_lock);
-}
-
-/* Queue an IB (user GPU memory) without waiting: its fence, or 0 if the GPU is not usable. */
-uint32_t
-sweet_gpu_submit_user_async(uint64_t ib_iova, uint32_t dwords)
-{
-	if (!gpu_ready) {
-		return 0;
-	}
-	lck_mtx_lock(&sweet_gpu_lock);
-	gpu_note_submit_locked();
-	uint32_t fence = a6_submit_ib_async(&gpu, ib_iova, dwords, 1000);
-	gpu_owner_locked(fence, proc_selfpid());
-	lck_mtx_unlock(&sweet_gpu_lock);
-	return fence;
-}
-
-/* Wait for a fence of sweet_gpu_submit_user_async: 0, or -1 after timeout_ms (the GPU is then recovered). */
-int
-sweet_gpu_wait_fence(uint32_t fence, uint32_t timeout_ms)
-{
-	for (unsigned i = 0; i < timeout_ms * 50; i++) {
-		if (!gpu_ready) {
-			return -1;
-		}
-		if (a6_fence_done(&gpu, fence)) {
-			return 0;
-		}
-		delay(20);
-	}
-	lck_mtx_lock(&sweet_gpu_lock);
-	int rc = a6_fence_done(&gpu, fence) ? 0 : -1;
-	if (rc) {
-		gpu_recover_locked("user fence");
-	}
-	lck_mtx_unlock(&sweet_gpu_lock);
-	return rc;
-}
-
-/* Run an IB (user GPU memory) and wait for it. 0, or -1 on a hang/fault (cleared, logged). */
-int
-sweet_gpu_submit_user(uint64_t ib_iova, uint32_t dwords, uint32_t timeout_ms, uint32_t *fence_out)
-{
-	if (!gpu_ready) {
-		return -1;
-	}
-	lck_mtx_lock(&sweet_gpu_lock);
-	gpu_note_submit_locked();
-	gpu_owner_locked(gpu.fence + 1, proc_selfpid());
-	int rc = a6_submit_ib(&gpu, ib_iova, dwords, timeout_ms ? timeout_ms : 1000);
-	if (rc) {
-		gpu_recover_locked("user submit");
-	}
-	*fence_out = gpu.fence;
-	lck_mtx_unlock(&sweet_gpu_lock);
-	return rc;
-}
 
 /*
  * ---- v2 buffer memory: RAM that XNU does not manage ----
@@ -2849,7 +2375,6 @@ sweet_gpu_submit_user(uint64_t ib_iova, uint32_t dwords, uint32_t timeout_ms, ui
 #define GPOOL_UNIT      0x4000ULL
 #define GPOOL_FREE_MAX  4096
 static const struct { uint64_t pa, size; } gpool_ranges[] = {
-#if A6_GPU_ID == 620
 	/*
 	 * redfin (0904): the same HLOS RAM (live DT memory 0xc0000000 + 3 GB, XNU from 4 GB), minus
 	 * kregistry_mem 0xc8000000 + 64 KB (no-map in the DT), wland's rmtfs buffer 0xe1001000-0xe1281000
@@ -2858,10 +2383,6 @@ static const struct { uint64_t pa, size; } gpool_ranges[] = {
 	{ 0xc4000000ULL, 0x04000000ULL },       /* 64 MB, up to kregistry */
 	{ 0xc8400000ULL, 0x17c00000ULL },       /* 380 MB */
 	{ 0xe2400000ULL, 0x1dc00000ULL },       /* 476 MB */
-#else
-	{ 0xc4000000ULL, 0x1c000000ULL },       /* 448 MB (the first 64 MB left to ABL's ramdisk) */
-	{ 0xe1400000ULL, 0x1ec00000ULL },       /* 492 MB; 0xe1000000-0xe1400000 is wland's rmtfs buffer (hyp-assigned to the modem) */
-#endif
 };
 /*
  * redfin 1142 (ws-ram-a): with boot-arg xram >= 20 (arm_vm_init.c) the VM takes the pool's RAM below
@@ -3543,11 +3064,11 @@ sysctl_sweet_mtl SYSCTL_HANDLER_ARGS
 		return EINVAL;
 	}
 	printf("SWEET MTL: Metal plug-in %d (%s; 1098; processes that create their device from now)\n", value,
-	    value == 3 ? "HakiosMetal" : value == 2 ? "SweetMetal2" : "SweetMetal");
+	    value == 3 ? "HakiosMetal" : "SweetMetal2");
 	return 0;
 }
 SYSCTL_PROC(_kern, OID_AUTO, sweet_mtl, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED,
-    0, 0, sysctl_sweet_mtl, "I", "SWEET MTL: published Metal plug-in 1 SweetMetal, 2 SweetMetal2, 3 HakiosMetal (1098)");
+    0, 0, sysctl_sweet_mtl, "I", "SWEET MTL: published Metal plug-in 2 SweetMetal2, 3 HakiosMetal");
 
 void
 sweet_gpu_pool_free(uint64_t pa, uint64_t bytes)
@@ -3940,223 +3461,16 @@ bool sweet_scan_geom_active(void);             /* 1325: SweetFramebuffer.cpp: tr
  * The flagged process is one pid (the newest that flagged): only the swapper (backboardd) is ever gated, and a new
  * backboardd is gated in full until its first flagged submission.
  */
-/* 1107: SweetFramebuffer.cpp (touch -> latch stages); kern.sweet_touch_trace 0|1, default 1 */
-void sweet_touch_trace_submit(int pid, uint64_t now);
-extern uint32_t sweet_touch_trace;
-/* 1113: SweetFramebuffer.cpp, per-frame pacing trace (SWEET PACE lines); 0 off (default), 1 5 s lines, 2 + slow frames */
-void sweet_pace_trace_submit(int pid, uint32_t gf, uint64_t t0, uint64_t t1);
-extern uint32_t sweet_pace_trace;
-/*
- * 1114: kern.sweet_pace_trace bits: 1 5 s lines, 2 one line per 3+ vsync frame (16 per 5 s; 1113), 4 tick classes,
- * thread run/wait, touch state into a ring of frames (3+ vsyncs; 8 = every frame) printed by kern.sweet_pace_dump=1
- * (SweetFramebuffer.cpp). Writing a value with 4 looks up SpringBoard's main thread for the scheduler accounting
- * (osfmk/kern/sched_prim.c sweet_pace_sched). Default 0.
- */
-extern uint32_t sweet_pace_sched;
-extern uint32_t sweet_pace_dump(void);
-extern uint64_t sweet_pace_set_sb(task_t task);
-extern task_t sweet_prof_find_task(const char *name, size_t len, int pid, int *pid_out, char *name_out, size_t name_len);
-
-static void
-sweet_pace_sb_refresh(void)
-{
-	int pid = -1;
-	char nm[32] = "";
-	task_t t = sweet_prof_find_task("SpringBoard", 11, -1, &pid, nm, sizeof(nm));
-	uint64_t tid = sweet_pace_set_sb(t);
-	printf("SWEET PACE: SpringBoard pid %d main thread %llu (1114 scheduler accounting)\n", t != TASK_NULL ? pid : -1, tid);
-}
-
-static int
-sysctl_sweet_pace_trace SYSCTL_HANDLER_ARGS
-{
-#pragma unused(oidp, arg1, arg2)
-	int value = (int)sweet_pace_trace, changed = 0;
-	int error = sysctl_io_number(req, value, sizeof(value), &value, &changed);
-	if (error || !changed) {
-		return error;
-	}
-	if (value < 0 || value > 15) {
-		return EINVAL;
-	}
-	if (value & 4) {
-		sweet_pace_sb_refresh();
-	}
-	sweet_pace_sched = (value & 4) ? 1 : 0;
-	sweet_pace_trace = (uint32_t)value;
-	printf("SWEET PACE: trace %d (1113: 1 5 s lines, 2 slow lines; 1114: 4 ring + tick classes + threads + touch, "
-	    "8 ring keeps every frame; kern.sweet_pace_dump=1 prints the ring)\n", value);
-	return 0;
-}
-SYSCTL_PROC(_kern, OID_AUTO, sweet_pace_trace, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, 0, 0, sysctl_sweet_pace_trace, "I",
-    "SWEET PACE: 1 5 s lines, 2 slow lines (1113); 4 frame ring + ticks/threads/touch, 8 every frame (1114); default 0");
-
-static int
-sysctl_sweet_pace_dump SYSCTL_HANDLER_ARGS
-{
-#pragma unused(oidp, arg1, arg2)
-	int value = 0, changed = 0;
-	int error = sysctl_io_number(req, 0, sizeof(value), &value, &changed);
-	if (error || !changed || value <= 0) {
-		return error;
-	}
-	if (sweet_pace_trace & 4) {
-		uint32_t n = sweet_pace_dump();
-		sweet_pace_sb_refresh();        /* SpringBoard may have restarted */
-		printf("SWEET PACE: dump done, %u frames\n", n);
-	}
-	return 0;
-}
-SYSCTL_PROC(_kern, OID_AUTO, sweet_pace_dump, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, 0, 0, sysctl_sweet_pace_dump, "I",
-    "SWEET PACE: write 1 = print the frame ring since the last dump (1114; needs kern.sweet_pace_trace & 4)");
-SYSCTL_UINT(_kern, OID_AUTO, sweet_touch_trace, CTLFLAG_RW | CTLFLAG_LOCKED, &sweet_touch_trace, 0,
-    "SWEET TOUCH: touch -> latch stage statistics (1107, default 1)");
-
-/*
- * 1116: colour management (SweetFramebuffer.cpp sweet_cm_st). kern.sweet_cm_trace (default 0): 1 "SWEET CM:" lines for
- * the IOMFB colour selectors (17/27/50/54/55/57/68/84 ...) and PCC commits, 2 (on write) a DSPP0/1 + CTL0 dump.
- * kern.sweet_cm (default 3): 1 CoreBrightness's SetMatrix (sel 55) on DSPP0/1 PCC at the next frame and GetMatrix /
- * GetGammaTable answer what was set; + 2 (GPU-23) the linear-light matrix turned into its gamma-domain equivalent
- * (PCC runs on gamma-encoded pixels); 0 PCC bypass (identity) at the next frame.
- */
-extern uint32_t sweet_cm_trace, sweet_cm;
-extern void sweet_cm_ctl(uint32_t what);
-extern uint32_t sweet_edr;
-SYSCTL_UINT(_kern, OID_AUTO, sweet_edr, CTLFLAG_RW | CTLFLAG_LOCKED, &sweet_edr, 0,
-    "GPU-23: 1 (default) while CoreAnimation's HDR layer is on a VIG pipe, hold the panel at the SDR level and give that layer the EDR boost as gain; 0 the panel follows CoreBrightness's EDR ramp");
-extern uint32_t sweet_fb_recdiff;
-SYSCTL_UINT(_kern, OID_AUTO, sweet_fb_recdiff, CTLFLAG_RW | CTLFLAG_LOCKED, &sweet_fb_recdiff, 0,
-    "GPU-23: log the next N swaps' changed swap-record words (SWEET FBREC; EDR factor hunt), default 0");
-
-static int
-sysctl_sweet_cm_trace SYSCTL_HANDLER_ARGS
-{
-#pragma unused(oidp, arg1, arg2)
-	int value = (int)sweet_cm_trace, changed = 0;
-	int error = sysctl_io_number(req, value, sizeof(value), &value, &changed);
-	if (error || !changed) {
-		return error;
-	}
-	if (value < 0 || value > 3) {
-		return EINVAL;
-	}
-	sweet_cm_trace = (uint32_t)value;
-	printf("SWEET CM: trace %d (1116: 1 colour selectors + PCC commits, 2 DSPP/CTL0 dump now)\n", value);
-	if (value & 2) {
-		sweet_cm_ctl(2);
-	}
-	return 0;
-}
-SYSCTL_PROC(_kern, OID_AUTO, sweet_cm_trace, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, 0, 0, sysctl_sweet_cm_trace, "I",
-    "SWEET CM: 1 trace the IOMFB colour selectors and PCC commits, 2 dump DSPP0/1 + CTL0 once (1116, default 0)");
-
-static int
-sysctl_sweet_cm SYSCTL_HANDLER_ARGS
-{
-#pragma unused(oidp, arg1, arg2)
-	int value = (int)sweet_cm, changed = 0;
-	int error = sysctl_io_number(req, value, sizeof(value), &value, &changed);
-	if (error || !changed) {
-		return error;
-	}
-	if (value < 0 || value > 3) {
-		return EINVAL;
-	}
-	sweet_cm = (uint32_t)value;
-	sweet_cm_ctl(1);
-	return 0;
-}
-SYSCTL_PROC(_kern, OID_AUTO, sweet_cm, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, 0, 0, sysctl_sweet_cm, "I",
-    "SWEET CM: 1 SetMatrix (sel 55) on DSPP0/1 PCC + GetMatrix/GetGammaTable read-back, +2 gamma-domain matrix (GPU-23); 0 PCC bypass (1116, default 3)");
-
-/*
- * 1111: UBWC display surfaces (iokit/Kernel/arm/SweetSurface.cpp, SweetFramebuffer.cpp, SweetAccelerator.cpp). Inert
- * unless the kernel booted with boot-arg sweetubwc=1|2 (UBWC-sized scanout slots). kern.sweet_ubwc_disp 1: scanout-slot
- * surfaces created from now on are UBWC-ready, and a GPU client asking such a surface's BO metadata gets its UBWC
- * layout and makes it compressed (default 0; sweetubwc=2 boots with 1). kern.sweet_ubwc_sspp / _mdss: the pipes'
- * UBWC_STATIC value (0 auto) and the MDSS UBWC_STATIC (0 auto: written only if it reads 0; 1 never; else that value),
- * read at each switch of the pipes to a compressed surface.
- */
-int sweet_ubwc_disp = 0;
-int sweet_ubwc_sspp = 0;
-int sweet_ubwc_mdss = 0;
-SYSCTL_INT(_kern, OID_AUTO, sweet_ubwc_disp, CTLFLAG_RW | CTLFLAG_LOCKED, &sweet_ubwc_disp, 0,
-    "SWEET SURF: new display surfaces UBWC-ready, compressed once hakios-metal asks (1111, needs boot-arg sweetubwc; default 0)");
-SYSCTL_INT(_kern, OID_AUTO, sweet_ubwc_sspp, CTLFLAG_RW | CTLFLAG_LOCKED, &sweet_ubwc_sspp, 0,
-    "SWEET MDP: VIG UBWC_STATIC value for compressed scanout (1111, 0 = by decoder version)");
-SYSCTL_INT(_kern, OID_AUTO, sweet_ubwc_mdss, CTLFLAG_RW | CTLFLAG_LOCKED, &sweet_ubwc_mdss, 0,
-    "SWEET MDP: MDSS UBWC_STATIC (1111, 0 = auto if zero, 1 = never write, else the value)");
-/*
- * 1120: kern.sweet_ubwc_errclr how SSPP_UBWC_ERROR_STATUS is cleared (0 BIT(31) as upstream, 1 BIT(31) then 0, 2 write
- * back the value read); kern.sweet_ubwc_mdss2 0x1XY writes MDSS UBWC_CTRL_2 = Y, PREDICTION_MODE = X at the next switch
- * to compressed (0 = never written, default).
- */
-int sweet_ubwc_errclr = 0;
-int sweet_ubwc_mdss2 = 0;
-SYSCTL_INT(_kern, OID_AUTO, sweet_ubwc_errclr, CTLFLAG_RW | CTLFLAG_LOCKED, &sweet_ubwc_errclr, 0,
-    "SWEET MDP: UBWC error clear 0 BIT31 (upstream) 1 BIT31 then 0 2 write-1-to-clear (1120)");
-SYSCTL_INT(_kern, OID_AUTO, sweet_ubwc_mdss2, CTLFLAG_RW | CTLFLAG_LOCKED, &sweet_ubwc_mdss2, 0,
-    "SWEET MDP: 0x1XY = MDSS UBWC_CTRL_2 Y, PREDICTION_MODE X at the next UBWC switch (1120, 0 never)");
-
-int sweet_scangate_flag = 1;
-static volatile int scangate_flag_pid = -1;
-SYSCTL_INT(_kern, OID_AUTO, sweet_scangate_flag, CTLFLAG_RW | CTLFLAG_LOCKED, &sweet_scangate_flag, 0,
-    "SWEET SCANOUT: gate only display-writing submits of processes that flag them (1104, default 1)");
-
-/* 1325: present-path GPU ring gate (0 off, 1..3 max display submits in flight when !sweet_scan_geom_active()) */
-static int sweet_present_gate = 1;
-static uint32_t present_disp_fences[4];
-static uint32_t present_disp_idx;
-SYSCTL_INT(_kern, OID_AUTO, sweet_present_gate, CTLFLAG_RW | CTLFLAG_LOCKED, &sweet_present_gate, 0,
-    "SWEET GPU: max backboardd display submits in flight on 2D present path (1325, default 1)");
-
-/* 1326: per-app GPU ring backlog gate: 0 off, 1 depth-1, 2 depth-2, 3 adaptive (1 if backboardd busy, else 2) */
-static int sweet_app_gpu_gate = 3;
-SYSCTL_INT(_kern, OID_AUTO, sweet_app_gpu_gate, CTLFLAG_RW | CTLFLAG_LOCKED, &sweet_app_gpu_gate, 0,
-    "SWEET GPU: non-backboardd app submit gate (1326: 0 off, 1 depth-1, 2 depth-2, 3 adaptive)");
-
-/*
- * 1105: kern.sweet_scangate_mode 0|1|2|3 (= p scanout gate N; boot default 1 = boot-arg sweetscangate): 0 SwapEnd back
- * pressure, 1 the swapper's GPU submits wait on the CPU for the last swap's latch, 2 the CP waits for it, 3 per surface:
- * a display submit that names its surface (flags bits 8..31) waits only while that surface is on screen or queued for a
- * latch; one that does not is gated as 1. kern.sweet_scangate_tribuf 0|1 (= p scanout tribuf; default 0 = boot sweetfbx
- * 0x40): honest SwapWait polls, so CoreAnimation keeps K-1's ring entry until K is latched and draws K+1 into a third
- * surface (its swap ring holds 3). Either may be set before the scanout starts (then it is the start value).
- */
-extern int sweet_scan_gate_get(int what);               /* iokit/Kernel/arm/SweetFramebuffer.cpp */
-extern int sweet_scan_gate_put(int what, int value);
-static int
-sysctl_sweet_scangate SYSCTL_HANDLER_ARGS
-{
-#pragma unused(oidp, arg2)
-	int what = (int)(uintptr_t)arg1;
-	int value = 0, changed = 0;
-	int error = sysctl_io_number(req, sweet_scan_gate_get(what), sizeof(value), &value, &changed);
-	if (error || !changed) {
-		return error;
-	}
-	if (value < 0 || value > (what == 0 ? 4 : (what == 1 ? 2 : 1))) {    /* 1109: gate 4, tribuf 2; 1110: queue 0|1 */
-		return EINVAL;
-	}
-	return sweet_scan_gate_put(what, value);
-}
-SYSCTL_PROC(_kern, OID_AUTO, sweet_scangate_mode, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED,
-    (void *)0, 0, sysctl_sweet_scangate, "I", "SWEET SCANOUT: gate 0 back pressure, 1 CPU, 2 CP, 3 per surface (1105), 4 none (1109)");
-/*
- * 1110: kern.sweet_scangate_queue 0|1 (default 0): a SwapEnd that finds the previous swap still pending (its GPU fence not
- * landed) queues behind it (up to 3, flipped in order at the following latches) instead of replacing it, with any gate.
- * With tribuf 2 the queued swaps answer Busy, so CA's 3-page ring throttles it to one pending frame behind the one on screen.
- */
-SYSCTL_PROC(_kern, OID_AUTO, sweet_scangate_queue, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED,
-    (void *)2, 0, sysctl_sweet_scangate, "I", "SWEET SCANOUT: newer swaps queue behind a pending one (1110; default 1 since 1112, boot-arg sweetframeq=0: 0)");
-SYSCTL_PROC(_kern, OID_AUTO, sweet_scangate_tribuf, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED,
-    (void *)1, 0, sysctl_sweet_scangate, "I", "SWEET SCANOUT: SwapWait polls 1 busy until latched (0996), 2 until off screen (1109; default 2 since 1112)");
 
 /*
  * 0989: the direct scanout's "latched frame" word (scratch + A6_SCAN_WORD_OFF), which gated submits make the CP wait
  * for (p scanout gate 2); and each process's last fence (the swapper's frame is done at its own last submit, not at
  * the latest of anyone's: r39's fence waits included other clients' work queued after it).
  */
+static volatile int scangate_flag_pid = -1;
+static uint32_t present_disp_fences[4];
+static uint32_t present_disp_idx;
+
 void sweet_gpu_scan_word(uint32_t v);
 void
 sweet_gpu_scan_word(uint32_t v)
@@ -4570,401 +3884,4 @@ sysctl_sweet_gpustats SYSCTL_HANDLER_ARGS
 SYSCTL_PROC(_kern, OID_AUTO, sweet_gpustats, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED,
     0, 0, sysctl_sweet_gpustats, "I", "SWEET GPU: publish IOAccelerator PerformanceStatistics every 1 s (1159)");
 
-/*
- * ---- redfin 1160: Adreno performance counters for sweetmon and hakios-metal ----
- * kern.sweet_gpuperf_sel (string, RW, default "" = off: no select register written, nothing programmed, as before):
- *   comma list of GROUP:COUNTABLE (a6xx group, countable number; names stay on the PC side), up to 16 entries.
- *   Each entry gets the group's first free counter slot (CP and SP slot 0 stay reserved: the driver's
- *   CP_PERFCTR_CP_SEL[0] = always count, Mesa's reserved SP 0). Entries past a group's slots, duplicates or unknown
- *   groups refuse the whole write (EINVAL). "", "off" or "0" = off (selects left as they are).
- *   The selects and RBBM_PERFCTR_CNTL are written under sweet_gpu_lock with GX up, at the write, after the boot
- *   power-up and after every GPU recovery (the soft reset loses them). Never from interrupt context.
- * kern.sweet_gpuperf (string, RO): "aon=<CP_ALWAYS_ON_COUNTER> GROUP:COUNTABLE@slot=<64-bit value> ..."
- *   (cumulative, decimal); GPU not up: "aon=0 gpu=off" and every value 0.
- * kern.sweet_gpuperf_regs (string, RO): "GROUP:COUNTABLE@slot=0x<RBBM_PERFCTR_* LO dword offset> ..." (HI = LO + 1),
- *   the offsets CP_REG_TO_MEM takes, so a command stream can snapshot the same counters.
- * Offsets: Mesa a6xx.xml / a6xx_perfcntrs.json (A6XX variants).
- */
-#define GPERF_MAX       16
-struct gperf_group {
-	const char *name;
-	uint16_t sel;           /* *_PERFCTR_*_SEL_0 (dword offset) */
-	uint16_t ctr;           /* RBBM_PERFCTR_<GROUP>_0_LO (dword offset); slot n at ctr + 2n */
-	uint8_t n;              /* slots */
-	uint8_t rsv;            /* slot mask never handed out */
-};
-static const struct gperf_group gperf_groups[] = {
-	{ "CP", 0x08d0, 0x0400, 14, 1 }, { "RBBM", 0x0507, 0x041c, 4, 0 }, { "PC", 0x9e34, 0x0424, 8, 0 },
-	{ "VFD", 0xa610, 0x0434, 8, 0 }, { "HLSQ", 0xbe10, 0x0444, 6, 0 }, { "VPC", 0x9604, 0x0450, 6, 0 },
-	{ "CCU", 0x8e18, 0x045c, 5, 0 }, { "TSE", 0x8610, 0x0466, 4, 0 }, { "RAS", 0x8614, 0x046e, 4, 0 },
-	{ "UCHE", 0x0e1c, 0x0476, 12, 0 }, { "TP", 0xb610, 0x048e, 12, 0 }, { "SP", 0xae10, 0x04a6, 24, 1 },
-	{ "RB", 0x8e10, 0x04d6, 8, 0 }, { "VSC", 0x0cd8, 0x04e6, 2, 0 }, { "LRZ", 0x8618, 0x04ea, 4, 0 },
-	{ "CMP", 0x8e2c, 0x04f2, 4, 0 },
-};
-#define GPERF_NGROUPS   (sizeof(gperf_groups) / sizeof(gperf_groups[0]))
-#define A6_CP_ALWAYS_ON 0x0980
-#define A6_PERFCTR_CNTL 0x0500
-struct gperf_ent {
-	uint8_t grp, slot;
-	uint16_t countable;
-};
-static struct gperf_ent gperf_sel[GPERF_MAX];  /* sweet_gpu_lock */
-static int gperf_n;
-static uint32_t gperf_programs;
-
-static uint64_t
-gperf_rd64(uint32_t lo_off)
-{
-	uint32_t hi = a6_rd(A6_GREG(lo_off + 1)), lo = a6_rd(A6_GREG(lo_off)), hi2 = a6_rd(A6_GREG(lo_off + 1));
-	if (hi2 != hi) {
-		lo = a6_rd(A6_GREG(lo_off));
-	}
-	return (uint64_t)hi2 << 32 | lo;
-}
-
-/* With sweet_gpu_lock: write the selects (nothing when off or the GPU is down). */
-static void
-gpuperf_program_locked(const char *why)
-{
-	if (gperf_n == 0 || !gpu_ready || !a6_gx_up()) {
-		return;
-	}
-	for (int i = 0; i < gperf_n; i++) {
-		const struct gperf_group *g = &gperf_groups[gperf_sel[i].grp];
-		a6_wr(A6_GREG(g->sel + gperf_sel[i].slot), gperf_sel[i].countable);
-	}
-	a6_wr(A6_GREG(A6_PERFCTR_CNTL), 1);
-	gperf_programs++;
-	printf("SWEET GPU 1160: %d perf counter selects programmed (%s, #%u)\n", gperf_n, why, gperf_programs);
-}
-
-/* "GROUP:COUNTABLE@slot" for entry i */
-static int
-gperf_name(char *s, size_t cap, const struct gperf_ent *e)
-{
-	return snprintf(s, cap, "%s:%u@%u", gperf_groups[e->grp].name, e->countable, e->slot);
-}
-
-static int
-gperf_parse(const char *s, struct gperf_ent *out, int *nout)
-{
-	int n = 0;
-	uint32_t used[GPERF_NGROUPS];
-	for (unsigned g = 0; g < GPERF_NGROUPS; g++) {
-		used[g] = gperf_groups[g].rsv;
-	}
-	while (*s == ' ' || *s == ',') {
-		s++;
-	}
-	if (*s == 0 || !strcmp(s, "off") || !strcmp(s, "0")) {
-		*nout = 0;
-		return 0;
-	}
-	while (*s) {
-		char gname[8];
-		size_t gl = 0;
-		while (*s && *s != ':' && *s != ',' && *s != ' ') {
-			if (gl + 1 >= sizeof(gname)) {
-				return EINVAL;
-			}
-			char c = *s++;
-			gname[gl++] = (c >= 'a' && c <= 'z') ? (char)(c - 32) : c;
-		}
-		gname[gl] = 0;
-		if (*s++ != ':') {
-			return EINVAL;
-		}
-		unsigned g;
-		for (g = 0; g < GPERF_NGROUPS && strcmp(gname, gperf_groups[g].name); g++) {
-		}
-		if (g == GPERF_NGROUPS) {
-			printf("SWEET GPU 1160: unknown counter group '%s'\n", gname);
-			return EINVAL;
-		}
-		uint32_t v = 0, digits = 0, base = 10;
-		if (s[0] == '0' && (s[1] == 'x' || s[1] == 'X')) {
-			base = 16;
-			s += 2;
-		}
-		for (;; s++) {
-			uint32_t d;
-			if (*s >= '0' && *s <= '9') {
-				d = (uint32_t)(*s - '0');
-			} else if (base == 16 && *s >= 'a' && *s <= 'f') {
-				d = (uint32_t)(*s - 'a' + 10);
-			} else if (base == 16 && *s >= 'A' && *s <= 'F') {
-				d = (uint32_t)(*s - 'A' + 10);
-			} else {
-				break;
-			}
-			v = v * base + d;
-			if (v > 0x3ff) {
-				return EINVAL;
-			}
-			digits++;
-		}
-		if (!digits || (*s && *s != ',' && *s != ' ')) {
-			return EINVAL;
-		}
-		for (int i = 0; i < n; i++) {
-			if (out[i].grp == g && out[i].countable == v) {
-				printf("SWEET GPU 1160: %s:%u selected twice\n", gname, v);
-				return EINVAL;
-			}
-		}
-		if (n == GPERF_MAX) {
-			printf("SWEET GPU 1160: more than %d counters\n", GPERF_MAX);
-			return EINVAL;
-		}
-		unsigned slot;
-		for (slot = 0; slot < gperf_groups[g].n && (used[g] & (1u << slot)); slot++) {
-		}
-		if (slot == gperf_groups[g].n) {
-			printf("SWEET GPU 1160: no free %s counter for %u (%u slots)\n", gname, v, gperf_groups[g].n);
-			return EINVAL;
-		}
-		used[g] |= 1u << slot;
-		out[n].grp = (uint8_t)g;
-		out[n].slot = (uint8_t)slot;
-		out[n].countable = (uint16_t)v;
-		n++;
-		while (*s == ' ' || *s == ',') {
-			s++;
-		}
-	}
-	*nout = n;
-	return 0;
-}
-
-static int
-sysctl_sweet_gpuperf_sel SYSCTL_HANDLER_ARGS
-{
-#pragma unused(oidp, arg1, arg2)
-	char s[256];
-	int o = 0, changed = 0;
-	s[0] = 0;
-	lck_mtx_lock(&sweet_gpu_lock);
-	for (int i = 0; i < gperf_n && o < (int)sizeof(s) - 16; i++) {
-		o += snprintf(s + o, sizeof(s) - (size_t)o, "%s%s:%u", i ? "," : "", gperf_groups[gperf_sel[i].grp].name,
-		    gperf_sel[i].countable);
-	}
-	lck_mtx_unlock(&sweet_gpu_lock);
-	int e = sysctl_io_string(req, s, sizeof(s), 0, &changed);
-	if (e || !changed) {
-		return e;
-	}
-	if (proc_suser(req->p) != 0) {
-		return EPERM;
-	}
-	struct gperf_ent ne[GPERF_MAX];
-	int nn = 0;
-	e = gperf_parse(s, ne, &nn);
-	if (e) {
-		return e;
-	}
-	lck_mtx_lock(&sweet_gpu_lock);
-	memcpy(gperf_sel, ne, sizeof(ne[0]) * (size_t)nn);
-	gperf_n = nn;
-	gpuperf_program_locked("sysctl");
-	lck_mtx_unlock(&sweet_gpu_lock);
-	if (!nn) {
-		printf("SWEET GPU 1160: perf counters off (selects left as they were)\n");
-	}
-	return 0;
-}
-SYSCTL_PROC(_kern, OID_AUTO, sweet_gpuperf_sel, CTLTYPE_STRING | CTLFLAG_RW | CTLFLAG_LOCKED, NULL, 0,
-    sysctl_sweet_gpuperf_sel, "A", "redfin 1160: Adreno perf counters, GROUP:COUNTABLE,... (max 16; empty = off)");
-
-static int
-sysctl_sweet_gpuperf SYSCTL_HANDLER_ARGS
-{
-#pragma unused(oidp, arg1, arg2)
-	size_t cap = 1024;
-	char *s = kalloc_data(cap, Z_WAITOK | Z_ZERO);
-	if (s == NULL) {
-		return ENOMEM;
-	}
-	uint64_t v[GPERF_MAX], aon = 0;
-	struct gperf_ent ent[GPERF_MAX];
-	lck_mtx_lock(&sweet_gpu_lock);
-	bool on = gpu_ready && a6_gx_up();
-	int n = gperf_n;
-	memcpy(ent, gperf_sel, sizeof(ent[0]) * (size_t)n);
-	if (on) {
-		aon = gperf_rd64(A6_CP_ALWAYS_ON);
-	}
-	for (int i = 0; i < n; i++) {
-		v[i] = on ? gperf_rd64(gperf_groups[ent[i].grp].ctr + 2u * ent[i].slot) : 0;
-	}
-	lck_mtx_unlock(&sweet_gpu_lock);
-	int o = snprintf(s, cap, "aon=%llu%s", aon, on ? "" : " gpu=off");
-	for (int i = 0; i < n && o < (int)cap - 48; i++) {
-		s[o++] = ' ';
-		o += gperf_name(s + o, cap - (size_t)o, &ent[i]);
-		o += snprintf(s + o, cap - (size_t)o, "=%llu", v[i]);
-	}
-	int e = SYSCTL_OUT(req, s, strlen(s) + 1);
-	kfree_data(s, cap);
-	return e;
-}
-SYSCTL_PROC(_kern, OID_AUTO, sweet_gpuperf, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, NULL, 0, sysctl_sweet_gpuperf,
-    "A", "redfin 1160: aon=<CP_ALWAYS_ON_COUNTER> GROUP:COUNTABLE@slot=<value> ... (gpu=off: all 0)");
-
-static int
-sysctl_sweet_gpuperf_regs SYSCTL_HANDLER_ARGS
-{
-#pragma unused(oidp, arg1, arg2)
-	char s[512];
-	int o = 0;
-	s[0] = 0;
-	lck_mtx_lock(&sweet_gpu_lock);
-	for (int i = 0; i < gperf_n && o < (int)sizeof(s) - 32; i++) {
-		if (i) {
-			s[o++] = ' ';
-		}
-		o += gperf_name(s + o, sizeof(s) - (size_t)o, &gperf_sel[i]);
-		o += snprintf(s + o, sizeof(s) - (size_t)o, "=0x%x",
-		    gperf_groups[gperf_sel[i].grp].ctr + 2u * gperf_sel[i].slot);
-	}
-	lck_mtx_unlock(&sweet_gpu_lock);
-	return SYSCTL_OUT(req, s, strlen(s) + 1);
-}
-SYSCTL_PROC(_kern, OID_AUTO, sweet_gpuperf_regs, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, NULL, 0,
-    sysctl_sweet_gpuperf_regs, "A", "redfin 1160: GROUP:COUNTABLE@slot=0x<LO dword offset> ... (HI = LO + 1)");
-
-/*
- * ---- redfin 1161: GPU hang dump ----
- * kern.sweet_gpuhang_dump (default 0: nothing extra, as before). 1: every GPU hang/fault recovery
- * (gpu_recover_locked, sweet_gpu_lock held, thread context) first prints to the klog, tagged "SWEET GPU HANG:",
- * the CP state (RB rptr/wptr, IB1/IB2 base + dwords left, RBBM_STATUS..3, RBBM_INT_0_STATUS, CP_STATUS_1,
- * CP_INTERRUPT_STATUS, CP_HW_FAULT, CP_PROTECT_STATUS, the first 8 SQE stat words), the 64 ring dwords before the
- * read pointer and the first 64 dwords at CP_IB1_BASE when its GPU VA is mapped to pool or managed RAM
- * (read-only page walk; anything else: "not mapped"). At most ~24 lines per recovery.
- */
-static int gpuhang_dump;
-
-static bool
-hang_read(uint64_t pa, void *buf, size_t len)   /* len within one 4K page */
-{
-	if (in_pool(pa, len)) {
-		return a6_read(pa, buf, len) == 0;
-	}
-	if (pmap_valid_address(pa) && pmap_valid_address(pa + len - 1)) {
-		memcpy(buf, (const void *)phystokv(pa), len);
-		return true;
-	}
-	return false;
-}
-
-/* GPU VA -> PA through our page tables, without allocating; 0 = not mapped */
-static uint64_t
-hang_iova_pa(uint64_t va)
-{
-	static const unsigned sh[3] = { 30, 21, 12 };
-	uint64_t t = a6_pool_pa(&gpu, A6_OFF_GT_L1), e = 0;
-	for (int l = 0; l < 3; l++) {
-		if (!hang_read(t + 8ull * ((va >> sh[l]) & 0x1ff), &e, 8) || !(e & 1)) {
-			return 0;
-		}
-		uint64_t m = (1ull << sh[l]) - 1;
-		if (l == 2) {
-			return (e & 3) == 3 ? ((e & 0xfffffff000ull) | (va & m)) : 0;
-		}
-		if ((e & 3) == 1) {             /* block */
-			return (e & 0xfffffff000ull & ~m) | (va & m);
-		}
-		t = e & 0xfffffff000ull;
-	}
-	return 0;
-}
-
-static void
-hang_line(const char *what, uint32_t at, const uint32_t *w, unsigned n)
-{
-	char s[8 * 9 + 1];
-	int o = 0;
-	for (unsigned i = 0; i < n && i < 8; i++) {
-		o += snprintf(s + o, sizeof(s) - (size_t)o, " %08x", w[i]);
-	}
-	printf("SWEET GPU HANG: %s+%03x:%s\n", what, at, s);
-}
-
-static void
-gpuhang_dump_locked(const char *why)
-{
-	if (!gpuhang_dump) {
-		return;
-	}
-	if (!gpu_ready || !a6_gx_up()) {
-		printf("SWEET GPU HANG: %s: GPU not up, no dump\n", why);
-		return;
-	}
-	uint32_t rptr = a6_rd(A6_GREG(0x806)), hwwptr = a6_rd(A6_GREG(0x807));
-	uint64_t ib1 = (uint64_t)a6_rd(A6_GREG(0x929)) << 32 | a6_rd(A6_GREG(0x928));
-	uint64_t ib2 = (uint64_t)a6_rd(A6_GREG(0x92c)) << 32 | a6_rd(A6_GREG(0x92b));
-	uint32_t ib1rem = a6_rd(A6_GREG(0x92a)), ib2rem = a6_rd(A6_GREG(0x92d));
-	printf("SWEET GPU HANG: %s: recovery #%llu fence %u done %u | rb rptr %x wptr %x (sw %x) | ib1 %llx rem %x | "
-	    "ib2 %llx rem %x\n", why, recoveries, gpu.fence, a6_fence_read(&gpu), rptr, hwwptr, gpu.wptr, ib1, ib1rem, ib2,
-	    ib2rem);
-	printf("SWEET GPU HANG: rbbm status %08x %08x %08x %08x int0 %08x | cp status1 %08x int %08x hw_fault %08x "
-	    "protect %08x\n", a6_rd(A6_GREG(0x210)), a6_rd(A6_GREG(0x211)), a6_rd(A6_GREG(0x212)), a6_rd(A6_GREG(0x213)),
-	    a6_rd(A6_GREG(0x201)), a6_rd(A6_GREG(0x825)), a6_rd(A6_GREG(0x823)), a6_rd(A6_GREG(0x821)),
-	    a6_rd(A6_GREG(0x824)));
-	uint32_t w[64];
-	a6_wr(A6_GREG(0x908), 0);       /* CP_SQE_STAT_ADDR (kgsl snapshot); the reset follows */
-	for (int i = 0; i < 8; i++) {
-		w[i] = a6_rd(A6_GREG(0x909));
-	}
-	hang_line("sqe stat", 0, w, 8);
-	/* the 64 ring dwords before the read pointer */
-	uint32_t start = (rptr - 64u) & (A6_RING_DW - 1);
-	for (uint32_t i = 0; i < 64; i++) {
-		(void)a6_read(a6_pool_pa(&gpu, A6_OFF_RING) + 4ull * ((start + i) & (A6_RING_DW - 1)), &w[i], 4);
-	}
-	for (uint32_t i = 0; i < 64; i += 8) {
-		hang_line("ring", (start + i) & (A6_RING_DW - 1), &w[i], 8);
-	}
-	if (ib1 == 0) {
-		printf("SWEET GPU HANG: no IB1\n");
-		return;
-	}
-	unsigned got = 0;
-	while (got < 64) {
-		uint64_t va = ib1 + 4ull * got, pa = hang_iova_pa(va);
-		unsigned n = (unsigned)((0x1000 - (va & 0xfff)) / 4);
-		if (n > 64 - got) {
-			n = 64 - got;
-		}
-		if (pa == 0 || !hang_read(pa, &w[got], 4ull * n)) {
-			printf("SWEET GPU HANG: ib1 %llx not mapped (after %u dwords)\n", va, got);
-			break;
-		}
-		got += n;
-	}
-	for (unsigned i = 0; i + 8 <= got; i += 8) {
-		hang_line("ib1", i, &w[i], 8);
-	}
-	if (got & 7) {
-		hang_line("ib1", got & ~7u, &w[got & ~7u], got & 7);
-	}
-}
-
-static int
-sysctl_sweet_gpuhang_dump SYSCTL_HANDLER_ARGS
-{
-#pragma unused(oidp, arg1, arg2)
-	int value = 0, changed = 0;
-	int error = sysctl_io_number(req, gpuhang_dump, sizeof(value), &value, &changed);
-	if (error || !changed) {
-		return error;
-	}
-	if (value < 0 || value > 1) {
-		return EINVAL;
-	}
-	gpuhang_dump = value;
-	printf("SWEET GPU 1161: hang dump %s\n", value ? "on" : "off");
-	return 0;
-}
-SYSCTL_PROC(_kern, OID_AUTO, sweet_gpuhang_dump, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, 0, 0,
-    sysctl_sweet_gpuhang_dump, "I", "redfin 1161: 1 = klog CP state, ring and IB1 dwords at every GPU recovery");
-#endif /* ARM64_BOARD_CONFIG_SWEET */
+#endif

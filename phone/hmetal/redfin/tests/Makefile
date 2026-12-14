@@ -12,8 +12,8 @@ CXXFLAGS ?= -O1 -g
 override CXXFLAGS += -std=c++17 -Wall -Wextra -Werror -pthread -I$(HERE)/shim -I$(HERE)/.. -I$(HERE) -I$(UP)/include -I$(UP)/tests -I$(abspath ../../../turnip)
 CHIP     ?= a635 a620
 OUT       = out
-CORE      = $(addprefix $(UP)/,src/pm4.cpp src/gpu.cpp src/command.cpp src/compute.cpp src/texture.cpp src/render.cpp \
-	src/link.cpp src/compiler.cpp src/metallib.cpp src/c_api.cpp src/fake_gpu.cpp)
+CORE      = $(addprefix $(UP)/,src/pm4.cpp src/gpu.cpp src/command.cpp src/compute.cpp src/texture.cpp src/texture_codecs.cpp src/render_encode.cpp src/render.cpp \
+	src/link.cpp src/compiler_cache.cpp src/compiler.cpp src/metallib.cpp src/c_api_resources.cpp src/c_api.cpp src/fake_gpu.cpp)
 OURS      = ../native_adreno_transport.cpp fake_native_adreno.cpp
 DEPS      = $(wildcard ../*.hpp ../*.cpp *.hpp *.cpp shim/*/*.h $(UP)/include/hakios-metal/*.hpp $(UP)/src/*.cpp $(UP)/tests/*.cpp $(UP)/tests/*.hpp)
 

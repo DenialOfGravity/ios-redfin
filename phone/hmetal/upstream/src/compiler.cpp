@@ -1,4 +1,5 @@
 #include "hakios-metal/compiler.hpp"
+#include "compiler_internal.hpp"
 
 #include <algorithm>
 #include <cstdio>
@@ -89,17 +90,13 @@ bool argumentBufferLayout(const void*, size_t, uint32_t, std::vector<std::pair<u
 
 #else
 
+using namespace comp;
+
 namespace {
 
-std::mutex gCompilerLock;   // ir3 keeps state in the compiler object; one compilation at a time
-std::mutex gBackgroundCompilerLock;   // (redfin hm-cache) the background threads' compiler's (HM_COMPILE_SPLIT)
 // (redfin hm-cache) where a compile's time goes, this thread's totals (CompileStats): the front end, the known buffer's
 // folding (a specialisation), and the rest (ir3 and the stage's tables)
 thread_local uint64_t tTranslateNs = 0, tFoldNs = 0;
-bool envOn(const char* name, bool fallback) {
-    const char* e = getenv(name);
-    return e == nullptr || e[0] == 0 ? fallback : atoi(e) != 0;
-}
 uint64_t monoNs() { return uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count()); }
 
 // one compiler for the chip, as the kernel names it: Mesa's table resolves 0x06030500 to the Adreno 7c+ Gen 3 row and
@@ -120,17 +117,7 @@ ir3_compiler* makeCompiler() {
     (void)glslInit;
     return ir3_compiler_create(nullptr, &id, fd_dev_info_raw(&id), &options);
 }
-// (redfin hm-cache) HM_COMPILE_SPLIT=1 (default): a thread marked background (the pre-warm, the specialiser's queue,
-// HM_CACHE_VERIFY's checks) compiles on a second ir3 compiler under a lock of its own (CompileTurn), so the render
-// thread never waits behind a background compile that runs at background priority on a little core -- the wait that
-// made AdrenoMetal's window server spend 755 ms of wall time on 88 ms of compiling (UniXNU/AdrenoMetal c135133).
-// One compilation at a time per compiler still: compileStage flips has_preamble on the compiler it holds.
-bool tlsCompilerOn() {
-    static const bool on = [] { const char* e = getenv("HM_COMPILE_TLS"); return e == nullptr || e[0] == 0 || atoi(e) != 0; }();
-    return on;
-}
-// (upstream 29e1664fb, redfin A620/A635-aware) one ir3_compiler per compiling thread: zero lock contention between
-// the render thread and background/parallel specialization threads; destroyed cleanly when the thread exits
+// Per-thread ir3_compiler (GPU-38: HM_COMPILE_TLS always on; retired legacy HM_COMPILE_SPLIT/PRIO mutexes)
 struct ThreadCompiler {
     ir3_compiler* compiler = nullptr;
     uint32_t chipId = 0;
@@ -151,16 +138,9 @@ struct ThreadCompiler {
         }
     }
 };
-thread_local int tCompilerSlot = 0;   // 1 inside a background CompileTurn with HM_COMPILE_TLS=0 + HM_COMPILE_SPLIT=1
 ir3_compiler* theCompiler() {
-    if (tlsCompilerOn()) {
-        thread_local ThreadCompiler mine;
-        return mine.get();
-    }
-    static ir3_compiler* compiler = makeCompiler();
-    if (tCompilerSlot == 0) return compiler;
-    static ir3_compiler* background = makeCompiler();
-    return background;
+    thread_local ThreadCompiler mine;
+    return mine.get();
 }
 // (redfin fix) nir_shader::options points at the compiler options used to build/clone a NIR shader. Because
 // FrontEndMemo caches m->nir across threads while ThreadCompiler frees per-thread ir3_compiler* on thread exit,
@@ -537,6 +517,8 @@ bool fcOutputFoldOn() { return envOn("HM_FC_OUTPUT_FOLD", true); }
 // TP L1 texture-cached isam fetches (bit-exact across all 65536 16-bit patterns including denorms). Note bit 3 (8u)
 // avoids colliding with fePreOn()'s 4u in FrontEndMemo::flags.
 bool lutTexOn() { return envOn("HM_LUT_TEX", true); }
+}  // namespace
+namespace comp {
 uint32_t codegenFlags() { return (scratchFoldOn() ? 1u : 0u) | (fcOutputFoldOn() ? 0u : 2u) | (lutTexOn() ? 0u : 8u); }
 
 // (redfin hm-int4) HM_FE_MEMO=1 (default): the front end's NIR of a stage that is specialised (compileStage with a
@@ -596,6 +578,8 @@ void fePreShrink(nir_shader* nir) {
         if (!progress) break;
     }
 }
+}  // namespace comp
+namespace {
 uint64_t feHash(const void* bitcode, size_t size) {
     uint64_t h = 1469598103934665603ull;
     const uint8_t* p = static_cast<const uint8_t*>(bitcode);
@@ -2277,443 +2261,6 @@ std::unique_ptr<CompiledStage> compileStageOnce(const void* bitcode, size_t size
 // phone, every time the process starts. A stage is filed under a hash of what made it (the bitcode, the constants,
 // IBO_BASE, the known buffer) and of this build (the layout of Stage is written as it lies in memory); what comes
 // back is the CompiledStage as it was, its Kernel's pointers set to its own vectors again.
-namespace {
-struct CacheWriter {
-    std::string out;
-    void raw(const void* p, size_t n) { out.append(static_cast<const char*>(p), n); }
-    void u32(uint32_t v) { raw(&v, 4); }
-    void str(const std::string& v) { u32(uint32_t(v.size())); raw(v.data(), v.size()); }
-};
-struct CacheReader {
-    const uint8_t* p;
-    const uint8_t* end;
-    bool ok = true;
-    bool raw(void* dst, size_t n) {
-        if (!ok || size_t(end - p) < n) return ok = false;
-        memcpy(dst, p, n);
-        p += n;
-        return true;
-    }
-    uint32_t u32() { uint32_t v = 0; raw(&v, 4); return v; }
-    // (upstream d7170b7fa) a count bounded by the bytes left in the file, so a corrupt cache never OOMs
-    uint32_t count(size_t each) {
-        const uint32_t n = u32();
-        if (!ok || each == 0 || size_t(end - p) / each < n) {
-            ok = false;
-            return 0;
-        }
-        return n;
-    }
-    std::string str() {
-        uint32_t n = u32();
-        if (!ok || size_t(end - p) < n) { ok = false; return {}; }
-        std::string v(reinterpret_cast<const char*>(p), n);
-        p += n;
-        return v;
-    }
-};
-constexpr uint32_t kCacheMagic = 0x53434d48;   // "HMCS"
-// What the compiler is, for the cache's key.
-// (redfin hm-cache) HM_CACHE_KEY=format (default): the stage format's version below, BUMPED BY HAND whenever what a
-// compile produces or what Stage/Kernel hold changes (codegen, a lowering, the AIR front end's output, the layout this
-// file writes), plus the Mesa this is linked against (its version and a hash of our Mesa patches and AIR front end:
-// HAKIOS_METAL_MESA_ID, build.sh). A rebuild of the plug-in or a change elsewhere in the core then keeps the cache, so a
-// bundle swap no longer empties it. A forgotten bump is what HM_CACHE_VERIFY=N is for. HM_CACHE_KEY=build: the old
-// key, the hash of this file, the headers and the Mesa archives (HAKIOS_METAL_CACHE_BUILD), empty after any core change.
-#ifndef HAKIOS_METAL_CACHE_FORMAT
-#define HAKIOS_METAL_CACHE_FORMAT 7   // 2: hm-int3; 3: hm-int4; 4: GPU-18 (dense UBO compaction); 5: DSP-14 (KernelTexture::lutBuffer + GammaLUTs TP R16Uint lowering); 6: GPU-21 (FS varyingNames for by-name [[user(...)]]/generated(...) linkage); 7: GPU-26 (native in-place YCbCr format 500 + P010 NIR lowering)
-#endif
-#ifndef HAKIOS_METAL_MESA_ID
-#define HAKIOS_METAL_MESA_ID "unknown-mesa"
-#endif
-#define HM_STR2(x) #x
-#define HM_STR(x) HM_STR2(x)
-const char* const kCacheFormat = "hm-stage-format " HM_STR(HAKIOS_METAL_CACHE_FORMAT) " mesa " HAKIOS_METAL_MESA_ID;
-#ifdef HAKIOS_METAL_CACHE_BUILD
-const char* const kCacheBuild = HAKIOS_METAL_CACHE_BUILD;
-#else
-const char* const kCacheBuild = __DATE__ " " __TIME__;
-#endif
-const char* cacheKeyText() {
-    static const char* key = [] {
-        const char* e = getenv("HM_CACHE_KEY");
-        return e != nullptr && strcmp(e, "build") == 0 ? kCacheBuild : kCacheFormat;
-    }();
-    return key;
-}
-
-// The 128-bit hash the cache names files by
-struct Hash128 {
-    uint64_t h[2] = {0xcbf29ce484222325ull, 0x84222325cbf29ce4ull};
-    void mix(const void* p, size_t n) {
-        for (size_t i = 0; i < n; i++) {
-            const uint8_t b = static_cast<const uint8_t*>(p)[i];
-            h[0] = (h[0] ^ b) * 0x100000001b3ull;
-            h[1] = (h[1] ^ b) * 0x1000193ull + (h[1] >> 29);
-        }
-    }
-    std::string hex() const {
-        char t[40];
-        snprintf(t, sizeof(t), "%016llx%016llx", (unsigned long long)h[0], (unsigned long long)h[1]);
-        return t;
-    }
-};
-
-// The file name of a stage in the cache (no directory), "" when no cache is configured: the writable directory
-// HAKIOS_METAL_CACHE, and the read-only ones HAKIOS_METAL_CACHE_SEED (':' between them) -- stages compiled on an
-// earlier boot and put into the system image, looked in after the writable one and never written.
-std::string stageCacheName(const void* bitcode, size_t size, const FunctionConstants& constants, uint32_t iboBase, const KnownBuffer* known, uint8_t rotation = 0, const YcbcrLowering* ycbcr = nullptr) {
-    const char* dir = getenv("HAKIOS_METAL_CACHE");
-    const char* seed = getenv("HAKIOS_METAL_CACHE_SEED");
-    if ((dir == nullptr || dir[0] == 0) && (seed == nullptr || seed[0] == 0)) return {};
-    Hash128 h;
-    // (redfin hm-cache) and the chip: the host's hm-seed compiles for the phone's (--chip), the tests for two
-    const uint32_t layout[5] = {uint32_t(sizeof(Stage)), uint32_t(sizeof(Kernel)), iboBase, a6xx::chip().chipId, codegenFlags()};
-    const char* key = cacheKeyText();
-    h.mix(key, strlen(key));
-    h.mix(layout, sizeof(layout));
-    h.mix(bitcode, size);
-    for (const FunctionConstant& c : constants) {
-        h.mix(&c.index, sizeof(c.index));
-        h.mix(&c.bits, sizeof(c.bits));
-    }
-    if (known != nullptr) {
-        h.mix(&known->binding, sizeof(known->binding));
-        if (known->fold.empty()) {
-            h.mix(known->bytes.data(), known->bytes.size());
-        } else {
-            static const char kFoldTag[] = "fold";
-            h.mix(kFoldTag, sizeof(kFoldTag));
-            h.mix(known->fold.data(), known->fold.size());
-            for (size_t i = 0; i < known->bytes.size(); i++) {
-                const uint8_t b = i < known->fold.size() && known->fold[i] != 0 ? known->bytes[i] : 0;
-                h.mix(&b, 1);
-            }
-        }
-    }
-    if (rotation != 0) {
-        static const char kRotTag[] = "rot2";
-        h.mix(kRotTag, sizeof(kRotTag));
-        h.mix(&rotation, 1);
-    }
-    if (ycbcr != nullptr && ycbcr->any()) {
-        static const char kYcTag[] = "yc1";
-        h.mix(kYcTag, sizeof(kYcTag));
-        h.mix(ycbcr->slots, sizeof(ycbcr->slots));
-        h.mix(&ycbcr->unnormSamplers, sizeof(ycbcr->unnormSamplers));
-    }
-    return "/" + h.hex() + ".stage";
-}
-
-// the writable cache's path for NAME, "" when there is none
-std::string stageCacheWritable(const std::string& name) {
-    const char* dir = getenv("HAKIOS_METAL_CACHE");
-    if (dir == nullptr || dir[0] == 0 || name.empty()) return {};
-    return std::string(dir) + name;
-}
-
-// (redfin hm-int5) HM_CACHE_WRITE_ASYNC=1 (default): a specialisation's new stage (and its manifest, which hashes the
-// whole bitcode) is written to the disk cache by one writer thread after the compile has returned, so the thread that
-// waited for the stage does not also wait for the disk. A read of the cache in this process first lets the pending
-// writes finish (cacheWritesDrain: nothing to wait for unless one is queued). 0: written before returning (hm-int4).
-namespace {
-// (never destroyed: the writer thread waits on these for the life of the process, and a condition variable destroyed at
-// exit with a thread waiting on it hangs the exit)
-struct CacheWrites {
-    std::mutex lock;
-    std::condition_variable more, done;
-    std::deque<std::function<void()>> q;
-    int busy = 0;
-    std::atomic<int> pending{0};
-};
-CacheWrites& cacheWrites() {
-    static CacheWrites* w = new CacheWrites;
-    return *w;
-}
-void cacheWriterRun() {
-    CacheWrites& w = cacheWrites();
-    std::unique_lock<std::mutex> g(w.lock);
-    for (;;) {
-        w.more.wait(g, [&w] { return !w.q.empty(); });
-        std::function<void()> f = std::move(w.q.front());
-        w.q.pop_front();
-        w.busy++;
-        g.unlock();
-        f();
-        g.lock();
-        w.busy--;
-        w.pending--;
-        w.done.notify_all();
-    }
-}
-}  // namespace
-bool cacheWriteAsyncOn() { return envOn("HM_CACHE_WRITE_ASYNC", true); }
-void cacheWriteLater(std::function<void()> f) {
-    CacheWrites& w = cacheWrites();
-    static std::once_flag once;
-    std::call_once(once, [] { std::thread(cacheWriterRun).detach(); });
-    {
-        std::lock_guard<std::mutex> g(w.lock);
-        w.pending++;
-        w.q.push_back(std::move(f));
-    }
-    w.more.notify_one();
-}
-void cacheWritesDrain() {
-    CacheWrites& w = cacheWrites();
-    if (w.pending.load() == 0) return;
-    std::unique_lock<std::mutex> g(w.lock);
-    w.done.wait(g, [&w] { return w.q.empty() && w.busy == 0; });
-}
-
-bool writeFileAtomically(const std::string& path, const std::string& data) {
-    static std::atomic<uint64_t> seq{0};
-    const std::string tmp = path + ".tmp." + std::to_string(getpid()) + "." + std::to_string(seq.fetch_add(1, std::memory_order_relaxed));
-    FILE* f = fopen(tmp.c_str(), "wb");
-    if (f == nullptr) return false;
-    (void)fchmod(fileno(f), 0644);   // (GPU-36) clear S_IWGRP/S_IWOTH regardless of process umask (e.g. systemd 0002)
-    const bool written = fwrite(data.data(), 1, data.size(), f) == data.size();
-    fclose(f);
-    if (!written || rename(tmp.c_str(), path.c_str()) != 0) {
-        remove(tmp.c_str());
-        return false;
-    }
-    return true;
-}
-
-bool readFile(const std::string& path, std::string* data) {
-    FILE* f = fopen(path.c_str(), "rb");
-    if (f == nullptr) return false;
-    data->clear();
-    char chunk[65536];
-    for (size_t n; (n = fread(chunk, 1, sizeof(chunk), f)) > 0;) data->append(chunk, n);
-    fclose(f);
-    return true;
-}
-
-// the stage as the cache file holds it
-std::string stageCacheBlob(const CompiledStage& s) {
-    CacheWriter w;
-    w.u32(kCacheMagic);
-    w.raw(&s.stage, sizeof(s.stage));
-    w.u32(uint32_t(s.words.size()));
-    w.raw(s.words.data(), s.words.size() * 4);
-    w.u32(uint32_t(s.immediates.size()));
-    w.raw(s.immediates.data(), s.immediates.size() * 4);
-    w.u32(uint32_t(s.resources.size()));
-    for (const Resource& r : s.resources) {
-        w.u32(uint32_t(r.kind));
-        w.u32(r.index);
-        w.u32(r.sizeBytes);
-        const uint8_t flags[8] = {r.read, r.write, r.irWrite, r.textureDim, r.textureArray, r.element, r.nullTexture, r.inlineSampler};
-        w.raw(flags, sizeof(flags));
-        w.str(r.typeName);
-        w.u32(r.argbufSet);
-        w.u32(r.argbufOffset);
-        w.u32(r.readEnd);
-    }
-    w.u32(uint32_t(s.varyingNames.size()));
-    for (const std::string& v : s.varyingNames) w.str(v);
-    w.u32(uint32_t(s.inlineSamplers.size()));
-    for (const auto& is : s.inlineSamplers) {
-        w.u32(is.first);
-        w.raw(&is.second, sizeof(is.second));
-    }
-    w.u32(s.iboBase);
-    w.u32(s.writesMemory ? 1 : 0);
-    w.str(s.name);
-    w.str(s.listing);
-    return w.out;
-}
-
-// What HM_CACHE_VERIFY compares: the code and the tables a draw reads, not the Stage's bytes as they lie in memory
-// (its pointers differ between any two compiles) nor the listing
-std::string stageCacheDigest(const CompiledStage& s) {
-    CacheWriter w;
-    w.u32(uint32_t(s.words.size()));
-    w.raw(s.words.data(), s.words.size() * 4);
-    w.u32(uint32_t(s.immediates.size()));
-    w.raw(s.immediates.data(), s.immediates.size() * 4);
-    for (const Resource& r : s.resources) {
-        w.u32(uint32_t(r.kind));
-        w.u32(r.index);
-        w.u32(r.sizeBytes);
-        w.u32(r.readEnd);
-    }
-    w.u32(uint32_t(s.varyingNames.size()));
-    for (const std::string& v : s.varyingNames) w.str(v);
-    const Kernel& k = s.stage.k;
-    const uint32_t shape[6] = {k.numWords, k.numImmediates, k.pvtmemSize, k.numSsbos, k.numTextureSlots, uint32_t(s.stage.kind)};
-    w.raw(shape, sizeof(shape));
-    return w.out;
-}
-
-// (upstream d7170b7fa) validate a cached stage against the compiler's own limits before trusting its table counts
-bool stageWithinLimits(const CompiledStage& c) {
-    const Stage& s = c.stage;
-    const Kernel& k = s.k;
-    const uint64_t bytes = 4ull * c.words.size();
-    return s.kind <= kStageFragment && s.numInputs <= kMaxStageInputs && s.numOutputs <= kMaxStageOutputs &&
-           s.numColorOutputs <= kMaxColorOutputs && s.numSamplerPrefetch <= kMaxSamplerPrefetch && k.numUboRanges <= kMaxUboRanges &&
-           k.numTextureSlots <= kMaxTextureSlots && k.numBufs <= kMaxBufs && 128ull * k.instrlen <= bytes &&
-           k.constantDataOffset % 4 == 0 && uint64_t(k.constantDataOffset) + k.constantDataSize <= bytes;
-}
-
-std::unique_ptr<CompiledStage> stageCacheParse(const std::string& data) {
-    CacheReader r{reinterpret_cast<const uint8_t*>(data.data()), reinterpret_cast<const uint8_t*>(data.data()) + data.size()};
-    auto s = std::make_unique<CompiledStage>();
-    if (r.u32() != kCacheMagic || !r.raw(&s->stage, sizeof(s->stage))) return nullptr;
-    s->words.resize(r.count(4));
-    r.raw(s->words.data(), s->words.size() * 4);
-    s->immediates.resize(r.count(4));
-    r.raw(s->immediates.data(), s->immediates.size() * 4);
-    s->resources.resize(r.count(4 * 3 + 8 + 4 + 4 * 3));
-    for (Resource& res : s->resources) {
-        res.kind = Resource::Kind(r.u32());
-        res.index = r.u32();
-        res.sizeBytes = r.u32();
-        uint8_t flags[8] = {};
-        r.raw(flags, sizeof(flags));
-        res.read = flags[0], res.write = flags[1], res.irWrite = flags[2], res.textureDim = flags[3];
-        res.textureArray = flags[4], res.element = flags[5], res.nullTexture = flags[6], res.inlineSampler = flags[7];
-        res.typeName = r.str();
-        res.argbufSet = r.u32();
-        res.argbufOffset = r.u32();
-        res.readEnd = r.u32();
-    }
-    s->varyingNames.resize(r.count(4));
-    for (std::string& v : s->varyingNames) v = r.str();
-    s->inlineSamplers.resize(r.count(4 + sizeof(Sampler)));
-    for (auto& is : s->inlineSamplers) {
-        is.first = r.u32();
-        r.raw(&is.second, sizeof(is.second));
-    }
-    s->iboBase = r.u32();
-    s->writesMemory = r.u32() != 0;
-    s->name = r.str();
-    s->listing = r.str();
-    if (!r.ok || r.p != r.end) return nullptr;
-    s->stage.k.words = s->words.data();
-    s->stage.k.numWords = uint32_t(s->words.size());
-    s->stage.k.immediates = s->immediates.empty() ? nullptr : s->immediates.data();
-    s->stage.k.numImmediates = uint32_t(s->immediates.size());
-    s->stage.k.name = s->name.c_str();
-    s->stage.k.source = "";
-    if (!stageWithinLimits(*s)) return nullptr;
-    return s;
-}
-
-std::unique_ptr<CompiledStage> stageCacheLoad(const std::string& path, std::string* blob = nullptr, bool trusted = false) {
-    cacheWritesDrain();   // (redfin hm-int5) HM_CACHE_WRITE_ASYNC: this process's own writes first
-    FILE* f = fopen(path.c_str(), "rb");
-    if (f == nullptr) return nullptr;
-    struct stat st;
-    if (!trusted && (fstat(fileno(f), &st) != 0 || !S_ISREG(st.st_mode) || (st.st_uid != geteuid() && st.st_uid != 0) ||
-                     (st.st_mode & (S_IWGRP | S_IWOTH)) != 0)) {
-        fclose(f);
-        return nullptr;
-    }
-    std::string data;
-    char chunk[65536];
-    for (size_t n; (n = fread(chunk, 1, sizeof(chunk), f)) > 0;) data.append(chunk, n);
-    fclose(f);
-    std::unique_ptr<CompiledStage> s = stageCacheParse(data);
-    if (s != nullptr && blob != nullptr) *blob = std::move(data);
-    return s;
-}
-
-// (redfin hm-cache) HM_STAGE_MEMO=1 (default): the stages this process has compiled or read, kept as their cache
-// bytes (at most HM_STAGE_MEMO_MB, default 48 MB, the oldest let go first), so that a stage asked for again -- a
-// specialisation of a pipeline CoreAnimation made anew after the display slept, the same configuration on another
-// pipeline object -- is neither compiled nor read from the disk again. Kept without a cache directory too.
-std::mutex gMemoLock;
-std::map<std::string, std::shared_ptr<const std::string>> gMemo;
-std::deque<std::string> gMemoOrder;
-size_t gMemoBytes = 0;
-bool memoOn() { return envOn("HM_STAGE_MEMO", true); }   // (read each time: the host tests turn it off and on)
-size_t memoLimit() {
-    static const size_t mb = [] { const char* e = getenv("HM_STAGE_MEMO_MB"); return e != nullptr && e[0] ? size_t(atoi(e)) : size_t(48); }();
-    return mb << 20;
-}
-std::unique_ptr<CompiledStage> memoFind(const std::string& key) {
-    if (!memoOn() || key.empty()) return nullptr;
-    std::shared_ptr<const std::string> blob;
-    {
-        std::lock_guard<std::mutex> g(gMemoLock);
-        auto it = gMemo.find(key);
-        if (it == gMemo.end()) return nullptr;
-        blob = it->second;
-    }
-    return stageCacheParse(*blob);
-}
-void memoKeep(const std::string& key, std::string blob) {
-    if (!memoOn() || key.empty() || blob.size() > memoLimit()) return;
-    std::lock_guard<std::mutex> g(gMemoLock);
-    if (gMemo.count(key) != 0) return;
-    gMemoBytes += blob.size();
-    gMemo.emplace(key, std::make_shared<const std::string>(std::move(blob)));
-    gMemoOrder.push_back(key);
-    while (gMemoBytes > memoLimit() && !gMemoOrder.empty()) {
-        auto it = gMemo.find(gMemoOrder.front());
-        if (it != gMemo.end()) {
-            gMemoBytes -= it->second->size();
-            gMemo.erase(it);
-        }
-        gMemoOrder.pop_front();
-    }
-}
-
-// (redfin hm-trace) the process's cache counts (cacheTotals) and the trace's events for each
-std::atomic<uint64_t> gTotals[12];
-void totalsAdd(int i, uint64_t n) { gTotals[i].fetch_add(n, std::memory_order_relaxed); }
-std::string traceStageName(const std::string& name) { return name.size() > 1 ? name.substr(1, 12) : std::string("(no cache)"); }
-
-// (redfin hm-cache) HM_CACHE_MANIFEST=1 (default): beside each stage compiled into the writable cache, what made it --
-// DIR/src/NAME.src (the constants, IBO_BASE, the known buffer, the bitcode's name) and the bitcode once,
-// DIR/bc/HASH.bc -- so that a host (bench/hm-seed) can compile the same stages again into a cache-seed directory after
-// HAKIOS_METAL_CACHE_FORMAT changes, without the phone drawing every screen again. The bitcode is the phone's own
-// (Apple's QuartzCore functions among it): it stays on the phone and in the PC's project folder, never in git.
-constexpr uint32_t kManifestMagic = 0x52534d48;   // "HMSR"
-bool manifestOn() { return envOn("HM_CACHE_MANIFEST", true); }
-void stageManifestSave(const std::string& name, const void* bitcode, size_t size, const FunctionConstants& constants, uint32_t iboBase,
-                       const KnownBuffer* known) {
-    const char* dir = getenv("HAKIOS_METAL_CACHE");
-    if (!manifestOn() || dir == nullptr || dir[0] == 0 || name.size() < 2) return;
-    Hash128 bh;
-    bh.mix(bitcode, size);
-    const std::string bcName = bh.hex() + ".bc";
-    const std::string d(dir);
-    mkdir((d + "/src").c_str(), 0755);
-    mkdir((d + "/bc").c_str(), 0755);
-    const std::string bcPath = d + "/bc/" + bcName;
-    if (access(bcPath.c_str(), F_OK) != 0) writeFileAtomically(bcPath, std::string(static_cast<const char*>(bitcode), size));
-    CacheWriter w;
-    w.u32(kManifestMagic);
-    w.str(cacheKeyText());
-    w.str(name.substr(1));   // (the stage's file name, for a host's check that it hashes the same)
-    w.str(bcName);
-    w.u32(uint32_t(size));
-    w.u32(iboBase);
-    w.u32(uint32_t(constants.size()));
-    for (const FunctionConstant& c : constants) {
-        w.u32(c.index);
-        w.raw(&c.bits, sizeof(c.bits));
-    }
-    w.u32(known != nullptr ? 1 : 0);
-    if (known != nullptr) {
-        w.u32(known->binding);
-        w.str(std::string(known->bytes.begin(), known->bytes.end()));
-    }
-    writeFileAtomically(d + "/src" + name.substr(0, name.size() - 6) + ".src", w.out);
-}
-}  // namespace
-
-// (redfin hm-cache) for bench/hm-seed: the name a stage is filed under, "" without a cache configured
-std::string stageCacheFileName(const void* bitcode, size_t size, const FunctionConstants& constants, uint32_t iboBase, const KnownBuffer* known, uint8_t rotation, const YcbcrLowering* ycbcr) {
-    cacheWritesDrain();   // (redfin hm-int5) HM_CACHE_WRITE_ASYNC
-    return stageCacheName(bitcode, size, constants, iboBase, known, rotation, ycbcr);
-}
-const char* stageCacheKeyText() { return cacheKeyText(); }
 
 // (redfin hmv4) Whose compile goes first. One compilation at a time (gCompilerLock), and a CoreAnimation uber shader
 // takes up to a second: the window server's render thread, asking for a pipeline it has not compiled before, waited
@@ -2725,63 +2272,12 @@ const char* stageCacheKeyText() { return cacheKeyText(); }
 namespace {
 thread_local bool tBackground = false;
 thread_local CompileStats tStats;
-std::mutex gTurnLock;
-std::condition_variable gTurnFree;
-int gForegroundWaiting = 0;
-bool prioOn() {
-    static const bool on = [] { const char* e = getenv("HM_COMPILE_PRIO"); return e == nullptr || e[0] == 0 || atoi(e) != 0; }();
-    return on;
-}
-bool splitOn() {
-    static const bool on = envOn("HM_COMPILE_SPLIT", true);
-    return on;
-}
 uint64_t nowNs() { return monoNs(); }
 uint64_t threadCpuNs() {
     struct timespec ts;
     if (clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts) != 0) return 0;
     return uint64_t(ts.tv_sec) * 1000000000ull + uint64_t(ts.tv_nsec);
 }
-// the compiler's lock, taken in turn: a background thread waits until no foreground one does
-class CompileTurn {
-public:
-    CompileTurn() {
-        if (tlsCompilerOn()) return;   // (upstream 29e1664fb) each thread owns its own ir3_compiler
-        const uint64_t t0 = nowNs();
-        if (tBackground && splitOn()) {
-            lock_ = std::unique_lock<std::mutex>(gBackgroundCompilerLock);
-            tCompilerSlot = 1;
-            slot_ = true;
-            tStats.waitNs += nowNs() - t0;
-            return;
-        }
-        const bool prio = prioOn();
-        if (prio && tBackground) {
-            std::unique_lock<std::mutex> g(gTurnLock);
-            gTurnFree.wait(g, [] { return gForegroundWaiting == 0; });
-        } else if (prio) {
-            std::lock_guard<std::mutex> g(gTurnLock);
-            gForegroundWaiting++;
-            counted_ = true;
-        }
-        lock_ = std::unique_lock<std::mutex>(gCompilerLock);
-        if (counted_) {
-            {
-                std::lock_guard<std::mutex> g(gTurnLock);
-                gForegroundWaiting--;
-            }
-            gTurnFree.notify_all();
-        }
-        tStats.waitNs += nowNs() - t0;
-    }
-    ~CompileTurn() {
-        if (slot_) tCompilerSlot = 0;
-    }
-private:
-    std::unique_lock<std::mutex> lock_;
-    bool counted_ = false;
-    bool slot_ = false;
-};
 
 // (redfin hm-cache) HM_CACHE_VERIFY=N: one stage in N read from the cache (or the memo) compiled again on a thread of
 // its own, marked background, and compared (stageCacheDigest). A difference is said ("hm-cache: STALE ...": the
@@ -2998,7 +2494,6 @@ int knownReadMask(const void* bitcode, size_t size, const FunctionConstants& con
         return n;
     }
     const int64_t trT0 = hakios::trace::nowNs();   // (redfin hm-trace)
-    CompileTurn turn;
     Translation t;
     FrontEndMemo* m = nullptr;
     if (!translate(bitcode, size, t, why, constants, nullptr, true, &m)) return -1;
@@ -3091,7 +2586,6 @@ int knownControlMask(const void* bitcode, size_t size, const FunctionConstants& 
     }
     if (const int n = knownControlMaskCached(bitcode, size, constants, binding, length, mask); n >= 0) return n;
     const int64_t trT0 = hakios::trace::nowNs();
-    CompileTurn turn;
     Translation t;
     FrontEndMemo* m = nullptr;
     if (!translate(bitcode, size, t, why, constants, nullptr, true, &m)) return -1;
@@ -3401,17 +2895,12 @@ std::unique_ptr<CompiledKernel> kernelCacheLoad(const std::string& path, std::st
 std::unique_ptr<CompiledKernel> kernelMemoFind(const std::string& key) {
     if (!memoOn() || key.empty()) return nullptr;
     std::shared_ptr<const std::string> blob;
-    {
-        std::lock_guard<std::mutex> g(gMemoLock);
-        auto it = gMemo.find(key);
-        if (it == gMemo.end()) return nullptr;
-        blob = it->second;
-    }
+    blob = memoBlobFind(key);
+    if (blob == nullptr) return nullptr;
     return kernelCacheParse(*blob);
 }
 // a compile, no cache, counted as compileStageFresh counts one
 std::unique_ptr<CompiledKernel> compileAirFresh(const void* bitcode, size_t size, std::string* why, const FunctionConstants& constants, bool nonUniform = false, const YcbcrLowering* ycbcr = nullptr) {
-    CompileTurn turn;
     const uint64_t began = nowNs(), cpu0 = threadCpuNs();
     std::unique_ptr<CompiledKernel> k = compileAirOnce(bitcode, size, why, constants, nonUniform, ycbcr);
     tStats.compileNs += nowNs() - began;
@@ -3620,7 +3109,6 @@ namespace {
 // a compile, no cache: the preamble's second try as compileStage has always made it
 std::unique_ptr<CompiledStage> compileStageFresh(const void* bitcode, size_t size, std::string* why, const FunctionConstants& constants,
                                                  uint32_t iboBase, const KnownBuffer* known, uint8_t rotation, const YcbcrLowering* ycbcr) {
-    CompileTurn turn;
     if (theCompiler() == nullptr) {
         refuse(why, noCompilerText());
         return nullptr;
@@ -3944,7 +3432,6 @@ bool argumentBufferLayout(const void* bitcode, size_t size, uint32_t set, std::v
     // under the compilers' lock as well: the front end and theCompiler() are the same ones compileAir uses, and Resident
     // Evil 4 asks for encoders on one thread while it compiles on others -- unlocked, the same function's layout came
     // back with 23 members, then 12, its set numbers garbage, and the encoders built from it wrote nothing
-    std::lock_guard<std::mutex> g(gCompilerLock);
     // the interface alone: a body the front end cannot translate yet does not keep a set's layout from being known
     Translation t;
     t.mem = ralloc_context(nullptr);

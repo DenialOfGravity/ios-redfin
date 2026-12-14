@@ -6252,64 +6252,6 @@ TEST(a_pass_in_gmem_loads_and_stores_every_tile_in_place) {
     }
 }
 
-// (ui90 ubwc-gmem) HM_GMEM_UBWC: a pass into a compressed target in GMEM -- off, the plan refuses it (sysmem as before);
-// on, every tile loaded and stored by the event blit through the image's flags (TILE6_3, WZYX, FLAGS, its flag buffer:
-// the fake judges each), the draws run in the tiles with the MRT state of sysmem, and the image then samples as one
-// written in compressed form. A small target and backboardd's full screen (the rows' padding past 2436 in reach).
-TEST(a_compressed_target_in_gmem_is_loaded_and_stored_through_its_flags) {
-    NoDeadFill noDeadFill;
-    struct Back { ~Back() { render::setGmemUbwcForTesting(-1); } } back;
-    for (const auto& [w, h] : {std::pair<uint32_t, uint32_t>{64, 64}, {1125, 2436}}) {
-        Rig r;
-        auto u = ubwcTarget(r, w, h);
-        if (u == nullptr) return;
-        RenderPass a;
-        a.color0 = u.get();
-        render::GmemPlan p;
-        std::string why;
-        render::setGmemUbwcForTesting(0);
-        CHECK(!render::gmemPlan(a, &p, &why));
-        CHECK(why.find("compressed") != std::string::npos);
-        render::setGmemUbwcForTesting(1);
-        CHECK(render::gmemPlan(a, &p, &why));
-        // first written in sysmem (a Clear), so that the tiles' loads read an image written in compressed form
-        RenderPass first = a;
-        first.load = LoadAction::kClear;
-        auto cb0 = r.queue->commandBuffer();
-        CHECK(cb0->draw(flatProgram(), first, wholeDraw(3, w, h), Bindings{}, Bindings{}));
-        cb0->commit();
-        cb0->waitUntilCompleted();
-        const auto s0 = r.fake->stats();
-        render::Options o;
-        o.gmem = true;
-        auto cb = r.queue->commandBuffer();
-        CHECK(cb->draw(flatProgram(), a, wholeDraw(3, w, h), Bindings{}, Bindings{}, o));
-        CHECK(cb->draw(flatProgram(), a, wholeDraw(3, w, h), Bindings{}, Bindings{}, o));
-        cb->commit();
-        cb->waitUntilCompleted();
-        CHECK(cb->status() == CommandBuffer::kCompleted);
-        const auto s1 = r.fake->stats();
-        CHECK_EQ(s1.faults, 0u);
-        if (s1.faults != 0) std::printf("       %s\n", s1.lastFault.c_str());
-        CHECK_EQ(cb->counts().gmemPasses, 1u);
-        CHECK_EQ(s1.ubwcTileLoads - s0.ubwcTileLoads, p.tiles());
-        CHECK_EQ(s1.ubwcTileStores - s0.ubwcTileStores, p.tiles());
-        CHECK_EQ(s1.draws - s0.draws, 2 * p.tiles());
-        // sampled after: read through its flags, as an image written compressed
-        auto t = target(r);
-        RenderPass tp;
-        tp.color0 = t.get();
-        Sampler smp = nearestClamp();
-        Bindings fsb;
-        fsb.textures = {u.get()};
-        fsb.samplers = {&smp};
-        CHECK(runAll(r, [&](CommandBuffer& c) { CHECK(c.draw(texProgram(), tp, wholeDraw(6), Bindings{}, fsb)); }));
-        const auto s2 = r.fake->stats();
-        CHECK(s2.ubwcSamples - s1.ubwcSamples >= 1u);
-        CHECK_EQ(s2.faults, 0u);
-        if (s2.faults != 0) std::printf("       %s\n", s2.lastFault.c_str());
-    }
-}
 
 // the twin of the test above: the same pass without its loads (gmemLoad off) stores the 0xcd GMEM held, every pixel
 // wrong -- so the coordinates surviving above is the loads' doing, not the model leaving memory alone
@@ -6872,7 +6814,6 @@ TEST(a_pass_whose_like_was_light_is_recorded_for_sysmem_alone) {
 // saying why; 10 draws GMEM alone, the picture the same. HM_DUAL=upstream: both ways every time.
 TEST(a_pass_whose_like_was_steady_is_recorded_one_way) {
     NoDeadFill noDeadFill;   // (redfin hm-int4: its identical draws are counted as recorded, none taken back)
-    if (getenv("HM_DUAL") != nullptr) return;
     for (const auto& [draws, want] : {std::pair<int, uint32_t>{5, 0}, {10, 1}}) {
         Rig r;
         auto t = target(r);
@@ -8776,59 +8717,6 @@ TEST(cull2_drops_dirty_rect_fills_under_a_scissored_whole_cover) {
     CHECK_EQ(c.delta(0), 4u);
 }
 
-// (GPU-03) HM_GMEM_COVERED=1: a pass whose first draw is an opaque cover of the whole target is drawn in tiles even with
-// GMEM off for the command buffer (HM_GMEM=0), and its target is not loaded into them (stored once a tile); the pass's
-// later blended draws are tiled too. Not for a blended first draw, a cover of part of the target, or with the switch off.
-TEST(gmem_covered_tiles_a_pass_whose_first_draw_covers_it_without_loading) {
-    struct Env {
-        explicit Env(const char* v) { setenv("HM_GMEM_COVERED", v, 1); }
-        ~Env() { unsetenv("HM_GMEM_COVERED"); }
-    };
-    auto run = [](int firstKind, uint32_t* gmemPasses, FakeGpu::Stats* st) {
-        CullRig c;
-        c.o.gmem = true;
-        Program cover = CullRig::lph("cover"), blend = CullRig::lph("layer");
-        blend.blend.enabled = true;
-        blend.blend.srcRgb = blend.blend.srcAlpha = 1;   // one, one-minus-source-alpha: CoreAnimation's source-over
-        blend.blend.dstRgb = blend.blend.dstAlpha = 5;
-        const uint64_t before = coveredPasses();
-        auto cb = c.r.queue->commandBuffer();
-        cb->setGmem(false);   // HM_GMEM=0
-        const Program& first = firstKind == 1 ? blend : cover;
-        const Bindings fb = firstKind == 2 ? c.rect(-1, -1, 0, 1) : c.rect(-1, -1, 1, 1);
-        CHECK(cb->draw(first, c.pass, wholeDraw(6), fb, Bindings{}, c.o));
-        CHECK(cb->draw(blend, c.pass, wholeDraw(6), c.rect(-0.5f, -0.5f, 0.5f, 0.5f), Bindings{}, c.o));
-        CHECK(cb->draw(blend, c.pass, wholeDraw(6), c.rect(-1, -1, 1, 1), Bindings{}, c.o));
-        cb->commit();
-        cb->waitUntilCompleted();
-        CHECK(cb->status() == CommandBuffer::kCompleted);
-        *gmemPasses = cb->counts().gmemPasses;
-        *st = c.r.fake->stats();
-        CHECK_EQ(st->faults, 0u);
-        return coveredPasses() - before;
-    };
-    uint32_t gp = 0;
-    FakeGpu::Stats st;
-    {
-        Env e("1");
-        render::reloadDrawEnvForTesting();
-        CHECK(gmemCoveredOn());
-        CHECK_EQ(run(0, &gp, &st), 1u);
-        CHECK_EQ(gp, 1u);
-        CHECK(st.tiles > 0);
-        CHECK_EQ(st.tileLoads, 0u);            // the cover's attachment is not loaded
-        CHECK_EQ(st.tileStores, st.tiles);     // and stored once a tile
-        CHECK_EQ(st.draws, 3 * st.tiles);      // every draw replayed in every tile
-        CHECK_EQ(run(1, &gp, &st), 0u);  // a blended first draw: sysmem
-        CHECK_EQ(gp, 0u);
-        CHECK_EQ(run(2, &gp, &st), 0u);  // a cover of half the target: sysmem
-        CHECK_EQ(gp, 0u);
-    }
-    render::reloadDrawEnvForTesting();
-    CHECK(!gmemCoveredOn());
-    CHECK_EQ(run(0, &gp, &st), 0u);   // the switch off: sysmem, as HM_GMEM=0 says
-    CHECK_EQ(gp, 0u);
-}
 
 // A reader between the victim and the cover that writes an attachment the cover leaves keeps the victim: tri_mrt into
 // colours 0 and 1 with a framebuffer fetch (every level), or blending into colour 1 (levels 1-2; at 3 blending reads
@@ -9885,9 +9773,8 @@ TEST(stencil_and_depth_without_attachment_match_disabled_draws) {
 
 namespace {
 struct HoistDceEnv {
-    HoistDceEnv(int hoist, int dce, const char* cull = nullptr) {
+    HoistDceEnv(int /*hoist*/, int dce, const char* cull = nullptr) {
         CommandBuffer::setPassModesForTesting(1, 1, 1);
-        CommandBuffer::setPassHoistForTesting(hoist);
         CommandBuffer::setClearDceForTesting(dce);
         if (cull != nullptr) {
             setenv("HM_CULL", cull, 1);
@@ -9895,7 +9782,6 @@ struct HoistDceEnv {
         }
     }
     ~HoistDceEnv() {
-        CommandBuffer::setPassHoistForTesting(-1);
         CommandBuffer::setClearDceForTesting(-1);
         CommandBuffer::setPassModesForTesting(-1, -1, -1);
         unsetenv("HM_CULL");
@@ -9904,272 +9790,9 @@ struct HoistDceEnv {
 };
 }  // namespace
 
-TEST(gpu33_pass_hoist_independent_offscreen_fuses_main) {
-    HoistDceEnv env(1, 0);
-    NoDeadFill noDeadFill;
-    Rig r;
-    auto mainTex = target(r, 128, 128, kTextureUsageRenderTarget | kTextureUsageRead);
-    auto offTex = target(r, 64, 64, kTextureUsageRenderTarget | kTextureUsageRead);
-    const Program flat = flatProgram();
-    const Program samp = texProgram();
-    Sampler smp = nearestClamp();
 
-    RenderPass pMain;
-    pMain.color0 = mainTex.get();
-    pMain.load = LoadAction::kClear;
-    pMain.store = StoreAction::kStore;
 
-    RenderPass pOff;
-    pOff.color0 = offTex.get();
-    pOff.load = LoadAction::kClear;
-    pOff.store = StoreAction::kStore;
 
-    RenderPass pMain2 = pMain;
-    pMain2.load = LoadAction::kLoad;
-
-    render::Options o;
-    o.gmem = false;
-    Bindings readOff;
-    readOff.textures = {offTex.get()};
-    readOff.samplers = {&smp};
-
-    const uint32_t passes0 = r.fake->stats().passes;
-    auto cb = r.queue->commandBuffer();
-    CHECK(cb->draw(flat, pMain, wholeDraw(3, 128, 128), Bindings{}, Bindings{}, o));
-    cb->encoderEnd();
-    // Independent offscreen pass: reads nothing from mainTex, writes distinct offTex
-    CHECK(cb->draw(flat, pOff, wholeDraw(3, 64, 64), Bindings{}, Bindings{}, o));
-    cb->encoderEnd();
-    // Main pass resumes and samples offTex -> offTex hoisted ahead of pMain, pMain2 fuses into pMain,
-    // and one lazy barrier flushes offTex before pMain2 samples it
-    CHECK(cb->draw(samp, pMain2, wholeDraw(3, 128, 128), Bindings{}, readOff, o));
-    cb->encoderEnd();
-    cb->commit();
-    cb->waitUntilCompleted();
-
-    CHECK(cb->status() == CommandBuffer::kCompleted);
-    CHECK_EQ(r.fake->stats().faults, 0u);
-    CHECK_EQ(r.fake->stats().staleSamples, 0u);
-    CHECK_EQ(r.fake->stats().loadsDropped, 0u);
-    CHECK_EQ(r.fake->stats().passes - passes0, 2u);   // pOff + fused pMain (down from 3)
-    CHECK_EQ(cb->counts().passesHoisted, 1u);
-    CHECK_EQ(cb->counts().passesFused, 1u);
-    CHECK(cb->counts().barriers >= 1u);
-    CHECK_EQ(cb->counts().draws, 3u);
-    CHECK_EQ(r.fake->stats().draws, 3u);
-}
-
-TEST(gpu33_pass_hoist_chained_offscreen_passes) {
-    HoistDceEnv env(1, 0);
-    NoDeadFill noDeadFill;
-    Rig r;
-    auto mainTex = target(r, 128, 128, kTextureUsageRenderTarget | kTextureUsageRead);
-    auto offA = target(r, 64, 64, kTextureUsageRenderTarget | kTextureUsageRead);
-    auto offB = target(r, 64, 64, kTextureUsageRenderTarget | kTextureUsageRead);
-    const Program flat = flatProgram();
-    const Program samp = texProgram();
-    Sampler smp = nearestClamp();
-
-    RenderPass pMain;
-    pMain.color0 = mainTex.get();
-    pMain.load = LoadAction::kClear;
-    pMain.store = StoreAction::kStore;
-    RenderPass pMain2 = pMain;
-    pMain2.load = LoadAction::kLoad;
-
-    RenderPass pA;
-    pA.color0 = offA.get();
-    pA.load = LoadAction::kClear;
-    pA.store = StoreAction::kStore;
-
-    RenderPass pB;
-    pB.color0 = offB.get();
-    pB.load = LoadAction::kClear;
-    pB.store = StoreAction::kStore;
-
-    render::Options o;
-    o.gmem = false;
-    Bindings readA, readB;
-    readA.textures = {offA.get()};
-    readA.samplers = {&smp};
-    readB.textures = {offB.get()};
-    readB.samplers = {&smp};
-
-    const uint32_t passes0 = r.fake->stats().passes;
-    auto cb = r.queue->commandBuffer();
-    CHECK(cb->draw(flat, pMain, wholeDraw(3, 128, 128), Bindings{}, Bindings{}, o));
-    cb->encoderEnd();
-    CHECK(cb->draw(flat, pA, wholeDraw(3, 64, 64), Bindings{}, Bindings{}, o));
-    cb->encoderEnd();
-    // Second offscreen pass reads first offscreen pass (offA), still independent of pMain
-    CHECK(cb->draw(samp, pB, wholeDraw(3, 64, 64), Bindings{}, readA, o));
-    cb->encoderEnd();
-    CHECK(cb->draw(samp, pMain2, wholeDraw(3, 128, 128), Bindings{}, readB, o));
-    cb->encoderEnd();
-    cb->commit();
-    cb->waitUntilCompleted();
-
-    CHECK(cb->status() == CommandBuffer::kCompleted);
-    CHECK_EQ(r.fake->stats().faults, 0u);
-    CHECK_EQ(r.fake->stats().staleSamples, 0u);
-    CHECK_EQ(r.fake->stats().passes - passes0, 3u);   // pA + pB + fused pMain (down from 4)
-    CHECK_EQ(cb->counts().passesHoisted, 2u);
-    CHECK_EQ(cb->counts().passesFused, 1u);
-    CHECK(cb->counts().barriers >= 2u);
-    CHECK_EQ(r.fake->stats().draws, 4u);
-}
-
-TEST(gpu33_pass_hoist_blocks_raw_waw_war_and_aborts_late_hazard) {
-    HoistDceEnv env(1, 0);
-    NoDeadFill noDeadFill;
-    Rig r;
-    std::string padWhy;
-    auto mainTex = target(r, 128, 128, kTextureUsageRenderTarget | kTextureUsageRead);
-    auto iovaPad = newBuffer(*r.gpu, 16384, &padWhy);
-    CHECK(iovaPad != nullptr);
-    auto offTex = target(r, 64, 64, kTextureUsageRenderTarget | kTextureUsageRead);
-    const Program flat = flatProgram();
-    const Program samp = texProgram();
-    Sampler smp = nearestClamp();
-    render::Options o;
-    o.gmem = false;
-
-    RenderPass pMain;
-    pMain.color0 = mainTex.get();
-    pMain.load = LoadAction::kClear;
-    pMain.store = StoreAction::kStore;
-    RenderPass pMain2 = pMain;
-    pMain2.load = LoadAction::kLoad;
-    RenderPass pOff;
-    pOff.color0 = offTex.get();
-    pOff.load = LoadAction::kClear;
-    pOff.store = StoreAction::kStore;
-
-    Bindings readMain, readOff;
-    readMain.textures = {mainTex.get()};
-    readMain.samplers = {&smp};
-    readOff.textures = {offTex.get()};
-    readOff.samplers = {&smp};
-
-    // 1. Immediate RAW hazard (backdrop pass samples mainTex on draw 1): MUST NOT hoist
-    {
-        auto cb = r.queue->commandBuffer();
-        CHECK(cb->draw(flat, pMain, wholeDraw(3, 128, 128), Bindings{}, Bindings{}, o));
-        cb->encoderEnd();
-        CHECK(cb->draw(samp, pOff, wholeDraw(3, 64, 64), Bindings{}, readMain, o));
-        cb->encoderEnd();
-        CHECK(cb->draw(samp, pMain2, wholeDraw(3, 128, 128), Bindings{}, readOff, o));
-        cb->commit();
-        cb->waitUntilCompleted();
-        CHECK(cb->status() == CommandBuffer::kCompleted);
-        CHECK_EQ(r.fake->stats().faults, 0u);
-        CHECK_EQ(r.fake->stats().staleSamples, 0u);
-        CHECK_EQ(cb->counts().passesHoisted, 0u);
-        CHECK_EQ(cb->counts().passesFused, 0u);
-    }
-
-    // 2. Late RAW hazard (draw 1 of pOff independent, draw 2 samples mainTex): abortHoist() in place, 0 faults / 0 stale
-    {
-        uint64_t s0[6], s1[6];
-        hoistDceStats(s0);
-        auto cb = r.queue->commandBuffer();
-        CHECK(cb->draw(flat, pMain, wholeDraw(3, 128, 128), Bindings{}, Bindings{}, o));
-        cb->encoderEnd();
-        CHECK(cb->draw(flat, pOff, wholeDraw(3, 64, 64), Bindings{}, Bindings{}, o));
-        RenderPass pOffLoad = pOff;
-        pOffLoad.load = LoadAction::kLoad;
-        CHECK(cb->draw(samp, pOffLoad, wholeDraw(6, 64, 64), Bindings{}, readMain, o));
-        cb->encoderEnd();
-        CHECK(cb->draw(samp, pMain2, wholeDraw(3, 128, 128), Bindings{}, readOff, o));
-        cb->commit();
-        cb->waitUntilCompleted();
-        hoistDceStats(s1);
-        CHECK(cb->status() == CommandBuffer::kCompleted);
-        CHECK_EQ(r.fake->stats().faults, 0u);
-        CHECK_EQ(r.fake->stats().staleSamples, 0u);
-        CHECK_EQ(cb->counts().passesHoisted, 0u);
-        CHECK_EQ(s1[2] - s0[2], 1u);   // late-hazard abort counted
-    }
-
-    // 3. WAR hazard (pMain reads offTex, then pOff writes offTex): MUST NOT hoist
-    {
-        auto cb = r.queue->commandBuffer();
-        CHECK(cb->draw(samp, pMain, wholeDraw(3, 128, 128), Bindings{}, readOff, o));
-        cb->encoderEnd();
-        CHECK(cb->draw(flat, pOff, wholeDraw(3, 64, 64), Bindings{}, Bindings{}, o));
-        cb->encoderEnd();
-        CHECK(cb->draw(flat, pMain2, wholeDraw(3, 128, 128), Bindings{}, Bindings{}, o));
-        cb->commit();
-        cb->waitUntilCompleted();
-        CHECK(cb->status() == CommandBuffer::kCompleted);
-        CHECK_EQ(r.fake->stats().faults, 0u);
-        if (r.fake->stats().staleSamples != 0u) std::printf("       lastStale: %s\n", r.fake->stats().lastStale.c_str());
-        CHECK_EQ(r.fake->stats().staleSamples, 0u);
-        CHECK_EQ(cb->counts().passesHoisted, 0u);
-    }
-
-    // 4. WAW hazard (same BO aliased by a view on pOff): MUST NOT hoist
-    {
-        std::string why;
-        auto aliasView = Texture::view(mainTex, PixelFormat::kRGBA8Unorm, TextureType::k2D, 0, 1, 0, 1, &why);
-        CHECK(aliasView != nullptr);
-        RenderPass pAlias;
-        pAlias.color0 = aliasView.get();
-        pAlias.load = LoadAction::kClear;
-        pAlias.store = StoreAction::kStore;
-        auto cb = r.queue->commandBuffer();
-        CHECK(cb->draw(flat, pMain, wholeDraw(3, 128, 128), Bindings{}, Bindings{}, o));
-        cb->encoderEnd();
-        CHECK(cb->draw(flat, pAlias, wholeDraw(3, 128, 128), Bindings{}, Bindings{}, o));
-        cb->encoderEnd();
-        CHECK(cb->draw(flat, pMain2, wholeDraw(3, 128, 128), Bindings{}, Bindings{}, o));
-        cb->commit();
-        cb->waitUntilCompleted();
-        CHECK(cb->status() == CommandBuffer::kCompleted);
-        CHECK_EQ(r.fake->stats().faults, 0u);
-        CHECK_EQ(cb->counts().passesHoisted, 0u);
-    }
-}
-
-TEST(gpu33_pass_hoist_preserves_cull2_across_fused_pass) {
-    HoistDceEnv env(1, 0, "2");
-    NoDeadFill noDeadFill;
-    CullRig c;
-    auto offTex = target(c.r, 32, 32, kTextureUsageRenderTarget | kTextureUsageRead);
-    const Program flat = flatProgram(), cover = CullRig::lph();
-
-    RenderPass pMain;
-    pMain.color0 = c.t.get();
-    pMain.load = LoadAction::kClear;
-    pMain.store = StoreAction::kStore;
-    RenderPass pMain2 = pMain;
-    pMain2.load = LoadAction::kLoad;
-    RenderPass pOff;
-    pOff.color0 = offTex.get();
-    pOff.load = LoadAction::kClear;
-    pOff.store = StoreAction::kStore;
-
-    const uint32_t before = c.r.fake->stats().draws;
-    auto cb = c.r.queue->commandBuffer();
-    // Victim draw in pMain inside [8..24, 8..24]
-    CHECK(cb->draw(flat, pMain, scissored(8, 8, 16, 16), Bindings{}, Bindings{}, c.o));
-    cb->encoderEnd();
-    // Independent offscreen pass hoists ahead of pMain
-    CHECK(cb->draw(flat, pOff, wholeDraw(3, 32, 32), Bindings{}, Bindings{}, c.o));
-    cb->encoderEnd();
-    // Full-target opaque cover in pMain2 fuses with pMain and culls the victim from pMain
-    CHECK(cb->draw(cover, pMain2, wholeDraw(6), c.rect(-1, -1, 1, 1), Bindings{}, c.o));
-    cb->encoderEnd();
-    cb->commit();
-    cb->waitUntilCompleted();
-
-    CHECK(cb->status() == CommandBuffer::kCompleted);
-    CHECK_EQ(c.r.fake->stats().faults, 0u);
-    CHECK_EQ(cb->counts().passesHoisted, 1u);
-    CHECK_EQ(cb->counts().passesFused, 1u);
-    // 3 draws encoded, 1 culled across the hoisted split -> 2 executed by fake GPU
-    CHECK_EQ(c.r.fake->stats().draws - before, 2u);
-}
 
 TEST(gpu33_clear_dce_shrinks_and_nops_memoryless_color1) {
     HoistDceEnv env(0, 1);

@@ -80,14 +80,14 @@ if [ -n "${MESA:-}" ]; then
 	# our Mesa patches and AIR front end (mesa/), not of the built archives, which differ between two builds of the same
 	# source; the old key (CB: this file, the headers and the archives, as upstream's Makefile makes it) is
 	# HM_CACHE_KEY=build at run time
-	CB=$(cat "$UP/src/compiler.cpp" "$UP"/include/hakios-metal/*.hpp $LIBS 2>/dev/null | sha256sum | cut -c1-24)
+	CB=$(cat "$UP"/src/compiler*.cpp "$UP"/src/compiler_internal.hpp "$UP"/include/hakios-metal/*.hpp $LIBS 2>/dev/null | sha256sum | cut -c1-24)
 	MV=$(cat "$S/VERSION" 2>/dev/null || echo "${MESA_VERSION:-unknown}")
 	MP=$(cd mesa && cat *.patch air/*.c air/*.h air/meson.build 2>/dev/null | sha256sum | cut -c1-12)
 	MID="$MV+$MP"
 	echo "$MID" > "$OUT/MESA_ID.txt"
 	CXXFLAGS="$CXXFLAGS -DHAKIOS_METAL_MESA -DHAKIOS_METAL_CACHE_BUILD=\"$CB\" -DHAKIOS_METAL_MESA_ID=\"$MID\" $DEFS $INC"
 fi
-CORE="pm4 gpu command compute texture render link compiler metallib c_api fake_gpu"
+CORE="pm4 gpu command compute texture texture_codecs render_encode render link compiler_cache compiler metallib c_api_resources c_api fake_gpu"
 rm -f "$OUT"/obj/*.o
 for f in $CORE; do "$CC" $CXXFLAGS -c "$UP/src/$f.cpp" -o "$OUT/obj/$f.o"; done
 "$CC" $CXXFLAGS -c redfin/native_adreno_transport.cpp -o "$OUT/obj/native_adreno_transport.o"

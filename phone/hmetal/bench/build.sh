@@ -31,17 +31,19 @@ python3 mkmetallib.py "$O/hmbench.metallib" tri_attr_vs:vertex:"$O/obj/tri_attr_
 strip -x "$O/hmbench" 2>/dev/null || true
 codesign -f -s - "$O/hmbench" 2>/dev/null || true
 
-# 3. the hakios plug-in (manual reference counting, as upstream builds it)
-CA=$O/obj/HakiosMetalCA.orig.m
-if [ -n "${HMB_CA_SRC:-}" ]; then cp "$HMB_CA_SRC" "$CA"; else
-	curl -fsSL -o "$CA" "https://raw.githubusercontent.com/oosexgang/hakios-xnu-kernel/$HAKIOS_COMMIT/userland/src/HakiosMetalCA.m"; fi
-echo "$CA_SHA  $CA" | (sha256sum -c 2>/dev/null || shasum -a 256 -c)
-python3 plugin.py "$CA" "$O/obj/HakiosMetalCA.m"
+# 3. the hakios plug-in (manual reference counting; modular compiler-checked .m/.h sources under plugin/, -Wall -Werror)
 B=$O/HakiosMetal.bundle
 rm -rf "$B" && mkdir -p "$B"
 U=""; for s in open first_problem status formats variant_hook; do U="$U -Wl,-U,_native_bridge_metal_$s"; done
-"$CC" -x objective-c -fno-objc-arc -O2 -g -w -bundle -I$UP/include -o "$B/HakiosMetal" "$O/obj/HakiosMetalCA.m" \
-	-x none ../out/libhakios-metal.a ${HMB_LIBS:-} -lc++ -lobjc $U -framework Foundation -framework IOKit -framework IOSurface \
+PLUGIN_OBJS=""
+for f in plugin/HMPluginTelemetry.m plugin/HMPluginSpec.m plugin/HMPluginDevice.m plugin/HMPluginResources.m plugin/HMPluginCommandBuffer.m plugin/HMPluginEncoders.m; do
+	o="$O/obj/$(basename "$f" .m).o"
+	"$CC" -x objective-c -fno-objc-arc -O2 -g -Wall -Werror -Wno-deprecated-declarations -I$UP/include -Iplugin -c "$f" -o "$o" 2>&1 | grep -v "was built for newer 'iOS' version" || true
+	[ -f "$o" ]
+	PLUGIN_OBJS="$PLUGIN_OBJS $o"
+done
+"$CC" -bundle -o "$B/HakiosMetal" $PLUGIN_OBJS \
+	../out/libhakios-metal.a ${HMB_LIBS:-} -lc++ -lobjc $U -framework Foundation -framework IOKit -framework IOSurface \
 	-framework Metal -framework CoreFoundation 2>&1 | grep -v "was built for newer 'iOS' version" || true
 [ -f "$B/HakiosMetal" ]
 strip -x "$B/HakiosMetal" 2>/dev/null || true
