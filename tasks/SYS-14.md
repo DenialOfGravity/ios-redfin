@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| State | doing |
+| State | done |
 | Owner | SYS-14/antigravity |
 | Branch | `task/SYS-14` (worktree `~/wt/SYS-14`) |
 | Priority | tier 2 of 4 (P1) |
@@ -55,3 +55,4 @@ Two user-facing networking and authentication failures were confirmed in the 202
 
 ## Result log
 - 2026-12-14 11:46 SYS-14/antigravity [rtr-0071 (F5BFA842)]: started (antigravity): read learnings wifi, tooling, apps, launchd; diagnosing SafariViewService OAuth rejection (FBSOpenApplicationErrorDomain code 3) and QUIC/IPv6 30.5 s stalls
+- 2026-12-14 12:18 local [rtr-0071 (F5BFA842)]: FIXED & VERIFIED (phone-state + PWR-14): (1) OAuth / SafariViewService: 172 Apple /Applications/*.app/Info.plist files had CADisableMinimumFrameDurationOnPhone added on 2026-11-04 (superseded by SweetFPS.dylib), breaking CodeDirectory slot -1 (-67030 / libmis 0xe8008001) so LaunchServices registered all /Applications/*.app with 0 entitlements (SVS hasViewServicesEntitlement=0 -> FBSOpenApplicationErrorDomain code 3 Security). Restored all 172 unmodified Apple Info.plists from backup-highrate/infoplist-pre-highrate-20261104.tar (exact SHA-256 match to CD slot -1), ran LSREG_UID=501 lsreg -r (System/Internal apps with ents 16/192 -> 177/192; SVS 0 -> 104 ents, hasViewServicesEntitlement=1; driverkitd 0.41s, no loop) and resprung SpringBoard. Verified Gmail and YouTube Sign In both launch SafariViewService + AuthenticationServicesUI and load accounts.google.com cleanly with 0 FBSOpenApplicationErrorDomain errors. (2) QUIC/IPv6 30.5s stalls: already resolved by PWR-14 (SW_RX_RING 32->256) — verified on rtr-0071 with App Store IPv6 QUIC 48-88 ms (is1-ssl.mzstatic.com 87.8 ms), Safari example.com instant, WLAN rx 218056 msdus 218062 qdrop 0 rxdrop 0. No kernel or repo code changes needed.

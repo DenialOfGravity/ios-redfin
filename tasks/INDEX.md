@@ -3,11 +3,10 @@
 Generated from the task files by `pa tasks` tooling (track.py index) on every state change: do not edit it.
 The task file is the truth. Live view with activity and STALE flags: `pa tasks` (`--all` for done ones).
 
-## doing (2)
+## doing (1)
 
 | Task | Title | Owner | Priority | Value / complexity | Phone | Owner needed | Depends on |
 |---|---|---|---|---|---|---|---|
-| [SYS-14](SYS-14.md) | Fix third-party SafariViewService OAuth rejection (Gmail/YouTube) and QUIC/IPv6 30s stalls | SYS-14/antigravity | tier 2 of 4 | 4/5 / 2/5 | light (deploy & test Gmail/YouTube sign-in + App Store / Safari loading) | yes (sign-in prompt verification in Gmail/YouTube if interactive) | nothing |
 | [SYS-07](SYS-07.md) | Research & design: Hardware-backed AppleKeyStore (SEP replacement) via QSEE / Titan M | SYS-07/gemini | tier 4 of 4 | 3/5 (real hardware-sealed Keychain / Data Protection keys instead of stub keystore) / 5/5 | none for Phase 1 (research & security design); heavy for Phase 2 (QSEE/Titan M integration + boot/lock tests) | yes (sign-off on any key-wrapping / data-protection migration before touching persisted keychain data) | KMV-02 (kernel QSEECOM path makes QSEE Keymaster/Gatekeeper access much cleaner; helpful, not required for Phase 1) |
 
 ## blocked (1)
@@ -41,7 +40,7 @@ The task file is the truth. Live view with activity and STALE flags: `pa tasks` 
 | [NET-06](NET-06.md) | Research & design: native Bluetooth host transport (Skywalk and stock BlueTool) | NET-06/pi | tier 4 of 4 | 2/5 (eliminates the last 2 Bluetooth userland plist overrides: custom bluetool stub and BT_HCI_TRANSPORT env var) / 4/5 | none for Phase 1 (desk research); light for Phase 2 if Go | no | NET-04 (validate current kernel BT bridge first) |
 | [GPU-29](GPU-29.md) | Independent analyses of the GPU-28 stutter data (read-only, no phone) | unassigned (several agents, each adds its own analysis below) | - | ?/5 / 3/5 | **none** | no | GPU-28 (the data) |
 
-## done (134)
+## done (135)
 
 | Task | Title | Owner | Priority | Value / complexity | Phone | Owner needed | Depends on |
 |---|---|---|---|---|---|---|---|
@@ -113,6 +112,7 @@ The task file is the truth. Live view with activity and STALE flags: `pa tasks` 
 | [SYS-02](SYS-02.md) | Root-cause the spontaneous resets | mcp | tier 2 of 4 | 5/5 / 4/5 | light | no | SYS-01 (helps, not required) |
 | [SYS-08](SYS-08.md) | USB controller power-on on any boot, soft-reattach, and missing USB features | unassigned | tier 2 of 4 | 4/5 (remote USB recovery without physical replug + fills remaining USB gadget/host gaps) / 3/5 | medium (kernel RAM boot + USB reconnect / host-mode accessory tests) | optional (physical replug / USB-C accessory tests for Phase 2) | nothing |
 | [SYS-10](SYS-10.md) | USB 3.0 cold-boot QMP PHY, RX ring throughput, and USB roadmap | unassigned | tier 2 of 4 | 4/5 (cold-boot 5 Gbps USB 3.0 + RX ring + concrete hardware roadmap for remaining USB gaps) / 3/5 | medium (RAM-boot `sweetusb=3` cold-boot SS test + RX ring A/B) | no (physical flashed-boot / accessory checks tracked separately) | SYS-08, SYS-09 |
+| [SYS-14](SYS-14.md) | Fix third-party SafariViewService OAuth rejection (Gmail/YouTube) and QUIC/IPv6 30s stalls | SYS-14/antigravity | tier 2 of 4 | 4/5 / 2/5 | light (deploy & test Gmail/YouTube sign-in + App Store / Safari loading) | yes (sign-in prompt verification in Gmail/YouTube if interactive) | nothing |
 | [TEL-01](TEL-01.md) | Modem survives offline/LPM (AOSS QMP) | unassigned | tier 2 of 4 | 5/5 / 4/5 | heavy (modem resets need reboots) | no | nothing |
 | [TEL-02](TEL-02.md) | Native SOS / baseband node in the device tree | unassigned | tier 2 of 4 | 4/5 / 3/5 | heavy (boots) | no | nothing |
 | [TEL-03](TEL-03.md) | Signal bars on home and lock screen | unassigned | tier 2 of 4 | 3/5 / 3/5 | light | no | TEL-02 (do after; may fix this) |
