@@ -122,7 +122,7 @@ gpu_io(uint64_t pa)
 }
 
 bool
-sweet_gpu_sweet_gpu_in_pool(uint64_t pa, size_t len)
+sweet_gpu_in_pool(uint64_t pa, size_t len)
 {
 	return (pool_kva && pa >= gpu.pool_pa && pa + len <= gpu.pool_pa + A6_POOL_SIZE) ||
 	       (pt_kva && pa >= pt_pa && pa + len <= pt_pa + PT_EXTRA_SIZE);
@@ -1212,7 +1212,7 @@ sweet_gpu_stats_flush(void)
 }
 
 void
-sweet_sweet_gpu_ensure_awake_locked(void)
+sweet_gpu_ensure_awake_locked(void)
 {
 	if (!gpu_slumbering) {
 		return;
