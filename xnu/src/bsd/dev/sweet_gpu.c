@@ -1096,6 +1096,50 @@ sysctl_sweet_gpu_mhz SYSCTL_HANDLER_ARGS
 SYSCTL_PROC(_kern, OID_AUTO, sweet_gpu_mhz, CTLTYPE_INT | CTLFLAG_RD | CTLFLAG_LOCKED, 0, 0, sysctl_sweet_gpu_mhz, "I",
     "SWEET GPU: level voted now, MHz (1043: the sweetgpufreq level from boot, DCVS's level while it runs)");
 
+static int
+sysctl_sweet_gpu_hwcg SYSCTL_HANDLER_ARGS
+{
+#pragma unused(oidp, arg1, arg2)
+	int val = a6_hwcg, changed = 0;
+	int err = sysctl_io_number(req, val, sizeof(val), &val, &changed);
+	if (err || !changed) {
+		return err;
+	}
+	int on = val != 0 ? 1 : 0;
+	lck_mtx_lock(sweet_gpu_lock);
+	a6_hwcg = on;
+	if (gpu_ready && !gpu_slumbering && a6_gx_up()) {
+		a6_set_hwcg(on != 0);
+	}
+	lck_mtx_unlock(sweet_gpu_lock);
+	printf("SWEET GPU: hwcg %s\n", on ? "on" : "off");
+	return 0;
+}
+SYSCTL_PROC(_kern, OID_AUTO, sweet_gpu_hwcg, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, 0, 0, sysctl_sweet_gpu_hwcg, "I",
+    "SWEET GPU (GPU-39): Adreno 620 RBBM_CLOCK_CNTL* hardware clock gating (1=on, 0=off)");
+
+static int
+sysctl_sweet_gpu_protect SYSCTL_HANDLER_ARGS
+{
+#pragma unused(oidp, arg1, arg2)
+	int val = a6_cp_protect, changed = 0;
+	int err = sysctl_io_number(req, val, sizeof(val), &val, &changed);
+	if (err || !changed) {
+		return err;
+	}
+	int on = val != 0 ? 1 : 0;
+	lck_mtx_lock(sweet_gpu_lock);
+	a6_cp_protect = on;
+	if (gpu_ready && !gpu_slumbering && a6_gx_up()) {
+		a6_set_cp_protect(on != 0);
+	}
+	lck_mtx_unlock(sweet_gpu_lock);
+	printf("SWEET GPU: cp_protect %s\n", on ? "on" : "off");
+	return 0;
+}
+SYSCTL_PROC(_kern, OID_AUTO, sweet_gpu_protect, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, 0, 0, sysctl_sweet_gpu_protect, "I",
+    "SWEET GPU (GPU-39): Adreno 650-family CP_PROTECT register access protection (1=on, 0=off)");
+
 /* ---- hangs and resets (all with sweet_gpu_lock held) ---- */
 
 /*

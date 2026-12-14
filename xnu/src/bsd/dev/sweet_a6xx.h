@@ -153,6 +153,10 @@ uint32_t a6_submit_ibs_async(struct a6_gpu *g, const uint64_t *iova, const uint3
 #define A6_INT_CP_CACHE_FLUSH_TS	0x00100000u
 extern uint32_t a6_irq_mask;
 extern int a6_submit_irq;
+extern int a6_hwcg;		/* GPU-39: Adreno 620 RBBM_CLOCK_CNTL* hardware clock gating (default 1) */
+extern int a6_cp_protect;	/* GPU-39: Adreno 650-family CP_PROTECT register access protection (default 1) */
+void a6_set_hwcg(bool on);
+void a6_set_cp_protect(bool on);
 void a6_irq_enable(uint32_t mask);
 uint32_t a6_irq_ack(void);
 /* Has the fence (from a6_submit_ib_async) landed? (wraparound-safe) */
